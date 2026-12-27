@@ -9,14 +9,16 @@ use protocols::window::shell;
 use smithay::desktop::Window;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-use smithay::utils::{Size, Transform};
+use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use surfaces::SurfaceId;
 use testkit::{Harness, client::protocol_id};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::{
+    xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
     xdg_surface::XdgSurface,
     xdg_toplevel::{self, XdgToplevel},
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use world::camera::transform::translate::{fit::window_fit, slot};
 use world::comp::usable::Reserved;
 use world::window::interface::data::WindowFullscreen;
@@ -66,6 +68,208 @@ fn bottom(h: &mut Harness, px: i32) {
             ..Reserved::default()
         },
     );
+}
+
+#[test]
+fn popup_configures_use_the_window_work_area_and_layer_output() {
+    let mut h = Harness::new();
+    h.wire.inner.output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.5)),
+        None,
+    );
+    bottom(&mut h, 64);
+    let bar = h.client.create_surface();
+    let layer = h.client.layer(&bar, "test-panel");
+    use zwlr_layer_surface_v1::Anchor as LayerAnchor;
+    layer.set_anchor(LayerAnchor::Top | LayerAnchor::Left | LayerAnchor::Right);
+    layer.set_size(0, 30);
+    layer.set_exclusive_zone(30);
+    h.client.commit(&bar);
+    h.roundtrip();
+    h.client.attach(&bar, 1536, 30);
+    h.roundtrip();
+
+    let (surface, parent, _) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (40, 20), false);
+
+    // The work area is y=30..800. The toplevel starts 20 pixels down.
+    for (layer_parent, fullscreen, y, height, adjustment, expected) in [
+        (
+            false,
+            false,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 10, 120, 770],
+        ),
+        (
+            false,
+            false,
+            300,
+            500,
+            ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY,
+            [10, 280, 120, 500],
+        ),
+        (
+            false,
+            false,
+            20,
+            100,
+            ConstraintAdjustment::ResizeY,
+            [10, 20, 120, 100],
+        ),
+        (
+            true,
+            false,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 0, 120, 864],
+        ),
+        (
+            false,
+            true,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 0, 120, 864],
+        ),
+    ] {
+        if fullscreen {
+            let host = &mut h.wire.inner;
+            assert!(
+                world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+                    &host.comp,
+                    &mut host.space.state,
+                    &window,
+                    true,
+                    Some(((0, 0).into(), (1536, 864).into())),
+                    false,
+                )
+            );
+            h.roundtrip();
+        }
+        let surface = h.client.create_surface();
+        let positioner = h.client.positioner();
+        positioner.set_size(120, height);
+        positioner.set_anchor_rect(10, y, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(adjustment);
+        let (xdg, popup) = h.client.popup_with_positioner(
+            &surface,
+            (!layer_parent).then_some(&parent),
+            &positioner,
+        );
+        if layer_parent {
+            layer.get_popup(&popup);
+        }
+        let id = protocol_id(&popup);
+        let start = h.client.state.popup_configures.len();
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(&h.client.state.popup_configures[start..], &[(id, expected)]);
+        h.client.attach(&surface, expected[2], expected[3]);
+        h.roundtrip();
+
+        positioner.set_offset(5, 0);
+        popup.reposition(&positioner, 42);
+        h.roundtrip();
+        assert_eq!(h.client.state.popup_repositioned.last(), Some(&(id, 42)));
+        let [x, y, width, height] = expected;
+        assert_eq!(
+            &h.client.state.popup_configures[start..],
+            &[(id, expected), (id, [x + 5, y, width, height])],
+        );
+        positioner.destroy();
+        popup.destroy();
+        xdg.destroy();
+        surface.destroy();
+        h.roundtrip();
+    }
+}
+
+#[test]
+fn fractional_popup_and_submenu_stop_at_usable_edges() {
+    let mut h = Harness::new();
+    h.wire.inner.output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.75)),
+        None,
+    );
+    bottom(&mut h, 40);
+    let (surface, mut parent, _) = h.mapped_toplevel(640, 360);
+    let (_, window) = window(&h, &surface);
+    let mut parent_origin = Point::<i32, Logical>::from((800, 410));
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window, parent_origin, false);
+
+    let usable = Rectangle::<i32, Logical>::new((0, 0).into(), (1397, 746).into());
+    let horizontal = ConstraintAdjustment::ResizeX | ConstraintAdjustment::SlideX;
+    for (name, anchor, size, adjustment, expected) in [
+        // The anchor is seven pixels from the right edge. The menu is wider
+        // than the output, so it must slide left and then shrink.
+        (
+            "menu",
+            (590, 250),
+            (1500, 60),
+            horizontal,
+            [0, 660, 1397, 60],
+        ),
+        (
+            "submenu",
+            (1380, 50),
+            (100, 80),
+            horizontal | ConstraintAdjustment::ResizeY,
+            [1297, 710, 100, 36],
+        ),
+    ] {
+        let surface = h.client.create_surface();
+        let positioner = h.client.positioner();
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(anchor.0, anchor.1, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(adjustment);
+        let (xdg, popup) = h
+            .client
+            .popup_with_positioner(&surface, Some(&parent), &positioner);
+        positioner.destroy();
+        h.client.commit(&surface);
+        h.roundtrip();
+
+        let &(id, [x, y, width, height]) = h.client.state.popup_configures.last().unwrap();
+        assert_eq!(id, protocol_id(&popup));
+        let origin = parent_origin + Point::from((x, y));
+        let configured = Rectangle::new(origin, (width, height).into());
+        assert!(
+            usable.contains_rect(configured),
+            "{name} configure {configured:?} exceeds usable area {usable:?}",
+        );
+        assert_eq!([origin.x, origin.y, width, height], expected, "{name}");
+
+        h.client.attach(&surface, width, height);
+        h.roundtrip();
+        parent_origin = origin;
+        parent = xdg;
+    }
 }
 
 fn serial(h: &Harness, xdg: &XdgSurface) -> u32 {
@@ -708,6 +912,16 @@ fn a_changed_tile_gap_re_places_tiled_windows_on_the_next_refresh() {
     let mut h = Harness::new();
     let (surface, _, _) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
+    // Only a tile with a server title bar reserves half the gap.
+    dispatcher::wayland::xdg::decoration::mode::configure(
+        window.toplevel().unwrap(),
+        Some(DecorationMode::ServerSide),
+    );
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    decor::title_bar::set_person(&window, true);
+    assert_eq!(decor::title_bar::state(&window), "shown");
     tile(&mut h, id, &window, TileSlot::Left);
     refresh(&mut h, id, &window);
     let flush = h.wire.inner.space.state.element_location(&window).unwrap();
@@ -742,7 +956,15 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     tile(&mut h, id, &window, TileSlot::BottomRight);
     let saved = h.comp().float_geometry(id);
     let placement = h.comp().placement(id);
-    *h.wire.inner.comp.tile_split("testkit-0", 2) = world::comp::TileSplit { x: 0.3, y: 0.7 };
+    let host = &mut h.wire.inner;
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some("testkit-0"),
+        Some(2),
+        comp_model::tiling::SplitSpec::parse(&serde_json::json!({"fraction":0.3})).unwrap(),
+    )
+    .unwrap();
     let comp = &mut h.wire.inner.comp;
     let output = comp.default_output.clone();
     comp.workspaces
@@ -760,9 +982,9 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert_eq!(h.comp().float_geometry(id), saved);
     assert_eq!(
         h.wire.inner.space.state.element_location(&window),
-        Some((576, 756).into())
+        Some((576, 540).into())
     );
-    assert_eq!(slot::decided_size(&window), Some((1344, 324).into()));
+    assert_eq!(slot::decided_size(&window), Some((1344, 540).into()));
     let comp = &mut h.wire.inner.comp;
     comp.workspaces
         .switch(
@@ -777,8 +999,8 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert!(!h.comp().hidden_id(id));
     assert_eq!(refresh(&mut h, id, &window), GeometryChange::default());
     assert_eq!(
-        h.comp().tile_split_for("testkit-0", 1),
-        world::comp::TileSplit::default()
+        h.comp().tile_spec("testkit-0", 1),
+        comp_model::tiling::SplitSpec::default()
     );
 }
 
@@ -957,6 +1179,78 @@ fn tiled_maximised_and_unmaximised_restore_the_pre_tile_floating_geometry() {
 }
 
 #[test]
+fn right_tile_refits_to_the_usable_half_at_each_live_scale() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    use world::comp::{Placement, TileSlot, output_scale::OutputScales};
+
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.clone();
+    let connector = output.name();
+    output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.5)),
+        None,
+    );
+    let dock = h.client.create_surface();
+    let panel = h.client.layer(&dock, "bottom");
+    panel.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+    panel.set_size(0, 30);
+    panel.set_exclusive_zone(30);
+    dock.commit();
+    h.roundtrip();
+    h.client.attach(&dock, 1536, 30);
+    h.roundtrip();
+
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    refresh(&mut h, id, &window);
+    assert!(tile(&mut h, id, &window, TileSlot::Right).windows);
+    let placement = Placement::Tiled {
+        slot: TileSlot::Right,
+        output: connector.clone(),
+    };
+    let mut scales = OutputScales::default();
+    for (percent, width, height) in [
+        (250, 1536, 864),
+        (200, 1920, 1080),
+        (275, 1397, 786),
+        (100, 3840, 2160),
+        (125, 3072, 1728),
+        (150, 2560, 1440),
+        (175, 2195, 1235),
+        (225, 1707, 960),
+        (300, 1280, 720),
+    ] {
+        if percent != 250 {
+            scales.requested.insert(connector.clone(), percent);
+            assert_eq!(scales.apply(&output), Ok(true));
+            // As in viud's settings handler, refit before a client commits a
+            // replacement panel buffer at the new scale.
+            let reflow = refresh(&mut h, id, &window);
+            assert!(reflow.usable && reflow.windows, "at {percent}%");
+        }
+        h.roundtrip();
+        let right_x = (width + 1) / 2;
+        let size = (width - right_x, height - 30);
+        assert_eq!(h.comp().placement(id), placement, "at {percent}%");
+        assert_eq!(
+            h.wire.inner.space.state.element_location(&window),
+            Some((right_x, 0).into()),
+            "at {percent}%"
+        );
+        assert_eq!(slot::decided_size(&window), Some(size.into()));
+        configured(&h, &top, size, false);
+        h.client.attach(&surface, size.0, size.1);
+        h.roundtrip();
+        assert_eq!(window.geometry().size, size.into());
+    }
+}
+
+#[test]
 fn tiled_window_refits_after_a_usable_area_change_without_configure_churn() {
     use world::comp::TileSlot;
     let mut h = Harness::new();
@@ -1088,8 +1382,8 @@ fn all_tiles_anchor_oversized_clients_before_and_after_their_min_size_commit() {
             assert_eq!(h.comp().placement(id).name(), tiled.name());
             assert_eq!(h.comp().float_geometry(id), saved);
             assert_eq!(
-                h.comp().tile_split_for("testkit-0", 1),
-                world::comp::TileSplit::default()
+                h.comp().tile_spec("testkit-0", 1),
+                comp_model::tiling::SplitSpec::default()
             );
             let before = count(&h, &top);
             assert!(!refresh(&mut h, id, &window).windows);
@@ -1209,6 +1503,324 @@ fn maximized_clients_with_size_limits_anchor_to_the_usable_top_left() {
         );
         assert!(!refresh(&mut h, id, &window).windows);
     }
+}
+
+fn check_floating_restore_hints(state: xdg_toplevel::State) {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (1280, 90), false);
+    match state {
+        xdg_toplevel::State::Maximized => {
+            maximize(&mut h, id, &window, true);
+        }
+        xdg_toplevel::State::TiledLeft => {
+            tile(&mut h, id, &window, world::comp::TileSlot::Left);
+        }
+        xdg_toplevel::State::Fullscreen => fullscreen(&mut h, &window, true),
+        _ => unreachable!(),
+    }
+    h.roundtrip();
+    let saved = h.comp().float_geometry(id);
+    top.set_min_size(740, 0);
+    top.set_max_size(0, 460);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let before = count(&h, &top);
+    if state == xdg_toplevel::State::Fullscreen {
+        fullscreen(&mut h, &window, false);
+    } else {
+        maximize(&mut h, id, &window, false);
+    }
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (740, 460), false);
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new((1180, 90).into(), (740, 460).into())),
+    );
+    assert_eq!(h.comp().float_geometry(id), saved);
+}
+
+#[test]
+fn floating_restore_hints_from_maximised() {
+    check_floating_restore_hints(xdg_toplevel::State::Maximized);
+}
+
+#[test]
+fn floating_restore_hints_from_tiled() {
+    check_floating_restore_hints(xdg_toplevel::State::TiledLeft);
+}
+
+#[test]
+fn floating_restore_hints_from_fullscreen() {
+    check_floating_restore_hints(xdg_toplevel::State::Fullscreen);
+}
+
+#[test]
+fn floating_restore_without_growth_keeps_the_saved_corner() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    let origin = (1340, 90).into();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), origin, false);
+    maximize(&mut h, id, &window, true);
+    maximize(&mut h, id, &window, false);
+    h.roundtrip();
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new(origin, (640, 480).into())),
+    );
+}
+
+#[test]
+fn floating_minimum_growth_configures_once_even_if_the_client_ignores_it() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let origin = (110, 700).into();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), origin, false);
+    slot::set_expected_size(&window, (640, 480).into());
+    dispatcher::wayland::compositor::place::arm_size_propagation(&window, (640, 480).into());
+
+    let before = count(&h, &top);
+    top.set_min_size(0, 600);
+    // The changed buffer would otherwise trigger a startup nudge.
+    h.client.attach(&surface, 650, 480);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new(origin, (640, 600).into())),
+    );
+    for _ in 0..10 {
+        h.client.commit(&surface);
+        h.roundtrip();
+    }
+    assert_eq!(count(&h, &top), before + 1);
+
+    top.set_min_size(0, 500);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_below_the_slot_sends_no_configure() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let before = count(&h, &top);
+    top.set_min_size(600, 460);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before);
+}
+
+#[test]
+fn floating_minimum_raised_during_resize_leaves_the_grab_in_charge() {
+    check_floating_minimum_after_grab(true);
+}
+
+#[test]
+fn floating_minimum_raised_during_move_leaves_the_grab_in_charge() {
+    check_floating_minimum_after_grab(false);
+}
+
+fn check_floating_minimum_after_grab(resize: bool) {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let serial = h.press(&surface, 0x110);
+    if resize {
+        top.resize(
+            h.client.seat(0),
+            serial,
+            xdg_toplevel::ResizeEdge::BottomRight,
+        );
+    } else {
+        top._move(h.client.seat(0), serial);
+    }
+    h.roundtrip();
+    assert_eq!(
+        h.comp().interactive.map(|grab| grab.edges),
+        Some(if resize { 10 } else { 0 }),
+    );
+    let before = count(&h, &top);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before);
+    h.release_grab(0x110);
+    let host = &mut h.wire.inner;
+    let mut grab = host.comp.interactive.take().expect("grab awaiting release");
+    assert!(grab.ended && !grab.updated);
+    world::comp::geometry::apply_interactive(
+        &mut host.comp,
+        &mut host.space.state,
+        &window,
+        &mut grab,
+    );
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+}
+
+#[test]
+fn floating_minimum_committed_without_a_buffer_applies_on_remap() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let handle = h.handle_of(&surface);
+    slot::set_expected_size(&window, (640, 480).into());
+    h.client.attach_null(&surface);
+    h.roundtrip();
+    assert!(!h.record(&handle).unwrap().mapped());
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&window), Some((640, 480).into()));
+
+    let before = count(&h, &top);
+    h.client.attach(&surface, 640, 480);
+    h.roundtrip();
+    assert!(h.record(&handle).unwrap().mapped());
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_committed_before_placement_applies_on_first_map() {
+    let mut h = Harness::new();
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 640, 480);
+    h.roundtrip();
+    let before = count(&h, &top);
+    assert_eq!(h.tick_frame(), 1);
+    h.roundtrip();
+    let (_, window) = window(&h, &surface);
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_above_maximum_configures_once() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let before = count(&h, &top);
+    for min in [700, 700, 620, 700] {
+        top.set_min_size(min, 0);
+        top.set_max_size(660, 0);
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(count(&h, &top), before + 1);
+        configured(&h, &top, (700, 480), false);
+        assert_eq!(slot::decided_size(&window), Some((700, 480).into()));
+    }
+}
+
+#[test]
+fn parented_dialog_stays_auto_after_raising_its_minimum() {
+    let mut h = Harness::new();
+    let (_, _, parent) = h.mapped_toplevel(640, 480);
+    let surface = h.client.create_surface();
+    let (_, dialog) = h.client.toplevel(&surface);
+    dialog.set_parent(Some(&parent));
+    dialog.set_min_size(0, 260);
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 320, 240);
+    h.roundtrip();
+    assert_eq!(h.tick_frame(), 1);
+    let (_, window) = window(&h, &surface);
+    assert!(slot::is_auto(&window));
+
+    let before = count(&h, &dialog);
+    dialog.set_min_size(0, 300);
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 380, 340);
+    h.roundtrip();
+    assert_eq!(count(&h, &dialog), before);
+    assert!(slot::is_auto(&window));
+    assert_eq!(slot::size_of(&window), Some((380, 340).into()));
+}
+
+#[test]
+fn remapped_window_reasserts_its_previous_minimum() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+
+    h.client.attach_null(&surface);
+    h.roundtrip();
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let before = count(&h, &top);
+    h.client.attach(&surface, 640, 480);
+    h.roundtrip();
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(count(&h, &top), before + 1);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+}
+
+#[test]
+fn absurd_minimum_hints_are_bounded_on_both_axes() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    h.wire.inner.comp.reserved.insert(
+        h.wire.inner.output.name(),
+        Reserved {
+            left: 64,
+            top: 48,
+            ..Reserved::default()
+        },
+    );
+    let space = &mut h.wire.inner.space.state;
+    space.map_element(window.clone(), (110, 90), false);
+    for (min_h, expected_height) in [(0, 480), (i32::MAX, 131_072)] {
+        top.set_min_size(i32::MAX, min_h);
+        h.client.commit(&surface);
+        h.roundtrip();
+        configured(&h, &top, (131_072, expected_height), false);
+    }
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new((64, 90).into(), (131_072, 131_072).into())),
+    );
 }
 
 #[test]
@@ -1350,6 +1962,27 @@ fn fullscreen(h: &mut Harness, window: &Window, enabled: bool) {
             false,
         )
     );
+}
+
+#[test]
+fn fullscreen_owns_csd_corners_until_the_exit_commit() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Win11, None);
+    theme.clip_floating = false;
+    decor::window::install(theme);
+    let owned = || decor::window::clips_content(&window, window.is_fullscreen());
+    assert!(!owned());
+    for enabled in [true, false] {
+        fullscreen(&mut h, &window, enabled);
+        assert_eq!(window.is_fullscreen(), enabled);
+        assert!(owned());
+        h.roundtrip();
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(owned(), enabled);
+    }
 }
 
 #[test]

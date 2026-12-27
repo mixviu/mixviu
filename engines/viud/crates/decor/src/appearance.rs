@@ -50,6 +50,8 @@ pub struct Look {
     pub window_style: ChromeStyle,
     /// `window.gaps`: the inner gap between tiles, in pixels.
     pub gaps: u32,
+    pub snap_edge_px: u32,
+    pub snap_window_px: u32,
     chrome: Vec<ChromeTheme>,
 }
 
@@ -186,6 +188,8 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
         text_scale,
         window_style,
         gaps: profile.window.gaps,
+        snap_edge_px: profile.window.snap_edge_px,
+        snap_window_px: profile.window.snap_window_px,
         chrome,
     })
 }

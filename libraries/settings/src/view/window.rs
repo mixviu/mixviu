@@ -3,6 +3,7 @@
 //! `window.*`: viud's chrome and behaviour, and the framing the toolkit and
 //! viud decor share.
 use super::{Reader, View};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -15,6 +16,8 @@ pub struct Window {
     pub hint_colour: String,
     /// The inner gap in pixels; the outer gap is always 0.
     pub gaps: u32,
+    pub snap_edge_px: u32,
+    pub snap_window_px: u32,
     pub controls: Controls,
     pub clip_floating: bool,
     pub clip_tiled: bool,
@@ -29,6 +32,8 @@ pub struct Window {
     pub focus_delay_ms: u32,
     pub cursor_follows_focus: bool,
     pub framing: Framing,
+    /// Entries are validated individually by the compositor.
+    pub rules: Value,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +81,8 @@ impl View for Window {
             active_hint: r.uint("window.active_hint"),
             hint_colour: r.text("window.hint_colour"),
             gaps: super::appearance::window_gaps(r),
+            snap_edge_px: r.uint("window.snap.edge_px"),
+            snap_window_px: r.uint("window.snap.window_px"),
             controls: Controls {
                 minimize: r.bool("window.controls.minimize"),
                 maximize: r.bool("window.controls.maximize"),
@@ -90,6 +97,7 @@ impl View for Window {
             focus_delay_ms: r.uint("window.focus_delay_ms"),
             cursor_follows_focus: r.bool("window.cursor_follows_focus"),
             framing: View::read(r),
+            rules: r.value("windows.rules"),
         }
     }
 }

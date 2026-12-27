@@ -201,6 +201,7 @@ mod tests {
             armed: false,
             last_emit_at: None,
             last_emitted_scale: Some(2.5),
+            output_scale_changed: false,
         };
         let mut sent = SurfaceScales::default();
         sent.insert(surface.id(), Published::visible(2.5));

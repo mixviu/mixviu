@@ -62,10 +62,20 @@ An absent `noded.listen` preserves the legacy listener. An explicit list is
 complete, including an empty list; Unix ingress is configured separately.
 Legacy listeners remain available under admission `enforce` during migration.
 The first legacy (`tls: false`) entry supplies the SPEC 13 §9a bind self-check
-and legacy route port, independent of TLS entry order. With no legacy entry,
-`wg_bound` is false and the legacy port is zero: there is no legacy WG trust
-boundary to assert. TLS sessions use verified TLS membership and bound D2
-proofs instead of the legacy WG-bind check.
+and legacy route port, independent of TLS entry order. Its listen IP must
+match `mesh_addr` in `node.conf.mix` for inter-node legacy admission in
+`enforce`. If the two differ, set `mesh_addr` to the listen IP if it is this
+node's mesh IP, or bind the listener to the configured mesh address. Wildcard
+binds fail the check. With no legacy entry, `mesh_bound` is false and the
+legacy port is zero. TLS sessions use verified TLS membership and bound D2
+proofs.
+
+In `enforce`, a legacy listener that fails the mesh-address check emits a
+startup warning with reason `non-mesh-bind`. With a verified trust root, the
+same reason appears in `admission.posture`, the `admission.refused` detail and
+the `noded.register` admission error. The warning and refusal log include a
+`hint` with both addresses and the fix.
+Readers handling older brokers may also see `non-wg-bind` for this refusal.
 
 ```mix
 noded: {

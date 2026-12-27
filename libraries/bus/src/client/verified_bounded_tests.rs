@@ -80,7 +80,13 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         !gap.load(Ordering::Acquire),
         "lost requests must not invalidate old consumers"
     );
-    assert_eq!(lost.load(Ordering::Relaxed), 96);
+    assert_eq!(
+        lost.snapshot(),
+        crate::native_client::LostRequests {
+            over_cap: 0,
+            queue_full: 96
+        }
+    );
     let mut ids = BTreeSet::new();
     for _ in 0..2 {
         let command = commands.recv().await.unwrap();
@@ -95,6 +101,9 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     for _ in 0..2 {
         let refused = refusals.recv().await.unwrap();
         assert_eq!(refused.delivery(), crate::native_client::Delivery::Refuse);
+        assert_eq!(refused.trusted_context().unwrap().unix_uid, unsafe {
+            libc::geteuid()
+        });
         assert!(ids.insert(refused.command().id.clone().unwrap()));
     }
     assert!(matches!(
@@ -103,7 +112,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 96 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     for _ in 0..10 {
@@ -126,7 +135,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     // work gets the next turn even though notices have raised another gap.
     assert!(matches!(
         incoming.recv().await,
-        Some((BoundedIncomingEvent::Command(_), _, true, false))
+        Some((BoundedIncomingEvent::Command(_), _, true, None))
     ));
     assert!(matches!(
         incoming.recv().await,
@@ -134,7 +143,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 1 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     let ConnectionIncoming::Unix(
@@ -152,7 +161,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     assert_eq!(commands.len(), 1);
     assert_eq!(refusals.len(), 0);
     assert!(!gap.load(Ordering::Acquire));
-    assert_eq!(lost.load(Ordering::Relaxed), 0);
+    assert_eq!(lost.snapshot(), Default::default());
     connection.close().await;
     probe.client().close().await;
 }
@@ -178,7 +187,8 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             false,
         ) {
             ForwardOutcome::Sent => {}
-            ForwardOutcome::Refused(command) => {
+            ForwardOutcome::Refused(command, cause) => {
+                assert_eq!(cause, None, "the supervisor's own hop was full");
                 assert!(refused.insert(command.id.unwrap()));
             }
             ForwardOutcome::Stopped => panic!("receiver alive"),
@@ -251,6 +261,7 @@ fn queued(id: usize) -> IncomingCommand {
 #[tokio::test]
 async fn connection_commands_progress_with_controls_replenished_on_every_poll() {
     use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use crate::native_client::{Refusal, RefusalReason};
     use std::sync::atomic::AtomicBool;
     for (gaps, losses, refusals) in [
         (true, false, false),
@@ -261,7 +272,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
         let (tx, commands) = mpsc::channel(4);
         let (rtx, rx) = mpsc::channel(2);
         let gap = Arc::new(AtomicBool::new(false));
-        let lost = Arc::new(AtomicU64::new(0));
+        let lost = Arc::<crate::native_client::unix::LostState>::default();
         let mut lane = ConnectionIncoming::Unix(
             VerifiedIncoming::Bounded {
                 commands,
@@ -282,13 +293,18 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
                 gap.store(true, Ordering::Release);
             }
             if losses {
-                lost.fetch_add(1, Ordering::Relaxed);
+                lost.record(crate::native_client::unix::LostCause::QueueFull);
             }
             if refusals {
                 while rtx.capacity() > 0 {
-                    rtx.try_send(VerifiedCommand::new(queued(99), None).refusal())
-                        .ok()
+                    let refusal = VerifiedCommand::new(queued(99), None)
+                        .refusal(Refusal {
+                            reason: RefusalReason::QueueFull,
+                            bytes: 0,
+                            limit: 65_536,
+                        })
                         .unwrap();
+                    rtx.try_send(refusal).ok().unwrap();
                 }
             }
             let event = futures_util::poll!(std::pin::pin!(lane.recv()));
@@ -297,7 +313,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
             };
             assert!(matches!(caller, CallerContext::Anonymous));
             if let BoundedIncomingEvent::Command(command) = event
-                && !refused
+                && refused.is_none()
             {
                 assert_eq!(command.id.as_deref(), Some(delivered.to_string().as_str()));
                 delivered += 1;
@@ -308,6 +324,73 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
         }
         assert_eq!(delivered, 4, "four queued commands within eight recv calls");
     }
+}
+
+#[tokio::test]
+async fn refused_event_keeps_its_marker_and_caller() {
+    use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use crate::native_client::{Refusal, RefusalReason};
+    use crate::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
+    use std::sync::atomic::AtomicBool;
+    let principal = BrokerPrincipal {
+        version: PrincipalVersion::V1,
+        assurance: Assurance::LocalUnix,
+        owner_node: "node-a".into(),
+        unix_uid: 1000,
+        unix_gid: 1000,
+        peer_pid: 42,
+        broker_epoch: HexBytes([1; 16]),
+        connection_id: HexBytes([2; 16]),
+        session: None,
+    };
+    let mut event = queued(7);
+    event.body = "payload".into();
+    event.headers = BTreeMap::from([
+        ("type".to_string(), "event".to_string()),
+        ("extra".to_string(), "value".to_string()),
+    ]);
+    let refusal = Refusal {
+        reason: RefusalReason::TooLarge,
+        bytes: 70_000,
+        limit: 65_536,
+    };
+    let (_commands_tx, commands) = mpsc::channel(1);
+    let (refusals_tx, refusals) = mpsc::channel(1);
+    refusals_tx
+        .try_send(
+            VerifiedCommand::new(event, Some(principal.clone()))
+                .refusal(refusal)
+                .unwrap(),
+        )
+        .ok()
+        .unwrap();
+    let mut lane = ConnectionIncoming::Unix(
+        VerifiedIncoming::Bounded {
+            commands,
+            refusals,
+            gap: Arc::new(AtomicBool::new(false)),
+            lost: Arc::default(),
+        },
+        false,
+    );
+    let Some((BoundedIncomingEvent::Command(command), caller, true, Some(cause))) =
+        lane.recv().await
+    else {
+        panic!("a refusal")
+    };
+    assert_eq!(cause, refusal);
+    assert!(
+        matches!(&caller, CallerContext::Local(p) if *p == principal),
+        "the refusal keeps its caller"
+    );
+    // NodedClient::respond reads this marker to send no reply to an event.
+    assert_eq!(
+        command.headers,
+        BTreeMap::from([("type".to_string(), "event".to_string())])
+    );
+    assert!(command.body.is_empty());
+    assert!(command.args.is_null());
+    assert_eq!(command.id.as_deref(), Some("7"));
 }
 
 #[tokio::test]
@@ -479,4 +562,134 @@ async fn invalid_combinations_and_bounded_tcp_fallback_fail_connect() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn direct_connection_sees_each_lost_cause_and_keeps_accepted_commands() {
+    use crate::native_client::{Delivery, LostRequests};
+    let wait = std::time::Duration::from_secs(10);
+    let broker = test_broker::Broker::start();
+    let mut direct = options(&broker);
+    direct.incoming_capacity = Some(2);
+    let UnixConnectOutcome::VerifiedUnix(target) =
+        NodedClient::connect_unix("target", &broker.url, &direct, None)
+            .await
+            .unwrap()
+    else {
+        panic!("verified target")
+    };
+    let probe = caller(&broker).await;
+    let request = |id: usize, command: &str, body: &str| {
+        BusMessage::new()
+            .with_header("to", "target")
+            .with_header("command", command)
+            .with_header("id", &id.to_string())
+            .with_body(body)
+    };
+
+    // An over-cap drop queues nothing, so only the counts can tell the owner.
+    let mut receiving = std::pin::pin!(target.recv_shared());
+    let mut changing = std::pin::pin!(target.lost_changed(LostRequests::default()));
+    tokio::select! {
+        biased;
+        _ = &mut receiving => panic!("nothing was sent"),
+        _ = &mut changing => panic!("nothing was lost"),
+        () = std::future::ready(()) => {}
+    }
+    let over_cap = request(0, &"c".repeat(129), &"x".repeat(65_536));
+    probe.client().send_raw(&over_cap).await.unwrap();
+    let counts = tokio::time::timeout(wait, async {
+        tokio::select! {
+            biased;
+            _ = &mut receiving => panic!("a lost request is not a delivery"),
+            counts = &mut changing => counts,
+        }
+    })
+    .await
+    .expect("the drop wakes its owner");
+    assert_eq!(
+        counts,
+        LostRequests {
+            over_cap: 1,
+            queue_full: 0
+        }
+    );
+
+    // Two commands and two refusals fit; the other three have nowhere to go.
+    for id in 1..8 {
+        probe
+            .client()
+            .send_raw(&request(id, "probe", &format!("body-{id}")))
+            .await
+            .unwrap();
+    }
+    // Wire-order barriers, as above.
+    for client in [probe.client(), target.client()] {
+        client
+            .call("noded", "noded.ping", serde_json::Value::Null)
+            .await
+            .unwrap();
+    }
+    let expected = LostRequests {
+        over_cap: 1,
+        queue_full: 3,
+    };
+    assert_eq!(
+        tokio::time::timeout(wait, target.lost_changed(counts))
+            .await
+            .unwrap(),
+        expected
+    );
+
+    // The receive already waiting takes the first delivery; none is a gap.
+    let mut deliveries = vec![receiving.await.unwrap()];
+    for _ in 0..3 {
+        deliveries.push(target.recv_shared().await.unwrap());
+    }
+    let accepted: Vec<_> = deliveries
+        .iter()
+        .filter(|delivery| delivery.delivery() == Delivery::Command)
+        .map(|delivery| {
+            assert!(delivery.trusted_context().is_some());
+            let command = delivery.command();
+            (command.command.as_str(), command.body.trim_end())
+        })
+        .collect();
+    assert_eq!(accepted, [("probe", "body-1"), ("probe", "body-2")]);
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|delivery| delivery.delivery() == Delivery::Refuse)
+            .count(),
+        2
+    );
+    assert_eq!(
+        target.lost_requests(),
+        expected,
+        "reading does not reset the counts"
+    );
+    target.client().close().await;
+    probe.client().close().await;
+}
+
+#[test]
+fn a_lost_request_log_reports_each_change_once_per_window() {
+    use crate::native_client::{LostRequestLog, LostRequests};
+    let counts = |over_cap, queue_full| LostRequests {
+        over_cap,
+        queue_full,
+    };
+    let start = std::time::Instant::now();
+    let later = start + LostRequestLog::WINDOW;
+    let mut log = LostRequestLog::default();
+    assert_eq!(log.due(counts(0, 0), start), None);
+    assert_eq!(log.due(counts(1, 0), start), Some(counts(1, 0)));
+    assert_eq!(log.due(counts(1, 5), start), None, "inside the window");
+    assert_eq!(log.seen(), counts(1, 5), "a held change is still seen");
+    assert_eq!(log.due(counts(1, 5), later), Some(counts(1, 5)));
+    assert_eq!(log.due(counts(1, 5), later + LostRequestLog::WINDOW), None);
+    assert_eq!(log.due(counts(2, 5), later), None);
+    assert_eq!(log.flush(counts(2, 5)), Some(counts(2, 5)));
+    assert_eq!(log.flush(counts(2, 5)), None);
+    assert_eq!(counts(2, 5).to_string(), "over_cap=2 queue_full=5");
 }

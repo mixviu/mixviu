@@ -1,11 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $d=require("document.mix");$engine=require("engine.mix")
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
 fn value($fill,$images)
   $theme=$fill==nil or ($fill.colour==nil and $fill.fallback==nil)
   $value={retained:true,theme:$theme,phase:"none",colour:if $theme then [0,0,0] else $d.rgb($fill.colour ?? $fill.fallback) end,fit:if $fill==nil then "fill" else $fill.fit ?? "fill" end}
   if $fill!=nil and $fill.image!=nil and $images[$fill.image]!=nil then
     $value.phase="ready";$value.handle=$images[$fill.image].handle
+    if $media.video($fill.image) then $value.video=$fill.image end
   end
   return $value
 end

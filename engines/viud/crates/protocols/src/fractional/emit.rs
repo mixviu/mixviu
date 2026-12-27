@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
+use smithay::desktop::PopupManager;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
     self, TraversalAction, send_surface_state, with_surface_tree_downward,
@@ -8,7 +9,7 @@ use smithay::wayland::fractional_scale;
 
 pub struct NestedCompositorSurface {}
 
-/// Push `scale` to every surface in the iterator, and to each one's SUBSURFACES.
+/// Push `scale` to every surface in the iterator, including subsurfaces and popups.
 /// Surfaces without a fractional scale object still get `wl_surface` state; ones marked
 /// [`NestedCompositorSurface`] are skipped entirely.
 ///
@@ -26,9 +27,14 @@ where
     let integer_scale = scale.ceil() as i32;
     let transform = smithay::utils::Transform::Normal;
 
-    for surface in surfaces {
+    let roots = surfaces.into_iter().flat_map(|surface| {
+        std::iter::once(surface.clone()).chain(
+            PopupManager::popups_for_surface(surface).map(|(popup, _)| popup.wl_surface().clone()),
+        )
+    });
+    for surface in roots {
         with_surface_tree_downward(
-            surface,
+            &surface,
             (),
             |_, _, _| TraversalAction::DoChildren(()),
             |surface, states, _| {

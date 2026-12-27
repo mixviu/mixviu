@@ -16,6 +16,7 @@ use wayland_client::protocol::{
     wl_data_device_manager::WlDataDeviceManager,
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
+    wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::{
@@ -24,12 +25,17 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_offer_v1::{self, ZwpPrimarySelectionOfferV1},
     zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
 };
+use wayland_protocols::xdg::toplevel_drag::v1::client::{
+    xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
+};
 
 use crate::client::{ClientState, TestClient};
 
 /// What the clipboard handlers record, kept on [`ClientState`].
 #[derive(Default)]
 pub struct ClipboardState {
+    /// Data-device enter, motion and drop events received as a drag target.
+    pub drag_events: usize,
     pub primary_offer_mimes: HashMap<u32, Vec<String>>,
     pub primary_selections: HashMap<usize, Option<ZwpPrimarySelectionOfferV1>>,
     /// PRIMARY reads requested inside the middle-button callback, not after a roundtrip.
@@ -112,6 +118,22 @@ impl TestClient {
         self.data_devices = devices;
     }
 
+    /// Ask to start a drag of `payload` (as `text/plain`) from `origin` on seat
+    /// `seat`, naming `serial` as the implicit grab it rides on.
+    pub fn start_drag(
+        &mut self,
+        seat: usize,
+        origin: &wayland_client::protocol::wl_surface::WlSurface,
+        serial: u32,
+        payload: &[u8],
+    ) -> WlDataSource {
+        let manager = self.data_manager.as_ref().expect("bind_data_devices first");
+        let source = manager.create_data_source(self.qh(), payload.to_vec());
+        source.offer("text/plain".to_string());
+        self.data_devices[seat].start_drag(Some(&source), origin, None, serial);
+        source
+    }
+
     /// Offer `payload` under each of `mimes` as the clipboard on seat `seat`.
     /// The compositor only accepts it while this client has that seat's keyboard.
     pub fn set_selection(&mut self, seat: usize, mimes: &[&str], payload: &[u8]) -> WlDataSource {
@@ -122,6 +144,25 @@ impl TestClient {
         }
         self.data_devices[seat].set_selection(Some(&source), 0);
         source
+    }
+
+    /// Start a tab drag on seat `seat`: a data drag from `origin` carrying an
+    /// `xdg_toplevel_drag_v1`, as a browser does before it creates the torn-off
+    /// window. `serial` is the button press that began it.
+    pub fn start_toplevel_drag(
+        &mut self,
+        seat: usize,
+        origin: &WlSurface,
+        serial: u32,
+    ) -> (WlDataSource, XdgToplevelDragV1) {
+        let (name, _) = crate::client::find_in(&self.state.globals, "xdg_toplevel_drag_manager_v1");
+        let drags: XdgToplevelDragManagerV1 = self.registry().bind(name, 1, self.qh(), ());
+        let manager = self.data_manager.as_ref().expect("bind_data_devices first");
+        let source = manager.create_data_source(self.qh(), Vec::new());
+        source.offer("application/x-tab".to_owned());
+        let drag = drags.get_xdg_toplevel_drag(&source, self.qh(), ());
+        self.data_devices[seat].start_drag(Some(&source), origin, None, serial);
+        (source, drag)
     }
 
     /// The flavors of the clipboard currently offered on seat `seat`, if any.
@@ -181,6 +222,30 @@ pub(crate) fn primary_middle_press(state: &mut ClientState, serial: u32, seat: u
             })
         });
     state.clipboard.primary_pastes.push((serial, seat, read));
+}
+
+impl Dispatch<XdgToplevelDragManagerV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &XdgToplevelDragManagerV1,
+        _: <XdgToplevelDragManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgToplevelDragV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &XdgToplevelDragV1,
+        _: <XdgToplevelDragV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for ClientState {
@@ -280,8 +345,14 @@ impl Dispatch<WlDataDevice, usize> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_device::Event::Selection { id } = event {
-            state.clipboard.selections.insert(*seat, id);
+        match event {
+            wl_data_device::Event::Selection { id } => {
+                state.clipboard.selections.insert(*seat, id);
+            }
+            wl_data_device::Event::Enter { .. }
+            | wl_data_device::Event::Motion { .. }
+            | wl_data_device::Event::Drop => state.clipboard.drag_events += 1,
+            _ => {}
         }
     }
 

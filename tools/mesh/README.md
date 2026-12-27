@@ -1,6 +1,6 @@
 # Mesh tooling
 
-Generators, signers and deploy scripts for a WireGuard mesh with a Bus broker
+Generators, signers and deploy scripts for a routed mesh with a Bus broker
 on each node. Nothing here names a project or a site: every name comes from
 configuration, so a fork can relabel the whole tree.
 
@@ -15,16 +15,17 @@ configuration, so a fork can relabel the whole tree.
 The signer is `mix mesh ...`, invoked through the running interpreter's physical
 path (`/proc/self/exe`), including when testing an uninstalled binary. No binary
 directory or source checkout setting is needed. Each SSH call passes its
-node's explicit interpreter. Roots are queried using that interpreter's
+configured interpreter. Roots are queried using that interpreter's
 `mix_path` with the system tier, including layout and environment overrides.
 Settings are read once per invocation, and each node's first successful root
 answer is kept for the whole run. An explicit `roots` setting must contain all
 three absolute `prefix`, `etc` and `var` values. Partial, non-map and relative
 settings refuse with `MESH_LAYOUT`; they never blend with interpreter defaults.
 An older interpreter uses `legacy_defaults:true` with that complete triple.
-Those explicit roots are returned directly, with no SSH layout query.
+Any complete explicit roots are returned directly, with no SSH layout query.
 
-The hub machine has **two entries**: `local` supplies the roots used for local
+When the controller also runs a broker, the hub machine has **two entries**.
+`local` supplies the roots used for local
 anchors, seeds and freshness witnesses; its roster name supplies `mix_bin` for
 tools that reach the hub through SSH. Filling only `local` is insufficient.
 For example, this hub and its peer still use a legacy layout:
@@ -56,6 +57,15 @@ Native worker binaries must resolve to `<prefix>/bin/mix` or
 `<prefix>/bin/noded` as appropriate, with no symlink components and with
 root-controlled ancestors. Use physical, normalized installation paths.
 An absent entry refuses rather than guessing another installation.
+
+Set `unit` in a system node's entry to restart a custom broker service.
+For a broker on the controller, use the `local` entry. The default unit is
+`noded.service`. For example, a member with its own broker installation can use
+
+```mix
+{nodes:{"node-a":{mix_bin:"/opt/mix/bin/mix",unit:"example-noded.service",
+  roots:{prefix:"/opt/mix",etc:"/opt/mix/etc/example",var:"/opt/mix/var/example"}}}}
+```
 
 `_etc/mesh/project.mix` is the hub's copy of the project name:
 
@@ -100,8 +110,29 @@ stores the seed in the hub secrets database. `--rotate` creates a unique
 `.next-<uuid>` sibling without replacing the active seed; the owner authors
 the new key's future epoch window and activates that file separately.
 `mesh_join.mix` collects this public credential from the node or configured
-desk guest and includes it alongside the existing D2 and WG credentials.
+desk guest and includes it alongside the D2 credential and any WG credential.
 Desk key authoring is available independently of the guarded desk distributor.
+
+### Routed members and WireGuard artifacts
+
+A routed member uses its signed `mesh_ip` directly over the routed subnet.
+Every active Bus member needs a current D2 credential. To enrol a routed
+member, pass `-` in place of the WireGuard public key:
+`mix _bin/mesh_join.mix node-a - /home/user/inventory.mix`. Epoch windows and
+closed-key checks apply to credentials that are present.
+
+For meshes that specify a WireGuard overlay, a full seal writes the hub
+interface with peers for active members whose WG credentials are current at
+the signed epoch. The hub must have a current WG credential, and each active
+member with a current WG credential must have a `mesh_iface` entry.
+Routed and expired members have no WG peer or client config.
+They still appear in the ordinary Bus rosters when active and Bus-enabled.
+The public sealer writes the hub file; client configuration is managed
+separately. The sealed `[Peer]` stanzas are the deployment comparison point.
+Each contains the member name in a comment, its `PublicKey` and `AllowedIPs`.
+A deploy tool can also call `mesh_lib.hub_wg_peers(verified.inventory)` for the
+exact same records, including both current keys during an overlap. Compare
+these records with the deployed peers before applying a new configuration.
 
 Optional member `endpoints` are signed fallback locations, each with numeric
 `addr` and `transport: "tls"` or `"ws-wg"`. Routed TLS addresses may differ
@@ -152,16 +183,42 @@ For example: `published_address_only: ["desktop"]` with `serials: {desktop: 1}`.
 `mesh_gen preview --out DIR` writes unsigned DNS output to `DIR/zones.mix` when
 the overlay and header exist; seal and `mesh_zones_check` share the same recipe.
 
-System-target sync verification uses the local broker first. Only a member
-new in this epoch (no d2 credential admitted it at the previous epoch), when
-the local broker answers "Unknown mesh node", is verified on the target over
-the existing SSH/Mix transport instead; any other failure, including no route
-to a known member, stays a failure. Both paths require verified posture and
+System-target sync normally verifies through the local broker first. A member
+whose address moved is verified on the target over SSH. The same fallback
+applies to a member new in this epoch (no D2 credential admitted it at the
+previous epoch) when the local broker answers "Unknown mesh node". Other
+routing failures stop the rollout. Both paths require verified posture and
 the exact epoch and canonical inventory hash, and each target logs its path.
 Before publishing the canonical inventory, every member verified over SSH is
 checked again over the Bus, once every node runs the new epoch.
 Run `mix tests/new_members_test.mix` with the mesh environment set for offline
 policy, probe and DNS fixtures. It never contacts a broker or SSH host.
+
+On a controller outside the mesh, configure `_etc/mesh_sync.conf.mix` as
+
+```mix
+{mesh_sync:{schema_version:1,expected_mesh:"example.org",remote_only:true}}
+```
+
+Omit `local_node` in this mode. The controller reads its trust anchor from
+`$MESH_HUB/_etc/mesh/genesis.pub`. An absolute `genesis_pub` in the
+`mesh_sync` map overrides the default. The controller retains its local
+freshness witness and verifies each target's epoch and hash through that
+target's broker. The optional `local.roots` sets the controller's witness
+location through its `var` root. The controller uses the interpreter's system
+roots when `local.roots` is absent. A dry run reports read-only signed-endpoint
+findings for system targets when the system inventory specifies a broker
+port. Desk targets are previewed without guest operations.
+
+When the authenticated proposal moves a member to a different `mesh_ip`,
+`mesh_sync` updates the target's `etc/noded/service.env` and
+`etc/node.conf.mix` together before restarting the broker. It preserves
+comments, the node's choice of `wg_ip` or `mesh_addr`, and the port in the
+literal `LISTEN=` assignment. The assigned address must already be
+available in the target namespace. The rollout checks the broker's bound
+address as well as the verified epoch and hash. A retry accepts address files
+at either the last completed address or the proposed address, including a
+partially placed pair.
 
 `mix _bin/mesh_targets.mix TARGETS.conf.mix` previews explicit system and
 desk target paths without contacting a host or writing anything. Optional
@@ -172,16 +229,20 @@ node settings raise `MESH_LAYOUT`. Process success is reported separately from B
 reply codes; neither is an admission or deployment verdict. The version1
 schema has `project` and a nonempty `targets` list. Each target has `node`,
 `host` (an SSH alias) and `kind` (`system`, `desk` or `desk-server`). A desk also names its
-`machine`, `account`, integer `session` from1 to6, and `profile` as one direct
+`account`, integer `session` from 1 to 6, and `profile` as one direct
 child of `/var/lib/<project>`. See `tests/targets.conf.mix`.
+A desk using nspawn names its `machine` (the default `transport:"machine"`).
+A Proxmox CT desk uses `transport:"pct"` and an integer `ctid` in its place.
+The target's `host` is the Proxmox host's SSH alias. The host needs Mix and
+permission to run `sudo -n pct exec`; optionally set `host_mix_bin` in the
+nodes config when the host uses a different Mix path from the guest.
 
 The model distinguishes the host SSH endpoint from the admitted node and the
 container namespace. It derives profile-local genesis, seed, inventory and
 anti-rollback baseline paths and `noded@N.service`. The distributor integration
-is currently parked behind `desk_ops.ROLLOUT_READY=false`; every new live desk
-operation refuses, and the preview still reports mutation unsupported. Existing
-read-only probes remain available. Never use a path-only override to provision
-a desk. The guard must stay closed until the complete integration is reviewed.
+uses the checked worker for schema 1 CT inventory sync and leaves the existing
+nspawn mutation and schema 2 preview guards in place. Existing read-only
+probes remain available.
 Run `mix tests/targets_test.mix` for the hermetic model checks.
 
 ### Separate broker principal preview (schema 2)
@@ -247,7 +308,7 @@ malformation cannot silently fall back to system paths. For example:
 ```mix
 {schema_version: 1, project: "example", targets: [
   {node: "hub", host: "hub", kind: "system"},
-  {node: "desktop", host: "host", kind: "desk", machine: "desktop",
+  {node: "desktop", host: "example-host", kind: "desk", transport: "pct", ctid: 123,
    profile: "/var/lib/example/desktop-bus", session: 3, account: "desktop",
    admission: "observe"}
 ]}
@@ -275,6 +336,11 @@ EXAMPLE_RUN=/run/example/session/3
 EXAMPLE_BROKER_ACCOUNT=desktop
 EXAMPLE_NODED_URL=
 ```
+
+The profile environment may also carry the authenticated member's literal
+broker endpoint, for example `LISTEN=192.0.2.14:4200`. During a move it may
+still carry the accepted IP before placement. Sync updates the assignment
+together with the profile node config and checks both before restart.
 
 The empty broker URL prevents inherited host/desk overrides; native clients read
 the explicit node configuration. That root-owned0640 config must match the
@@ -311,3 +377,7 @@ fixtures and `tests/desk_flow_test.mix` for typed executor order/failure, unit
 binding and generated-source/RPC fixtures. Neither contacts production SSH,
 services or secrets. A real disposable namespace exercise remains a separate
 proof requirement before claiming deployed readiness.
+
+Run `mix tools/mesh/tests/all.mix` from the checkout root for the offline
+suite, including a temporary signed SDN seal, CT dispatch, remote-only anchor
+selection and address-move retries.

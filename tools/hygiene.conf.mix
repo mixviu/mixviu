@@ -95,7 +95,8 @@
       lines: [
         "dfdafa6a56dcd36ea7ebfce2e1aa03638af1bab0bdaac31e85d93b38b9e722df",
         "487f2afa48f1506c66a3fe152f8e9b73a103872192a1c89a8b54e034f75016a4",
-        "8aa4a5b148f4d956af925a3a61b8218fcef02b3b078b3914ab5a45b1f020ebd6"
+        "8aa4a5b148f4d956af925a3a61b8218fcef02b3b078b3914ab5a45b1f020ebd6",
+        "9bd340a79570e200178a10d095d63793d13a9e5a1d5289a0fadeed0ce987b849"
       ]},
     {path: "services/blobd/src/fetch.rs", rule: "rfc1918",
       reason: "Blob fetch tests verify the byte-lane bind in replies.",
@@ -106,13 +107,21 @@
     {path: "services/blobd/src/lane.rs", rule: "rfc1918",
       reason: "Byte-lane bind tests distinguish mesh and other addresses.",
       lines: [
-        "39f1c3c0684bdff2988bdfc6c017598c6e6c72bb5b04f42a40fbbbb77f789b0a",
-        "5bc13fb09a981164da9e7b8261933d404f9f8badfa88ea93cf8cadd20ba0a670",
-        "71cb5602c978e0f532a4a3d61dd5ab614614d8888c08980ee538f06445a6c69a",
-        "58df7713473117581d98b16752ea1dfcd4e7fb309e1cf9302e34d408260c3fad",
-        "17519cbf19600c0097468c3a7b312439d696a4f267dec56f6d55527f196c6929",
-        "609a819812e71ca594d64929cbc6b8b271ba34d06dfd36b2d693427659ffa44b",
-        "4c364ba733656e1335a470ea101563ed6f475343a6024f97bc0107365198e2f8"
+        "ab241d8e4a5c7295b0b62d43c2063c7df457429bbbdc192f4554510158f43634",
+        "befda5842266b5586fb9c31c18468594b9affb47aac2f5daff5cace4f1aedfe6",
+        "fd525917984b7e8dcabeff865ea0efbf306f02b95f1f9573d1adc81c9b47bd04",
+        "64282baaf580f7aec63e162a572f18c47b0fa051e263da140462fb8a42c32822",
+        "68aea553199fc1c31a3f95e8b18849a961dc269cf4d198208ffe2033f732ee3b",
+        "83d895cf6280d3b31844bcad9937c8a07590988b425c1230ed70356fd0c124f5",
+        "b29d98c869b8fe3370bbcb206ecfbcf89e9a33434624f0a9eb71c7a3af18a8e6",
+        "637e7735b1d6f98d0c08e98a88614553945b961c5a43d377de1c0761c029d260",
+        "242e74ce90365e3582c200f1780d2f1560ae53a770cc2c680936fbee4699986d",
+        "743dfaff169a8512665d06c8c1ff4b26aae80eaba69eae4a0a1cd1136d88a675",
+        "c30573aa326492c3a8e390a707e766a65453e2c72f64d30cea6a487f2a05d07e",
+        "4b5a5c48f6d013993a213ff501e477a72d0d5d3af1c3c4c98dc263559bf95d7e",
+        "4dd8f26e2ee58b88707cb6db34570c068b0da15f09dddb80b0a39aab7bdae154",
+        "742123f1699b2f470afae45ad8b44e5216ef9372e9cb0bb5a95b14b20d08dff3",
+        "3fd5085df6e29b98db5a286597f37248a64fed243bd09328f6ca384ea28117d8"
       ]},
     {path: "services/blobd/src/props.rs", rule: "rfc1918",
       reason: "Blob property tests report a fixture byte-lane bind.",
@@ -123,10 +132,10 @@
     {path: "services/blobd/src/refusal.rs", rule: "rfc1918",
       reason: "Blob refusal tests assert rendered byte-lane diagnostics.",
       lines: [
-        "aec46890a8082a9b1bd8961747e89e6ac040869432845e764faa11e8ac4fb24e",
         "683c7e557b34a3d28fd654f6f5e04d3d58c7d95555521b4411c9d299618ec710",
         "7a915b1fc8739bdef75c5c0dda0da4407f00e7dccd752e90b609570e13f6a76d",
-        "cff3a4de9c8929170d447e09e9e8468f00abd5c02cc32b39f1ccb3c3072ebadf"
+        "cff3a4de9c8929170d447e09e9e8468f00abd5c02cc32b39f1ccb3c3072ebadf",
+        "4090bcd5bd66f357c28cda15fcc49b1293c7a06c6ac44854538be2ad193ef30d"
       ]},
     {path: "services/dlnad/tests/dlna_test.mix", rule: "rfc1918",
       reason: "DLNA address tests cover LAN classification and invalid inputs.",

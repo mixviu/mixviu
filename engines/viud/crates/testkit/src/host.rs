@@ -9,7 +9,7 @@
 //! camera, placeholders or a renderer stays headless. A second Space lets tests
 //! exercise foreign activation across worlds.
 
-use dispatcher::state::Dispatch;
+use dispatcher::state::{Dispatch, PopupWindowBounds};
 use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::space::state::SpaceState;
@@ -165,6 +165,15 @@ impl TestHost {
                         .map_element(window.clone(), geometry.loc, false);
                     if let Some(handle) = SurfaceHandle::of_window(&window) {
                         self.surface_event(SurfaceEvent::Placed(handle));
+                    }
+                    if protocols::window::shell::has_parent(&window) {
+                        world::camera::transform::translate::slot::set_expected_auto(&window);
+                    } else {
+                        world::comp::geometry::apply_floating_minimum(
+                            &self.comp,
+                            &mut self.space.state,
+                            &window,
+                        );
                     }
                     self.serviced_lifecycle
                         .push((window.uuid().unwrap(), "placed"));
@@ -331,6 +340,11 @@ impl WireTrait for TestHost {
     fn all_world_spaces(&self) -> Vec<&SpaceState> {
         vec![&self.space, &self.other_space]
     }
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>) {
+        for space in [&self.space, &self.other_space] {
+            world::comp::geometry::snapshot_popup_windows(&self.comp, &space.state, snapshot);
+        }
+    }
     fn active_output(&self) -> Option<Output> {
         Some(self.output.clone())
     }
@@ -351,8 +365,9 @@ impl WireTrait for TestHost {
             }
         }
     }
-    fn prepare_initial_placement(&mut self, window: &Window) {
-        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None);
+    fn prepare_initial_placement(&mut self, window: &Window, dragged: bool) {
+        let pid = ident::pid(window, &self.display_handle);
+        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, pid, dragged);
     }
     fn session_restore_size(&self, _surface: &WlSurface) -> Option<Size<i32, Logical>> {
         None
@@ -509,5 +524,19 @@ impl WireTrait for TestHost {
     }
     fn surface_event(&mut self, event: SurfaceEvent) {
         self.comp.apply(event);
+    }
+
+    fn committed_input_geometry(&mut self, surface: &WlSurface) {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
+        for space in [&mut self.space, &mut self.other_space] {
+            if let Some(window) = protocols::window::find::in_space(&space.state, &root) {
+                self.comp
+                    .observe_committed_window(&mut space.state, &window, surface);
+                break;
+            }
+        }
     }
 }

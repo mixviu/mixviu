@@ -36,6 +36,8 @@ pub struct Drawn {
     pub visible: bool,
     /// On this pane, or off it but inside the grace band.
     pub on_pane_awake: bool,
+    /// The reach of a window skipped by the full occlusion cull.
+    pub culled_reach: Option<Rectangle<i32, Physical>>,
     /// The rects this window is opaque over — the letterbox bars, which are
     /// compositor solids, plus the content region when the client's own buffer
     /// carries no alpha.

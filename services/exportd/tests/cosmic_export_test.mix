@@ -1,7 +1,8 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
--- The real COSMIC citizen on a private broker; never a desktop config.
+-- version: 0.2.0
+-- The real COSMIC citizen on a private broker; never a desktop config. Also
+-- what it costs: the settings calls and body bytes each kind of change takes.
 $here = dirname(realpath($0))
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
@@ -37,6 +38,52 @@ fn authority($revision, $mode, $gap, $incarnation)
 end
 fn revision()
   return call("cosmic-test", "exportd.cosmic.status", {}).v.revision
+end
+fn calls()
+  return call("authority", "fake.calls", {}).v
+end
+-- One whole record, as settingsd would answer it at `$s.revision`.
+fn record($s)
+  $b = {instance: "test", profile: "default"}
+  write_file($fake .. "/get.json", json_encode({status: "current", binding: $b, incarnation: "reads",
+    revision: $s.revision, resolved: {mode: $s.mode, accent: $s.accent, source_digest: $s.digest}, values: $s.values}))
+  write_file($fake .. "/palette.json", json_encode({status: "current", binding: $b, incarnation: "reads",
+    revision: $s.revision, palette: $pal}))
+end
+-- Publish `$topics` for the record and report what the exporter read. A read
+-- is waited for; silence is given 0.3 s.
+fn cost($s, $topics, $reads)
+  record($s)
+  $before = calls()
+  for $prefix in $topics call("settingsd", "fake.publish", {prefix: $prefix}) end
+  if $reads then
+    if not eventually(fn() = revision() == $s.revision) then raise("TEST", "no export of revision " .. $s.revision) end
+  else
+    sleep(0.3)
+  end
+  $after = calls()
+  $spent = {get: $after.get - $before.get, palette: $after.palette - $before.palette, bytes: $after.bytes - $before.bytes}
+  print("COST revision " .. $s.revision .. ": " .. json_encode($spent))
+  return $spent
+end
+fn tree()
+  $out = {}
+  for $path in sort(glob($root .. "/*/*/*"))
+    $out[$path] = read_file($path)
+  end
+  return $out
+end
+-- Every setting lib/cosmic_map.mix names: quoted keys, and the panel keys it
+-- builds from a suffix (`$p .. "gap"`, `"shell.panels." .. $p[0] .. ".enabled"`).
+fn mapped_keys()
+  $source = read_file($here .. "/../scripts/lib/cosmic_map.mix")
+  $named = map(re_find($source, '"((?:appearance|window|wallpaper)\.[a-z_][a-z_.]*[a-z_])"'), fn($hit) = $hit.groups[0])
+  for $hit in concat(re_find($source, '\$p \.\. "([a-z_.]+)"'), re_find($source, '"shell\.panels\." \.\. \$p\[0\] \.\. "\.([a-z_.]+)"'))
+    for $panel in ["top", "bottom"]
+      push($named, "shell.panels." .. $panel .. "." .. $hit.groups[0])
+    end
+  end
+  return $named
 end
 try
   mkdir($fake)
@@ -78,6 +125,86 @@ try
   authority("1", "light", 7, "two")
   call("settingsd", "fake.publish", {prefix: "appearance"})
   check("new incarnation may restart revision numbering", eventually(fn() = call("cosmic-test", "exportd.cosmic.status", {}).v.last.incarnation == "two"))
+  -- What a change costs. A record with settings off their defaults, so that a
+  -- key left out of the selector would show in the files.
+  $s = {revision: "10", mode: "dark", accent: "#112233", digest: "source-a", values: {
+    "appearance.export_desktop": true, "appearance.export_toolkits": true, "appearance.source": nil,
+    "appearance.roundness": "square", "appearance.density": "compact", "appearance.icon_theme": "example",
+    "window.gaps": 11, "window.active_hint": 5, "window.hint_colour": "#abcdef", "window.controls.minimize": false,
+    "window.focus_delay_ms": 400, "window.decorations": "server",
+    "wallpaper.same_on_all": false, "wallpaper.image": "/home/user/a.png", "wallpaper.fit": "fit",
+    "wallpaper.outputs.DP-1.image": "/home/user/b.png",
+    "shell.panels.top.enabled": true, "shell.panels.top.edge": "left", "shell.panels.top.thickness": 64,
+    "shell.panels.top.applets.start": ["clock"], "shell.panels.bottom.gap": true,
+    "shell.panels.bottom.opacity": 0.5, "shell.panels.bottom.output": "DP-1"}}
+  $all = ["appearance", "window", "wallpaper", "shell.panels"]
+  $spent = cost($s, $all, true)
+  check("a new record reads once", $spent.get == 1 and $spent.palette == 1)
+  $asked = calls().last_get
+  -- A read with no selector would ask for everything: that is the regression.
+  check("the read names its keys", type($asked.keys) == "list" and len($asked.keys) > 0)
+  $missed = filter(mapped_keys(), fn($k) = not contains($asked.keys, $k) and
+    len(filter($asked.prefixes ?? [], fn($p) = starts_with($k, $p .. "."))) == 0)
+  check("every mapped key is asked for", len(mapped_keys()) > 30 and len($missed) == 0)
+  $map = require($here .. "/../scripts/lib/cosmic_map.mix")
+  $plan = $map.plan($s.values, $s.mode, $pal)
+  check("keyed read writes what the whole record plans",
+    len(filter($plan, fn($f) = read_file($root .. "/" .. $f.path) != $f.text)) == 0)
+  $written = tree()
+  check("same settings, same files", len(call("cosmic-test", "exportd.cosmic.reconcile", {}).v.changed) == 0 and
+    deep_eq(tree(), $written))
+
+  $s.revision = "11"
+  $s.values["appearance.export_toolkits"] = false
+  $s.values["window.decorations"] = "client"
+  $spent = cost($s, $all, false)
+  check("unrelated settings read nothing beyond the notice", $spent.get == 0 and $spent.palette == 0 and $spent.bytes == 0)
+  check("unrelated settings leave the files", deep_eq(tree(), $written))
+
+  $s.revision = "12"
+  $s.values["window.gaps"] = 19
+  $spent = cost($s, ["window"], true)
+  check("an exported setting reads no palette", $spent.get == 1 and $spent.palette == 0)
+  check("and is written", contains(read_file($root .. "/com.system76.CosmicTheme.Dark/v2/gaps"), "19"))
+
+  $s.revision = "13"
+  $s.accent = "#445566"
+  $spent = cost($s, ["appearance"], true)
+  check("an accent change reads one palette", $spent.get == 1 and $spent.palette == 1)
+
+  $s.revision = "14"
+  $s.mode = "light"
+  $spent = cost($s, ["appearance"], true)
+  check("a mode change reads one palette", $spent.get == 1 and $spent.palette == 1)
+
+  $s.revision = "15"
+  $s.values["appearance.roundness"] = "round"
+  $spent = cost($s, ["appearance"], true)
+  check("a palette input the accent does not show reads one palette", $spent.get == 1 and $spent.palette == 1)
+
+  $s.revision = "16"
+  $s.values["appearance.source"] = "{}"
+  $s.digest = "source-b"
+  $spent = cost($s, ["appearance"], true)
+  check("a new design source reads one palette", $spent.get == 1 and $spent.palette == 1)
+
+  -- A late delivery changes nothing: revision 18 is exported with source X,
+  -- revision 17 (source Z) arrives after it, then revision 19 moves the
+  -- source to Z and nothing else. 19 must still read the palette.
+  $s.revision = "18"
+  $s.values["appearance.source"] = '{"x":1}'
+  $s.digest = "source-x"
+  $spent = cost($s, ["appearance"], true)
+  check("source X reads one palette", $spent.get == 1 and $spent.palette == 1)
+  $s.revision = "17"
+  $s.values["appearance.source"] = '{"z":1}'
+  $s.digest = "source-z"
+  $spent = cost($s, ["appearance"], false)
+  check("a late revision reads nothing", $spent.get == 0 and $spent.palette == 0)
+  $s.revision = "19"
+  $spent = cost($s, ["appearance"], true)
+  check("the late revision's source is still a move", $spent.get == 1 and $spent.palette == 1)
+
   $registry = load_data($here .. "/../../../docs/docs/spec/bus/commands.conf.mix")
   $expected = sort(map(filter($registry.commands, fn($r) = starts_with($r.name, "exportd.cosmic.")), fn($r) = $r.name))
   $help = call("cosmic-test", "HELP", {}).v

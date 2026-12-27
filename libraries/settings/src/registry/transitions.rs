@@ -156,6 +156,36 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 9,
+            defaults: ["window.snap.edge_px", "window.snap.window_px"]
+                .into_iter()
+                .map(|key| DefaultChange {
+                    key,
+                    old: Value::Null,
+                    new: 10.into(),
+                    policy: Policy::Adopt,
+                })
+                .collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
+        // 10 -> 11 introduces the import bookkeeping family. Existing
+        // profiles have no records to rewrite. The format-4 reverse drops it.
+        Transition {
+            from: 10,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
+        // 11 -> 12 reserves edge modes. Absence still means the scene
+        // default. The panel records stay untouched until cutover.
+        Transition {
+            from: 11,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.

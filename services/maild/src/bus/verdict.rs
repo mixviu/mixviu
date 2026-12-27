@@ -93,7 +93,7 @@ pub fn auth_summary(v: &VerifyResult) -> String {
         DkimOutcome::TempError => "temperror",
         DkimOutcome::PermError => "permerror",
     };
-    let dmarc = v.dmarc.outcome.verdict();
+    let dmarc = v.dmarc.outcome.result_word();
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")
 }
 
@@ -165,6 +165,7 @@ async fn publish_event(client: &SharedBrokerHandle, event: &VerdictEvent) -> any
     // Hard requirement per spec — see module doc.
     headers.insert("retain".to_string(), "false".to_string());
     client
+        .client()
         .send_with_headers("noded", "topic.publish", &headers, &inner_wire)
         .await?;
     Ok(())

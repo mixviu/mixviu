@@ -12,9 +12,12 @@
 //! Broker discovery uses libs/bus with environment inputs captured before spawn.
 //! A launch grant binds this resident to its issuing endpoint without discovery.
 
-use ::bus::native_client::session::{ChallengeResult, ExpectedScope, Hello, SessionFailure};
+use ::bus::native_client::session::{
+    ChallengeResult, ExpectedScope, Hello, SessionFailure, renew_interval,
+};
 use ::bus::native_client::{
-    ConnectError, Delivery, NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    ConnectError, Delivery, LostRequestLog, LostRequests, NodedClient, UnixConnectOptions,
+    UnixConnectOutcome, VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
@@ -29,9 +32,9 @@ use zeroize::Zeroizing;
 const MARKER: &str = "MIX_SESSION_FD";
 const SEALS: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE | libc::F_SEAL_SEAL;
 const RPC: Duration = Duration::from_secs(2);
-// BROKER-020: renew every 5s, lease expires 15s after the last renewal.
-const RENEW_CADENCE: Duration = Duration::from_secs(5);
-const _: () = assert!(RENEW_CADENCE.as_secs() * 3 <= 15);
+/// When an attach that is due gets made. It sends nothing by itself, so renewal
+/// has its own due time.
+const TICK: Duration = Duration::from_secs(5);
 const CONNECT_BACKOFF_BASE: Duration = Duration::from_secs(5);
 const PROOF_RETRY_FLOOR: Duration = Duration::from_secs(5);
 const NOTICE_COALESCING_FLOOR: Duration = Duration::from_secs(5);
@@ -289,6 +292,14 @@ fn loud(stage: &str) {
     diagnostic(format_args!(
         "mix native-session FAILED at {stage}; shell remains usable without binding"
     ));
+}
+
+fn report_lost(counts: Option<LostRequests>) {
+    if let Some(counts) = counts {
+        diagnostic(format_args!(
+            "mix native-session: requests dropped without a reply: {counts}"
+        ));
+    }
 }
 
 fn diagnostic(message: std::fmt::Arguments<'_>) {
@@ -614,19 +625,37 @@ async fn own(
             }
         };
         let mut record: Option<SessionRecord> = None;
+        let mut lost = LostRequestLog::default();
         let mut pending = Some(Instant::now());
         let mut next_attempt = Instant::now();
         let mut wake_retry_used = false;
         let mut proof_retries = ProofRetries::default();
-        let mut tick = tokio::time::interval(RENEW_CADENCE);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // The last tick; none yet makes the first one due at once.
+        let mut ticked: Option<tokio::time::Instant> = None;
+        // Set by every attach and renewal, and read only while attached.
+        let mut renew_due = tokio::time::Instant::now();
+        let mut granted = None;
         let mut requests = tokio::task::JoinSet::new();
         let mut renewal: Option<
-            std::pin::Pin<Box<dyn std::future::Future<Output = Option<SessionRecord>> + Send>>,
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Option<(tokio::time::Instant, SessionRecord)>>
+                        + Send,
+                >,
+            >,
         > = None;
         let mut refusal: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
             None;
         let reconnect = loop {
+            // One timer: the next tick, or the renewal if that falls first.
+            let wake_at = ticked.map_or_else(tokio::time::Instant::now, |at| {
+                let tick = at + TICK;
+                if record.is_some() && renewal.is_none() {
+                    tick.min(renew_due)
+                } else {
+                    tick
+                }
+            });
             tokio::select! {
                 biased;
                 Some(ack) = restart.recv() => {
@@ -640,12 +669,16 @@ async fn own(
                     let _ = ack.send(revoked);
                     break false;
                 }
-                _ = tick.tick() => {
+                _ = tokio::time::sleep_until(wake_at) => {
+                    ticked = Some(tokio::time::Instant::now());
                     if pending.is_some_and(|due| Instant::now() >= due) {
                         pending = None;
                         next_attempt = Instant::now() + NOTICE_COALESCING_FLOOR;
+                        let sent = tokio::time::Instant::now();
                         match bootstrap.attach(&connection, &hello, reporter).await {
                             Ok(bound) => {
+                                granted = None;
+                                renew_due = lease_due(&mut granted, sent, bound.lease_remaining_ms.map(|lease| lease.0));
                                 crate::session_state::commit(crate::session_state::Transition::AttachmentChanged { source: Some((&bound).into()) });
                                 last_record = Some(bound.clone()); record = Some(bound); failures = 0; proof_retries = ProofRetries::default();
                             }
@@ -672,12 +705,18 @@ async fn own(
                                 }
                             }
                         }
-                    } else if renewal.is_none() && let Some(bound) = record.clone() {
+                    } else if renewal.is_none()
+                        && tokio::time::Instant::now() >= renew_due
+                        && let Some(bound) = record.clone()
+                    {
                         // A renewal can spend two RPC deadlines contending with
                         // admissions. Keep receiving/refusing requests and keep
                         // restart acknowledgements live throughout that wait.
                         let connection = connection.clone();
-                        renewal = Some(Box::pin(async move { renew(&connection, &bound).await }));
+                        renewal = Some(Box::pin(async move {
+                            let sent = tokio::time::Instant::now();
+                            renew(&connection, &bound).await.map(|renewed| (sent, renewed))
+                        }));
                     }
                 }
                 renewed = async { renewal.as_mut().unwrap().await }, if renewal.is_some() => {
@@ -685,7 +724,10 @@ async fn own(
                     match renewed {
                         // A lifecycle hint may have invalidated the record
                         // while the renewal was pending. Never undo that hint.
-                        Some(renewed) if record.as_ref().is_some_and(|bound| bound.reference() == renewed.reference()) => record = Some(renewed),
+                        Some((sent, renewed)) if record.as_ref().is_some_and(|bound| bound.reference() == renewed.reference()) => {
+                            renew_due = lease_due(&mut granted, sent, renewed.lease_remaining_ms.map(|lease| lease.0));
+                            record = Some(renewed);
+                        }
                         Some(_) => {},
                         None => { reporter.report("renew: attachment lost; bounded reconnect"); break true; }
                     }
@@ -695,6 +737,7 @@ async fn own(
                 event = connection.recv_shared(), if refusal.is_none() => {
                     let Some(event) = event else { break true };
                     if !connection.client().is_connected() { break true; }
+                    report_lost(lost.due(connection.lost_requests(), std::time::Instant::now()));
                     let command = event.command();
                     if event.delivery() == Delivery::Refuse {
                         // The reader never writes: an overflowed request is
@@ -746,8 +789,14 @@ async fn own(
                         }
                     }
                 }
+                // Below the receive arm, so a flood of drops never starves it.
+                // It catches a drop that queued nothing to receive.
+                counts = connection.lost_changed(lost.seen()) => {
+                    report_lost(lost.due(counts, std::time::Instant::now()));
+                }
             }
         };
+        report_lost(lost.flush(connection.lost_requests()));
         requests.abort_all();
         while requests.join_next().await.is_some() {}
         drop(renewal);
@@ -764,11 +813,26 @@ async fn own(
     }
 }
 
+/// When the lease asked for at `sent` is next to be renewed. A reply caps its
+/// figure by what the Terminal has left of its own lease, but every renewal
+/// still sets this record's deadline a whole lease ahead. So the largest figure
+/// `reported` since the attach, kept in `granted`, stands for the grant: it is
+/// never more than the grant, so a renewal is never late.
+fn lease_due(
+    granted: &mut Option<u64>,
+    sent: tokio::time::Instant,
+    reported: Option<u64>,
+) -> tokio::time::Instant {
+    *granted = (*granted).max(reported);
+    sent + renew_interval(*granted)
+}
+
 /// One bounded retry with a fresh timeout before the attachment is given up.
 /// Every session RPC serialises on this connection, so a burst of admissions
-/// can push one renewal past its 2s timeout; a 5s cadence against a 15s lease
-/// leaves room for the extra attempt. Transient contention must delay a
-/// renewal, not drop the attachment and force a full reconnect.
+/// can push one renewal past its 2s timeout; the third of the lease still in
+/// hand when a renewal falls due leaves room for the extra attempt. Transient
+/// contention must delay a renewal, not drop the attachment and force a full
+/// reconnect.
 async fn renew(connection: &VerifiedConnection, bound: &SessionRecord) -> Option<SessionRecord> {
     #[cfg(test)]
     if let Ok(entered) = STALLED_RENEWAL.try_with(Clone::clone) {
@@ -776,6 +840,8 @@ async fn renew(connection: &VerifiedConnection, bound: &SessionRecord) -> Option
         std::future::pending::<()>().await;
     }
     for attempt in 0..2 {
+        #[cfg(test)]
+        let _ = RENEWALS.try_with(|sent| sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
         match rpc(
             "renew: attachment lost",
             connection.session_renew(bound.reference()),
@@ -802,6 +868,8 @@ async fn renew(connection: &VerifiedConnection, bound: &SessionRecord) -> Option
 tokio::task_local! {
     // Scoped to one resident task: sibling tests and production cannot stall.
     static STALLED_RENEWAL: std::sync::Arc<tokio::sync::Notify>;
+    // Renew requests sent by one resident task.
+    static RENEWALS: std::sync::Arc<std::sync::atomic::AtomicUsize>;
 }
 
 async fn reconnect_backoff(

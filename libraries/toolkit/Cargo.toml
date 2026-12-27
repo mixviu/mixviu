@@ -41,7 +41,7 @@ editor.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 action.workspace = true
-# thumbnail: decodes the shared thumbnail cache's PNGs (never a user's file).
+# scene_blur: the blur itself.
 image.workspace = true
 png.workspace = true
 # markdown: CommonMark + GFM parsing into the toolkit's own document.
@@ -53,8 +53,6 @@ settings.workspace = true
 # decorations: an independent, bounded registry read, using the client already
 # linked by eframe. raw-window-handle identifies the backend actually in use.
 wayland-client = "=0.31.15"
-# thumbnail: the cache's capped reads and its size limits.
-thumbs.workspace = true
 # layer: egui on wlr-layer-shell surfaces. smithay-client-toolkit 0.19.2, the
 # one eframe's winit 0.30 already links (its calloop 0.13 for timers and
 # wake-ups, xkbcommon for keys). The lock also holds 0.20 for vendored

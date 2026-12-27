@@ -460,25 +460,7 @@ fn motion(h: &mut Harness, location: (f64, f64)) {
 /// Let the button go on the server's primary pointer. Not `Harness::release`:
 /// the grab clears client focus, so the client sees no release to assert on.
 fn let_go(h: &mut Harness) {
-    let pointer = h
-        .wire
-        .state
-        .seat
-        .seat
-        .get_pointer()
-        .expect("primary pointer");
-    let dispatch = &mut h.wire.state;
-    pointer.button(
-        dispatch,
-        &ButtonEvent {
-            serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
-            button: BTN_LEFT,
-            state: smithay::backend::input::ButtonState::Released,
-        },
-    );
-    pointer.frame(dispatch);
-    h.roundtrip();
+    h.release_grab(BTN_LEFT);
 }
 
 /// Commit `state` on the server toplevel of `surface` and have the client
@@ -673,6 +655,447 @@ fn begin_move(h: &mut Harness, window: &Window) {
     ));
     h.roundtrip();
     apply(h, window);
+}
+
+const DROPPED_GRAB_MIN_WIDTH: i32 = 1000;
+
+fn drag_with_larger_minimum(resize: bool) -> (Harness, Window) {
+    let (h, window) = drag_with_minimum(resize, DROPPED_GRAB_MIN_WIDTH);
+    let width = slot::rect(&h.wire.inner.space.state, &window)
+        .unwrap()
+        .size
+        .w;
+    assert!(width < DROPPED_GRAB_MIN_WIDTH);
+    (h, window)
+}
+
+fn drag_with_minimum(resize: bool, minimum: i32) -> (Harness, Window) {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    toplevel.send_configure();
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+
+    let host = &mut h.wire.inner;
+    host.comp.reserved.insert(
+        host.output.name(),
+        world::comp::usable::Reserved {
+            right: 80,
+            ..Default::default()
+        },
+    );
+    host.space
+        .state
+        .map_element(window.clone(), (1100, 200), false);
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    let serial = press_at(&mut h, &window, (1400.0, 400.0), false);
+    if resize {
+        top.resize(h.client.seat(PRIMARY), serial, ResizeEdge::Right);
+    } else {
+        top._move(h.client.seat(PRIMARY), serial);
+    }
+    h.roundtrip();
+    assert_eq!(
+        h.comp().interactive.map(|grab| grab.edges),
+        Some(if resize { 8 } else { 0 })
+    );
+    motion(&mut h, (1430.0, 400.0));
+    assert!(apply(&mut h, &window));
+    h.roundtrip();
+    if resize {
+        assert!(
+            h.client
+                .state
+                .toplevel_configures
+                .last()
+                .unwrap()
+                .states
+                .contains(&(State::Resizing as u32))
+        );
+    }
+
+    let before = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    top.set_min_size(minimum, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(before),
+        "the grab still owns the slot"
+    );
+    h.client.state.toplevel_configures.clear();
+    (h, window)
+}
+
+fn assert_dropped_grab_minimum(h: &mut Harness, lp: &world::state::Loop, window: &Window) {
+    use smithay::utils::Rectangle;
+
+    assert!(lp.inner.comp.interactive.is_none());
+    let space = &lp.inner.space_state().state;
+    let area = slot::rect(space, window).unwrap();
+    assert!(
+        area.size.w >= DROPPED_GRAB_MIN_WIDTH,
+        "dropped grab left width {} below the minimum",
+        area.size.w
+    );
+    let output = &h.wire.inner.output;
+    let usable = geometry::usable_area(
+        output,
+        space.output_geometry(output).unwrap(),
+        lp.inner.comp.reserved[&output.name()],
+    );
+    let extents = decor::window::placement_extents(window).unwrap();
+    let (left, top, right) = (
+        extents.left.ceil() as i32,
+        extents.top.ceil() as i32,
+        extents.right.ceil() as i32,
+    );
+    let titlebar = Rectangle::new(
+        (area.loc.x - left, area.loc.y - top).into(),
+        (area.size.w + left + right, top).into(),
+    );
+    assert!(
+        usable.contains_rect(titlebar),
+        "{titlebar:?} outside {usable:?}"
+    );
+    assert_one_closing_configure(h, area.size.w);
+}
+
+fn assert_one_closing_configure(h: &mut Harness, width: i32) {
+    h.roundtrip();
+    let [configure] = h.client.state.toplevel_configures.as_slice() else {
+        panic!(
+            "a dropped grab sends one configure, not {}",
+            h.client.state.toplevel_configures.len()
+        );
+    };
+    assert_eq!(configure.size.0, width);
+    assert!(!configure.states.contains(&(State::Resizing as u32)));
+}
+
+#[test]
+fn grab_minimum_grows_a_resize_dropped_by_session_lock() {
+    use dispatcher::wayland::sessionlock::Phase;
+
+    let (mut h, window) = drag_with_larger_minimum(true);
+    let _lock = h.client.lock_session();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Locking);
+    assert!(
+        h.comp().interactive.is_some(),
+        "resize awaits the host pass"
+    );
+
+    let output = h.wire.inner.output.name();
+    h.wire.state.session_lock.mark_built(&output);
+    h.wire.state.session_lock.mark_presented(&output);
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    world::comp::session_lock::service(&mut lp);
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Locked);
+    assert_dropped_grab_minimum(&mut h, &lp, &window);
+}
+
+fn abandon(h: &mut Harness, window: &Window) -> world::state::Loop {
+    use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    lp.inner.surface_event(SurfaceEvent::Interactive {
+        handle: SurfaceHandle::of_window(window).unwrap(),
+        op: InteractiveOp::Abandon,
+    });
+    lp
+}
+
+#[test]
+fn grab_minimum_grows_an_abandoned_move() {
+    let (mut h, window) = drag_with_larger_minimum(false);
+    let lp = abandon(&mut h, &window);
+    assert_dropped_grab_minimum(&mut h, &lp, &window);
+}
+
+#[test]
+fn grab_minimum_grows_an_abandoned_resize() {
+    let (mut h, window) = drag_with_larger_minimum(true);
+    let lp = abandon(&mut h, &window);
+    assert_dropped_grab_minimum(&mut h, &lp, &window);
+}
+
+#[test]
+fn abandoned_resize_above_the_minimum_keeps_its_size_and_ends_resizing() {
+    let (mut h, window) = drag_with_minimum(true, 300);
+    let before = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    let lp = abandon(&mut h, &window);
+    assert!(lp.inner.comp.interactive.is_none());
+    assert_eq!(
+        slot::rect(&lp.inner.space_state().state, &window),
+        Some(before)
+    );
+    assert_one_closing_configure(&mut h, before.size.w);
+}
+
+#[test]
+fn a_move_leaves_a_smaller_window_alone_while_its_minimum_is_unchanged() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 600);
+    let (_, window) = window(&h, &surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    slot::set_expected_size(&window, (640, 400).into());
+
+    let serial = press_at(&mut h, &window, (500.0, 300.0), false);
+    top._move(h.client.seat(PRIMARY), serial);
+    h.roundtrip();
+    assert_eq!(h.comp().interactive.map(|grab| grab.edges), Some(0));
+    motion(&mut h, (520.0, 310.0));
+    apply(&mut h, &window);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let_go(&mut h);
+    apply(&mut h, &window);
+    assert_eq!(slot::decided_size(&window).unwrap().h, 400);
+}
+
+#[test]
+fn grab_minimum_grows_on_release_after_the_original_minimum_is_restored() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 600);
+    let (_, window) = window(&h, &surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+
+    let serial = press_at(&mut h, &window, (500.0, 650.0), false);
+    top.resize(h.client.seat(PRIMARY), serial, ResizeEdge::Bottom);
+    h.roundtrip();
+    assert_eq!(h.comp().interactive.map(|grab| grab.edges), Some(2));
+    top.set_min_size(0, 400);
+    h.client.commit(&surface);
+    h.roundtrip();
+    motion(&mut h, (500.0, 450.0));
+    assert!(apply(&mut h, &window));
+    assert_eq!(slot::decided_size(&window).unwrap().h, 400);
+
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&window).unwrap().h, 400);
+    let_go(&mut h);
+    apply(&mut h, &window);
+    let height = slot::decided_size(&window).unwrap().h;
+    assert!(
+        height >= 600,
+        "released resize left height {height} below 600"
+    );
+}
+
+#[test]
+fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
+    use smithay::output::{Mode, Scale};
+    use world::comp::usable::Reserved;
+
+    for quarter in 4..=12 {
+        let scale = f64::from(quarter) / 4.0;
+        let mut h = Harness::new();
+        let output = h.wire.inner.output.clone();
+        output.change_current_state(
+            Some(Mode {
+                size: (3840, 2160).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(scale)),
+            None,
+        );
+        let area = h.wire.inner.space.state.output_geometry(&output).unwrap();
+        assert_eq!(
+            (area.size.w, area.size.h),
+            (
+                (3840.0 / scale).ceil() as i32,
+                (2160.0 / scale).ceil() as i32
+            )
+        );
+        let right = area.loc.x + area.size.w - 48;
+        h.wire.inner.comp.reserved.insert(
+            output.name(),
+            Reserved {
+                right: 48,
+                ..Default::default()
+            },
+        );
+        h.wire.inner.comp.set_tile_gap(8);
+        decor::window::install(decor::ChromeTheme::from_source(
+            decor::ChromeStyle::Win11,
+            None,
+        ));
+        let mut decorated = |w, h_px| {
+            let (surface, _, _) = h.mapped_toplevel(w, h_px);
+            let (id, window) = window(&h, &surface);
+            let top = window.toplevel().unwrap();
+            top.with_pending_state(|state| {
+                state.decoration_mode = Some(DecorationMode::ServerSide)
+            });
+            top.send_configure();
+            h.roundtrip();
+            h.client.commit(&surface);
+            h.roundtrip();
+            (id, window)
+        };
+        let (id, moving) = decorated(320, 220);
+        let (_, neighbour) = decorated(240, 240);
+        let initial = (200, 280);
+        let space = &mut h.wire.inner.space.state;
+        space.map_element(moving.clone(), initial, false);
+        space.map_element(neighbour.clone(), (850, 280), false);
+        let frame = |h: &Harness, window: &Window| {
+            let content = slot::rect(&h.wire.inner.space.state, window).unwrap();
+            decor::window::parts(window, content.loc, content.size)
+                .unwrap()
+                .frame
+                .to_i32_round::<i32>()
+        };
+        let start = frame(&h, &moving);
+        let start_right = start.loc.x + start.size.w;
+        let neighbour_left = frame(&h, &neighbour).loc.x;
+        for expected_right in [right, neighbour_left - 8] {
+            h.wire
+                .inner
+                .space
+                .state
+                .map_element(moving.clone(), initial, false);
+            let at = (300.0, f64::from(start.loc.y + 10));
+            press_at(&mut h, &moving, at, true);
+            assert!(dispatcher::wayland::grab::interactive::start_chrome(
+                &mut h.wire.state,
+                &moving,
+                0,
+            ));
+            h.roundtrip();
+            apply(&mut h, &moving);
+            motion(
+                &mut h,
+                (at.0 + f64::from(expected_right - start_right - 6), at.1),
+            );
+            apply(&mut h, &moving);
+            assert!(preview(&h).is_empty());
+            let_go(&mut h);
+            apply(&mut h, &moving);
+            let landed = frame(&h, &moving);
+            assert_eq!(
+                landed.loc.x + landed.size.w,
+                expected_right,
+                "scale {scale}"
+            );
+            assert_eq!(h.comp().placement(id), Placement::Floating);
+        }
+    }
+}
+
+#[test]
+fn drag_tile_zone_takes_precedence_over_snap_before_the_preview_arms() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(240, 180);
+    let (id, window) = window(&h, &surface);
+    // The grab starts 5 px in from the frame's right edge. Moving to 11 px
+    // from the screen edge puts the frame 6 px away and the pointer in the zone.
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (65, 140), false);
+    set_tiling(&mut h, "preview_delay_ms", serde_json::json!(100));
+    begin_move(&mut h, &window);
+    motion(&mut h, (1909.0, 540.0));
+    apply(&mut h, &window);
+    let frame = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    assert_eq!(
+        frame.loc.x + frame.size.w,
+        1914,
+        "the tile zone suppresses snapping"
+    );
+    assert!(preview(&h).is_empty());
+    h.advance_time(ms(100));
+    assert!(!preview(&h).is_empty());
+    let_go(&mut h);
+    apply(&mut h, &window);
+    assert_eq!(
+        h.comp().placement(id),
+        Placement::Tiled {
+            slot: world::comp::TileSlot::Right,
+            output: "testkit-0".into(),
+        }
+    );
+}
+
+#[test]
+fn resize_snaps_only_the_grabbed_corner_and_never_past_a_size_hint() {
+    // Each corner stops 6 px short of the 1920x1080 screen's edges. The snap
+    // would make the window 320 wide, which a maximum of 316 refuses on that
+    // axis alone.
+    let (top_left, bottom_right) = (1 | 4, 2 | 8);
+    for (edges, start, travel, max_width, location, size) in [
+        (bottom_right, (1600, 860), 14.0, 0, (1600, 860), (320, 220)),
+        (
+            bottom_right,
+            (1600, 860),
+            14.0,
+            316,
+            (1600, 860),
+            (314, 220),
+        ),
+        (top_left, (20, 20), -14.0, 0, (0, 0), (320, 220)),
+        (top_left, (20, 20), -14.0, 316, (6, 0), (314, 220)),
+    ] {
+        let mut h = Harness::new();
+        let (surface, _, top) = h.mapped_toplevel(300, 200);
+        let (_, window) = window(&h, &surface);
+        top.set_max_size(max_width, 0);
+        h.client.commit(&surface);
+        h.roundtrip();
+        h.wire
+            .inner
+            .space
+            .state
+            .map_element(window.clone(), start, false);
+        let at = (f64::from(start.0 + 150), f64::from(start.1 + 100));
+        press_at(&mut h, &window, at, true);
+        assert!(dispatcher::wayland::grab::interactive::start_chrome(
+            &mut h.wire.state,
+            &window,
+            edges,
+        ));
+        h.roundtrip();
+        motion(&mut h, (at.0 + travel, at.1 + travel));
+        apply(&mut h, &window);
+        let resized = |h: &Harness| {
+            (
+                h.wire.inner.space.state.element_location(&window),
+                slot::decided_size(&window),
+            )
+        };
+        let expected = (Some(location.into()), Some(size.into()));
+        assert_eq!(
+            resized(&h),
+            expected,
+            "edges {edges}, max width {max_width}"
+        );
+        let_go(&mut h);
+        apply(&mut h, &window);
+        assert_eq!(resized(&h), expected, "a release alone moves nothing");
+    }
 }
 
 #[test]
@@ -1458,6 +1881,41 @@ fn client_move_restores_maximised_size_and_proportional_anchor_in_one_pass() {
 #[test]
 fn chrome_drag_restores_maximised_size_and_keeps_pointer_on_titlebar() {
     drag_maximised(true);
+}
+
+#[test]
+fn drag_out_of_maximised_grows_the_slot_and_keeps_the_titlebar_usable() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    toplevel.send_configure();
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    let host = &mut h.wire.inner;
+    geometry::set_maximized(&mut host.comp, &mut host.space.state, id, &window, true);
+    h.roundtrip();
+    top.set_min_size(1400, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+
+    let serial = press_at(&mut h, &window, (1600.0, 100.0), false);
+    top._move(h.client.seat(PRIMARY), serial);
+    h.roundtrip();
+    motion(&mut h, (1880.0, 200.0));
+    assert!(apply(&mut h, &window));
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    let area = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    assert_eq!(area.size, (1400, 480).into());
+    let extents = decor::window::extents(&window).unwrap();
+    assert!(f64::from(area.loc.x + area.size.w) + f64::from(extents.right) <= 1920.0);
+    assert!(f64::from(area.loc.y) >= f64::from(extents.top));
 }
 
 #[test]

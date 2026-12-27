@@ -58,6 +58,7 @@ pub struct DisplayAssembly {
 pub fn assemble(
     formats: &render_gles::format::registrar::Registrar,
     session: (LibSeatSession, LibSeatSessionNotifier),
+    scale: smithay::output::Scale,
 ) -> DisplayAssembly {
     info!("Init native backend (assemble.display)");
 
@@ -296,6 +297,7 @@ pub fn assemble(
         mode,
         orientation,
         (position.0, position.1),
+        scale,
     );
 
     DisplayAssembly {

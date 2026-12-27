@@ -97,11 +97,16 @@ impl DkimState {
 }
 
 /// Dispatch a `maild.dkim.*` action. Returns `(rc, body_json)`.
-pub async fn dispatch(action: &str, cmd: &IncomingCommand, state: &DkimState) -> (u8, String) {
+pub async fn dispatch(
+    action: &str,
+    cmd: &IncomingCommand,
+    actor: &str,
+    state: &DkimState,
+) -> (u8, String) {
     match action {
-        "generate" => to_response(handle_generate(cmd, state).await),
-        "rotate" => to_response(handle_rotate(cmd, state).await),
-        "retire" => to_response(handle_retire(cmd, state).await),
+        "generate" => to_response(handle_generate(cmd, actor, state).await),
+        "rotate" => to_response(handle_rotate(cmd, actor, state).await),
+        "retire" => to_response(handle_retire(cmd, actor, state).await),
         "check" => to_response(handle_check(cmd, state).await),
         other => (RC_ERROR, err_body(&format!("unknown dkim action: {other}"))),
     }
@@ -181,16 +186,12 @@ async fn check_published(
     Ok(())
 }
 
-/// Build a substrate audit-cause string that records both the command and
-/// the Bus caller (`cmd.from`). The wire-level trust posture is
-/// WG-only mesh (see `feedback_bus_wire_trust_boundary`), so audit IS
-/// the accountability layer here — the cause must name who triggered
-/// the mutation, not just what command fired it.
-fn audit_cause(action: &str, cmd: &IncomingCommand) -> String {
-    if cmd.from.is_empty() {
+/// Include the verified caller's audit label when available.
+fn audit_cause(action: &str, actor: &str) -> String {
+    if actor.is_empty() {
         format!("maild.dkim.{action}")
     } else {
-        format!("maild.dkim.{action} (peer={})", cmd.from)
+        format!("maild.dkim.{action} (peer={actor})")
     }
 }
 
@@ -353,7 +354,11 @@ fn obj_mut(body: &mut PropValue) -> Result<&mut std::collections::BTreeMap<Strin
 
 // ---- generate ----
 
-async fn handle_generate(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonValue> {
+async fn handle_generate(
+    cmd: &IncomingCommand,
+    actor: &str,
+    state: &DkimState,
+) -> Result<JsonValue> {
     let args = parse_args(cmd, true)?;
     ensure_not_baseline(state, &args.domain)?;
 
@@ -426,7 +431,7 @@ async fn handle_generate(cmd: &IncomingCommand, state: &DkimState) -> Result<Jso
 
     // 6. Write substrate row. If this fails, unlink the PEM so we
     // don't leave an orphan key on disk.
-    let cause = audit_cause("generate", cmd);
+    let cause = audit_cause("generate", actor);
     if let Err(e) = write_row(&state.domains_runtime, &args.domain, body, version, &cause).await {
         let _ = std::fs::remove_file(&pem_path);
         return Err(e);
@@ -524,7 +529,7 @@ fn write_pem_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<(
 
 // ---- rotate ----
 
-async fn handle_rotate(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonValue> {
+async fn handle_rotate(cmd: &IncomingCommand, actor: &str, state: &DkimState) -> Result<JsonValue> {
     let args = parse_args(cmd, false)?;
     ensure_not_baseline(state, &args.domain)?;
 
@@ -578,7 +583,7 @@ async fn handle_rotate(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonV
             &args.domain,
             body,
             version,
-            &audit_cause("rotate", cmd),
+            &audit_cause("rotate", actor),
         )
         .await?;
     }
@@ -596,7 +601,7 @@ async fn handle_rotate(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonV
 
 // ---- retire ----
 
-async fn handle_retire(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonValue> {
+async fn handle_retire(cmd: &IncomingCommand, actor: &str, state: &DkimState) -> Result<JsonValue> {
     let args = parse_args(cmd, false)?;
     ensure_not_baseline(state, &args.domain)?;
 
@@ -650,7 +655,7 @@ async fn handle_retire(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonV
         &args.domain,
         body,
         version,
-        &audit_cause("retire", cmd),
+        &audit_cause("retire", actor),
     )
     .await?;
 
@@ -821,7 +826,7 @@ mod tests {
                 "algorithm": "ed25519-sha256",
             }),
         );
-        let (rc, body) = dispatch("generate", &cmd, &state).await;
+        let (rc, body) = dispatch("generate", &cmd, "operator", &state).await;
         let v = parse_response(rc, body);
         assert_eq!(v["selector"], "s2026a");
         assert_eq!(v["algorithm"], "ed25519-sha256");
@@ -868,7 +873,7 @@ mod tests {
                     "algorithm": "rsa-sha256",
                 }),
             );
-            let (rc, body) = dispatch("generate", &cmd, &state).await;
+            let (rc, body) = dispatch("generate", &cmd, "operator", &state).await;
             assert_eq!(rc, RC_OK, "{body}");
         }
         let (body, _v) = read_or_default_row(&state.domains_runtime, "k2.example")
@@ -895,9 +900,9 @@ mod tests {
             "generate",
             json!({"domain": "k3.example", "selector": "d", "algorithm": "rsa-sha256"}),
         );
-        let (rc, _) = dispatch("generate", &cmd, &state).await;
+        let (rc, _) = dispatch("generate", &cmd, "operator", &state).await;
         assert_eq!(rc, RC_OK);
-        let (rc2, body2) = dispatch("generate", &cmd, &state).await;
+        let (rc2, body2) = dispatch("generate", &cmd, "operator", &state).await;
         assert_eq!(rc2, RC_ERROR);
         assert!(body2.contains("already present"), "{body2}");
     }
@@ -910,10 +915,13 @@ mod tests {
                 "generate",
                 json!({"domain": "k4.example", "selector": sel, "algorithm": "rsa-sha256"}),
             );
-            assert_eq!(dispatch("generate", &cmd, &state).await.0, RC_OK);
+            assert_eq!(
+                dispatch("generate", &cmd, "operator", &state).await.0,
+                RC_OK
+            );
         }
         let cmd = cmd_with_args("rotate", json!({"domain": "k4.example", "selector": "b"}));
-        let (rc, body) = dispatch("rotate", &cmd, &state).await;
+        let (rc, body) = dispatch("rotate", &cmd, "operator", &state).await;
         let v = parse_response(rc, body);
         assert_eq!(v["active"], "b");
         assert_eq!(v["changed"], true);
@@ -933,7 +941,7 @@ mod tests {
             "rotate",
             json!({"domain": "k5.example", "selector": "nope"}),
         );
-        let (rc, body) = dispatch("rotate", &cmd, &state).await;
+        let (rc, body) = dispatch("rotate", &cmd, "operator", &state).await;
         assert_eq!(rc, RC_ERROR);
         assert!(body.contains("not present"), "{body}");
     }
@@ -946,12 +954,15 @@ mod tests {
                 "generate",
                 json!({"domain": "k6.example", "selector": sel, "algorithm": "rsa-sha256"}),
             );
-            assert_eq!(dispatch("generate", &cmd, &state).await.0, RC_OK);
+            assert_eq!(
+                dispatch("generate", &cmd, "operator", &state).await.0,
+                RC_OK
+            );
         }
         let pem_b = dkim_rebuild::pem_path(&state.key_root, "k6.example", "b");
         assert!(pem_b.exists());
         let cmd = cmd_with_args("retire", json!({"domain": "k6.example", "selector": "b"}));
-        let (rc, body) = dispatch("retire", &cmd, &state).await;
+        let (rc, body) = dispatch("retire", &cmd, "operator", &state).await;
         let _v = parse_response(rc, body);
         assert!(!pem_b.exists(), "PEM unlinked after retire");
         let (body, _v) = read_or_default_row(&state.domains_runtime, "k6.example")
@@ -974,12 +985,15 @@ mod tests {
             "generate",
             json!({"domain": "k7.example", "selector": "only", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd, &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd, "operator", &state).await.0,
+            RC_OK
+        );
         let cmd = cmd_with_args(
             "retire",
             json!({"domain": "k7.example", "selector": "only"}),
         );
-        let (rc, body) = dispatch("retire", &cmd, &state).await;
+        let (rc, body) = dispatch("retire", &cmd, "operator", &state).await;
         assert_eq!(rc, RC_ERROR);
         assert!(body.contains("currently active"), "{body}");
     }
@@ -1007,7 +1021,7 @@ mod tests {
                 json!({"domain": "k8.example", "selector": "s"})
             };
             let cmd = cmd_with_args(command_name, args);
-            let (rc, body) = dispatch(command_name, &cmd, &state).await;
+            let (rc, body) = dispatch(command_name, &cmd, "operator", &state).await;
             assert_eq!(rc, RC_ERROR, "command={command_name} body={body}");
             assert!(
                 body.contains("operator-managed via [[dkim.domain]]"),
@@ -1025,7 +1039,10 @@ mod tests {
             "generate",
             json!({"domain": "k9.example", "selector": "a", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd1, &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd1, "operator", &state).await.0,
+            RC_OK
+        );
         let after_gen = state.signer_slot.load_full();
         let after_gen_arc = after_gen.as_ref().as_ref().expect("present").clone();
 
@@ -1033,7 +1050,10 @@ mod tests {
             "generate",
             json!({"domain": "k9.example", "selector": "b", "algorithm": "rsa-sha256"}),
         );
-        assert_eq!(dispatch("generate", &cmd2, &state).await.0, RC_OK);
+        assert_eq!(
+            dispatch("generate", &cmd2, "operator", &state).await.0,
+            RC_OK
+        );
         let after_gen2 = state.signer_slot.load_full();
         let after_gen2_arc = after_gen2.as_ref().as_ref().expect("present").clone();
         assert!(
@@ -1042,7 +1062,7 @@ mod tests {
         );
 
         let cmd3 = cmd_with_args("rotate", json!({"domain": "k9.example", "selector": "b"}));
-        assert_eq!(dispatch("rotate", &cmd3, &state).await.0, RC_OK);
+        assert_eq!(dispatch("rotate", &cmd3, "operator", &state).await.0, RC_OK);
         let after_rot = state.signer_slot.load_full();
         let after_rot_arc = after_rot.as_ref().as_ref().expect("present").clone();
         assert!(
@@ -1051,7 +1071,7 @@ mod tests {
         );
 
         let cmd4 = cmd_with_args("retire", json!({"domain": "k9.example", "selector": "a"}));
-        assert_eq!(dispatch("retire", &cmd4, &state).await.0, RC_OK);
+        assert_eq!(dispatch("retire", &cmd4, "operator", &state).await.0, RC_OK);
         let after_ret = state.signer_slot.load_full();
         let after_ret_arc = after_ret.as_ref().as_ref().expect("present").clone();
         assert!(
@@ -1079,8 +1099,10 @@ mod tests {
             "generate",
             json!({"domain": "race.example", "selector": "b", "algorithm": "rsa-sha256"}),
         );
-        let h1 = tokio::spawn(async move { dispatch("generate", &cmd_a, &state1).await });
-        let h2 = tokio::spawn(async move { dispatch("generate", &cmd_b, &state2).await });
+        let h1 =
+            tokio::spawn(async move { dispatch("generate", &cmd_a, "operator", &state1).await });
+        let h2 =
+            tokio::spawn(async move { dispatch("generate", &cmd_b, "operator", &state2).await });
         let (r1, r2) = tokio::join!(h1, h2);
         let (rc1, _) = r1.unwrap();
         let (rc2, _) = r2.unwrap();

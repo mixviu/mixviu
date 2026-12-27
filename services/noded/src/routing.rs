@@ -211,7 +211,7 @@ impl LocalEligibility {
 
 /// Signed routing is enabled only when the canonical local name is itself an
 /// active Bus member. The local configured WG address is deliberately not an
-/// eligibility input: bind identity belongs to the §9a `wg_bound` check.
+/// eligibility input: bind identity belongs to the §9a `mesh_bound` check.
 pub(crate) fn local_eligibility(view: &[RoutingMember], canonical_node: &str) -> LocalEligibility {
     view.iter()
         .find_map(|member| match member {

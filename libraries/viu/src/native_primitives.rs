@@ -393,9 +393,15 @@ pub(crate) fn image_file() -> mix::evaluator::ExtFn {
         let fail = |msg: String| MixError::RuntimeError { msg, span: None };
         let [Value::String(op), Value::String(source), rest @ ..] = args.as_slice() else {
             return Err(fail(
-                "viu_image expects info/export, source, destination?".into(),
+                "viu_image expects info/export/webm-video, source, destination?".into(),
             ));
         };
+        if op == "webm-video" && rest.is_empty() {
+            let reader = crate::video::open_webm(source).map_err(|e| fail(e.to_string()))?;
+            let meta = reader.metadata().map_err(|e| fail(e.to_string()))?;
+            let track = meta.tracks.iter().find(|t| t.kind == 1);
+            return Ok(Value::String(track.map_or("", |t| t.codec).to_owned()));
+        }
         if op == "contact_sheet" {
             let [Value::String(destination)] = rest else {
                 return Err(fail(

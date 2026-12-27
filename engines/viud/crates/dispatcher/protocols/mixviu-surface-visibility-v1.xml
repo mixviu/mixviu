@@ -3,35 +3,37 @@
   <copyright>SPDX-License-Identifier: MIT OR Apache-2.0</copyright>
   <interface name="mixviu_surface_visibility_manager_v1" version="1">
     <description summary="visibility of a background layer surface"/>
+    <enum name="error">
+      <entry name="invalid_surface" value="0" summary="expected a layer surface"/>
+    </enum>
     <request name="destroy" type="destructor"/>
     <request name="get_visibility">
+      <description summary="watch a layer surface">
+        The surface must already have a live layer-shell object. Otherwise
+        the compositor raises invalid_surface.
+      </description>
       <arg name="id" type="new_id" interface="mixviu_surface_visibility_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
   </interface>
   <interface name="mixviu_surface_visibility_v1" version="1">
-    <description summary="whether the surface can contribute visible pixels">
-      Intended for background layer-shell surfaces. The compositor sends an
-      initial state, then an event whenever the boolean state changes, even
-      while the client has no outstanding commit or frame request. Reason
-      describes the state at that edge. Events stop when the surface dies.
-      The initial state is unmapped until the first buffer is committed.
-      Clients must commit a buffer before expecting exposed.
-    </description>
+    <description summary="whether a wallpaper may be visible"/>
     <request name="destroy" type="destructor"/>
-    <enum name="reason">
-      <entry name="exposed" value="0"/>
-      <entry name="covered" value="1"/>
-      <entry name="output_off" value="2"/>
-      <entry name="blanked" value="3"/>
-      <entry name="parked" value="4"/>
-      <entry name="locked" value="5"/>
-      <entry name="unmapped" value="6"/>
-      <entry name="concealed" value="7"/>
-    </enum>
     <event name="visibility">
-      <arg name="visible" type="uint" summary="1 if visible, 0 otherwise"/>
-      <arg name="reason" type="uint" enum="reason"/>
+      <description summary="whether the background may be visible">
+        The event reports only whether the wallpaper may be visible. It
+        gives no reason. The compositor sends the initial value and then
+        only changes, even without a commit or frame request. Events stop
+        when the surface dies. Commit a buffer before waiting for visibility.
+
+        To report covered, the background's root must exactly match the
+        whole output area available to it. This excludes panel reservations
+        when the surface respects exclusive zones. One compositor-maximised
+        or fullscreen window on that output must be opaque over that area
+        on its own. Unmapped surfaces and layers other than the background
+        report 0.
+      </description>
+      <arg name="visible" type="uint" summary="1 if potentially visible, 0 otherwise"/>
     </event>
   </interface>
 </protocol>

@@ -6,6 +6,9 @@ $session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
 $io=require("../../libraries/viu/mix/action-io.mix")
+$output_arg=$io.arg("string",true,"Connector name from the Displays page in prefs.page.")
+$displays=require("displays.mix")
+$display_actions={"displays.scale.get":"display-scale-get","displays.scale.set":"display-scale-set"}
 $registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $direct_args={
@@ -22,7 +25,9 @@ $direct_args={
     id:$io.arg("string",true,"ID of the item."),
     action:$io.arg("string",true,"One of the item's listed actions.")
   },
-  "appearance.set":{}
+  "appearance.set":{},
+  "displays.scale.get":{output:$output_arg},
+  "displays.scale.set":{output:$output_arg,value:$io.arg("number or null",true,"Integer percent from 100 to 300 in steps of 25. Null restores Default.")}
 }
 $gallery_actions={"wallpaper.group":"category","wallpaper.add":"images","wallpaper.remove":"remove_image","wallpaper.select":"pick_image","wallpaper.slideshow.item":"slide","wallpaper.slideshow.folder":"folder_slides","wallpaper.adopt":"adopt"}
 $gallery_labels={"wallpaper.group":"Choose the MixViu, Yours or Colours gallery","wallpaper.add":"Copy wallpaper files to Yours","wallpaper.remove":"Open confirmation to remove a wallpaper from Yours","wallpaper.select":"Set the selected wallpaper","wallpaper.slideshow.item":"Tick or untick a slideshow item","wallpaper.slideshow.folder":"Use the current folder for the slideshow","wallpaper.adopt":"Adopt legacy wallpapers into Yours"}
@@ -64,6 +69,7 @@ fn execute_hint($s,$id)
   if $id=="item" then
     return {command:"prefs.page",body:{},reason:"Use the page's live item source, id and listed action when available. "..$reason,example:$example}
   end
+  if has_key($display_actions,$id) then return {command:"prefs.page",body:{page:"displays"},reason:"Choose a connected output from Displays. "..$reason} end
   return merge($example,{reason:$reason})
 end
 fn theme_choice($s)
@@ -188,6 +194,13 @@ fn bus_actions($s)
       $row.description="Returns an operation token. Match it to prefs.info gallery.last_operation for the result and rc."
       if $id=="wallpaper.adopt" then $row.description=$row.description.." A null token means there was nothing to adopt." end
     end
+    push($rows,$io.row($row,$direct_args[$id],{command:"prefs.execute"}))
+  end
+  $outputs=keys(($s.displays ?? {}).outputs ?? {})
+  for $id in keys($display_actions)
+    $on=len($outputs)>0 and $s.connected and ($id=="displays.scale.get" or ($displays.ready($s) and enabled($s,$id)))
+    $reason=if $on then nil elif len($outputs)==0 then $n.text_for("display-empty") else $n.text_for("display-scale-unread") end
+    $row={id:$id,label:$n.text_for($display_actions[$id]),enabled:$on,reason:$reason}
     push($rows,$io.row($row,$direct_args[$id],{command:"prefs.execute"}))
   end
   return {actions:$rows}

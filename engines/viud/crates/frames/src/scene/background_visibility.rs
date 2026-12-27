@@ -9,16 +9,23 @@ use std::collections::{HashMap, HashSet};
 use comp_model::snapshot::{LayerVisibility, LayerVisibilityReason as Reason};
 use dispatcher::frame::SceneDispatch;
 use dispatcher::wire::{background_visibility as wire, trait_::surface_event::SurfaceHandle};
-use scenegraph::{node::Plan, scene::element::SceneElement};
-use smithay::backend::renderer::element::Element;
+use scenegraph::{
+    node::{CoverageOwner, Plan},
+    scene::element::SceneElement,
+};
+use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Texture};
-use smithay::desktop::layer_map_for_output;
+use smithay::desktop::{Space, Window, layer_map_for_output};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
-use smithay::utils::{Physical, Rectangle, Scale, Size};
-use smithay::wayland::shell::wlr_layer::Layer;
+use smithay::utils::{IsAlive, Physical, Rectangle, Scale, Size};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer, LayerSurfaceCachedState};
+use world::camera::transform::translate::slot;
+use world::comp::{CompState, fullscreen, geometry, placement::Placement};
 use world::state::{Loop, StatusSession};
+use world::window::interface::record::window::LoopWindow;
 
 type Rect = Rectangle<i32, Physical>;
 
@@ -26,6 +33,8 @@ type Rect = Rectangle<i32, Physical>;
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
+    // Windows whose own elements filled the zone-0 area on their last draw.
+    own_cover: HashSet<Window>,
     deferred: bool,
 }
 
@@ -65,57 +74,142 @@ fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f
     )
 }
 
-pub(super) fn sample<R>(
-    lp: &Loop,
-    renderer: &mut R,
-    size: Size<i32, Physical>,
-    plan: Plan<R>,
-) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
-where
-    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
-    R::TextureId: Texture + Clone + Send + 'static,
-{
+pub(super) fn pending_revision(lp: &Loop) -> Option<u64> {
     let output = lp.inner.current_output();
     let revision = lp
         .state
         .redraw
         .coverage_revision_for(&world::state::output_key(output));
-    if matches!(lp.inner.status_session, StatusSession::Paused)
-        || BACKGROUNDS.with_borrow(|state| {
+    (!matches!(lp.inner.status_session, StatusSession::Paused)
+        && BACKGROUNDS.with_borrow(|state| {
             state
                 .by_output
                 .get(output)
-                .is_some_and(|entry| entry.revision == revision)
-        })
-    {
-        return plan.lower(renderer);
-    }
+                .is_none_or(|entry| entry.revision != revision)
+        }))
+    .then_some(revision)
+}
+
+pub(super) fn sample<R>(
+    lp: &Loop,
+    renderer: &mut R,
+    size: Size<i32, Physical>,
+    plan: Plan<R>,
+    revision: u64,
+) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
+where
+    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
     lp.state.redraw.trace_coverage_sample();
+    let output = lp.inner.current_output();
     let (bounds, scale) = output_geometry(output, size);
-    let mut opaque = None;
-    let mut covered = HashSet::new();
-    let result = plan.lower_observing_backgrounds(
-        renderer,
-        Some(&mut |surface, tree, higher| {
-            let opaque = opaque.get_or_insert_with(|| {
-                opaque_pixels(higher.iter().filter(|e| !e.is_cursor()), scale, bounds)
-            });
-            let pixels = tree
-                .iter()
-                .filter_map(|element| element.geometry(scale).intersection(bounds));
-            if fully_covered(pixels, opaque) {
-                covered.insert(surface.clone());
-            }
-        }),
-    );
+    let comp = &lp.inner.comp;
+    let space = &lp.inner.space_state().state;
     BACKGROUNDS.with_borrow_mut(|state| {
         let entry = state.by_output.entry(output.clone()).or_default();
+        let mut opaque = HashMap::<Window, Vec<Rect>>::new();
+        let mut seen = HashSet::new();
+        let mut culled = Vec::new();
+        let mut covered = HashSet::new();
+        let result = plan.lower_observing_coverage(
+            renderer,
+            Some(&mut |owner, elements| match owner {
+                CoverageOwner::Window(window) => {
+                    let eligible = window.alive() && cover_window(comp, space, &window, output);
+                    let rects = opaque.entry(window).or_default();
+                    if eligible {
+                        rects.extend(opaque_pixels(elements, scale, bounds));
+                    }
+                }
+                CoverageOwner::CulledWindow(window, reach) => {
+                    seen.insert(window.clone());
+                    if window.alive()
+                        && entry.own_cover.contains(&window)
+                        && cover_window(comp, space, &window, output)
+                    {
+                        culled.push((window, reach));
+                    }
+                }
+                CoverageOwner::Background(surface) => {
+                    let Some(area) = background_area(output, &surface, bounds, scale, elements)
+                    else {
+                        return;
+                    };
+                    if opaque.values().any(|rects| fully_covered(area, rects))
+                        || culled.iter().any(|(window, reach)| {
+                            reach.contains_rect(area) && !opaque.contains_key(window)
+                        })
+                    {
+                        covered.insert(surface);
+                    }
+                }
+            }),
+        );
+        entry.own_cover.retain(|window| {
+            window.alive() && seen.contains(window) && !opaque.contains_key(window)
+        });
+        if let Some(area) = zone_zero_area(output, bounds, scale) {
+            entry.own_cover.extend(
+                opaque
+                    .into_iter()
+                    .filter_map(|(window, rects)| fully_covered(area, &rects).then_some(window)),
+            );
+        }
         entry.revision = revision;
         // The same cover after unlock still needs to replace Locked.
         state.sampled |= std::mem::take(&mut entry.deferred) || entry.covered != covered;
         entry.covered = covered;
-    });
-    result
+        result
+    })
+}
+
+/// Inspect the kept answer after a render in the test harness.
+#[doc(hidden)]
+pub fn has_own_cover(output: &Output, window: &Window) -> bool {
+    BACKGROUNDS.with_borrow(|state| {
+        state
+            .by_output
+            .get(output)
+            .is_some_and(|entry| entry.own_cover.contains(window))
+    })
+}
+
+// A hidden cover window counts only on what its own pixels showed when it
+// was last drawn here, whatever wallpapers were mapped then. Two cases lag:
+// a window that arrived here hidden reads exposed until it is first drawn,
+// and one that changed its own opacity while hidden reads covered until it
+// is next drawn. In both, every wallpaper client on this output sees one
+// edge of that window's occlusion, the bit its owner reads from frame
+// callbacks. Only that owner or the user can set either case up, and
+// neither reading hides a wallpaper the user can see. A window opaque over
+// the zone-0 area but not over all its reach can read covered for a larger
+// wallpaper while hidden. A floating window can still move these edges.
+fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output: &Output) -> bool {
+    let Some(id) =
+        SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
+    else {
+        return false;
+    };
+    if window.is_fullscreen() {
+        return space.output_geometry(output).is_some_and(|area| {
+            space.element_location(window) == Some(area.loc)
+                && slot::expected_size(window) == Some(area.size)
+                && fullscreen::output_in_space(space, window, comp.fullscreen.selected(id)).as_ref()
+                    == Some(output)
+        });
+    }
+    let Placement::Maximized { output: name } = comp.placement(id) else {
+        return false;
+    };
+    space
+        .outputs()
+        .find(|candidate| candidate.name() == name && space.output_geometry(candidate).is_some())
+        == Some(output)
+        && geometry::placement_area(comp, space, id, window).is_some_and(|area| {
+            space.element_location(window) == Some(area.loc)
+                && slot::decided_size(window) == Some(area.size)
+        })
 }
 
 fn opaque_pixels(
@@ -138,10 +232,56 @@ fn opaque_pixels(
     opaque
 }
 
-fn fully_covered(pixels: impl IntoIterator<Item = Rect>, opaque: &[Rect]) -> bool {
-    let mut pixels = pixels.into_iter().peekable();
-    pixels.peek().is_some()
-        && pixels.all(|rect| rect.subtract_rects(opaque.iter().copied()).is_empty())
+fn zone_zero_area(output: &Output, bounds: Rect, scale: Scale<f64>) -> Option<Rect> {
+    layer_map_for_output(output)
+        .non_exclusive_zone()
+        .to_physical_precise_round(scale)
+        .intersection(bounds)
+}
+
+/// Accept a background only when its root matches the area it was configured
+/// to fill and its surface tree stays inside that area.
+fn background_area(
+    output: &Output,
+    surface: &WlSurface,
+    bounds: Rect,
+    scale: Scale<f64>,
+    tree: &[impl Element],
+) -> Option<Rect> {
+    let id = Id::from_wayland_resource(surface);
+    let root = tree.iter().find(|element| element.id() == &id)?;
+    let layer = with_states(surface, |states| {
+        *states
+            .cached_state
+            .get::<LayerSurfaceCachedState>()
+            .current()
+    });
+    if layer.layer != Layer::Background {
+        return None;
+    }
+    // Backdrop uses zone 0. The map reserves panel edges before placing it.
+    // A layer ignoring reservations uses the same logical output size as the
+    // layer map. Convert to physical pixels and clip to the output bounds.
+    let area = match layer.exclusive_zone {
+        ExclusiveZone::Neutral => zone_zero_area(output, bounds, scale)?,
+        ExclusiveZone::DontCare => Rectangle::from_size(output.logical_size()?)
+            .to_physical_precise_round(scale)
+            .intersection(bounds)?,
+        ExclusiveZone::Exclusive(_) => bounds,
+    };
+    let root = root.geometry(scale).intersection(bounds)?;
+    (root == area
+        && tree
+            .iter()
+            .filter_map(|e| e.geometry(scale).intersection(bounds))
+            .all(|rect| area.contains_rect(rect)))
+    .then_some(area)
+}
+
+// Start from the full area for each eligible window. Its own content and
+// chrome can fill it together, using the opaque regions from the render plan.
+fn fully_covered(area: Rect, opaque: &[Rect]) -> bool {
+    area.subtract_rects(opaque.iter().copied()).is_empty()
 }
 
 /// Called on normal compositor dispatch, before snapshot reads and after
@@ -367,7 +507,7 @@ mod tests {
             .unwrap();
             let higher = [SceneElement::Canvas(Canvas::Window(window))];
             let opaque = opaque_pixels(&higher, scale, bounds);
-            let covered = fully_covered([bounds], &opaque);
+            let covered = fully_covered(bounds, &opaque);
             LayerVisibility::new(output_reason(
                 false, false, false, false, true, false, covered,
             ))
@@ -409,7 +549,7 @@ mod tests {
                 Some(vec![Rectangle::from_size(TestTexture.size())]),
                 Kind::Unspecified,
             );
-            fully_covered([bounds], &opaque_pixels([texture], scale, bounds))
+            fully_covered(bounds, &opaque_pixels([texture], scale, bounds))
         };
         assert!(!covered(0.0, Scale::from(1.0)));
         assert!(covered(0.0, scale));
@@ -440,18 +580,18 @@ mod tests {
     }
 
     #[test]
-    fn an_opaque_fullscreen_cover_hides_until_it_moves_or_unmaps() {
+    fn a_windows_opaque_regions_must_fill_the_area() {
         let output = rect(0, 0, 200, 100);
         let hidden = |elements: &[SceneElement<GlesRenderer>]| {
-            fully_covered([output], &opaque_pixels(elements, Scale::from(1.0), output))
+            fully_covered(output, &opaque_pixels(elements, Scale::from(1.0), output))
         };
         assert!(hidden(&[cover(output, 1.0)]));
         assert!(!hidden(&[cover(rect(1, 0, 200, 100), 1.0)]));
         assert!(!hidden(&[]));
         assert!(!hidden(&[cover(output, 0.99)]));
         assert!(hidden(&[
-            cover(rect(0, 0, 100, 100), 1.0),
-            cover(rect(100, 0, 100, 100), 1.0)
+            cover(rect(0, 0, 200, 25), 1.0),
+            cover(rect(0, 25, 200, 75), 1.0)
         ]));
     }
 

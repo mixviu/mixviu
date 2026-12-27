@@ -44,3 +44,28 @@ $hint=$io.execute_hint("search.replace_all",{args:{pattern:"one"}})
 check($hint.body.params.args.pattern=="one" and $io.argument_error("search.replace_all",$hint.body.params.args)==nil,"missing argument hint includes a valid example")
 $hint=$io.execute_hint("search.replace_all",{args:{pattern:"one",replacement:42}})
 check(deep_eq($hint.body.params.args,{pattern:"one",replacement:"replacement"}),"wrong replacement type hint keeps the valid pattern")
+-- A file that will not open is reported in words, to people and to callers.
+$gone=$io.open_refused(json_encode({buffer:nil,error_code:"NOT_FOUND",message:"/tmp/gone.txt does not exist; pass create:true to start it",path:"/tmp/gone.txt",reason:"file_not_found",rev:nil}))
+check(deep_eq($gone,{error_code:"NOT_FOUND",message:"/tmp/gone.txt does not exist",reason:"file_not_found",path:"/tmp/gone.txt"}),"a missing file is named without editd's create advice")
+$other=$io.open_refused(json_encode({error_code:"INVALID_ARGUMENT",message:"/tmp/a is a directory",path:"/tmp/a",reason:"not_a_file"}))
+check(deep_eq($other,{error_code:"INVALID_ARGUMENT",message:"/tmp/a is a directory",reason:"not_a_file",path:"/tmp/a"}),"another refusal keeps its own words")
+for $why in ["null","\"timed out\"","not json"]
+  check($io.open_refused($why).message=="The editing service did not answer","no answer is said plainly for "..$why)
+end
+check(deep_eq($io.open_refused(json_encode({error_code:"BUSY"})),{error_code:"BUSY",message:"The document could not be opened",reason:nil,path:nil}),"an answer without words is still an answer")
+check($io.open_refused(json_encode({reason:"file_not_found",message:"gone; pass create:true to start it"})).message=="The file does not exist","create advice never gets through")
+for each $why in ["[]","42","true","{\"message\":\"\"}"]
+  check(deep_eq($io.open_refused($why),{error_code:"UNAVAILABLE",message:"The document could not be opened",reason:nil,path:nil}),"an answer without words is not called no answer: "..$why)
+end
+for each $path in [nil,"",7]
+  $nowhere=$io.open_refused(json_encode({error_code:"NOT_FOUND",reason:"file_not_found",path:$path}))
+  check($nowhere.message=="The file does not exist" and $nowhere.path==nil,"a missing file without a usable path is still said in words")
+  check($io.open_failure($nowhere).hint.reason=="Start a new document","no path is made up for the save")
+end
+$failure=$io.open_failure($gone)
+check($failure.error_code=="NOT_FOUND" and $failure.message=="/tmp/gone.txt does not exist" and $failure.path=="/tmp/gone.txt","a caller gets the code, the words and the path")
+check($failure.hint.command=="ced.new" and contains($failure.hint.reason,"\"path\":\"/tmp/gone.txt\""),"the hint gives the whole save command")
+check($io.open_failure({error_code:"JOB_FAILED",message:"handler fault"}).error_code=="UNAVAILABLE","a fault of the job keeps the code callers know")
+check(not has_key($io.open_failure($other),"hint"),"only a missing file has a hint")
+check($io.open_failure({error_code:"BUSY",message:""}).message=="The document could not be opened","an empty message is not passed on")
+check(deep_eq($io.open_failure("fault"),{error_code:"UNAVAILABLE",message:"The document could not be opened",reason:nil,path:nil}),"an error of another shape is not passed on as text")

@@ -20,7 +20,12 @@ pub mod lane;
 pub mod props;
 pub mod refusal;
 
+#[cfg(test)]
+mod bus_v2_tests;
 mod daemon;
+#[cfg(test)]
+#[path = "../../../tests/lib/ports.rs"]
+mod ports;
 mod shutdown;
 pub use daemon::main;
 

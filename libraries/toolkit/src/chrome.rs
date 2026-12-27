@@ -108,39 +108,44 @@ palette!(
 impl Palette {
     /// Renderer aliases of the public semantic roles. No surface is derived here.
     pub fn from_roles(roles: &design::roles::Roles) -> Self {
-        let c = |name| colour(roles.colour(name).expect("complete design roles"));
+        // Which design role each slot shows is design's table: the floor
+        // repair reads the same one.
+        let c = |slot| {
+            let role = design::tuned::role_of(slot).expect("every chrome role is mapped");
+            colour(roles.colour(role).expect("complete design roles"))
+        };
         Self {
-            chrome: c("surface"),
-            canvas: c("surface"),
-            canvas_dot: c("separator"),
-            dock: c("surface"),
-            card: c("surface"),
-            card_border: c("border"),
-            tab_strip: c("surface"),
-            field: c("surface"),
-            field_border: c("border.strong"),
+            chrome: c("chrome"),
+            canvas: c("canvas"),
+            canvas_dot: c("canvas_dot"),
+            dock: c("dock"),
+            card: c("card"),
+            card_border: c("card_border"),
+            tab_strip: c("tab_strip"),
+            field: c("field"),
+            field_border: c("field_border"),
             hover: c("hover"),
             pressed: c("pressed"),
-            row_selected: c("selected"),
-            text: c("ink"),
-            text_dim: c("ink.muted"),
-            text_faint: c("ink.faint"),
+            row_selected: c("row_selected"),
+            text: c("text"),
+            text_dim: c("text_dim"),
+            text_faint: c("text_faint"),
             icon: c("icon"),
             accent: c("accent"),
-            accent_soft: c("selected"),
-            accent_border: c("accent"),
-            accent_text: c("selected.ink"),
-            menu_highlight: c("highlight"),
-            menu_highlight_text: c("highlight.ink"),
+            accent_soft: c("accent_soft"),
+            accent_border: c("accent_border"),
+            accent_text: c("accent_text"),
+            menu_highlight: c("menu_highlight"),
+            menu_highlight_text: c("menu_highlight_text"),
             separator: c("separator"),
             shadow: c("shadow"),
             scrim: c("scrim"),
-            primary_bg: c("accent"),
-            primary_text: c("on.accent"),
+            primary_bg: c("primary_bg"),
+            primary_text: c("primary_text"),
             danger: c("danger"),
             warning: c("warning"),
-            caption_close: c("danger"),
-            caption_close_text: c("on.accent"),
+            caption_close: c("caption_close"),
+            caption_close_text: c("caption_close_text"),
         }
     }
 
@@ -474,7 +479,18 @@ impl Chrome {
     /// title bar and menus.
     pub fn for_theme(theme: &Theme) -> Self {
         let mut chrome = Self::base_for_theme(theme);
-        chrome.palette = chrome.palette.with_roles(&theme.overlay().chrome);
+        // Tunes are laid over the roles here, so the pair floors are applied
+        // here too: the theme repairs them once ([`Theme::tuned`]).
+        if let Some(tuned) = theme.tuned() {
+            chrome.palette = chrome.palette.with_roles(&tuned.chrome);
+            let alphas = tuned.alphas;
+            chrome.style.weak_alpha = alphas.weak;
+            chrome.style.primary_hover_alpha = alphas.primary_hover;
+            chrome.style.primary_press_alpha = alphas.primary_press;
+            chrome.style.icon_mask = alphas.icon_mask;
+            chrome.metrics.primary_alpha =
+                [alphas.primary_hover as f32, alphas.primary_press as f32];
+        }
         chrome
     }
 

@@ -1015,7 +1015,7 @@ impl X11Surface {
 
     // compd: offline test setters
     // (`set_wl_surface_offline`, `set_motif_hints_offline`, `set_transient_for_offline`,
-    // `set_wl_surface_serial_offline`, `set_override_redirect_offline`).
+    // `set_wl_surface_serial_offline`, `set_override_redirect_offline`, `set_class_offline`).
     // Gated `any(test, feature = "offline_test")`, NOT `cfg(test)` alone: `cfg(test)` is
     // false when this crate is compiled as a dependency, so downstream tests could not reach
     // them; the feature is enabled only by a downstream `[dev-dependencies]` entry, so a
@@ -1047,6 +1047,15 @@ impl X11Surface {
     #[doc(hidden)]
     pub fn set_motif_hints_offline(&self, hints: [u32; 5]) {
         self.state.lock().unwrap().motif_hints = MwmHints::parse(&hints).unwrap_or_default();
+    }
+
+    /// Set the `WM_CLASS` class directly, bypassing the X11 property machinery.
+    ///
+    /// Test-only, same contract as [`Self::set_wl_surface_offline`].
+    #[cfg(any(test, feature = "offline_test"))]
+    #[doc(hidden)]
+    pub fn set_class_offline(&self, class: &str) {
+        self.state.lock().unwrap().class = class.to_owned();
     }
 
     /// Set the raw `WL_SURFACE_SERIAL` directly, bypassing the client message

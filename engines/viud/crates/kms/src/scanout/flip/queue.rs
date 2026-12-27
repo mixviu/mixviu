@@ -28,17 +28,17 @@ fn is_lost_drm_master(err: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum QueueOutcome {
     /// Frame queued; a VBlank will follow.
     Queued,
     /// Queue failed inside the tolerated resume window; the watchdog recovers.
-    DeferredToWatchdog,
+    DeferredToWatchdog(String),
     /// Queue failed outside the resume window. Multi-output policy: rather than
     /// crash the whole compositor for one connector, the caller tears down THIS
     /// pipe (it goes dark) and the others keep running. The failing pipe is
     /// recovered on the next hotplug reconcile.
-    Failed,
+    Failed(String),
 }
 
 pub fn queue(
@@ -50,19 +50,19 @@ pub fn queue(
         Ok(()) => QueueOutcome::Queued,
         Err(err) if resuming => {
             warn!("queue_frame failed during resume window (watchdog recovers): {err:?}");
-            QueueOutcome::DeferredToWatchdog
+            QueueOutcome::DeferredToWatchdog(format!("resume: {err:?}"))
         }
         Err(err) if is_lost_drm_master(&err) => {
             warn!(
                 "queue_frame lost DRM master (VT switch / session deactivating); deferring to resume: {err:?}"
             );
-            QueueOutcome::DeferredToWatchdog
+            QueueOutcome::DeferredToWatchdog(format!("lost DRM master: {err:?}"))
         }
         Err(err) => {
             warn!(
                 "queue_frame failed outside the resume window; tearing down this pipe (others keep running): {err:?}"
             );
-            QueueOutcome::Failed
+            QueueOutcome::Failed(format!("{err:?}"))
         }
     }
 }

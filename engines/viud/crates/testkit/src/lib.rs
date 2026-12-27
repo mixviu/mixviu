@@ -29,6 +29,8 @@ pub mod client;
 pub mod clipboard;
 pub mod harness;
 pub mod host;
+#[cfg(test)]
+mod visibility;
 
 pub use client::TestClient;
 pub use harness::Harness;

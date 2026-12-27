@@ -456,10 +456,13 @@ fn panel($snap, $icons, $now)
 
   $settings = {icon: "icon:settings", background: ($open.settings ?? false) ? "panel.selected" : nil, tip: {title: "Settings"}}
 
+  $clock = {time: $p.clock_text($now, $snap.clock_24h == true), background: ($open.calendar ?? false) ? "panel.selected" : nil,
+    tip: tip(date_format($now, "%A %-d %B %Y"), text("zone", {offset: date_format($now, "%:z")}), [text("calendar_hint")])}
+  $date = $p.date_text($now, $snap.show_date ?? true, $snap.show_weekday ?? true)
+  if $date != "" then $clock.date = $date end
+
   return {settings: $settings, launcher: $launcher, workspaces: $workspaces, tasks: $tasks, tray: $tray,
-    tray_empty: length($tray) == 0, notes: $notes, volume: $volume, network: $network,
-    clock: {time: $p.clock_text($now, $snap.clock_24h == true), date: $p.date_text($now), background: ($open.calendar ?? false) ? "panel.selected" : nil,
-      tip: tip(date_format($now, "%A %-d %B %Y"), text("zone", {offset: date_format($now, "%:z")}), [text("calendar_hint")])}}
+    tray_empty: length($tray) == 0, notes: $notes, volume: $volume, network: $network, clock: $clock}
 end
 
 -- ── the network popup (share/scenes/network) ────────────────────────────

@@ -250,6 +250,83 @@ fn mix_chooser_preserves_raw_save_name_until_the_field_is_edited() {
     }
 }
 
+#[test]
+fn mix_chooser_open_button_explains_an_empty_selection_and_enters_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    std::fs::write(dir.path().join("note.txt"), "text").unwrap();
+    let wake: viu::runtime::Wake = Arc::new(|| {});
+    let app_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    for directory in [false, true] {
+        let service = viu::chooser::Service::new(
+            7,
+            dir.path().as_os_str().as_encoded_bytes().to_vec(),
+            wake.clone(),
+        )
+        .unwrap();
+        let opened = service.command(
+            "choose",
+            &json!({"mode":"open","directory":directory,"multiple":true,"current_folder":dir.path()}),
+            "test",
+        );
+        assert_eq!(opened["rc"], 0, "{opened}");
+        let id = opened["body"]["request"].as_str().unwrap();
+        let request = service.prepared()[id].open.request.body().unwrap();
+        service.command("ready", &json!({"request":id}), "host");
+        let path = app_dir.join("chooser.mix");
+        let mut worker = Runtime::new(8, wake.clone(), None);
+        let mut jobs = Jobs::new(1, wake.clone());
+        worker
+            .load(Program {
+                source: std::fs::read_to_string(&path).unwrap(),
+                path,
+                scene: "chooser".into(),
+                citizen: "chooser-test".into(),
+            })
+            .unwrap();
+        let seq = worker
+            .event(
+                "chooser.open".into(),
+                json!({"id":id,"request":request,"home":dir.path()}),
+            )
+            .unwrap();
+        let opened = wait(&worker, &mut jobs, seq).0.model.unwrap();
+        let mut intent = |id: &str, action: &str, value: serde_json::Value| {
+            let seq = worker
+                .event(
+                    "chooser.call".into(),
+                    json!({"command":"intent","id":id,"action":action,"value":value}),
+                )
+                .unwrap();
+            wait(&worker, &mut jobs, seq).0.model.unwrap()
+        };
+        let model = intent("accept", "activate", json!(null));
+        if directory {
+            // A folder request with no row selected means the folder in view.
+            let accepted = service.command("accept", &model["effect"]["body"], "test");
+            assert_eq!(accepted["rc"], 0, "{accepted}");
+            continue;
+        }
+        let refused = |model: &serde_json::Value, words: &str| {
+            assert!(model["effect"].is_null(), "{}", model["effect"]);
+            assert_eq!(model["values"]["options"][0]["value"], words);
+        };
+        refused(&model, "Select a file first");
+        let rows = opened["values"]["files"]["rows"].as_array().unwrap();
+        let key =
+            |branch: bool| rows.iter().find(|row| row["branch"] == branch).unwrap()["key"].clone();
+        intent("files", "select", json!({"key":key(false)}));
+        intent("files", "select", json!({"key":key(true),"ctrl":true}));
+        let model = intent("accept", "activate", json!(null));
+        refused(&model, "Select files only, not folders");
+        intent("files", "select", json!({"key":key(true)}));
+        let model = intent("accept", "activate", json!(null));
+        assert!(model["effect"].is_null(), "{}", model["effect"]);
+        assert_eq!(model["folder"], key(true));
+        assert_eq!(model["values"]["options"], json!([]));
+    }
+}
+
 use std::os::unix::ffi::OsStrExt;
 
 #[test]

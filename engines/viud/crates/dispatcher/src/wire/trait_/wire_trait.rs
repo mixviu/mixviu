@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::state::Dispatch;
+use crate::state::{Dispatch, PopupWindowBounds};
 use protocols::space::state::SpaceState;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::desktop::Window;
@@ -38,6 +38,8 @@ pub trait WireTrait {
     /// the foreign-toplevel mirror when `protocol_foreign_all_worlds` is set to advertise
     /// windows from all worlds; otherwise only `host_space` is reconciled.
     fn all_world_spaces(&self) -> Vec<&SpaceState>;
+    /// Append the mapped xdg windows' popup bounds to the reusable snapshot.
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>);
     /// The monitor the user is currently on (cursor's output, else primary), or
     /// `None` if nothing is mapped yet. Used to place a NULL-output layer surface
     /// on the focused monitor instead of always the first one.
@@ -54,7 +56,9 @@ pub trait WireTrait {
     /// Searched across every world (a session is bound to a placeholder, whose world
     /// owns the window). NOT gated on the transient-capture preference: that governs
     /// whether a placeholder may CLAIM a window it did not launch.
-    fn prepare_initial_placement(&mut self, _window: &Window) {}
+    /// Place a toplevel before its initial configure. `dragged`: its client is
+    /// running an `xdg_toplevel_drag_v1`, so this may be a torn-off tab.
+    fn prepare_initial_placement(&mut self, _window: &Window, _dragged: bool) {}
 
     fn session_restore_size(
         &self,
@@ -191,4 +195,7 @@ pub trait WireTrait {
     /// Observe applied client input shape after the commit drain has updated
     /// window geometry. Routing remains the host's post-dispatch work.
     fn committed_input_geometry(&mut self, _surface: &WlSurface) {}
+
+    /// An applied layer map change can invalidate stationary pointer focus.
+    fn layer_input_geometry_changed(&mut self) {}
 }

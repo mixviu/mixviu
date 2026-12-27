@@ -327,6 +327,21 @@ impl Output {
         self.inner.0.lock().unwrap().scale
     }
 
+    /// Logical extent of the current mode. Round each dimension up so that
+    /// the last logical pixel covers any partial cell at the physical edge.
+    pub fn logical_size(&self) -> Option<Size<i32, Logical>> {
+        let inner = self.inner.0.lock().unwrap();
+        let mode = inner.current_mode?;
+        Some(
+            inner
+                .transform
+                .transform_size(mode.size)
+                .to_f64()
+                .to_logical(inner.scale.fractional_scale())
+                .to_i32_ceil(),
+        )
+    }
+
     /// Returns the currently advertised location of the output
     pub fn current_location(&self) -> Point<i32, Logical> {
         self.inner.0.lock().unwrap().location

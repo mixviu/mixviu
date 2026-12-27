@@ -54,6 +54,7 @@ where
     Fractional {
         state: fractional_manager_state,
         last_emitted_scale: Some(1.0),
+        output_scale_changed: false,
         cfg,
         last_observed: None,
         cycle: None,

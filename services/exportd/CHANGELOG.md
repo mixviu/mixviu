@@ -15,4 +15,8 @@
   mode links, settings.ini keys, qt5ct/qt6ct schemes and config, with
   hand edits kept and undo.
 
+- The COSMIC exporter reads only the settings it writes, by key, and reads the
+  palette only when something it is derived from has moved. A topic whose
+  exported settings are unchanged costs no read. The files it writes are the
+  same.
 - Review fixes: coherent desktop record reads, COSMIC live topic delivery, GTK/Qt durable recovery and path refusals, KDE alpha hints and undo notifications, and strict busctl fixture arguments.

@@ -138,6 +138,134 @@ fn gpu_grid_matches_the_cpu_painter_at_every_scale() {
 }
 
 #[test]
+fn spinner_upload_excludes_unchanged_rows() {
+    let term = Terminal::from_test_vt(16, 4, b"top\r\nworking -\r\nbottom\x1b[2;9H");
+    let first = term.grid_snapshot();
+    term.advance_test_vt(b"\x1b[2;9H/");
+    let second = term.grid_snapshot();
+    let raster = Raster::for_test(1.0, 13.0, Cursor::Block).unwrap();
+    let frame = gpu_frames(
+        Arc::new(Mutex::new(raster)),
+        1.0,
+        vec![
+            (first.screen, first.dirty_rows),
+            (second.screen, second.dirty_rows),
+        ],
+    );
+    assert_eq!(frame.stats.rows_built, 1);
+    // One background row and at most one instance per ASCII cell in "working /".
+    assert!(frame.stats.instance_bytes <= 16 * 4 + 9 * 20);
+}
+
+#[test]
+fn glyph_buffer_growth_preserves_the_unchanged_prefix() {
+    let term = Terminal::from_test_vt(80, 60, b"retained prefix\r\n");
+    let first = term.grid_snapshot();
+    term.advance_test_vt(&[b'W'; 4400]);
+    let second = term.grid_snapshot();
+    assert!(!second.dirty_rows[0]);
+    let mut raster = Raster::for_test(1.0, 13.0, Cursor::Block).unwrap();
+    let cpu = raster.render(&second.screen);
+    let frame = gpu_frames(
+        Arc::new(Mutex::new(raster)),
+        1.0,
+        vec![
+            (first.screen, first.dirty_rows),
+            (second.screen, second.dirty_rows),
+        ],
+    );
+    assert!(frame.stats.glyphs > 4096, "must exceed the initial buffer");
+    let (_, more) = compare(&frame.gpu, &cpu, frame.width, "grown buffer");
+    assert_eq!(more, 0);
+}
+
+#[test]
+fn random_damage_matches_full_repaint_pixel_for_pixel() {
+    use super::model::{ScrollRequest, SelectionSide, SelectionType};
+
+    let term = Terminal::from_test_vt(20, 6, TEXT.as_bytes());
+    let raster = Raster::for_test(1.0, 13.0, Cursor::Block).unwrap();
+    let (width, height) = raster.target_size(&term.screen(false));
+    let raster = Arc::new(Mutex::new(raster));
+    let state = create_render_state(
+        default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    super::gpu::install(&state);
+    let damaged = Pane::new();
+    let full = Pane::new();
+    let panes = [damaged.clone(), full.clone()];
+    let size = egui::vec2(width as f32, height as f32);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.x * 2.0, size.y))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(state))
+        .build_ui(move |ui| {
+            for (i, pane) in panes.iter().enumerate() {
+                let origin = egui::pos2(i as f32 * size.x, 0.0);
+                let rect = egui::Rect::from_min_size(origin, size);
+                ui.painter().add(pane.callback(rect, raster.clone()));
+            }
+        });
+    let mut seed = 0x5eed_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 16) as u16
+    };
+    for step in 0..84 {
+        match step {
+            0 => {}
+            1 => {
+                // Two distinct edits arrive before the next GPU prepare.
+                term.advance_test_vt(b"\x1b[1;1HX");
+                let pending = term.grid_snapshot();
+                damaged.update(pending.screen, pending.dirty_rows);
+                term.advance_test_vt(b"\x1b[5;1HY");
+            }
+            2 => {
+                term.advance_test_vt(b"\x1b[?1049h\x1b[2J\x1b[Halternate");
+                assert!(term.alternate_screen());
+            }
+            3 => {
+                term.advance_test_vt(b"\x1b[?1049l");
+                assert!(!term.alternate_screen());
+            }
+            _ => {
+                let x = next() % 12;
+                let y = next() % 4;
+                match next() % 10 {
+                    0 => term.resize(12 + next() % 9, 4 + next() % 3, 0, 0),
+                    1 => term.advance_test_vt(b"\r\none\r\ntwo\r\nthree\r\nfour"),
+                    2 => term.selection_start(x, y, SelectionSide::Left, SelectionType::Simple),
+                    3 => term.selection_update(x, y, SelectionSide::Right),
+                    4 => term.selection_clear(),
+                    5 => term.advance_test_vt(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes()),
+                    6 => term.advance_test_vt(b"\x1b[K"),
+                    7 => term.scroll_view(ScrollRequest::Lines(i64::from(next() % 5) - 2)),
+                    8 => term.scroll_view(ScrollRequest::Bottom),
+                    _ => term.advance_test_vt("中e\u{301}abc".as_bytes()),
+                }
+            }
+        }
+        let snapshot = term.grid_snapshot();
+        let rows = snapshot.screen.rows;
+        damaged.update(snapshot.screen, snapshot.dirty_rows);
+        full.update(term.screen(false), vec![true; rows]);
+        harness.step();
+        let image = harness.render().expect("offscreen render");
+        for y in 0..height {
+            for x in 0..width {
+                assert_eq!(
+                    image.get_pixel(x, y),
+                    image.get_pixel(x + width, y),
+                    "step {step} at {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_dirty_row_rebuilds_alone_and_the_frame_still_matches() {
     let scale = 1.25;
     let raster = Arc::new(Mutex::new(

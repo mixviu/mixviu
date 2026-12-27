@@ -18,10 +18,12 @@ pub(crate) fn is_svg(path: &Path) -> bool {
 pub(crate) fn with_resolver<T>(f: impl FnOnce(&Resolver, u64) -> T) -> T {
     static STATE: OnceLock<Mutex<(Lookup, Resolver, u64, u64)>> = OnceLock::new();
     let lookup = Lookup::from_xdg();
+    // Asset preparation holds this lock across decoding, after refresh has
+    // finished. An unwinding decode leaves the resolver generation intact.
     let mut state = STATE
         .get_or_init(|| Mutex::new((lookup.clone(), Resolver::new(lookup.clone()), 0, 0)))
         .lock()
-        .unwrap();
+        .unwrap_or_else(|e| e.into_inner());
     refresh(&mut state, lookup);
     f(&state.1, state.3)
 }

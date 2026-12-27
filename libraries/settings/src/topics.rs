@@ -29,12 +29,14 @@ pub fn delta_topic(profile: &str) -> String {
 }
 
 /// The prefixes with a topic of their own, one per prefs page.
-pub const PREFIXES: [&str; 24] = [
+pub const PREFIXES: [&str; 26] = [
     "wallpaper",
     "appearance",
     "window",
+    "windows",
     "menu",
     "shell.panels",
+    "shell.edges",
     "workspaces",
     "displays",
     "sound",
@@ -113,6 +115,7 @@ fn filled(values: &Values, m: &registry::Matched, path: &str) -> Value {
 fn closed_members(placeholder: &str) -> Option<&'static [&'static str]> {
     match placeholder {
         "<panel>" => Some(registry::PANELS),
+        "<edge>" => Some(registry::EDGES),
         "<horizontal_panel>" => Some(&["top", "bottom"]),
         "<category>" => Some(registry::CATEGORIES),
         _ => None,

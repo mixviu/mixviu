@@ -50,8 +50,27 @@ check($st.badge({state:"closing",build:nil})=="closing","a closing stream says s
 $q0=len($s.queue);$s.row_key="stream:s-a";$s=$ui.intent($s,{id:"stream-force-close"},{})
 $fc=filter($s.queue,fn($t)=$t.owner=="streams" and $t.command=="stream.close")
 check(len($fc)>=1 and $fc[len($fc)-1].body.force==true,"force close asks streamd with force")
-check(deep_eq($ui.argv("cargo test -p \"a b\" --x 'c d' \"\""),["cargo","test","-p","a b","--x","c d",""]),"the build field splits like a shell, keeping quoted spaces and empty quotes")
-check(deep_eq($ui.argv("  cargo   check  "),["cargo","check"]),"repeated spaces are one gap")
+-- the build field: one command, split without a shell
+fn build($s,$line)
+  $s.streams.rows[0].build=nil;$s=$ui.intent($s,{id:"stream-build-command",value:$line},{});$s.queue=[]
+  check($ui.project($s).stream_build.properties.enabled,"the Build button can be pressed: "..$line)
+  return $ui.intent($s,{id:"stream-build"},{})
+end
+$b=build($s,"  cargo   test -p \"a b\" --x 'c d' \"\" ")
+$sent=filter($b.queue,fn($t)=$t.owner=="streams" and $t.command==$svc..".build")
+check(len($sent)==1 and deep_eq($sent[0].body.command,["cargo","test","-p","a b","--x","c d",""]),"a build command splits like a shell, keeping quoted spaces and empty quotes")
+$b=build($s,"cargo test -- \"don't\\$skip\" \\$FILTER it\\'s 'mix-*' '~/a' '#1'");$sent=filter($b.queue,fn($t)=$t.owner=="streams" and $t.command==$svc..".build")
+check(len($sent)==1 and deep_eq($sent[0].body.command,["cargo","test","--","don't$skip","$FILTER","it's","mix-*",'~/a',"#1"]),"the escaped and the quoted form both arrive as text")
+for $case in [["cargo check && cargo test","Quote the & at character 13"],["cargo test | tail","Quote the | at character 12"],["echo 'é é' *","Quote the * at character 12"],["FOO=1 cargo check","cannot set a variable first (character 4)"],["cargo test 'a b","The ' at character 12 is never closed"],["cargo test -p it's","at character 17 is never closed. Close it, or write \\'"],["cargo test -- $FILTER","Put a \\ before the $ at character 15"],["cargo test ~/a","Quote the ~ at character 12"],["cargo test #1","Quote the # at character 12"],["cargo test \\","The \\ at the end has nothing after it"],["cargo test -- \"don't$skip\"","Put a \\ before the $ at character 21"],["cargo test -- \"a`b\"","Put a \\ before the ` at character 17"],["cargo test "..chr(0).."a","Remove the invisible character at 12"]]
+  $b=build($s,$case[0]);$p=$ui.project($b)
+  check(len($b.queue)==0 and contains($p.stream_error,$case[1]),"refused and said why: "..$case[0].." -> "..$p.stream_error)
+  check($p.stream_build_command.initial==$case[0],"the command stays to be corrected")
+  $b.row_key="streams:new";check($ui.project($b).stream_error=="","the refusal belongs to the build field")
+  $b.row_key="stream:s-a";$b=$ui.intent($b,{id:"stream-build-command",value:"cargo check"},{})
+  check($ui.project($b).stream_error=="","editing the command clears the refusal")
+end
+$b=build($s,"cargo test | tail");$b.streams.error="UNPUSHED: 1 commit";$p=$ui.project($b)
+check(starts_with($p.stream_error,"UNPUSHED: 1 commit · ") and contains($p.stream_error,"Quote the |"),"a refusal from the service is shown with it, not hidden")
 -- another stream's event only refreshes the list
 $before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
 -- projection

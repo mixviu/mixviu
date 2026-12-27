@@ -1,0 +1,46 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Fixture for ../../status-test.mix, which passes in the shipped panel source.
+-- Runs the task menu builder and its action against a recorded compositor.
+fn title_bar_cases($source)
+  $model = "fn title_bar_menu(" .. before(after($source, "fn title_bar_menu("), "fn snapshot()")
+  $action = "fn test_panel_title_bar($event)\n" .. before(after($source, "on task_title_bar async\n"), "\n-- A right click")
+  $probe = $model .. '
+fn check($ok) if not $ok then raise("TEST", "panel title bar contract failed") end end
+$windows = [
+  {id:1,title_bar:"hidden",minimized:true},
+  {id:2,title_bar:"shown"},
+  {id:3,title_bar:"client",title_bar_reason:"This app draws its own title bar"},
+]
+$tasks = task_title_bars([{window:1,generation:4},{window:2,generation:2},{window:3,generation:3}], $windows)
+check($tasks[0].context_menu[2].label == "Show title bar" and $tasks[0].context_menu[2].enabled)
+check($tasks[1].context_menu[2].label == "Hide title bar" and $tasks[1].context_menu[2].enabled)
+check($tasks[2].context_menu[2].label == "This app draws its own title bar" and not $tasks[2].context_menu[2].enabled)
+check(len(task_title_bars([], [])) == 0)
+-- A task whose window row is gone keeps no bar menu; a locked row (null) is unknown.
+$gone = task_title_bars([{window:9,generation:1},{window:4,generation:1}], [{id:4}])
+check(len($gone[0].context_menu) == 2 and $gone[0].show_title_bar == nil)
+-- A reused row whose window vanished loses its old title bar choice and entry.
+$stale = [{window:9,generation:1,show_title_bar:true,context_menu:$tasks[0].context_menu}]
+$stale = task_title_bars($stale, [])
+check($stale[0].show_title_bar == nil and len($stale[0].context_menu) == 2)
+check($stale[0].context_menu[1].id == "task_here")
+check($gone[1].context_menu[2].label == "Hide title bar" and not $gone[1].context_menu[2].enabled)
+$COMP = "comp-test"
+$state = {}
+$seen = {calls:0}
+fn schedule() end
+fn call_fixture($service, $command, $args)
+  check($service == $COMP and $command == "comp.window.decorations")
+  check(deep_eq($args, {id:1,generation:4,show:true}))
+  $seen.calls = $seen.calls + 1
+  return {ok:true}
+end
+$r = {event_args:fn($e)=$e,call:fn($s,$c,$a)=call_fixture($s,$c,$a),respond:fn($o)=check($o.ok)}
+' .. $action .. '
+test_panel_title_bar({item:$tasks[0]})
+check($seen.calls == 1)
+print("PASS panel title bar menu, disabled reason and generation-fenced action")
+'
+  return run_argv([env("MIX_TEST_MIX_EXE", "mix"), "-"], {stdin:$probe, timeout:4})
+end

@@ -537,6 +537,16 @@ fn diff_surface_row(
             prop_opt_string(new.decoration),
         ),
         (
+            "title_bar",
+            prop_opt_string(old.title_bar),
+            prop_opt_string(new.title_bar),
+        ),
+        (
+            "title_bar_reason",
+            prop_opt_string(old.title_bar_reason),
+            prop_opt_string(new.title_bar_reason),
+        ),
+        (
             "foreign_id",
             prop_opt_string(old.foreign_id.as_deref()),
             prop_opt_string(new.foreign_id.as_deref()),
@@ -658,9 +668,29 @@ fn diff_window_row(
     };
     for (leaf, old, new) in [
         (
+            "title_bar",
+            prop_opt_string(old.title_bar),
+            prop_opt_string(new.title_bar),
+        ),
+        (
+            "title_bar_reason",
+            prop_opt_string(old.title_bar_reason),
+            prop_opt_string(new.title_bar_reason),
+        ),
+        (
             "placement",
             prop_str(old.placement),
             prop_str(new.placement),
+        ),
+        (
+            "interactive",
+            PropValue::Interactive(old.interactive),
+            PropValue::Interactive(new.interactive),
+        ),
+        (
+            "resizing",
+            PropValue::Bool(old.resizing),
+            PropValue::Bool(new.resizing),
         ),
         (
             "float_geometry",
@@ -774,6 +804,11 @@ fn diff_window_row(
             "content_clipped",
             PropValue::Bool(old.content_clipped),
             PropValue::Bool(new.content_clipped),
+        ),
+        (
+            "square_corners",
+            PropValue::Bool(old.square_corners),
+            PropValue::Bool(new.square_corners),
         ),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (

@@ -36,6 +36,7 @@ pub(crate) mod input_geometry;
 pub mod latch;
 pub mod lifecycle_motion;
 pub mod occlusion;
+pub mod output_scale;
 pub mod panels;
 pub mod placement;
 pub mod placement_menu;
@@ -44,6 +45,8 @@ pub mod recording;
 pub mod region;
 pub mod scenes;
 pub mod session_lock;
+pub mod snap;
+mod tile_layout;
 pub mod tiling;
 pub mod usable;
 pub mod visibility;
@@ -53,7 +56,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dispatcher::wire::trait_::surface_event::{
-    InteractiveOp, SurfaceEvent, SurfaceHandle, WindowRequest,
+    InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle, WindowRequest,
 };
 pub use placement::{Placement, TileSlot, TileSplit};
 use policy::workspaces::{DefaultOutput, WorkspaceState};
@@ -64,6 +67,7 @@ use surfaces::{Registry, SurfaceId, SurfaceRole};
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
+const MAX_SAVED_TILE_SPLITS: usize = 256;
 
 #[cfg(test)]
 mod placement_marker_tests {
@@ -222,6 +226,7 @@ pub struct Interactive {
     pub id: SurfaceId,
     /// 0 = move; else the `xdg_toplevel.resize_edge` bits.
     pub edges: u32,
+    pub source: InteractiveSource,
     pub delta: (f64, f64),
     pub start: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// Immutable dispatcher pointer position at grab start, in Space coordinates.
@@ -274,9 +279,11 @@ pub struct CompState {
     /// Non-floating placements. Absence is Floating, independent of saved geometry.
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
-    tile_splits: BTreeMap<(String, u32), TileSplit>,
+    tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
+    tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
+    pub snap_zones: snap::Zones,
     placement_events: std::cell::RefCell<Vec<comp_model::observation::ObservationRecord>>,
     window_menu: Option<placement_menu::Target>,
     window_menu_escape: bool,
@@ -545,7 +552,11 @@ impl CompState {
                     return;
                 };
                 match op {
-                    InteractiveOp::Begin { edges, pointer } => {
+                    InteractiveOp::Begin {
+                        edges,
+                        pointer,
+                        source,
+                    } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
                         });
@@ -553,6 +564,7 @@ impl CompState {
                         self.interactive = Some(Interactive {
                             id,
                             edges,
+                            source,
                             delta: (0.0, 0.0),
                             start: None,
                             pointer_start: pointer,
@@ -582,6 +594,13 @@ impl CompState {
                         if let Some(grab) = self.interactive.as_mut().filter(|grab| grab.id == id) {
                             grab.cancelled = true;
                             grab.ended = true;
+                        }
+                    }
+                    InteractiveOp::Abandon => {
+                        if self.interactive.is_some_and(|grab| grab.id == id) {
+                            logging::debug!(id = id.0, "interactive grab abandoned");
+                            self.interactive = None;
+                            self.drag = None;
                         }
                     }
                 }
@@ -1056,6 +1075,24 @@ impl CompState {
         );
     }
 
+    pub fn queue_decorations_changed(
+        &self,
+        id: SurfaceId,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+    ) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::DecorationsChanged {
+                id: id.0,
+                generation,
+                title_bar,
+                by,
+                event_seq: 0,
+            },
+        );
+    }
+
     pub fn float_snapshot(
         &self,
         id: SurfaceId,
@@ -1077,17 +1114,76 @@ impl CompState {
         }
     }
 
-    pub fn tile_split(&mut self, output: &str, workspace: u32) -> &mut TileSplit {
-        self.tile_splits
-            .entry((output.to_owned(), workspace))
-            .or_default()
-    }
-
-    pub fn tile_split_for(&self, output: &str, workspace: u32) -> TileSplit {
-        self.tile_splits
+    pub fn tile_spec(&self, output: &str, workspace: u32) -> comp_model::tiling::SplitSpec {
+        self.tile_specs
             .get(&(output.to_owned(), workspace))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let specs = self
+            .tile_specs
+            .iter()
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count);
+        // Keep the live layout first if new splits push the saved set over
+        // the cap. The other rows may belong to displays still to be seen.
+        let splits: Vec<_> = specs
+            .clone()
+            .filter(|((output, _), _)| self.usable.contains_key(output))
+            .chain(specs.filter(|((output, _), _)| !self.usable.contains_key(output)))
+            .take(MAX_SAVED_TILE_SPLITS)
+            .map(|((output, workspace), spec)| {
+                serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
+            })
+            .collect();
+        serde_json::Value::Array(splits)
+    }
+
+    pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        // Outputs may be mapped in stages or absent for a whole session.
+        // A work-area refresh only retires a split on known removal.
+        for row in splits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_SAVED_TILE_SPLITS)
+        {
+            let Some(output) = row["output"].as_str().filter(|name| {
+                name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+            }) else {
+                continue;
+            };
+            let Some(workspace) = row["workspace"]
+                .as_u64()
+                .filter(|index| (1..=u64::from(self.workspaces.count)).contains(index))
+            else {
+                continue;
+            };
+            if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
+                self.tile_specs
+                    .entry((output.into(), workspace as u32))
+                    .or_insert(spec);
+            }
+        }
+    }
+
+    pub fn has_tile_layout(&self) -> bool {
+        !self.tile_views.is_empty()
+            || self
+                .placements
+                .values()
+                .any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
+    }
+
+    /// Diff the final tile view at publication time, keeping the last view
+    /// through an accepted session lock.
+    pub fn observe_tiles(
+        &mut self,
+        space: &smithay::desktop::Space<smithay::desktop::Window>,
+        locked: bool,
+    ) -> Vec<comp_model::observation::ObservationRecord> {
+        tile_layout::observe(self, space, locked)
     }
 
     /// The inner gap between tiles, in logical pixels.
@@ -1145,6 +1241,81 @@ mod panel_return_tests {
         assert!(comp.set_mapped(id, false));
         assert!(!comp.panels.corner_focus.contains_key(&corner_key));
         assert!(!comp.panels.focus_owed.contains_key(&key));
+    }
+
+    /// Two mapped toplevels and a move of the first, as the dispatcher
+    /// reports one: the tiling drag and the grab both live.
+    fn moving_window() -> (CompState, SurfaceId) {
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(1), SurfaceRole::Toplevel, None)
+            .unwrap();
+        let (other, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(2), SurfaceRole::Toplevel, None)
+            .unwrap();
+        assert!(comp.set_mapped(id, true));
+        assert!(comp.set_mapped(other, true));
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(1),
+            op: InteractiveOp::Begin {
+                edges: 0,
+                pointer: (0.0, 0.0).into(),
+                source: InteractiveSource::Client,
+            },
+        });
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        (comp, id)
+    }
+
+    fn op(comp: &mut CompState, window: u32, op: InteractiveOp) {
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(window),
+            op,
+        });
+    }
+
+    #[test]
+    fn an_unmap_leaves_a_clients_own_move_alone() {
+        let (mut comp, id) = moving_window();
+        // The client null-attaches mid-move and maps again: its move goes on.
+        assert!(comp.set_mapped(id, false));
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        assert!(comp.set_mapped(id, true));
+        op(&mut comp, 1, InteractiveOp::Update { dx: 5.0, dy: 3.0 });
+        let grab = comp.interactive.unwrap();
+        assert_eq!(grab.delta, (5.0, 3.0));
+        assert!(grab.updated);
+        op(&mut comp, 1, InteractiveOp::End);
+        assert!(comp.interactive.unwrap().ended);
+        assert!(comp.drag.is_some());
+    }
+
+    #[test]
+    fn an_abandoned_shortcut_drag_is_gone_and_what_follows_finds_nothing() {
+        let (mut comp, id) = moving_window();
+        // Another window's Abandon is not this drag's.
+        op(&mut comp, 2, InteractiveOp::Abandon);
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        // The unmap, then what ending the dispatcher grab queues.
+        assert!(comp.set_mapped(id, false));
+        op(&mut comp, 1, InteractiveOp::End);
+        op(&mut comp, 1, InteractiveOp::Abandon);
+        assert_eq!(comp.interactive, None);
+        assert!(comp.drag.is_none());
+        for late in [
+            InteractiveOp::Update { dx: 5.0, dy: 3.0 },
+            InteractiveOp::End,
+            InteractiveOp::Cancel,
+        ] {
+            op(&mut comp, 1, late);
+            assert_eq!(comp.interactive, None, "after {late:?}");
+            assert!(comp.drag.is_none(), "after {late:?}");
+        }
     }
 
     #[test]

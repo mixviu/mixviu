@@ -26,8 +26,14 @@ fn needs_target($is_local, $is_new, $reply)
   return not $is_local and $is_new and contains($reply, "Unknown mesh node")
 end
 
-fn probe($target, $epoch, $hash)
-  return "$t = " .. json_encode($target) .. "\n" ..
+fn probe($target, $epoch, $hash, $bind_ip = nil)
+  $bind = ""
+  if $bind_ip != nil then
+    $bind = "send $t noded.peers timeout=10\n" ..
+      "if $rc != 0 or type($result) != \"map\" or ($result.mesh_addr ?? $result.wg_ip) != " .. json_encode($bind_ip) ..
+      " then print(\"broker has not bound to the new mesh address\"); exit(1) end\n"
+  end
+  return "$t = " .. json_encode($target) .. "\n" .. $bind ..
     "send $t noded.inventory timeout=15\n" ..
     "if type($result) == \"map\" and $result.posture == \"verified\" and (\"\" .. $result.epoch) == " .. json_encode("" .. $epoch) .. " and $result.hash == " .. json_encode($hash) .. " then\n" ..
     "  print(\"MESH_VERIFY_OK\")\nelse\n  print(json_encode($result))\nend\n"

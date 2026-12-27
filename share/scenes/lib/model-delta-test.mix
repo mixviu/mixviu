@@ -1,0 +1,183 @@
+-- One replacement, including when a changed key cannot be named on the wire.
+$r = require("runtime.mix")
+fn check($ok, $label)
+  if not $ok then raise("MODEL_DELTA", $label) end
+end
+
+fn apply_change($old, $path, $value)
+  if len($path) == 0 then return $value end
+  $k = $path[0]
+  check(type($old) == "map" and $old[$k] != nil and $value != nil and $k != "" and not contains($k, "."), "unsafe path")
+  $old[$k] = apply_change($old[$k], slice($path, 1), $value)
+  return $old
+end
+
+fn verify($label, $old, $new, $expected)
+  $d = $r.model_delta($old, $new)
+  if $d == nil then
+    check($expected == nil and json_encode($old) == json_encode($new), $label)
+    return
+  end
+  check(json_encode($d.path) == json_encode($expected), $label .. " path " .. json_encode($d.path))
+  check(json_encode(apply_change($old, $d.path, $d.value)) == json_encode($new), $label .. " replay")
+end
+
+verify("equal", {x:[1,nil]}, {x:[1,nil]}, nil)
+verify("one leaf", {a:{b:1}}, {a:{b:2}}, ["a","b"])
+verify("two leaves", {a:{x:1,y:2}}, {a:{x:2,y:3}}, ["a"])
+$deep = 1
+$deeper = 2
+for $i = 1 to 40
+  $deep = {k:$deep}
+  $deeper = {k:$deeper}
+end
+verify("path stops at 32 keys", $deep, $deeper, split(trim(repeat("k ", 32)), " "))
+verify("two roots", {x:1,y:2}, {x:2,y:3}, [])
+verify("added", {a:{}}, {a:{x:1}}, ["a"])
+verify("removed", {a:{x:1}}, {a:{}}, ["a"])
+verify("removed and changed", {x:1,y:1}, {y:2}, [])
+verify("null key moved and sibling changed", {x:nil,y:1}, {z:nil,y:2}, [])
+verify("renamed", {a:{x:nil}}, {a:{y:1}}, ["a"])
+verify("map to scalar", {a:{}}, {a:0}, ["a"])
+verify("nil old", {a:{b:nil}}, {a:{b:false}}, ["a"])
+verify("nil new", {a:0}, {a:nil}, [])
+verify("dot", {a:{"x.y":0}}, {a:{"x.y":1}}, ["a"])
+verify("empty", {"":1}, {"":2}, [])
+verify("list", {a:[1]}, {a:[2]}, ["a"])
+verify("JSON type", {a:"1"}, {a:1}, ["a"])
+
+-- Fixed-seed trees with repeated keys, mixed leaves and varying depths.
+$seed = 7241
+fn draw($n)
+  global $seed
+  $seed = ($seed * 48271) % 2147483647
+  return $seed % $n
+end
+fn tree($depth)
+  if $depth == 0 or draw(3) == 0 then
+    return [nil,false,0,"1",1,[draw(9),nil],{}][draw(7)]
+  end
+  $m = {}
+  for $i = 1 to 3
+    $k = ["a","b","c","a.b","","d"][draw(6)]
+    $m[$k] = tree($depth - 1)
+  end
+  return $m
+end
+for $i = 1 to 180
+  $old = {left:tree(2), right:tree(2)}
+  $new = $old
+  if draw(3) != 0 then $new.left = tree(3) end
+  if draw(4) == 0 then $new.right = tree(2) end
+  for $j = 1 to draw(5)
+    $old = {wrap:$old}
+    $new = {wrap:$new}
+  end
+  $d = $r.model_delta($old, $new)
+  $actual = $d == nil ? $old : apply_change($old, $d.path, $d.value)
+  check(json_encode($actual) == json_encode($new), "generated " .. to_string($i))
+end
+print("PASS single-path model changes and 180 seeded replays")
+
+-- Like the original loader, the old endpoint ignores extra fields, replaces
+-- the entire model and returns revision even on an unchanged publication.
+$ctx = {loader:"scenes", name:"probe", generation:1}
+$wire = {calls:[], mode:"old", revision:0}
+fn model($n) = {clock:{minute:$n, text:to_string($n)}, title:repeat("t", 100)}
+fn loader($target, $command, $a)
+  $wire.calls = push($wire.calls, $command)
+  if $wire.mode == "raise" then raise("GONE", "disconnected") end
+  if $wire.mode == "transport" then return {ok:false, rc:20} end
+  if $wire.mode == "refuse" then return {ok:false, rc:21} end
+  if $wire.mode == "late refusal" then
+    $wire.mode = "new"
+    $_ = post(model(11))
+    return {ok:false,rc:21,value:{error_code:"SCENES_UPSTREAM"}}
+  end
+  if $command == "scenes.model" then
+    check(len($a) == 3 and $a.name != nil and $a.generation != nil and type($a.value) == "map", "legacy body")
+    $wire.model = $a.value
+  else
+    check($command == "scenes.model.patch", "separate verb")
+    if $wire.mode == "old" then return {ok:false,rc:21,value:"unknown command"} end
+    if $wire.mode == "stale" then return {ok:false,rc:21,value:{error_code:"SCENES_MODEL_BASE"}} end
+    if $wire.mode == "shell" then return {ok:false,rc:21,value:{error_code:"SCENES_UPSTREAM"}} end
+    check($a.base == $wire.revision and len($a) == 5, "last accepted base")
+    $wire.model = apply_change($wire.model, $a.path, $a.value)
+  end
+  $wire.revision = $wire.revision + 1
+  $reply = {name:$a.name, accepted:true, revision:$wire.revision}
+  if $wire.mode != "old" and $wire.mode != "missing" then $reply.patch_base = $wire.revision end
+  if $wire.mode == "malformed" then $reply.patch_base = to_string($wire.revision) end
+  if $wire.mode == "overlap" then
+    $wire.mode = "new"
+    $_ = post(model(9))
+  end
+  return {ok:true, rc:0, value:$reply}
+end
+fn post($model, $context = nil)
+  return $r.publish_model($context ?? $ctx, $model, fn($t,$c,$a) = loader($t,$c,$a))
+end
+fn expect_calls($label, $expected)
+  check(deep_eq($wire.calls, $expected), $label .. " " .. json_encode($wire.calls))
+  $wire.calls = []
+end
+$full = "scenes.model"
+$patch = "scenes.model.patch"
+for $i in [0,0,1] $_ = post(model($i)) end
+expect_calls("old loader", [$full,$full,$full])
+check(deep_eq($wire.model, model(1)), "unchanged legacy shape")
+$wire.mode = "new"
+$_ = post(model(1))
+$ack = post(model(2))
+check(deep_eq(post(model(2)), $ack) and deep_eq($wire.model, model(2)), "duplicate returns receipt")
+expect_calls("opt in", [$full,$patch])
+$wire.mode = "old"
+$_ = post(model(3))
+$_ = post(model(4))
+expect_calls("downgrade", [$patch,$full,$full])
+check(deep_eq($wire.model, model(4)), "downgrade keeps title")
+$wire.mode = "new"
+$_ = post(model(4))
+$wire.mode = "stale"
+$_ = post(model(5))
+expect_calls("stale", [$full,$patch,$full])
+$wire.mode = "refuse"
+check(not post(model(6)).ok, "whole retry can fail")
+$wire.mode = "new"
+$_ = post(model(6))
+expect_calls("one retry then forget", [$patch,$full,$full])
+for $mode in ["missing","malformed","transport","raise"]
+  $wire.mode = $mode
+  try
+    $_ = post(model(7))
+  catch $m, $e
+    check($mode == "raise" and $e.code == "GONE", "unexpected error")
+  end
+  $wire.mode = "new"
+  $_ = post(model(6))
+  expect_calls($mode, [$patch,$full])
+end
+$wire.mode = "overlap"
+$_ = post(model(8))
+$_ = post(model(9))
+$_ = post(model(10))
+expect_calls("late receipt", [$patch,$full,$patch])
+check(deep_eq($wire.model, model(10)), "latest publication wins")
+$wire.mode = "late refusal"
+check(not post(model(8)).ok and deep_eq($wire.model, model(11)), "late refusal cannot replay an old model")
+expect_calls("no stale retry", [$patch,$full])
+$wire.mode = "overlap"
+$_ = post({other:1})
+$_ = post(model(9))
+expect_calls("late whole receipt", [$full,$full])
+$wire.mode = "shell"
+$_ = post(model(10))
+expect_calls("shell refusal retries whole", [$patch,$full])
+$wire.mode = "new"
+$_ = post(model(10), merge($ctx,{generation:2}))
+$_ = post(model(10), merge($ctx,{name:"other"}))
+$_ = post({x:1})
+$_ = post({x:2})
+expect_calls("scope and encoded cost", [$full,$full,$full,$full])
+print("PASS publication compatibility, recovery and overlapping replies")

@@ -23,18 +23,19 @@ pub fn parent_geometry(space: &Space<Window>, parent: &WlSurface) -> Rectangle<i
 }
 
 pub fn new_fractional_scale(scale: f64, surface: &WlSurface) {
-    let integer_scale = scale.ceil() as i32;
     compositor::with_states(surface, |states| {
         if states.data_map.get::<NestedCompositorSurface>().is_some() {
             return;
         }
-        fractional_scale::with_fractional_scale(states, |fs| {
+        let scale = fractional_scale::with_fractional_scale(states, |fs| {
+            let scale = fs.preferred_scale().unwrap_or(scale);
             fs.set_preferred_scale(scale);
+            scale
         });
         send_surface_state(
             surface,
             states,
-            integer_scale,
+            scale.ceil() as i32,
             smithay::utils::Transform::Normal,
         );
     });

@@ -4,7 +4,8 @@ use crate::camera::transform::translate::transform::Transform;
 use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
-use dispatcher::state::Dispatch;
+use dispatcher::state::{Dispatch, PopupWindowBounds};
+use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -68,6 +69,18 @@ impl WireTrait for Orchestrator {
             .collect()
     }
 
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>) {
+        for world in self.worlds.iter() {
+            if let Some(space) = world.storage().try_get(&crate::host::space::base::SPACE) {
+                crate::comp::geometry::snapshot_popup_windows(
+                    &self.comp,
+                    &space.inner.state,
+                    snapshot,
+                );
+            }
+        }
+    }
+
     fn remember_focus_of(&mut self, surface: &WlSurface) {
         // Resolve the focused surface to its mapped toplevel window (across every world),
         // then stash it under the world it lives on. Non-toplevel focus (layer/UI) or a
@@ -121,11 +134,11 @@ impl WireTrait for Orchestrator {
             .cloned()
     }
 
-    fn prepare_initial_placement(&mut self, window: &Window) {
+    fn prepare_initial_placement(&mut self, window: &Window, dragged: bool) {
         let pid = ident::pid(window, &self.loader.display_handle);
         // Temporarily split compositor state from the world storage borrow.
         let mut comp = std::mem::take(&mut self.comp);
-        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid);
+        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid, dragged);
         self.comp = comp;
     }
 
@@ -351,19 +364,32 @@ impl WireTrait for Orchestrator {
         // `modify` caller relies on holds without anyone guarding it.
     }
 
-    fn surface_event(&mut self, event: dispatcher::wire::trait_::surface_event::SurfaceEvent) {
+    fn surface_event(&mut self, event: SurfaceEvent) {
         // A window took the primary seat's keyboard (a click, comp.window.focus,
         // an activation, focus-on-map, a workspace switch): the compositor UI
         // surface that held the keyboard lets go, since keys go UI-first when
         // the registry holds them (seat should_forward). Moving the seat's
         // focus to None (a click on UI, a scene dialog's grab) clears nothing.
-        if let dispatcher::wire::trait_::surface_event::SurfaceEvent::Focus(Some(_))
-        | dispatcher::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(Some(_)) = &event
+        if let SurfaceEvent::Focus(Some(_)) | SurfaceEvent::GuardedFocus(Some(_)) = &event
             && let Some(registry) = self.surface_mut().registry.as_mut()
         {
             registry.set_keyboard_focus(None);
         }
+        let dropped_grab = if let SurfaceEvent::Interactive {
+            handle,
+            op: InteractiveOp::Abandon,
+        } = &event
+            && let Some(grab) = self.comp.interactive
+            && self.comp.registry.id_for_handle(handle) == Some(grab.id)
+        {
+            Some(grab)
+        } else {
+            None
+        };
         self.comp.apply(event);
+        if let Some(grab) = dropped_grab {
+            self.finish_dropped_grab(grab);
+        }
     }
 
     fn committed_input_geometry(&mut self, surface: &WlSurface) {
@@ -371,11 +397,17 @@ impl WireTrait for Orchestrator {
         while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
             root = parent;
         }
-        if let Some(window) = find::in_space(&self.owning_space(&root).state, &root)
-            && crate::comp::input_geometry::observe(&window)
-        {
-            self.comp.mark_input_geometry_dirty();
+        let world = self
+            .surface_world(&root)
+            .unwrap_or_else(|| self.worlds.spawn_target());
+        let (comp, space) = self.comp_space_of_mut(world);
+        if let Some(window) = find::in_space(space, &root) {
+            comp.observe_committed_window(space, &window, surface);
         }
+    }
+
+    fn layer_input_geometry_changed(&mut self) {
+        self.comp.mark_input_geometry_dirty();
     }
 
     fn forget_withdrawn_x11(&mut self, surface: &X11Surface) {
@@ -618,6 +650,38 @@ impl WireTrait for Orchestrator {
 }
 
 impl Orchestrator {
+    /// Settle the window's minimum and resize configure after clearing a grab.
+    /// The caller clears it first: a window still grabbed is left alone.
+    pub(crate) fn finish_dropped_grab(&mut self, grab: crate::comp::Interactive) {
+        use protocols::window::shell;
+
+        debug_assert!(
+            self.comp
+                .interactive
+                .as_ref()
+                .is_none_or(|live| live.id != grab.id),
+            "the dropped grab must be cleared first"
+        );
+        if let Some(record) = self
+            .comp
+            .registry
+            .get(grab.id)
+            .filter(|record| record.mapped())
+            && let Some(window) =
+                crate::comp::window_for_handle(&self.comp, self.all_world_spaces(), record.handle())
+            && let Some(owner) = self.world_of_window(&window)
+        {
+            let (comp, space) = self.comp_space_of_mut(owner);
+            if grab.edges != 0 {
+                shell::unstage_resizing(&window);
+            }
+            let grew = crate::comp::geometry::apply_floating_minimum(comp, space, &window);
+            if grab.edges != 0 && !grew {
+                shell::send_pending(&window);
+            }
+        }
+    }
+
     /// [`WireTrait::reanchor_pointer`]'s body, with the output already resolved by
     /// the caller (see there for why it has to be).
     fn reanchor_pointer_here(&mut self) -> Point<f64, Logical> {

@@ -133,9 +133,11 @@ smithay::render_elements! {
 pub struct Elements<R: ImportMem> {
     pub front: Vec<ChromeElement<R>>,
     pub back: Vec<ChromeElement<R>>,
-    /// The rounded rectangle the window's content is cut to
-    /// ([`crate::clip::Clipped`]); `None` when nothing is cut (maximised).
+    /// The rounded rectangle the window's content is cut to, if any.
     pub clip: Option<crate::clip::Clip>,
+    /// Physical radii of the outline and shadow rasters, zero when absent.
+    pub outline_radius: f32,
+    pub shadow_radius: f32,
 }
 
 impl<R: ImportMem> Default for Elements<R> {
@@ -144,6 +146,8 @@ impl<R: ImportMem> Default for Elements<R> {
             front: Vec::new(),
             back: Vec::new(),
             clip: None,
+            outline_radius: 0.0,
+            shadow_radius: 0.0,
         }
     }
 }
@@ -207,25 +211,36 @@ struct LayoutKey {
     revision: u64,
     size: (i32, i32),
     theme: u64,
+    hidden: bool,
 }
 
 impl WindowChrome {
-    fn layout_key(&self, size: (i32, i32), generation: u64) -> LayoutKey {
+    fn layout_key(&self, size: (i32, i32), generation: u64, hidden: bool) -> LayoutKey {
         LayoutKey {
             revision: self.chrome.layout_revision(),
             size,
             theme: generation,
+            hidden,
         }
     }
 
-    fn layout(&mut self, theme: &crate::layout::DecoTheme, generation: u64) -> Rc<ChromeLayout> {
-        let key = self.layout_key(self.chrome.state().content_size, generation);
+    fn layout(
+        &mut self,
+        theme: &crate::layout::DecoTheme,
+        generation: u64,
+        hidden: bool,
+    ) -> Rc<ChromeLayout> {
+        let key = self.layout_key(self.chrome.state().content_size, generation, hidden);
         if let Some((cached, layout)) = &self.layout
             && *cached == key
         {
             return Rc::clone(layout);
         }
-        let layout = Rc::new(self.chrome.state().layout(theme));
+        let mut layout = self.chrome.state().layout(theme);
+        if hidden {
+            layout.hide_title_bar(theme.metrics.border_thickness);
+        }
+        let layout = Rc::new(layout);
         self.layout = Some((key, Rc::clone(&layout)));
         layout
     }
@@ -357,14 +372,15 @@ pub fn layout_for(window: &Window, size: crate::layout::Vec2) -> Option<Rc<Chrom
     let mut wc = cell.borrow_mut();
     let size = (size.x as i32, size.y as i32);
     let generation = crate::window::generation();
-    let key = wc.layout_key(size, generation);
+    let hidden = crate::title_bar::hidden(window);
+    let key = wc.layout_key(size, generation, hidden);
     if let Some((cached, layout)) = &wc.layout
         && *cached == key
     {
         return Some(Rc::clone(layout));
     }
     refresh(&mut wc.chrome, window, Size::from(size));
-    Some(wc.layout(&theme.deco, generation))
+    Some(wc.layout(&theme.deco, generation, hidden))
 }
 
 pub fn action_tip(
@@ -446,11 +462,12 @@ where
 
 /// `window`'s chrome around its content at `content` (physical px: the slot as
 /// drawn), at `scale` physical px per logical px (output scale × zoom),
-/// clipped to `clip` (the pane being drawn), for `pass`. Empty when the window
-/// gets no chrome ([`crate::window::decorated`]).
+/// clipped to `clip` (the pane being drawn), for `pass`. `fullscreen` is the
+/// compositor's placement, which can precede the client's committed state.
 pub fn elements<R>(
     renderer: &mut R,
     window: &Window,
+    fullscreen: bool,
     content: Rectangle<i32, Physical>,
     content_size: Size<i32, smithay::utils::Logical>,
     scale: f64,
@@ -466,12 +483,20 @@ where
     let Some(theme) = crate::window::installed() else {
         return out;
     };
-    if toplevel_has(window, xdg_toplevel::State::Fullscreen)
-        || window
-            .x11_surface()
-            .is_some_and(|x| x.is_fullscreen() || x.is_override_redirect())
-        || scale <= 0.0
+    let corners = crate::window::frame_corners(window, fullscreen, Some(&theme));
+    if corners.fullscreen || scale <= 0.0 {
+        return out;
+    }
+    let s = scale as f32;
+    let radius = corners.radius * s;
+    let content_clip =
+        |rect| (corners.owns_content && radius > 0.0).then_some(crate::clip::Clip { rect, radius });
+    // Override-redirect windows only get the content clip, never a frame.
+    if window
+        .x11_surface()
+        .is_some_and(|x| x.is_override_redirect())
     {
+        out.clip = content_clip(content);
         return out;
     }
     let ChromeTheme { deco, .. } = &*theme;
@@ -482,11 +507,11 @@ where
     };
     let mut wc = cell.borrow_mut();
     let state = refresh(&mut wc.chrome, window, content_size);
-    let ssd = crate::window::decorated(window);
-    let mut layout = (*wc.layout(deco, crate::window::generation())).clone();
-    let s = scale as f32;
+    let ssd = corners.ssd;
+    let hidden = corners.hidden;
+    let mut layout = (*wc.layout(deco, crate::window::generation(), hidden)).clone();
     let extents = if ssd {
-        DecoExtents::of(deco)
+        crate::window::frame_extents(window, deco)
     } else {
         DecoExtents::default()
     };
@@ -495,13 +520,11 @@ where
     }
 
     // The frame's physical origin: the content's corner less the extents.
-    let origin = Point::<i32, Physical>::from((
-        content.loc.x - (extents.left * s).round() as i32,
-        content.loc.y - (extents.top * s).round() as i32,
-    ));
+    let pixels = |logical: f32| (logical * s).round() as i32;
+    let origin = content.loc - Point::from((pixels(extents.left), pixels(extents.top)));
 
     // CSD retains its own titlebar and input geometry.
-    if ssd {
+    if ssd && !hidden {
         // Titlebar band.
         let key = RasterKey {
             commit: wc.chrome.commit(),
@@ -548,22 +571,13 @@ where
             }
         }
     }
-    // The frame, rounded all the way round unless maximised: the content is cut
-    // to it (phase 2, `clip::Clipped`), the titlebar band rounds its top.
-    let radius = if state.maximized || (!ssd && !theme.clip_floating) {
-        0.0
-    } else {
-        deco.metrics.corner_radius * s
-    };
-    let frame_w = (layout.window.w * s).round() as i32;
-    let frame_h = (layout.window.h * s).round() as i32;
+    // Round each inset from the same physical content rect. Rounding the
+    // whole frame independently can move its far edges when the bar toggles.
+    let extra_width = (layout.window.w - layout.content.w - extents.left - extents.right).max(0.0);
+    let frame_w = content.size.w + pixels(extents.left) + pixels(extents.right + extra_width);
+    let frame_h = content.size.h + pixels(extents.top) + pixels(extents.bottom);
     let frame_rect = Rectangle::<i32, Physical>::new(origin, (frame_w, frame_h).into());
-    if radius > 0.0 {
-        out.clip = Some(crate::clip::Clip {
-            rect: frame_rect,
-            radius,
-        });
-    }
+    out.clip = content_clip(frame_rect);
     // Logged when it changes (map, move, resize, maximise), not per frame:
     // what the content is cut to, for diagnosis.
     if wc.last_clip != out.clip {
@@ -591,13 +605,6 @@ where
             theme.palette.outline_unfocused
         };
         let b = s;
-        // A client supplying its own rounded alpha still gets a rounded
-        // compositor outline; disabling the content clip must not square it.
-        let radius = if state.maximized {
-            0.0
-        } else {
-            deco.metrics.corner_radius * s
-        };
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
         let rr = radius.ceil().max(b.ceil()) as i32;
         let colour = [border.r, border.g, border.b, border.a];
@@ -635,7 +642,8 @@ where
             wc.commit.increment();
         }
         let ids = ensure_ids(&mut wc.outline_ids);
-        if let Some((_, buffer, rr)) = &wc.outline {
+        if let Some((key, buffer, rr)) = &wc.outline {
+            out.outline_radius = f32::from_bits(key.radius_bits);
             let c = *rr;
             let cols = [
                 (0, c, 0.0, c as f64),
@@ -677,11 +685,6 @@ where
     let shadow = deco.metrics.shadow;
     let alpha = deco.shadow_alpha(state.focus());
     if alpha > 0.0 && shadow.softness > 0.0 {
-        let radius = if state.maximized {
-            0.0
-        } else {
-            deco.metrics.corner_radius * s
-        };
         let softness = shadow.softness * s;
         let skey = ShadowKey {
             radius_bits: radius.to_bits(),
@@ -703,16 +706,13 @@ where
             wc.shadow_commit.increment();
         }
         let ids = ensure_ids(&mut wc.shadow_ids);
-        if let Some((_, buffer, corner)) = &wc.shadow {
+        if let Some((key, buffer, corner)) = &wc.shadow {
+            out.shadow_radius = f32::from_bits(key.radius_bits);
             let c = *corner as i32;
             let soft = softness.round() as i32;
             let frame = Rectangle::<i32, Physical>::new(
                 (origin.x, origin.y + (shadow.offset_y * s).round() as i32).into(),
-                (
-                    (layout.window.w * s).round() as i32,
-                    (layout.window.h * s).round() as i32,
-                )
-                    .into(),
+                frame_rect.size,
             );
             // The shadow box is the frame grown by the softness.
             let (x0, y0) = (frame.loc.x - soft, frame.loc.y - soft);
@@ -781,27 +781,27 @@ mod layout_tests {
             ..Default::default()
         };
         chrome.chrome.update(state.clone(), 1);
-        let first = chrome.layout(&theme, 1);
-        assert!(Rc::ptr_eq(&first, &chrome.layout(&theme, 1)));
+        let first = chrome.layout(&theme, 1, false);
+        assert!(Rc::ptr_eq(&first, &chrome.layout(&theme, 1, false)));
         let mut hovered = state.clone();
         hovered.hovered = Some(CaptionButton::Close);
         chrome.chrome.update(hovered, 1);
-        assert!(Rc::ptr_eq(&first, &chrome.layout(&theme, 1)));
+        assert!(Rc::ptr_eq(&first, &chrome.layout(&theme, 1, false)));
         let mut resized = state;
         resized.content_size.0 = 800;
         chrome.chrome.update(resized, 1);
-        let second = chrome.layout(&theme, 1);
+        let second = chrome.layout(&theme, 1, false);
         assert!(!Rc::ptr_eq(&first, &second));
         let mut renamed = chrome.chrome.state().clone();
         renamed.title = "Renamed".into();
         chrome.chrome.update(renamed, 1);
-        let third = chrome.layout(&theme, 1);
+        let third = chrome.layout(&theme, 1, false);
         assert!(!Rc::ptr_eq(&second, &third));
         let mut actions = chrome.chrome.state().clone();
         actions.actions.revision = 1;
         chrome.chrome.update(actions, 1);
-        let fourth = chrome.layout(&theme, 1);
+        let fourth = chrome.layout(&theme, 1, false);
         assert!(!Rc::ptr_eq(&third, &fourth));
-        assert!(!Rc::ptr_eq(&fourth, &chrome.layout(&theme, 2)));
+        assert!(!Rc::ptr_eq(&fourth, &chrome.layout(&theme, 2, false)));
     }
 }

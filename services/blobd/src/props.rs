@@ -7,7 +7,7 @@ use props::{PropDescribe, PropPath, PropTree, PropType, PropValue};
 /// dispatches.
 #[derive(Debug, Clone)]
 pub struct PropsInput {
-    /// `<ip>:<port>` of the byte lane (the WG-bound HTTP listener).
+    /// `<ip>:<port>` of the byte lane (the mesh-bound HTTP listener).
     pub lane_bind: String,
     pub lane_port: u16,
     pub root: String,
@@ -89,7 +89,7 @@ impl PropTree for BlobProps {
             "bind" => PropDescribe::leaf(
                 path.clone(),
                 PropType::String,
-                "Byte-lane bind address (<ip>:<port>); the WG-proven HTTP listener serving /blob.",
+                "Byte-lane bind address (<ip>:<port>); the mesh-proven HTTP listener serving /blob.",
             ),
             "port" => PropDescribe::leaf(
                 path.clone(),

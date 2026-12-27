@@ -402,6 +402,11 @@ fn input_event<I: InputBackend>(
         );
     }
     if forward {
+        // The session lock's rule at delivery: locked, the key reaches a
+        // lock surface or nothing, whatever focused this seat.
+        if let Some(handle) = world::comp::injection::seat(_loop, seat) {
+            _loop.state.keep_seat_off_clients(&handle);
+        }
         if seat == surfaces::SeatKind::Human
             && !keyboard.is_grabbed()
             && !_loop.state.seat.seat.input_method().keyboard_grabbed()
@@ -492,6 +497,9 @@ fn inject_key_event(
     if ui_focused {
         ui_handle(_loop, key_code.raw(), keysym, key_state);
     } else {
+        // The session lock's rule at delivery (as `input_event`).
+        let human = _loop.state.seat.seat.clone();
+        _loop.state.keep_seat_off_clients(&human);
         keyboard.input_forward(
             &mut _loop.state,
             key_code,

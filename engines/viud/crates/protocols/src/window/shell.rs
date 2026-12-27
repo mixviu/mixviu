@@ -34,7 +34,9 @@
 use smithay::desktop::Window;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use smithay::xwayland::xwm::WmAllowedAction;
 use std::sync::Mutex;
 
@@ -357,6 +359,24 @@ fn stamp_tearing_target(
 /// windows their resize.
 pub fn can_stage(window: &Window) -> bool {
     window.toplevel().is_some() || window.x11_surface().is_some()
+}
+
+/// Whether the compositor has configured or staged xdg `Resizing`.
+pub fn resizing(window: &Window) -> bool {
+    let Some(toplevel) = window.toplevel() else {
+        return false;
+    };
+    with_states(toplevel.wl_surface(), |states| {
+        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+            return false;
+        };
+        let data = data.lock().unwrap();
+        let resizing = xdg_toplevel::State::Resizing;
+        data.server_pending
+            .as_ref()
+            .is_some_and(|state| state.states.contains(resizing))
+            || data.current_server_state().states.contains(resizing)
+    })
 }
 
 /// Clear the `Resizing` state an interactive drag set. X11 has no such state — the

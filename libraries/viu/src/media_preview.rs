@@ -18,16 +18,15 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
             Some(path),
         )?)
     } else {
+        crate::raster_decode::check_jpeg(&mut std::io::Cursor::new(&bytes))?;
         let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(8192);
         limits.max_image_height = Some(8192);
         limits.max_alloc = Some(256 * 1024 * 1024);
         reader.limits(limits);
-        reader
-            .into_decoder()
-            .and_then(crate::raster_decode::decode_upright)
-            .map_err(|e| e.to_string())?
+        crate::raster_decode::guard_decode(|| reader.into_decoder())
+            .and_then(crate::raster_decode::decode_upright)?
             .upright()
     };
     let display = if decoded.width().max(decoded.height()) > 2048 {

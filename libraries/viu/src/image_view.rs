@@ -6,6 +6,17 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Key = (String, String);
 pub fn validate(value: &Value) -> Result<(), String> {
+    if !value["video"].is_null()
+        && (value["handle"].is_null()
+            || value["retained"] != true
+            || value["video"].as_str().is_none_or(|path| {
+                path.len() > 4096
+                    || !path.starts_with('/')
+                    || !path.to_ascii_lowercase().ends_with(".webm")
+            }))
+    {
+        return Err("video requires an absolute WebM path and retained poster".into());
+    }
     if !["none", "pending", "ready", "skipped", "failed"]
         .contains(&value["phase"].as_str().unwrap_or(""))
     {
@@ -916,7 +927,7 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
     validate(value)
 }
 pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage, String> {
-    use crate::raster_decode::{decode_avif, decode_bounded_upright, raster_format};
+    use crate::raster_decode::{check_jpeg, decode_avif, decode_bounded_upright, raster_format};
     use image::ImageFormat;
 
     const MAX_PIXELS: u64 = 16_777_216;
@@ -934,6 +945,7 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Result<egui::ColorImage,
                 | ImageFormat::WebP
                 | ImageFormat::Gif),
             ) => {
+                check_jpeg(&mut std::io::Cursor::new(&bytes))?;
                 let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
                 let mut limits = image::Limits::default();
                 limits.max_image_width = Some(8192);

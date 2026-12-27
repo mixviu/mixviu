@@ -338,45 +338,8 @@ impl Widget {
             return Ok(self.combo_width(ui) + 2.0 * ui.spacing().button_padding.x);
         }
         if self.kind == "menubar" && self.properties["style"] == "gold" {
-            let c = toolkit::chrome::Chrome::of(ui.ctx());
-            let form = toolkit::menu::form(ui.ctx());
-            if form["hosted"] == true {
-                return Ok(0.0);
-            }
-            let width = if form["effective"] == "bar" {
-                self.value(model)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|menu| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                menu["label"].as_str().unwrap_or("").into(),
-                                toolkit::chrome::Chrome::menu_font(ui.style()),
-                                c.palette.text,
-                            )
-                            .size()
-                            .x
-                            + 2.0 * c.metrics.menu_title_padding.x
-                    })
-                    .sum()
-            } else {
-                c.style.icon_button as f32
-            };
-            let mark = if crate::window_frame::client_of(ui.ctx())
-                && self.properties["header_icon"].is_string()
-            {
-                c.metrics.mark + c.metrics.mark_gap
-            } else {
-                0.0
-            };
-            return Ok(width
-                + mark
-                + if c.menu_side != design::MenuSide::Center {
-                    c.metrics.title_bar_margin
-                } else {
-                    0.0
-                });
+            let form = toolkit::menu::effective(ui.ctx());
+            return Ok(self.gold_menu_width(ui, model, form));
         }
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             if self.properties["hostable"] == false {
@@ -519,14 +482,52 @@ impl Widget {
             })
     }
 
+    fn gold_menu_width(&self, ui: &egui::Ui, model: &Value, form: design::MenuStyle) -> f32 {
+        let c = toolkit::chrome::Chrome::of(ui.ctx());
+        let width = match form {
+            design::MenuStyle::Titlebar => return 0.0,
+            // The menu button is a plain icon button, not a title bar control.
+            design::MenuStyle::Button => {
+                toolkit::button::IconButton::side_of(ui.ctx(), Default::default())
+            }
+            design::MenuStyle::Bar => crate::native_menu::row_width(
+                ui,
+                self.value(model)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|menu| menu["label"].as_str().unwrap_or("")),
+            ),
+        };
+        let mark = if crate::window_frame::client_of(ui.ctx())
+            && self.properties["header_icon"].is_string()
+        {
+            c.metrics.mark + c.metrics.mark_gap
+        } else {
+            0.0
+        };
+        let pad = if c.menu_side != design::MenuSide::Center {
+            c.metrics.title_bar_margin
+        } else {
+            0.0
+        };
+        width + mark + pad
+    }
+
     /// The native header keeps its standard tail while optional actions give
     /// up room. Measure that tail with the current theme, just like its icons.
     pub fn minimum_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
+        if self.kind == "menubar" && self.properties["style"] == "gold" {
+            let compact = self.gold_menu_width(ui, model, design::MenuStyle::Button);
+            return Ok(self.intrinsic_width(ui, model)?.min(compact));
+        }
         if self.kind == "command-bar"
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
         {
-            let mut tail = model.clone();
+            // Intrinsic width reads just this command bar's value. The
+            // application model can be much larger than the title bar.
+            let mut tail = json!({"values":{}});
             let items = self
                 .value(model)
                 .as_array()
@@ -1198,6 +1199,15 @@ impl Widgets {
         self.focus_selection = selection;
         Ok(())
     }
+    /// Take the pending focus, so that a pass that only measures leaves it for
+    /// the pass that shows the widget.
+    pub fn hold_focus(&mut self) -> (Option<String>, Option<[usize; 2]>) {
+        (self.focus.take(), self.focus_selection.take())
+    }
+    /// Give back what [`hold_focus`](Self::hold_focus) took.
+    pub fn restore_focus(&mut self, held: (Option<String>, Option<[usize; 2]>)) {
+        (self.focus, self.focus_selection) = held;
+    }
     pub fn image_states(&self) -> Value {
         self.images.states()
     }
@@ -1456,16 +1466,77 @@ impl Widgets {
                     // Reserve the right fields before laying out the notice.
                     let mut rect = ui.available_rect_before_wrap();
                     let fields = value["right"].as_array().unwrap();
+                    let spacing = ui.spacing().item_spacing.x;
                     if !fields.is_empty() {
                         let right = ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                for item in fields {
-                                    ui.small(item.as_str().unwrap());
+                                let mut remaining = rect.width();
+                                let mut visible = Vec::with_capacity(fields.len());
+                                // Fit the most important fields first. Paint the
+                                // retained suffix in its original order.
+                                for field in fields.iter().rev() {
+                                    let text = egui::RichText::new(field.as_str().unwrap()).small();
+                                    let mut job = std::sync::Arc::unwrap_or_clone(
+                                        egui::WidgetText::from(text).into_layout_job(
+                                            ui.style(),
+                                            egui::FontSelection::Default,
+                                            ui.text_valign(),
+                                        ),
+                                    );
+                                    job.halign = egui::Align::RIGHT;
+                                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                                    if galley.size().x > remaining {
+                                        if visible.is_empty() && remaining > 0.0 {
+                                            let mut job = (*galley.job).clone();
+                                            job.wrap = egui::text::TextWrapping::truncate_at_width(
+                                                remaining,
+                                            );
+                                            let elided =
+                                                ui.fonts_mut(|fonts| fonts.layout_job(job));
+                                            if elided.size().x <= remaining {
+                                                visible.push(elided);
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    remaining -= galley.size().x + spacing;
+                                    visible.push(galley);
+                                }
+                                ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                                // Omitted fields still have their full accessible labels.
+                                let omitted = &fields[..fields.len() - visible.len()];
+                                let sense = if ui.memory(|m| m.options.screen_reader) {
+                                    Sense::focusable_noninteractive()
+                                } else {
+                                    Sense::hover()
+                                };
+                                for (index, field) in omitted.iter().enumerate() {
+                                    let response = ui.interact(
+                                        egui::Rect::from_min_size(
+                                            rect.right_top(),
+                                            egui::Vec2::ZERO,
+                                        ),
+                                        ui.make_persistent_id(("omitted-status-field", index)),
+                                        sense,
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            ui.is_enabled(),
+                                            field.as_str().unwrap(),
+                                        )
+                                    });
+                                }
+                                for galley in visible.into_iter().rev() {
+                                    ui.add(egui::Label::new(galley));
                                 }
                             },
                         );
-                        rect.max.x = (right.response.rect.left() - ui.spacing().item_spacing.x)
+                        // With no field drawn the row has no left edge: keep the
+                        // whole bar for the notice.
+                        rect.max.x = (right.response.rect.left() - spacing)
+                            .min(rect.max.x)
                             .max(rect.min.x);
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -2072,7 +2143,7 @@ impl Widgets {
                         )
                     } else if widget.properties["style"] == "selectable" {
                         let response = toolkit::selectable(ui, checked, widget.text("text"));
-                        if response.clicked() {
+                        if toolkit::toggle::flipped(&response) {
                             checked = !checked;
                         }
                         response
@@ -2083,7 +2154,7 @@ impl Widgets {
                         ))
                     }
                 };
-                if r.changed() || r.clicked() {
+                if checked != value.as_bool().unwrap_or(false) {
                     changed = Some(json!(checked));
                 }
                 r
@@ -2332,7 +2403,7 @@ impl Widgets {
                             metrics,
                             column == 0,
                         );
-                        if header.clicked() {
+                        if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
                                 id: id.clone(),
                                 action: "sort".into(),
@@ -2379,7 +2450,7 @@ impl Widgets {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
-                    if header.clicked() {
+                    if toolkit::toggle::flipped(&header) {
                         events.push(Intent {
                             id: id.clone(),
                             action: "expand".into(),
@@ -2518,7 +2589,7 @@ impl Widgets {
                 if open {
                     ui.small(widget.text("body"));
                 }
-                if r.clicked() {
+                if toolkit::toggle::flipped(&r) {
                     open = !open;
                     changed = Some(json!(open));
                 }
@@ -2806,6 +2877,25 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         ));
     }
     text
+}
+
+#[test]
+fn gold_bar_minimum_matches_a_full_model_with_only_standard_actions() {
+    let mut bar = Widget::new("bar", "command-bar", "", json!([]));
+    bar.properties = json!({"style":"gold"});
+    let model = json!({"values":{
+        "bar":[{"id":"custom"},{"id":"help.keys","label":"Keys"},{"id":"view.mode.dark","enabled":false}],
+        "other":"unrelated text"
+    }});
+    egui::Context::default()
+        .run_ui(Default::default(), |ui| {
+            let minimum = bar.minimum_width(ui, &model).unwrap();
+            assert!(minimum > 0.0 && minimum < bar.intrinsic_width(ui, &model).unwrap());
+            let mut previous = model.clone();
+            previous["values"]["bar"].as_array_mut().unwrap().remove(0);
+            assert_eq!(minimum, bar.intrinsic_width(ui, &previous).unwrap());
+        })
+        .drop_without_applying_deltas();
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 - The desktop bundle expects `/opt/mix`. A user-owned prefix works for the headless engines. See [install from source](../README.md#install-from-source).
 - The Alpha desktop targets a single-user desk, with a session on its own virtual terminal. See the [desktop and server kind](architecture.md#desktop-and-server-kind).
 - Manual desktop setup is still undocumented for newcomers. The [quickstart](quickstart.md) covers a private, user-only Bus and a service call.
+- A release signature says what the release process published. It does not prove a clean or reproducible build. The signing key is kept away from the build machines and the repository, but there is no dedicated or offline signing machine yet: whoever controls the maintainer's administrator account could sign with it. See [install](install.md).
 
 ## Services, apps and media
 

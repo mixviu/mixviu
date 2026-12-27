@@ -41,8 +41,12 @@ fn snapshot()
   return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog == nil ? {occupied:false} : merge($st.dialog,{occupied:true}), panels:$panels}
 end
 
+fn view()
+  return json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+end
+
 fn changed()
-  $view = json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+  $view = view()
   if $view == $st.published then return end
   $st.published = $view
   $st.revision = $st.revision + 1
@@ -104,6 +108,18 @@ end
 on shell.scene.load
   note("shell.scene.load")
   $a = req()
+  -- A library retry resubmits the mounted scenes as one batch.
+  if type($a.sources) == "list" then
+    $revisions = {}
+    for $item in $a.sources
+      $name = $loader.document($item.source).name
+      $st.counter = $st.counter + 1
+      $st.scenes[$name].revision = $st.counter
+      $revisions[$name] = $st.counter
+    end
+    reply(0, json_encode({revisions:$revisions}))
+    return
+  end
   if type($a.model_generation) != "number" or $a.model_generation < 0 or floor($a.model_generation) != $a.model_generation then
     refuse("SCENE_MODEL_GENERATION", "model_generation must be an exact nonnegative integer")
     return
@@ -219,7 +235,6 @@ end
 
 -- A hold changes presentation, never the persisted page or mode.
 on shell.panel.hold
-  global $holds
   note("shell.panel.hold")
   $a = req()
   if not contains($EDGES,$a.edge) or type($a.owner)!="string" or type($a.held)!="bool" then
@@ -252,6 +267,24 @@ on shell.panel.mode
   if $loss.hold and $a.mode == "pinned" then $loss.edge = $a.edge end
   $st.panels[$a.edge].pinned = $a.mode == "pinned"
   reply(0, json_encode({accepted:true, applied:true}))
+  changed()
+end
+
+-- The loader sends its saved edge modes before it mounts anything.
+on shell.panel.modes.adopt
+  note("shell.panel.modes.adopt")
+  $modes = req().modes
+  if type($modes) != "map" then refuse("INVALID_ARGS", "a modes map is required"); return end
+  $owners = {}
+  for each $edge in $EDGES
+    $owners[$edge] = "scenes"
+    if has_key($modes, $edge) then
+      $st.panels[$edge].mode = $modes[$edge]
+      $st.panels[$edge].visible = $modes[$edge] != "hidden"
+      $st.panels[$edge].pinned = $modes[$edge] == "pinned"
+    end
+  end
+  reply(0, json_encode({generation:$st.generation, applied:keys($modes), owners:$owners}))
   changed()
 end
 
@@ -319,4 +352,4 @@ on fake.validation
   reply(0, json_encode({refuse_writes:$st.refuse_writes}))
 end
 
-$st.published = json_encode({dialog:$st.dialog, panels:$st.panels})
+$st.published = view()

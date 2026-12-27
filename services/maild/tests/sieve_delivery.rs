@@ -31,9 +31,10 @@ impl Fixture {
         let account = db::account::get_by_email(&db.conn, "bob@example.com")
             .await?
             .unwrap();
-        let ms = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-            tmp.path().join("mds"),
-        )?)));
+        let ms = Arc::new(SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.com",
+        ));
         for id in [1, 2] {
             for (name, role) in [
                 ("Inbox", "\\Inbox"),
@@ -345,7 +346,8 @@ async fn native_bus_submission_enforces_recipient_and_rate_guards() -> Result<()
     ] {
         let cmd = ::bus::IncomingCommand { generation:0,from:"test".into(),command:"maild.submit".into(),id:None,args:serde_json::Value::Null,headers:Default::default(),body:serde_json::json!({"operation_id":id,"account":"alice@example.com","to":[to],"subject":"guard","text":"body"}).to_string() };
         let (rc, body) =
-            maild::bus::submission::dispatch(&cmd, &f.db, &f.ms, &aliases, 1024 * 1024).await;
+            maild::bus::submission::dispatch(&cmd, "operator", &f.db, &f.ms, &aliases, 1024 * 1024)
+                .await;
         assert_eq!(rc == 0, ok, "{body}");
     }
     assert_eq!(f.count("Inbox"), 1);
@@ -983,7 +985,9 @@ async fn native_submission_runs_recipient_sieve() -> Result<()> {
         Arc::new(::props::MemoryStore::new("maild")),
     ));
     let cmd = ::bus::IncomingCommand { generation:0,from:"test".into(),command:"maild.submit".into(),id:None,args:serde_json::Value::Null,headers:Default::default(),body:serde_json::json!({"operation_id":"sieve-submission","account":"alice@example.com","to":["bob@example.com"],"subject":"local sieve","text":"hello"}).to_string() };
-    let result = maild::bus::submission::dispatch(&cmd, &f.db, &f.ms, &aliases, 1024 * 1024).await;
+    let result =
+        maild::bus::submission::dispatch(&cmd, "operator", &f.db, &f.ms, &aliases, 1024 * 1024)
+            .await;
     assert_eq!(result.0, 0, "{}", result.1);
     assert_eq!(f.count("FromSubmission"), 1);
     assert_eq!(f.count("Inbox"), 0);
@@ -1011,7 +1015,7 @@ return "Inbox""#,
         },
     )?;
     f.script(r#"if allof(header :is "X-Mix-Spam-Verdict" "UNKNOWN",header :is "X-Mix-Spam-Score" "0.0000") { keep; } else { discard; }"#).await?;
-    let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Verdict: SPAM\r\nX-Mix-Spam-Score: 99\r\n\r\nbody";
+    let bytes = b"Authentication-Results: mail.example.com; auth=pass smtp.auth=victim@example.org\r\nAuthentication-Results: peer.example.org; spf=pass\r\nFrom: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Verdict: SPAM\r\nX-Mix-Spam-Score: 99\r\n\r\nbody";
     let hash = f.ms.mds().put_blob(bytes)?;
     let drafts = f.ms.mailbox_by_role(2, MailboxRole::Drafts)?.unwrap();
     let (item, _) = f.ms.create_email(
@@ -1053,6 +1057,14 @@ return "Inbox""#,
         f.ms.list_emails_in_mailbox(1, mailbox, ListOpts::default())?;
     let bytes = f.ms.mds().get_blob(&records[0].blob_hash)?;
     let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains("victim@example.org"),
+        "JMAP retained forged own-host results"
+    );
+    assert!(
+        String::from_utf8_lossy(&bytes)
+            .contains("Authentication-Results: peer.example.org; spf=pass")
+    );
     assert_eq!(parsed.header_values("X-Mix-Spam-Verdict").count(), 1);
     assert_eq!(
         parsed

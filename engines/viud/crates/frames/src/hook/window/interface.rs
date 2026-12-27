@@ -181,6 +181,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             WindowLifecycleEvent::DragSettled(_surface) => {}
             WindowLifecycleEvent::Destroyed(uuid, activation, discard_placeholder) => {
                 _destroy(_loop, uuid, discard_placeholder);
+                _loop.inner.output_scales.forget(uuid);
 
                 // CHECK: Token is cleared on surface deletion. if a splash screen uses this token, it will be removed and no longer valid.
                 //
@@ -295,6 +296,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // The shared deferral check retains off-world candidates. Camera, usable
     // area and draw-order policy below require this owner to be current.
     debug_assert_eq!(owner_world, state.inner.worlds.spawn_target());
+    let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+    world::comp::expected::prepare_map(comp, space, &window);
     // Clients ask for tearing through wp_tearing_control_v1; nothing is
     // inferred from the window's process.
     // A toplevel that maps while an `xdg_toplevel_drag_v1` is ALREADY carrying it
@@ -411,7 +414,17 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         geometry.size = area.size;
         area.loc
     } else {
-        Point::<f64, Logical>::from((x, y)).to_i32_round()
+        let base = Point::<f64, Logical>::from((x, y)).to_i32_round();
+        if carried.is_none()
+            && parented.is_none()
+            && x11_placed.is_none()
+            && window.toplevel().is_some()
+            && !shell::has_parent(&window)
+        {
+            world::comp::usable::step_aside(state, &window, base, geometry.size)
+        } else {
+            base
+        }
     };
 
     state
@@ -435,9 +448,12 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         slot::set_expected_auto(&window);
     } else {
         slot::set_expected_size(&window, geometry.size);
-        shell::stage(&window, geometry.size, false);
-        shell::send_initial_placement(&window);
-        dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+        if !world::comp::geometry::apply_floating_minimum(comp, space, &window) {
+            shell::stage(&window, geometry.size, false);
+            shell::send_initial_placement(&window);
+            dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        }
     }
 
     // Register the window in the spatial world's draw-order authority

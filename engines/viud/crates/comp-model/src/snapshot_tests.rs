@@ -142,6 +142,8 @@ fn fixture() -> CompSnapshot {
         minimized: false,
         workspace: None,
         decoration: None,
+        title_bar: None,
+        title_bar_reason: None,
         menu_button: false,
         action_count: 0,
         layer: Some(LayerSnapshot {
@@ -181,6 +183,8 @@ fn fixture() -> CompSnapshot {
         minimized: false,
         workspace: Some(1),
         decoration: Some("server"),
+        title_bar: Some("shown"),
+        title_bar_reason: None,
         menu_button: false,
         action_count: 0,
         layer: None,
@@ -189,6 +193,7 @@ fn fixture() -> CompSnapshot {
         window: WindowExtras {
             wayland_surface_id: 0,
             content_clipped: false,
+            square_corners: false,
             fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
@@ -243,8 +248,13 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            title_bar: Some("shown"),
+            title_bar_reason: None,
+            interactive: None,
+            resizing: false,
             wayland_surface_id: 0,
             content_clipped: false,
+            square_corners: false,
             fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,
@@ -472,6 +482,24 @@ fn menu_diagnostics_are_selectable_read_only_properties() {
         let descriptor: Value = serde_json::from_str(&describe(&snapshot, &path).unwrap()).unwrap();
         assert_eq!(descriptor["mutable"], false);
     }
+}
+
+#[test]
+fn a_redacted_title_bar_reads_null_on_the_windows_row() {
+    let snapshot = fixture();
+    let shown = &snapshot.surfaces["s2"];
+    let row = serde_json::to_value(project_window_row(shown)).unwrap();
+    assert_eq!(row["title_bar"], "shown");
+    // The session lock redacts the surface row to null; the windows row
+    // must say unknown too, not claim the app draws its own bar.
+    let redacted = SurfaceSnapshot {
+        title_bar: None,
+        title_bar_reason: None,
+        ..shown.clone()
+    };
+    let row = serde_json::to_value(project_window_row(&redacted)).unwrap();
+    assert_eq!(row.get("title_bar"), Some(&Value::Null));
+    assert_eq!(row.get("title_bar_reason"), Some(&Value::Null));
 }
 
 #[test]
@@ -731,16 +759,22 @@ fn descriptor_table_and_serialised_fixture_have_exact_parity() {
     let mut snapshot = fixture();
     let tree = serde_json::to_value(&snapshot).expect("fixture serialises");
     let mut leaves = flattened_paths(&tree);
-    // Both nullable shapes belong to the schema: the absent record is a
-    // leaf, while a saved record exposes its geometry fields.
-    snapshot.windows.values_mut().next().unwrap().float_geometry = Some(FloatGeometrySnapshot {
+    // Nullable objects contribute a leaf when absent and child leaves when present.
+    let window = snapshot.windows.values_mut().next().unwrap();
+    window.interactive = Some(InteractiveSnapshot {
+        op: "resize",
+        edges: 10,
+        seat: "human",
+        source: "client",
+    });
+    window.float_geometry = Some(FloatGeometrySnapshot {
         x: 1,
         y: 2,
         w: 640,
         h: 480,
         output: "o_dp_1".into(),
     });
-    snapshot.windows.values_mut().next().unwrap().clip = Some(crate::request::ClipRect {
+    window.clip = Some(crate::request::ClipRect {
         x: 0.0,
         y: 0.0,
         width: 64.0,

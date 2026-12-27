@@ -1,13 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
+-- version: 0.1.1
 -- Run as the session user with the session's environment and native Bus.
 $check = require("lib/desktop_readiness.mix")
 $io = require("lib/scenes_io.mix")
 $host = env("SCENE_HOST","shell")
 $dir = trim(run_argv_must(["mktemp","-d",env("MIX_VAR") .. "/.desk-check.XXXXXX"]))
 $path = $dir .. "/frame.ppm"
-fn capture_full_frame()
-  $io.rpc("comp","comp.capture.frame",{format:"ppm",path:$path,cursor:false})
+fn capture_full_frame($rpc)
+  $rpc("comp","comp.capture.frame",{format:"ppm",path:$path,cursor:false})
   try
     return $check.frame_kind(read_file_bytes($path,134217729))
   catch $message
@@ -17,9 +17,11 @@ end
 $problem = nil
 try
   $deadline = monotonic() + 25
+  -- The caller ends this check at 45 s, and one request may take 5 s.
+  $rpc = fn($t,$c,$a)=$check.ask_in_time($io.rpc,$deadline + 10,$t,$c,$a)
   loop
     try
-      $problem = $check.check_desktop($host,$io.rpc,fn()=capture_full_frame())
+      $problem = $check.check_desktop($host,$rpc,fn()=capture_full_frame($rpc))
     catch $message,$error
       $details = $error.details ?? {}
       $problem = ($details.command ?? "desktop probe") .. " failed: " .. $message

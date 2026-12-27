@@ -123,7 +123,7 @@ impl eframe::App for Preview {
             view.show(ui, &mut Vec::new());
         }
         if let Some(error) = &self.error {
-            crate::dev_loop::error_strip(ui, error);
+            crate::dev_loop::error_strip(ui, error, egui::Align::Max);
         }
     }
 }

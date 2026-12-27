@@ -277,14 +277,14 @@ impl Document {
             return Err("image input must be a regular file".into());
         }
         let mut file = BufReader::new(file);
+        crate::raster_decode::check_jpeg(&mut file)?;
         if let Some(rgba) = crate::raster_decode::read_avif(&mut file, path, MAX_PIXELS)? {
             return Self::new(rgba);
         }
-        let (w, h) = image::ImageReader::new(&mut file)
+        let header = image::ImageReader::new(&mut file)
             .with_guessed_format()
-            .map_err(|e| e.to_string())?
-            .into_dimensions()
             .map_err(|e| e.to_string())?;
+        let (w, h) = crate::raster_decode::guard_decode(|| header.into_dimensions())?;
         check_size(w, h)?;
         file.rewind().map_err(|e| e.to_string())?;
         let mut reader = image::ImageReader::new(file)
@@ -295,7 +295,7 @@ impl Document {
         limits.max_image_height = Some(MAX_SIDE);
         limits.max_alloc = Some(MAX_PIXELS * 8);
         reader.limits(limits);
-        Self::new(reader.decode().map_err(|e| e.to_string())?.to_rgba8())
+        Self::new(crate::raster_decode::guard_decode(|| reader.decode())?.to_rgba8())
     }
 
     /// The original's size.

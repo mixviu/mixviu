@@ -108,6 +108,8 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.body_size") => json!(style.body_size),
             Some("design.bar_inset") => json!(style.bars_bar_inset),
             Some("design.bar_padding_y") => json!(style.bar_padding_y),
+            Some("design.small_size") => json!(style.small_size),
+            Some("design.space_xl") => json!(style.space_xl),
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.space_sm") => json!(style.space_sm),

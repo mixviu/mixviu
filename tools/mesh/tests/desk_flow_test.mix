@@ -136,6 +136,17 @@ end
 check(refused(fn()=$w.validate_service($target,1000,$metadata,$properties,$text .. "EXAMPLE_ETC=/tmp/other\n")),"duplicate environment assignment accepted")
 check(refused(fn()=$w.validate_service($target,1000,{present:true,uid:1000,gid:1000,perm:0o640},$properties,$text)),"user-owned service environment accepted")
 
+$listen_unit = $properties
+$listen_unit.ExecStart = replace($properties.ExecStart,"serve --no-monitor",'serve --listen ${LISTEN} --no-monitor')
+$w.validate_service($target,1000,$metadata,$listen_unit,$text .. "LISTEN=192.0.2.14:4200\n","192.0.2.14",4200)
+$w.validate_service($target,1000,$metadata,$listen_unit,$text .. "  LISTEN=192.0.2.13:4200\n","192.0.2.14",4200,"192.0.2.13")
+for $listen in ["0.0.0.0:4200","198.51.100.14:4200","192.0.2.14:4300","192.0.2.13:4200"]
+  $bad_text = $text .. "LISTEN=" .. $listen .. "\n"
+  check(distributor_refused(fn()=$w.validate_service($target,1000,$metadata,$listen_unit,$bad_text,"192.0.2.14",4200)),
+    "unapproved LISTEN passed desk preflight: " .. $listen)
+end
+print("PASS desk-listen-signed-endpoint")
+
 -- Exercise actual generated source parsing/RPC without any namespace I/O:
 -- the invalid operation is rejected before dispatch can inspect a target.
 $source = "$request = {operation: \"invalid-fixture\"}\n" .. $program

@@ -15,24 +15,18 @@ type CornerOwnerHook = Arc<
             ViewportId,
             wgpu::rwh::RawWindowHandle,
             wgpu::rwh::RawDisplayHandle,
-        ) -> Option<Arc<std::sync::atomic::AtomicBool>>
+        ) -> Option<Box<dyn Send + Sync>>
         + Send
         + Sync,
 >;
-
-struct CornerOwner(Arc<std::sync::atomic::AtomicBool>);
-impl Drop for CornerOwner {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
 
 #[cfg(test)]
 #[path = "../../../tests/desktop/offscreen_gpu.rs"]
 mod offscreen_tests;
 
 struct SurfaceState {
-    corner_owner: Option<CornerOwner>,
+    // The toolkit's lifetime guard wakes the follower when this surface drops.
+    corner_owner: Option<Box<dyn Send + Sync>>,
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
     width: u32,
@@ -643,7 +637,7 @@ impl Painter {
                     display.as_raw(),
                 )
             {
-                self.surfaces.get_mut(&viewport_id).unwrap().corner_owner = Some(CornerOwner(live));
+                self.surfaces.get_mut(&viewport_id).unwrap().corner_owner = Some(live);
             }
         }
         let offscreen = window.is_none();

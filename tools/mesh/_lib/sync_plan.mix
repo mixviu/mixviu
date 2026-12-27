@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn control($config, $hub, $default_anchor)
+  if has_key($config,"remote_only") and type($config.remote_only) != "bool" then
+    raise("MESH_SYNC", "remote_only must be a boolean")
+  end
+  $remote = $config.remote_only == true
+  $local = $config.local_node
+  if $remote then
+    if $local != nil then raise("MESH_SYNC", "remote_only cannot carry local_node") end
+  elif type($local) != "string" or trim($local) == "" then
+    raise("MESH_SYNC", "local_node is required unless remote_only is true")
+  end
+  $anchor = $config.genesis_pub ?? (if $remote then $hub .. "/_etc/mesh/genesis.pub" else $default_anchor end)
+  if type($anchor) != "string" or not starts_with($anchor,"/") then
+    raise("MESH_SYNC", "genesis_pub must be an absolute file path")
+  end
+  return {local_node:$local,remote_only:$remote,genesis_pub:$anchor}
+end
+
+fn system_layout($node, $roots, $unit)
+  return {node:$node,etc:$roots.etc,var:$roots.var,unit:$unit,
+    node_config:$roots.etc .. "/node.conf.mix",service_env:$roots.etc .. "/noded/service.env",
+    genesis:$roots.etc .. "/noded/genesis.pub",roster:$roots.etc .. "/noded/config.conf.mix",
+    inventory:$roots.var .. "/noded/inventory.signed"}
+end
+
+fn address_moves($accepted, $proposed)
+  $old = {}
+  for $member in ($accepted.members ?? [])
+    if $member.bus and $member.status == "active" then $old[$member.name] = $member.mesh_ip end
+  end
+  $moves = {}
+  for $member in $proposed.members
+    $ip = $old[$member.name]
+    if $member.bus and $member.status == "active" and $ip != nil and $ip != $member.mesh_ip then
+      $moves[$member.name] = {from:$ip,to:$member.mesh_ip}
+    end
+  end
+  return $moves
+end

@@ -14,7 +14,7 @@ fn desk_server_roots()
 end
 
 fn transaction_root($target)
-  return (if $target.kind == "desk-server" then $target.var .. "/noded" else $target.profile end) .. "/.mesh-rollout"
+  return (if contains(["system","desk-server"],$target.kind) then $target.var .. "/noded" else $target.profile end) .. "/.mesh-rollout"
 end
 
 fn config_address($config)
@@ -90,9 +90,83 @@ fn stable_text($path,$state)
   return $text
 end
 
+fn rewrite_node_address($text, $config, $old_ip, $new_ip)
+  $key = if has_key($config,"mesh_addr") then "mesh_addr" else "wg_ip" end
+  $config[$key] = $new_ip
+  $field = '(?:' .. $key .. '|"' .. $key .. '"|' .. "'" .. $key .. "')"
+  $ip = replace($old_ip,".","\\.")
+  $pattern = '(?m)(?:^|[,{])[ \t]*' .. $field .. '[ \t\r\n]*:[ \t\r\n]*(?:"' .. $ip .. '"|' .. "'" .. $ip .. "'|" .. $ip .. ")"
+  for $match in re_find($text,$pattern)
+    $field_text = replace_must($match.match,$old_ip,$new_ip,{count:1})
+    $edited = substr($text,0,$match.start) .. $field_text .. substr($text,$match.end)
+    $parsed = nil
+    try
+      $parsed = data_parse($edited)
+    catch $_invalid_edit
+      continue
+    end
+    if deep_eq($parsed,$config) then return $edited end
+  end
+  refuse("cannot replace the node address while preserving the surrounding configuration")
+end
+
+fn listen_assignment($line)
+  if not re_match($line,'^[ \t]*LISTEN[ \t]*=') then return nil end
+  $matches = re_find($line,'^([ \t]*LISTEN[ \t]*=[ \t]*)([0-9.]+):([0-9]{1,5})([ \t\r]*)$')
+  if len($matches) != 1 then refuse("expected a literal LISTEN= IPv4 address and port") end
+  $groups = $matches[0].groups
+  $number = to_number($groups[2])
+  if $number < 1 or $number > 65535 then refuse("invalid LISTEN port") end
+  return {prefix:$groups[0],ip:$groups[1],port:$groups[2],suffix:$groups[3]}
+end
+
+fn address_files($paths, $states, $node, $mesh, $old_ip, $new_ip)
+  $config_text = stable_text($paths.node_config,$states.node_config)
+  $config = data_parse($config_text)
+  $address = config_address($config)
+  if $config.node != $node or $config.mesh != $mesh or not contains([$old_ip,$new_ip],$address) then
+    refuse("node configuration identity or address differs from the accepted and proposed plans")
+  end
+  if $address != $new_ip then $config_text = rewrite_node_address($config_text,$config,$address,$new_ip) end
+
+  $text = stable_text($paths.service_env,$states.service_env)
+  $rows = split($text,chr(10))
+  $found = false
+  for $i = 0 to len($rows) - 1
+    $listen = listen_assignment($rows[$i])
+    if $listen == nil then continue end
+    if $found or not contains([$old_ip,$new_ip],$listen.ip) then
+      refuse("expected one literal LISTEN= using the accepted or proposed address and a valid port")
+    end
+    $rows[$i] = $listen.prefix .. $new_ip .. ":" .. $listen.port .. $listen.suffix
+    $found = true
+  end
+  if not $found then
+    $port = ($config.noded ?? {}).port ?? 4200
+    if type($port) != "number" or $port < 1 or $port > 65535 or floor($port) != $port then refuse("invalid configured broker port") end
+    if $text != "" and not ends_with($text,chr(10)) then $text = $text .. chr(10) end
+    $text = $text .. "LISTEN=" .. $new_ip .. ":" .. to_string($port) .. chr(10)
+  else
+    $text = join($rows,chr(10))
+  end
+  return [{kind:"node_config",bytes:$config_text,sha256:hash_sha256($config_text)},
+    {kind:"service_env",bytes:$text,sha256:hash_sha256($text)}]
+end
+
+fn system_address_move($plan, $old_ip, $new_ip, $mesh)
+  $paths = {node_config:$plan.etc .. "/node.conf.mix",service_env:$plan.etc .. "/noded/service.env"}
+  $states = {node_config:file_state($paths.node_config),service_env:file_state($paths.service_env)}
+  for $kind in keys($states)
+    if not $states[$kind].present or $states[$kind].uid != 0 then refuse("address move requires existing root-owned broker configuration") end
+  end
+  $changes = address_files($paths,$states,$plan.node,$mesh,$old_ip,$new_ip)
+  $ctx = {target:{kind:"system",node:$plan.node,var:$plan.var},paths:$paths,writer:0,gid:0}
+  return apply_files($ctx,$changes,$states,uuid())
+end
+
 -- A final, mandatory, root-owned environment file makes the service binding
 -- explicit. The bounded format is literal KEY=value, not arbitrary shell.
-fn validate_service($target, $gid, $s, $properties, $text)
+fn validate_service($target, $gid, $s, $properties, $text, $ip = nil, $port = nil, $old_ip = nil)
   $path = $target.etc .. "/noded/service.env"
   if not $s.present or $s.uid != 0 or $s.gid != $gid or $s.perm != 0o640 then refuse("dedicated service environment is not root-owned 0640") end
   $broker = $target.broker_account ?? $target.account
@@ -112,16 +186,29 @@ fn validate_service($target, $gid, $s, $properties, $text)
   $actual = {}
   for $line in lines($text)
     if trim($line) == "" or starts_with(trim($line),"#") then continue end
+    $listen = listen_assignment($line)
+    if $listen != nil then
+      if has_key($actual,"LISTEN") then refuse("service environment must contain unique literal assignments") end
+      $actual.LISTEN = $listen.ip .. ":" .. $listen.port
+      continue
+    end
     $fields = split($line,"=")
     if len($fields) != 2 or has_key($actual,$fields[0]) then refuse("service environment must contain unique literal assignments") end
     $actual[$fields[0]] = $fields[1]
+  end
+  if has_key($actual,"LISTEN") then
+    $expected.LISTEN = $ip .. ":" .. to_string($port)
+    if $old_ip != nil and $actual.LISTEN == $old_ip .. ":" .. to_string($port) then
+      $expected.LISTEN = $old_ip .. ":" .. to_string($port)
+    end
   end
   if not deep_eq($expected,$actual) then refuse("service environment differs from target plan") end
   for $key in keys($expected)
     if contains($properties.UnsetEnvironment,$key) then refuse("unit unsets required profile environment") end
   end
   $start = $properties.ExecStart
-  if contains($start,"--node") or contains($start,"--listen") or contains($start,"--mesh-config") then refuse("unit command overrides profile identity or endpoint") end
+  $command = if has_key($actual,"LISTEN") then replace($start,' --listen ${LISTEN} ', " ") else $start end
+  if contains($command,"--node") or contains($command,"--listen") or contains($command,"--mesh-config") then refuse("unit command overrides profile identity or endpoint") end
   $parts = split($start," ; ")
   if len($parts) < 4 or not starts_with($parts[0],"{ path=") or not starts_with($parts[1],"argv[]=") or $parts[2] != "ignore_errors=no" or len(split($start,"{ path=")) != 2 then refuse("unit must contain one mandatory native start command") end
   -- ExecStart also carries runtime pid/timestamp/status fields. They change on
@@ -129,10 +216,10 @@ fn validate_service($target, $gid, $s, $properties, $text)
   return {environment:$s,command:$parts[0] .. " ; " .. $parts[1] .. " ; " .. $parts[2]}
 end
 
-fn service_binding($target,$gid)
+fn service_binding($target,$gid,$request)
   $path = $target.etc .. "/noded/service.env"
   $state = file_state($path)
-  return validate_service($target,$gid,$state,unit_properties($target.unit),stable_text($path,$state))
+  return validate_service($target,$gid,$state,unit_properties($target.unit),stable_text($path,$state),$request.ip,$request.port,$request.old_ip)
 end
 
 fn namespace_context($request)
@@ -193,7 +280,7 @@ fn namespace_context($request)
     end
   end
   $dirs[$t.var .. "/noded"] = directory($t.var .. "/noded",$uid,$gid,0o700)
-  $binding = service_binding($t,$gid)
+  $binding = service_binding($t,$gid,$request)
   $mix_hash = native_binary($request.mix_bin,$native.prefix,"mix")
   $builtins = lines(run_argv_must([$request.mix_bin,"builtins","--names"],{timeout:10}))
   for $needed in ["fs_watch","fs_wait","fs_unwatch","flock","write_new","stat","hash_sha256","data_encode","run_argv"]
@@ -208,8 +295,13 @@ fn namespace_context($request)
   $config_state = file_state($config_path)
   if not $config_state.present or $config_state.uid != 0 or $config_state.gid != $gid or $config_state.perm != 0o640 then refuse("node configuration ownership mismatch") end
   $config = data_parse(stable_text($config_path,$config_state))
-  if $config.node != $t.node or $config.mesh != $request.mesh or config_address($config) != $request.ip or $config.noded.port != $request.port or $config.noded.mesh_config != $t.etc .. "/noded/config.conf.mix" or $config.noded.unix_socket != $t.run .. "/noded/bus.sock" or $config.noded.admission != $request.admission then refuse("node config identity, endpoint or posture differs from authenticated plan") end
+  $ips = if $request.old_ip != nil then [$request.old_ip,$request.ip] else [$request.ip] end
+  if $config.node != $t.node or $config.mesh != $request.mesh or not contains($ips,config_address($config)) or $config.noded.port != $request.port or $config.noded.mesh_config != $t.etc .. "/noded/config.conf.mix" or $config.noded.unix_socket != $t.run .. "/noded/bus.sock" or $config.noded.admission != $request.admission then refuse("node config identity, endpoint or posture differs from authenticated plan") end
   $paths = {genesis:$t.etc .. "/noded/genesis.pub",seed:$t.etc .. "/noded/d2.seed",seed_receipt:$t.etc .. "/noded/d2-receipt.json",roster:$t.etc .. "/noded/config.conf.mix",inventory:$t.var .. "/noded/inventory.signed"}
+  if $request.old_ip != nil then
+    $paths.node_config = $config_path
+    $paths.service_env = $t.etc .. "/noded/service.env"
+  end
   $states = {}
   for $key in keys($paths)
     $states[$key] = file_state($paths[$key])
@@ -246,7 +338,7 @@ fn apply_files($ctx, $payloads, $before, $token)
   $receipt = {token:$token,node:$ctx.target.node,status:"snapshot",published:[],inventory_published:false,files:[]}
   $keys = []
   for $entry in $payloads
-    if not contains(["seed","seed_receipt","roster","inventory"],$entry.kind) or contains($keys,$entry.kind) then refuse("invalid or repeated payload kind") end
+    if not contains(["seed","seed_receipt","roster","inventory","node_config","service_env"],$entry.kind) or contains($keys,$entry.kind) then refuse("invalid or repeated payload kind") end
     push($keys,$entry.kind)
     if type($entry.bytes) != "string" or hash_sha256($entry.bytes) != $entry.sha256 then refuse("payload hash mismatch") end
     $path = $ctx.paths[$entry.kind]
@@ -264,9 +356,12 @@ fn apply_files($ctx, $payloads, $before, $token)
       $path = $ctx.paths[$entry.kind]
       $tmp = dirname($path) .. "/.mesh-stage-" .. $token
       no_links($tmp)
-      write_new($tmp,$entry.bytes,0o640)
+      $address_file = contains(["node_config","service_env"],$entry.kind)
+      $mode = if $address_file then $before[$entry.kind].perm else 0o640 end
+      $group = if $address_file then $before[$entry.kind].gid else $ctx.gid end
+      write_new($tmp,$entry.bytes,$mode)
       $staging = $tmp
-      chown($tmp,$ctx.writer,$ctx.gid)
+      chown($tmp,$ctx.writer,$group)
       if hash_file($tmp,"sha256") != $entry.sha256 then refuse("staged bytes differ") end
       run_argv_must(["sync",$tmp],{timeout:10})
       if not deep_eq(file_state($path),$before[$entry.kind]) then remove($tmp); refuse("destination changed immediately before publication") end
@@ -278,7 +373,7 @@ fn apply_files($ctx, $payloads, $before, $token)
       run_argv_must(["sync",dirname($path)],{timeout:10})
       save_receipt($backup,$receipt)
       $s = file_state($path)
-      if $s.sha256 != $entry.sha256 or $s.uid != $ctx.writer or $s.gid != $ctx.gid or $s.perm != 0o640 then refuse("published bytes or owner differ") end
+      if $s.sha256 != $entry.sha256 or $s.uid != $ctx.writer or $s.gid != $group or $s.perm != $mode then refuse("published bytes or owner differ") end
     end
     $receipt.status = "placed"
     save_receipt($backup,$receipt)
@@ -307,13 +402,16 @@ fn restore_files($ctx, $token)
   $restore = []
   $preimages = {}
   for $file in $receipt.files
-    if not contains(["seed","seed_receipt","roster","inventory"],$file.kind) then refuse("invalid receipt payload kind") end
+    if not contains(["seed","seed_receipt","roster","inventory","node_config","service_env"],$file.kind) then refuse("invalid receipt payload kind") end
     $path = $ctx.paths[$file.kind]
     $current = file_state($path)
     if $file.kind == "inventory" then
       if not deep_eq($current,$file.before) then refuse("inventory changed; higher-epoch recovery required") end
     elif not deep_eq($current,$file.before) then
-      if not $current.present or $current.sha256 != $file.after_sha256 or $current.uid != $ctx.writer or $current.gid != $ctx.gid or $current.perm != 0o640 then refuse("published file changed; rollback refuses concurrent update") end
+      $address_file = contains(["node_config","service_env"],$file.kind)
+      $mode = if $address_file then $file.before.perm else 0o640 end
+      $group = if $address_file then $file.before.gid else $ctx.gid end
+      if not $current.present or $current.sha256 != $file.after_sha256 or $current.uid != $ctx.writer or $current.gid != $group or $current.perm != $mode then refuse("published file changed; rollback refuses concurrent update") end
       if $file.before.present and hash_file($backup .. "/" .. $file.kind,"sha256") != $file.before.sha256 then refuse("backup hash changed") end
       push($restore,$file.kind)
       $preimages[$file.kind] = $current
@@ -380,6 +478,11 @@ fn dispatch($request)
     directory($lock_root,0,$ctx.gid,0o700)
     if not flock($lock_root .. "/writer.lock",{wait:0,create:false}) then refuse("desk writer lock contended during restart") end
     if not deep_eq(namespace_context($request),$request.before) then refuse("target preimage changed before restart") end
+    if $request.old_ip != nil then
+      for $file in address_files($ctx.paths,$ctx.states,$ctx.target.node,$request.mesh,$request.old_ip,$request.ip)
+        if $ctx.states[$file.kind].sha256 != $file.sha256 then refuse("address files are not both at the proposed address") end
+      end
+    end
     $old_pid = property($ctx.target.unit,"MainPID")
     $socket = $ctx.target.run .. "/noded/bus.sock"
     $watch = fs_watch($ctx.target.run,{recursive:true,events:["created","moved","modified","deleted"]})
@@ -397,6 +500,7 @@ fn dispatch($request)
     if $live.pid == $old_pid then refuse("restart did not create a fresh service process") end
     return {restarted:$ctx.target.unit,live:$live}
   end
+  $payloads = $request.payloads
   if $request.operation == "seed" then
     if len($request.payloads) != 2 or $request.payloads[0].kind != "seed" or $request.payloads[1].kind != "seed_receipt" then refuse("seed operation requires seed and provenance receipt only") end
     $proof = json_parse($request.payloads[1].bytes)
@@ -406,10 +510,13 @@ fn dispatch($request)
     if not $ctx.states.seed.present or not $ctx.states.seed_receipt.present then refuse("stage verified D2 seed provenance before signed inventory") end
     $proof = json_parse(read_file($ctx.paths.seed_receipt))
     if $proof.node != $ctx.target.node or $proof.mesh != $request.mesh or $proof.seed_sha256 != $ctx.states.seed.sha256 or not contains($request.d2_keys,$proof.public_key) then refuse("staged D2 seed no longer matches current authenticated identity") end
+    if $request.old_ip != nil then
+      $payloads = concat(address_files($ctx.paths,$ctx.states,$ctx.target.node,$request.mesh,$request.old_ip,$request.ip),$payloads)
+    end
     if not $ctx.states.genesis.present then
       write_new($ctx.paths.genesis,$request.genesis .. chr(10),0o640)
       chown($ctx.paths.genesis,0,$ctx.gid)
     end
   end
-  return apply_files($ctx,$request.payloads,$ctx.states,$request.token)
+  return apply_files($ctx,$payloads,$ctx.states,$request.token)
 end

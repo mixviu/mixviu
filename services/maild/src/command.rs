@@ -86,7 +86,7 @@ enum Command {
         action: EngineConfigAction,
     },
     /// Per-domain DKIM key lifecycle. Wraps the `maild.dkim.{generate,
-    /// rotate,retire}` Bus verbs as a transient anonymous client; the
+    /// rotate,retire}` Bus verbs as an unregistered local client; the
     /// daemon's `[[dkim.domain]]` operator-managed baseline is refused
     /// (substrate verbs only touch substrate-managed domains).
     Dkim {
@@ -545,7 +545,7 @@ enum QueueAction {
     Cancel { id: i64 },
     /// List queued messages
     List,
-    /// Flush queue (retry all now)
+    /// Make queued entries due for the delivery worker's next pass
     Flush,
 }
 
@@ -940,8 +940,15 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                             &serde_json::json!({"email":email}).to_string(),
                         )
                         .await?;
-                    let identity: serde_json::Value = serde_json::from_str(&lookup_body)?;
+                    // A refusal need not be JSON: show it as it came.
+                    let identity: serde_json::Value =
+                        serde_json::from_str(&lookup_body).unwrap_or(serde_json::Value::Null);
                     if lookup_rc == 0 {
+                        anyhow::ensure!(
+                            identity.is_object(),
+                            "account lookup gave no account: {}",
+                            printable(&lookup_body)
+                        );
                         println!("{}", serde_json::to_string_pretty(&identity)?);
                     } else if identity["error"] == "account not found" {
                         // Exit non-zero, as `account verify` does, so a guard
@@ -949,7 +956,7 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                         eprintln!("Account {email} not found");
                         std::process::exit(1);
                     } else {
-                        anyhow::bail!("account lookup failed: {lookup_body}");
+                        anyhow::bail!("account lookup failed: {}", printable(&lookup_body));
                     }
                 } else {
                     let msg = parsed
@@ -1352,6 +1359,110 @@ async fn run_account_overrides_cli(action: AccountOverridesAction) -> Result<()>
     Ok(())
 }
 
+/// One maild props call: the reply code and body.
+async fn props_call(
+    client: &::bus::native_client::NodedClient,
+    command: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: &str,
+) -> Result<(u8, String)> {
+    let (rc, reply, _) = client
+        .call_with_headers_raw("maild", command, headers, body)
+        .await?;
+    Ok((rc, reply))
+}
+
+/// What became of [`create_row`].
+#[derive(Debug, PartialEq)]
+enum Create {
+    Created,
+    /// The row is already there.
+    Exists,
+    /// Someone else wrote the row between the two tries.
+    Changed,
+    /// Refused for another reason: the reply code and body.
+    Refused(u8, String),
+}
+
+/// Create a row that must not exist yet. A deleted row leaves its version behind, so
+/// the first try can fail with `version_mismatch`. If the row is absent, try once more
+/// against that exact version: a row created in between still wins.
+async fn create_row<F, Fut>(
+    mut headers: std::collections::BTreeMap<String, String>,
+    body: &str,
+    call: F,
+) -> Result<Create>
+where
+    F: Fn(&'static str, std::collections::BTreeMap<String, String>, String) -> Fut,
+    Fut: std::future::Future<Output = Result<(u8, String)>>,
+{
+    let parse = |text: &str| serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
+    headers.insert("if_version".to_string(), "0".to_string());
+    let (rc, reply) = call("maild.props.set", headers.clone(), body.to_string()).await?;
+    if rc == 0 {
+        return Ok(Create::Created);
+    }
+    let refusal = parse(&reply);
+    if refusal["error_code"] != "version_mismatch" {
+        return Ok(Create::Refused(rc, reply));
+    }
+    let version = refusal["current_version"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("version_mismatch without current_version: {reply}"))?;
+    let mut lookup = headers.clone();
+    lookup.remove("if_version");
+    let (rc, row) = call("maild.props.get", lookup, String::new()).await?;
+    if rc == 0 {
+        return Ok(Create::Exists);
+    }
+    anyhow::ensure!(
+        parse(&row)["error_code"] == "not_found",
+        "lookup failed (rc={rc}): {row}"
+    );
+    headers.insert("if_version".to_string(), version.to_string());
+    let (rc, reply) = call("maild.props.set", headers, body.to_string()).await?;
+    if rc == 0 {
+        Ok(Create::Created)
+    } else if parse(&reply)["error_code"] == "version_mismatch" {
+        Ok(Create::Changed)
+    } else {
+        Ok(Create::Refused(rc, reply))
+    }
+}
+
+/// A reply as text for the terminal: control characters are escaped, so a reply that is
+/// not JSON cannot move the cursor or colour what follows. So are the characters that
+/// reorder or hide text, as in the mail log.
+fn printable(reply: &str) -> String {
+    let mut text = String::with_capacity(reply.len());
+    for c in reply.chars() {
+        if c.is_control() || crate::maillog::hides_or_reorders(c) {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+/// The version of an alias, or `None` when there is no such alias. Any other answer
+/// is an error that shows the reply, which need not be JSON.
+fn alias_version(rc: u8, reply: &str) -> Result<Option<u64>> {
+    let row: serde_json::Value = serde_json::from_str(reply).unwrap_or(serde_json::Value::Null);
+    if rc != 0 {
+        anyhow::ensure!(
+            row["error_code"] == "not_found",
+            "alias lookup failed (rc={rc}): {}",
+            printable(reply)
+        );
+        return Ok(None);
+    }
+    let version = row["version"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("alias lookup gave no version: {}", printable(reply)))?;
+    Ok(Some(version))
+}
+
 /// Run a CLI `domain` subcommand as a transient Bus client.
 /// Mirrors [`run_account_overrides_cli`]: connects via the broker,
 /// calls the `maild.props.*` surface for the `domains` namespace, and
@@ -1392,46 +1503,26 @@ async fn run_alias_cli(action: AliasAction) -> Result<()> {
             let (get_rc, get_body, _) = client
                 .call_with_headers_raw("maild", "maild.props.get", &headers, "")
                 .await?;
-            let prior: serde_json::Value = serde_json::from_str(&get_body)?;
-            let version = if get_rc == 0 {
+            let (rc, resp_body) = if let Some(version) = alias_version(get_rc, &get_body)? {
                 if !replace {
                     anyhow::bail!("alias {alias} already exists; use `maild alias set` to repoint");
                 }
-                prior["version"]
-                    .as_u64()
-                    .ok_or_else(|| anyhow::anyhow!("missing alias version"))?
+                headers.insert("if_version".to_string(), version.to_string());
+                props_call(&client, "maild.props.set", &headers, &body).await?
             } else {
-                anyhow::ensure!(
-                    prior["error_code"] == "not_found",
-                    "alias lookup failed: {get_body}"
-                );
-                0
-            };
-            headers.insert("if_version".to_string(), version.to_string());
-            let (mut rc, mut resp_body, _) = client
-                .call_with_headers_raw("maild", "maild.props.set", &headers, &body)
+                let created = create_row(headers, &body, |command, headers, body| {
+                    let client = &client;
+                    async move { props_call(client, command, &headers, &body).await }
+                })
                 .await?;
-            // The substrate preserves a deleted row's version anchor. A failed
-            // create reports it; prove the row is still absent before retrying
-            // against that exact version (a racing resurrection still loses CAS).
-            let failure: serde_json::Value = serde_json::from_str(&resp_body)?;
-            if get_rc != 0 && failure["error_code"] == "version_mismatch" {
-                let anchor = failure["current_version"]
-                    .as_u64()
-                    .ok_or_else(|| anyhow::anyhow!("missing tombstone version"))?;
-                let (check_rc, check_body, _) = client
-                    .call_with_headers_raw("maild", "maild.props.get", &headers, "")
-                    .await?;
-                let check: serde_json::Value = serde_json::from_str(&check_body)?;
-                anyhow::ensure!(
-                    check_rc != 0 && check["error_code"] == "not_found",
-                    "alias changed concurrently; retry the command"
-                );
-                headers.insert("if_version".into(), anchor.to_string());
-                (rc, resp_body, _) = client
-                    .call_with_headers_raw("maild", "maild.props.set", &headers, &body)
-                    .await?;
-            }
+                match created {
+                    Create::Created => (0, String::new()),
+                    Create::Exists | Create::Changed => {
+                        anyhow::bail!("alias {alias} changed concurrently; retry the command")
+                    }
+                    Create::Refused(rc, reply) => (rc, reply),
+                }
+            };
             if rc == 0 {
                 println!("Set alias {alias} -> {}", targets.join(", "));
             } else {
@@ -1627,41 +1718,30 @@ async fn run_domain_cli(action: DomainAction) -> Result<()> {
             headers.insert("namespace".to_string(), NAMESPACE.to_string());
             headers.insert("key".to_string(), fqdn.clone());
             headers.insert("merge".to_string(), "replace".to_string());
-            // Fresh-create concurrency: `if_version: 0` rejects the
-            // call if the row already exists (substrate returns
-            // `version_mismatch`). Operators editing an existing row
-            // must use a later phase's `domain update` verb.
-            headers.insert("if_version".to_string(), "0".to_string());
-
-            let (rc, resp_body, _err_hdr) = client
-                .call_with_headers_raw("maild", "maild.props.set", &headers, &body_str)
-                .await?;
-            if rc == 0 {
-                println!("Added domain {fqdn}");
-            } else {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&resp_body).unwrap_or(serde_json::Value::Null);
-                let code = parsed
-                    .get("error_code")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let msg = parsed
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_else(|| {
-                        if resp_body.is_empty() {
-                            "unknown error"
-                        } else {
-                            &resp_body
-                        }
-                    });
-                if code == "version_mismatch" {
-                    return Err(anyhow::anyhow!(
-                        "domain {fqdn} already exists ({msg}); \
-                         later-phase `domain update` verb will edit existing rows"
-                    ));
+            let created = create_row(headers, &body_str, |command, headers, body| {
+                let client = &client;
+                async move { props_call(client, command, &headers, &body).await }
+            })
+            .await
+            .map_err(|e| e.context(format!("could not confirm that domain {fqdn} was added")))?;
+            match created {
+                Create::Created => println!("Added domain {fqdn}"),
+                Create::Exists => anyhow::bail!(
+                    "domain {fqdn} already exists; use `maild domain set` to change it"
+                ),
+                Create::Changed => anyhow::bail!(
+                    "domain {fqdn} changed while it was being added; run the command again"
+                ),
+                Create::Refused(rc, reply) => {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&reply).unwrap_or(serde_json::Value::Null);
+                    let msg = match parsed["message"].as_str() {
+                        Some(message) => message,
+                        None if reply.is_empty() => "unknown error",
+                        None => &reply,
+                    };
+                    anyhow::bail!("add failed (rc={rc}): {msg}");
                 }
-                return Err(anyhow::anyhow!("add failed (rc={rc}): {msg}"));
             }
         }
         DomainAction::Set { fqdn, field, value } => {
@@ -2203,7 +2283,7 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// Shared CLI dispatch for operator-facing maild verbs that share
 /// four invariants:
 ///
-/// 1. Called as a transient anonymous Bus client (no caller cap).
+/// 1. Called as an unregistered local Bus client.
 /// 2. Optional body — rules-stats may pass `{"top_n": N}`,
 ///    bayesian-stats passes `{"account_id": "..."}`, while
 ///    rules-reload and tls-reload pass `""`. Callers pass `""`
@@ -2490,8 +2570,11 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             }
             QueueAction::Flush => {
                 let database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
-                let count = smtp::queue::flush(&database.conn).await?;
-                println!("Flushed {count} queue entries for immediate retry.");
+                let count = smtp::queue::flush(&database).await?;
+                println!(
+                    "Flushed {count} queue entries. The running service retries eligible entries on its next pass, within {} seconds when idle.",
+                    smtp::delivery::MAINTENANCE_INTERVAL.as_secs()
+                );
             }
         },
 
@@ -2594,6 +2677,171 @@ pub async fn serve_jmap(
         axum::serve(listener, app).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod alias_version_tests {
+    use super::alias_version;
+
+    #[test]
+    fn finds_a_row_or_its_absence() {
+        assert_eq!(alias_version(0, r#"{"version":3}"#).unwrap(), Some(3));
+        let absent = r#"{"error_code":"not_found"}"#;
+        assert_eq!(alias_version(10, absent).unwrap(), None);
+    }
+
+    #[test]
+    fn escapes_control_characters_in_an_answer() {
+        let error = alias_version(20, "no\x1b[2J\r\nway é").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r"alias lookup failed (rc=20): no\u{1b}[2J\r\nway é"
+        );
+    }
+
+    #[test]
+    fn escapes_characters_that_reorder_or_hide_text() {
+        // An override and its end, an isolate, a right-to-left mark, a zero-width space,
+        // an invisible operator, a grapheme joiner, a tag character. An emoji keeps its
+        // variation selector.
+        let reply = "a\u{202E}b\u{202C}\u{2066}c\u{2069}\u{200F}\u{200B}\u{2061}\u{34F}\u{E0041}é עברית ❤\u{FE0F}";
+        assert_eq!(
+            alias_version(20, reply).unwrap_err().to_string(),
+            [
+                r"alias lookup failed (rc=20): a\u{202e}b\u{202c}\u{2066}c\u{2069}\u{200f}",
+                r"\u{200b}\u{2061}\u{34f}\u{e0041}é עברית ",
+                "❤\u{FE0F}",
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn shows_an_answer_it_cannot_use() {
+        for (rc, reply) in [
+            (20, "not allowed"),
+            (20, ""),
+            (20, r#"{"error_code":"forbidden"}"#),
+            (0, "{}"),
+        ] {
+            let error = alias_version(rc, reply).unwrap_err().to_string();
+            assert!(error.starts_with("alias lookup"), "{error}");
+            assert!(error.ends_with(reply), "{error}");
+            assert!(rc == 0 || error.contains(&format!("(rc={rc})")), "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod create_row_tests {
+    use super::{Create, create_row};
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, VecDeque};
+
+    const REMOVED: &str =
+        r#"{"error_code":"version_mismatch","expected_version":0,"current_version":7}"#;
+    const ABSENT: &str = r#"{"error_code":"not_found"}"#;
+    const ROW: &str = r#"{"fqdn":"example.com"}"#;
+
+    /// A call as the daemon would see it: command, `if_version`, body.
+    type Call = (String, Option<String>, String);
+
+    /// Run against scripted replies; returns the result and every call made.
+    async fn run(replies: &[(u8, &str)]) -> (anyhow::Result<Create>, Vec<Call>) {
+        let replies = RefCell::new(replies.iter().copied().collect::<VecDeque<_>>());
+        let calls = RefCell::new(Vec::new());
+        let headers = BTreeMap::from([("key".to_string(), "example.com".to_string())]);
+        let result = create_row(headers, ROW, |command, headers, body| {
+            assert_eq!(headers["key"], "example.com");
+            let version = headers.get("if_version").cloned();
+            calls
+                .borrow_mut()
+                .push((command.to_string(), version, body));
+            let (rc, body) = replies
+                .borrow_mut()
+                .pop_front()
+                .expect("an unexpected call");
+            let reply = Ok((rc, body.to_string()));
+            async move { reply }
+        })
+        .await;
+        (result, calls.into_inner())
+    }
+
+    fn set(version: &str) -> Call {
+        let version = Some(version.to_string());
+        ("maild.props.set".to_string(), version, ROW.to_string())
+    }
+
+    fn get() -> Call {
+        ("maild.props.get".to_string(), None, String::new())
+    }
+
+    #[tokio::test]
+    async fn a_new_row_takes_one_call_whatever_the_reply_says() {
+        for reply in ["{}", "", "not json"] {
+            let (result, calls) = run(&[(0, reply)]).await;
+            assert_eq!(result.unwrap(), Create::Created);
+            assert_eq!(calls, [set("0")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_row_is_created_against_the_version_it_left() {
+        let (result, calls) = run(&[(10, REMOVED), (10, ABSENT), (0, "{}")]).await;
+        assert_eq!(result.unwrap(), Create::Created);
+        assert_eq!(calls, [set("0"), get(), set("7")]);
+    }
+
+    #[tokio::test]
+    async fn an_existing_row_is_never_overwritten() {
+        let (result, calls) = run(&[(10, REMOVED), (0, r#"{"version":7}"#)]).await;
+        assert_eq!(result.unwrap(), Create::Exists);
+        assert_eq!(calls, [set("0"), get()]);
+    }
+
+    #[tokio::test]
+    async fn a_row_written_between_the_tries_wins() {
+        let newer = r#"{"error_code":"version_mismatch","current_version":9}"#;
+        let (result, calls) = run(&[(10, REMOVED), (10, ABSENT), (10, newer)]).await;
+        assert_eq!(result.unwrap(), Create::Changed);
+        assert_eq!(calls, [set("0"), get(), set("7")]);
+    }
+
+    #[tokio::test]
+    async fn another_refusal_is_passed_on_from_either_try() {
+        let refused = r#"{"error_code":"validation_error"}"#;
+        let (result, calls) = run(&[(10, refused)]).await;
+        assert_eq!(result.unwrap(), Create::Refused(10, refused.to_string()));
+        assert_eq!(calls, [set("0")]);
+        let (result, calls) = run(&[(10, REMOVED), (10, ABSENT), (20, refused)]).await;
+        assert_eq!(result.unwrap(), Create::Refused(20, refused.to_string()));
+        assert_eq!(calls, [set("0"), get(), set("7")]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_is_not_json_is_passed_on_as_it_came() {
+        for reply in [(10, ""), (20, "not json")] {
+            let refused = Create::Refused(reply.0, reply.1.to_string());
+            let (result, calls) = run(&[reply]).await;
+            assert_eq!(result.unwrap(), refused);
+            assert_eq!(calls, [set("0")]);
+            let (result, calls) = run(&[(10, REMOVED), (10, ABSENT), reply]).await;
+            assert_eq!(result.unwrap(), refused);
+            assert_eq!(calls, [set("0"), get(), set("7")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_an_error_and_ends_there() {
+        let (result, calls) =
+            run(&[(10, REMOVED), (20, r#"{"error_code":"storage_error"}"#)]).await;
+        assert!(result.unwrap_err().to_string().contains("storage_error"));
+        assert_eq!(calls, [set("0"), get()]);
+        let (result, calls) = run(&[(10, r#"{"error_code":"version_mismatch"}"#)]).await;
+        assert!(result.unwrap_err().to_string().contains("current_version"));
+        assert_eq!(calls, [set("0")]);
+    }
 }
 
 #[cfg(test)]

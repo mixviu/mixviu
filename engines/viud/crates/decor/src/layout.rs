@@ -124,6 +124,22 @@ pub struct ChromeLayout {
 }
 
 impl ChromeLayout {
+    pub(crate) fn hide_title_bar(&mut self, border: f32) {
+        let shadow_margin = -self.shadow.x;
+        self.content.y = border;
+        self.window.w = self.content.w + 2.0 * border;
+        self.window.h = self.content.h + 2.0 * border;
+        self.shadow = self.window.inflate(shadow_margin);
+        self.titlebar = rect(border, border, 0.0, 0.0);
+        for (_, rect) in &mut self.buttons {
+            *rect = Rect::default();
+        }
+        self.menu_button = None;
+        self.app_icon = None;
+        self.action_buttons.clear();
+        self.button_cluster = Rect::default();
+        self.title_slot = Rect::default();
+    }
     /// Smallest content size the chrome can wrap: below it the caption
     /// cluster would not fit inside the titlebar. `compute` sizes the frame
     /// by at least this much so every button stays visible and hit-testable.

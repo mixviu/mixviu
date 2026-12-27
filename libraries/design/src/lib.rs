@@ -82,6 +82,7 @@ pub mod tooltip;
 #[cfg(test)]
 mod trial;
 mod tunable;
+pub mod tuned;
 mod typography;
 
 pub use tunable::{Tunable, TunableRange, tunables};

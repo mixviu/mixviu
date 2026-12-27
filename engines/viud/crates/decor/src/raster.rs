@@ -223,7 +223,14 @@ pub fn titlebar(
         theme.metrics.corner_radius * scale
     };
     let border = theme.metrics.border_thickness * scale;
-    let window_size = (layout.window.w * scale, layout.window.h * scale);
+    let window_size = if state.maximized {
+        // The square frame is placed on integer physical edges. Use that
+        // same edge when rasterising the titlebar so a half-pixel logical
+        // extent does not leave a translucent column inside the frame.
+        (w as f32, (layout.window.h * scale).round())
+    } else {
+        (layout.window.w * scale, layout.window.h * scale)
+    };
     let fill = theme.titlebar_fill(focus);
     let divider = theme.colors.titlebar_divider;
     let border_colour = theme.border(focus);

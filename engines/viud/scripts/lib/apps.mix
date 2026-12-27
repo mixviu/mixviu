@@ -50,7 +50,8 @@ end
 
 fn start_valid($r)
   if has_key($r, "place") and not place_valid($r.place) then return false end
-  $allowed = has_key($r, "id") ? ["id", "uris", "place"] : ["argv", "name", "cwd"]
+  if has_key($r, "activation_token") and not token_valid($r.activation_token) then return false end
+  $allowed = has_key($r, "id") ? ["id", "uris", "place", "activation_token"] : ["argv", "name", "cwd", "activation_token"]
   if len(filter(keys($r), fn($k) = not contains($allowed, $k))) > 0 then return false end
   if has_key($r, "id") == has_key($r, "argv") or has_key($r, "env") then return false end
   if has_key($r, "id") then
@@ -83,8 +84,8 @@ end
 
 fn place_valid($p)
   if type($p) != "map" then return false end
-  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "keep_above", "all_workspaces"], $k))) > 0 then return false end
-  for $key in ["keep_above", "all_workspaces"]
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "remembered", "keep_above", "all_workspaces"], $k))) > 0 then return false end
+  for $key in ["remembered", "keep_above", "all_workspaces"]
     if has_key($p, $key) and type($p[$key]) != "bool" then return false end
   end
   if has_key($p, "ordinal") and (not is_int($p.ordinal) or $p.ordinal < 1 or $p.ordinal > 8) then return false end
@@ -121,6 +122,60 @@ end
 
 fn running_row($r, $windows)
   return {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid, started_utc: $r.started_utc, state: $r.state, windows: map($windows, fn($w) = $w.id)}
+end
+
+fn live_row_valid($r)
+  if type($r) != "map" or type($r.handle) != "string" or $r.handle == "" or type($r.name) != "string" then return false end
+  if $r.id != nil and type($r.id) != "string" then return false end
+  if not is_int($r.pid) or $r.pid < 2 or not is_int($r.start_ticks) or $r.start_ticks < 0 then return false end
+  if not contains(["running", "stopping"], $r.state) or type($r.started_utc) != "string" then return false end
+  try
+    return type(date_parse($r.started_utc)) == "number"
+  catch $bad
+    return false
+  end
+end
+
+-- Damage must never stop the registry: systemd would restart it into the same
+-- file and no app could start for the rest of the session. Skip what cannot be
+-- read; the compositor still ends those apps with the session.
+fn live_table_read($path)
+  if $path == nil or not is_file($path) then return [] end
+  $rows = nil
+  try
+    $rows = json_parse(read_file($path))
+  catch $why
+    eprint("apps: cannot read the live table: " .. $why)
+  end
+  if type($rows) != "list" then
+    eprint("apps: the live table is damaged; no app is adopted")
+    return []
+  end
+  $good = []
+  $seen = {}
+  for $r in $rows
+    -- The same PID with another start time is another process, not a repeat.
+    if not live_row_valid($r) or has_key($seen, "h:" .. $r.handle) or has_key($seen, "p:" .. $r.pid .. ":" .. $r.start_ticks) then
+      eprint("apps: skipping a damaged or repeated live table row")
+      continue
+    end
+    $seen["h:" .. $r.handle] = true
+    $seen["p:" .. $r.pid .. ":" .. $r.start_ticks] = true
+    push($good, $r)
+  end
+  return $good
+end
+
+fn live_table_write($path, $live)
+  if $path == nil then return end
+  $rows = []
+  for $r in values($live)
+    if $r.start_ticks != nil then
+      push($rows, {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid,
+        start_ticks: $r.start_ticks, started_utc: $r.started_utc, state: $r.state})
+    end
+  end
+  write_atomic($path, json_encode($rows) .. "\n", {mode: 0o600})
 end
 
 fn history_data($r)
@@ -1230,8 +1285,10 @@ fn resolve_icon_exact($ctx, $name, $size, $scale, $theme)
   end
   -- A selected theme can replace an app's artwork with a symbolic glyph.
   -- Search this theme only: inherited/fallback aliases must not take over
-  -- an app that the selected theme has not explicitly aliased.
-  if not ends_with($name, "-symbolic") then
+  -- an app that the selected theme has not explicitly aliased. In hicolor the
+  -- symbolic files come from the packages themselves, and Firefox draws its own
+  -- with context-fill, which paints nothing elsewhere: there it is a last resort.
+  if $theme != "hicolor" and not ends_with($name, "-symbolic") then
     $loaded = load_theme($ctx, $theme)
     $ctx = $loaded.ctx
     if $loaded.meta != nil then
@@ -1258,6 +1315,9 @@ fn resolve_icon_exact($ctx, $name, $size, $scale, $theme)
     if is_file($path) then
       return {hit: {path: $path, size: $size, scale: $scale, theme: "", kind: $ext}, ctx: $ctx}
     end
+  end
+  if $theme == "hicolor" and not ends_with($name, "-symbolic") then
+    return resolve_icon_exact($ctx, $name .. "-symbolic", $size, $scale, $theme)
   end
   return {hit: nil, ctx: $ctx}
 end

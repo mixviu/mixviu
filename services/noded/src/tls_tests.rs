@@ -46,7 +46,7 @@ async fn absent_listen_preserves_hostname_bind_and_explicit_list_is_complete() {
 }
 
 #[tokio::test]
-async fn legacy_posture_ignores_tls_listener_order_and_tls_only_has_no_wg_bind() {
+async fn legacy_posture_ignores_tls_listener_order_and_tls_only_has_no_mesh_bind() {
     let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = legacy.local_addr().unwrap().port();
     let tls = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
@@ -60,12 +60,12 @@ async fn legacy_posture_ignores_tls_listener_order_and_tls_only_has_no_wg_bind()
         before
     );
     listeners.pop();
-    let (listen, port, wg_bound) =
+    let (listen, port, mesh_bound) =
         super::legacy_listener_posture("127.0.0.1:4200", true, &listeners, "127.0.0.1").unwrap();
-    assert_eq!((listen.as_str(), port, wg_bound), ("", 0, false));
+    assert_eq!((listen.as_str(), port, mesh_bound), ("", 0, false));
     assert_eq!(
-        super::admission_effective(AdmissionMode::Enforce, wg_bound, true),
-        ("refuse-all", "non-wg-bind")
+        super::admission_effective(AdmissionMode::Enforce, mesh_bound, true),
+        ("refuse-all", "non-mesh-bind")
     );
 }
 

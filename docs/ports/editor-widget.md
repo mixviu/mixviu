@@ -36,6 +36,13 @@ literal/regex, case, wrap-around, previous/next, replacement captures and one
 undoable Replace All transaction. Gold's 10,000-operation and 1 MiB replacement
 limits remain in force.
 
+The `markdown` widget's boolean `properties.readme_html` defaults to false
+and shows HTML as literal source. Ced sets it to true to recognise the README
+subset of headings, rules, inline formatting, breaks, links and image alt
+text. The preview job passes the same `readme_html` value to
+`viu_document("preview", handle, options)` so the widget uses the matching
+cached parse.
+
 The service's 64 MiB and two-million-line limits apply. Paged reads are fenced
 by view generation; inline `ced.state` text is bounded at 4 MiB. Native tests
 exercise 16/64 MiB files and refusals without copying full text into scenes.

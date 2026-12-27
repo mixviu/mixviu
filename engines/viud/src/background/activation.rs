@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One supervisor for VT notifications, watcher recovery and seat-open backoff.
 use super::Handles;
+use native::wire::handover;
 use smithay::output::Output;
 use smithay::reexports::calloop::{
     LoopHandle, RegistrationToken,
@@ -164,6 +165,7 @@ fn attempt(shared: &Rc<RefCell<Activation>>, state: &mut Loop) {
         let Some(session) = kms::seat::session::factory::try_create() else {
             return Some(false);
         };
+        handover::point("SeatAcquired");
         let native = native::wire::entry::wire(
             state,
             activation.socket.clone(),
@@ -217,6 +219,10 @@ pub fn install(
     socket: OsString,
     output: Output,
 ) -> Result<Handles, Box<dyn std::error::Error>> {
+    // A background session can wait indefinitely before native attachment.
+    // Keep its startup and subsequent modesets in the same sequence.
+    handover::init(&socket.to_string_lossy());
+    handover::point("VtWatch");
     if !std::path::Path::new("/dev/tty0").exists() {
         warn!(
             "/dev/tty0 is not exposed: the VT monitor can use the session tty, but seatd console access may fail; check comp.session.get activation_error when the VT activates"
@@ -238,8 +244,17 @@ pub fn install(
         stop: Default::default(),
     }));
     let callback = shared.clone();
+    let mut first_ready = true;
     handle.insert_source(source, move |event, _, state| {
         let Event::Msg(notice) = event else { return };
+        if first_ready && matches!(notice, Notice::Ready) {
+            first_ready = false;
+            handover::point(if kms::seat::session::vt_wait::own_vt_active() {
+                "VtActive"
+            } else {
+                "VtWaiting"
+            });
+        }
         self::notice(&callback, notice, &WATCH_FAILED, || {
             attempt(&callback, state)
         });

@@ -20,6 +20,57 @@ for $scale in [0.5,1,2.5,4]
     raise("TEST","visible, non-flat desk refused at scale " .. to_string($scale))
   end
 end
+-- A desk whose settingsd or apps is missing draws its top bar all the same.
+$asks = {
+  settingsd:{command:"settings.status",args:{binding:{instance:hostname(),profile:"default"}}},
+  apps:{command:"apps.props.watch",args:{path:"apps.count"}}
+}
+fn without($service,$upstream,$target,$command,$args)
+  $ask = $asks[$target]
+  if $ask != nil and ($command != $ask.command or not deep_eq($args,$ask.args)) then
+    raise("TEST","unexpected ask of " .. $target .. ": " .. $command .. " " .. json_encode($args))
+  end
+  if $target == $service then raise("SCENES_UPSTREAM","scene host refused request",{target:$target,command:$command,rc:10,upstream:$upstream}) end
+  return rpc($target,$command,$args)
+end
+fn said($service,$upstream)
+  return $check.check_desktop("shell",fn($t,$c,$a)=without($service,$upstream,$t,$c,$a),fn()="varied")
+end
+$other = {status:"wrong_target",binding:{instance:"elsewhere",profile:"default"}}
+for $service in ["settingsd","apps"]
+  $gone = "Service " .. $service .. " not found"
+  -- A send that times out leaves its reason as text, not a map.
+  $cases = [
+    [{error_code:"SERVICE_NOT_FOUND",message:$gone},$gone],
+    ["timeout: send to " .. $service .. " exceeded 5s","timeout: send to " .. $service .. " exceeded 5s"],
+    [{status:"starting"},"starting"],
+    [nil,"scene host refused request"]
+  ]
+  for $case in $cases
+    $want = $service .. " did not answer " .. $asks[$service].command .. ": " .. $case[1]
+    $got = said($service,$case[0])
+    if $got != $want then raise("TEST","wanted <" .. $want .. ">, got <" .. to_string($got) .. ">") end
+  end
+end
+if said("settingsd",$other) != nil then raise("TEST","settingsd naming another instance is still an answer") end
+if said("apps",$other) == nil then raise("TEST","only settingsd may name another instance") end
+if said("neither",nil) != nil then raise("TEST","a desk with both services was refused") end
+
+-- A late attempt starts no more requests, so the reason is printed in time.
+$later = monotonic() + 60
+$early = fn($t,$c,$a)=$check.ask_in_time(fn($x,$y,$z)=rpc($x,$y,$z),$later,$t,$c,$a)
+if $check.check_desktop("shell",$early,fn()="varied") != nil then raise("TEST","a desk with time left was refused") end
+$stop = {apps:monotonic() - 1}
+fn part_way($target,$command,$args)
+  return $check.ask_in_time(fn($t,$c,$a)=rpc($t,$c,$a),$stop[$target] ?? $later,$target,$command,$args)
+end
+$stopped = "nothing"
+try
+  $stopped = to_string($check.check_desktop("shell",fn($t,$c,$a)=part_way($t,$c,$a),fn()="varied"))
+catch $message,$error
+  $stopped = $error.code .. " " .. $error.details.command
+end
+if $stopped != "DESK_TIME apps.props.watch" then raise("TEST","a check out of time blamed a service or went on: " .. $stopped) end
 $top.mounted = false
 if not contains($check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a),fn()=raise("TEST","capture ran before mounting")),"scenes.list") then raise("TEST","unmounted top bar accepted") end
 print("Desktop readiness tests PASS")

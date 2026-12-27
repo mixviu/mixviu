@@ -8,6 +8,7 @@
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::client_helpers::connect_unix_candidates;
 use crate::native_session::{BrokerPrincipal, CallerContext};
@@ -207,6 +208,9 @@ pub struct VerifiedConnection {
     endpoint: PathBuf,
     server_peer_credentials: ServerPeerCredentials,
     incoming: tokio::sync::Mutex<VerifiedIncoming>,
+    /// Shared with the reader, outside the receive lock, so a pending
+    /// `recv_shared` never hides the counts from their owner.
+    lost: std::sync::Arc<LostState>,
     pub(crate) session_lock: tokio::sync::Mutex<()>,
     /// One hello per connection: see [`VerifiedConnection::session_context`].
     pub(crate) session_context: tokio::sync::OnceCell<crate::native_client::session::Hello>,
@@ -229,6 +233,18 @@ impl VerifiedConnection {
     /// Connect-time SO_PEERCRED, retained for a caller's authority check.
     pub fn server_peer_credentials(&self) -> ServerPeerCredentials {
         self.server_peer_credentials
+    }
+
+    /// Requests dropped without a reply on this connection so far. A loss is
+    /// never a [`Delivery::Gap`]: nothing the owner holds went stale.
+    pub fn lost_requests(&self) -> LostRequests {
+        self.lost.snapshot()
+    }
+
+    /// Resolves once the counts differ from `seen`, woken by the drop itself.
+    /// Cancel-safe, so it can sit beside `recv_shared` in one `select!`.
+    pub async fn lost_changed(&self, seen: LostRequests) -> LostRequests {
+        self.lost.changed(seen).await
     }
 
     pub async fn recv(&mut self) -> Option<VerifiedCommand> {
@@ -269,8 +285,140 @@ pub(crate) enum VerifiedIncoming {
         commands: mpsc::Receiver<VerifiedCommand>,
         refusals: mpsc::Receiver<VerifiedCommand>,
         gap: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        lost: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        lost: std::sync::Arc<LostState>,
     },
+}
+
+/// Requests the bounded lane dropped without any reply, by cause. The counts are
+/// cumulative for one connection and hold nothing the sender wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LostRequests {
+    /// `id`, `command` or `from` was over its cap, so no refusal was queued.
+    pub over_cap: u64,
+    /// The refusal queue was full.
+    pub queue_full: u64,
+}
+
+impl std::fmt::Display for LostRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "over_cap={} queue_full={}",
+            self.over_cap, self.queue_full
+        )
+    }
+}
+
+/// One owner's record of [`LostRequests`]: a line per change, at most one per
+/// [`Self::WINDOW`]. It arms no timer: a change held back by the window goes out
+/// with the next observation after it, or with [`Self::flush`].
+#[derive(Debug, Default)]
+pub struct LostRequestLog {
+    seen: LostRequests,
+    reported: LostRequests,
+    at: Option<std::time::Instant>,
+}
+
+impl LostRequestLog {
+    pub const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The counts last observed: what to wait for a change from.
+    pub fn seen(&self) -> LostRequests {
+        self.seen
+    }
+
+    /// Observe the counts; `Some` when a line is due.
+    pub fn due(&mut self, counts: LostRequests, now: std::time::Instant) -> Option<LostRequests> {
+        self.seen = counts;
+        if counts == self.reported
+            || self
+                .at
+                .is_some_and(|at| now.duration_since(at) < Self::WINDOW)
+        {
+            return None;
+        }
+        self.reported = counts;
+        self.at = Some(now);
+        Some(counts)
+    }
+
+    /// The connection is ending: `Some` when a change has had no line yet.
+    pub fn flush(&mut self, counts: LostRequests) -> Option<LostRequests> {
+        self.seen = counts;
+        (counts != std::mem::replace(&mut self.reported, counts)).then_some(counts)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LostCause {
+    OverCap,
+    QueueFull,
+}
+
+impl LostCause {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::OverCap => "over_cap",
+            Self::QueueFull => "queue_full",
+        }
+    }
+}
+
+/// The reader's side of [`LostRequests`].
+#[derive(Default)]
+pub(crate) struct LostState {
+    over_cap: AtomicU64,
+    queue_full: AtomicU64,
+    changed: tokio::sync::Notify,
+    /// When each cause last earned a debug line.
+    logged: std::sync::Mutex<[Option<std::time::Instant>; 2]>,
+}
+
+impl LostState {
+    /// Count one loss and wake the owner. True when the cause is due a debug
+    /// line: at most one per cause per window, so a flood cannot fill the log.
+    pub(crate) fn record(&self, cause: LostCause) -> bool {
+        let count = match cause {
+            LostCause::OverCap => &self.over_cap,
+            LostCause::QueueFull => &self.queue_full,
+        };
+        count.fetch_add(1, Ordering::Release);
+        self.changed.notify_waiters();
+        let now = std::time::Instant::now();
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        let last = &mut logged[cause as usize];
+        let due = last.is_none_or(|last| now.duration_since(last) >= LostRequestLog::WINDOW);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
+
+    pub(crate) fn snapshot(&self) -> LostRequests {
+        LostRequests {
+            over_cap: self.over_cap.load(Ordering::Acquire),
+            queue_full: self.queue_full.load(Ordering::Acquire),
+        }
+    }
+
+    /// The supervised lane reports one total per overflow event and starts over.
+    pub(crate) fn take_total(&self) -> u64 {
+        self.over_cap
+            .swap(0, Ordering::AcqRel)
+            .saturating_add(self.queue_full.swap(0, Ordering::AcqRel))
+    }
+
+    async fn changed(&self, seen: LostRequests) -> LostRequests {
+        loop {
+            // Created before the read: `notify_waiters` reaches it from here on.
+            let notified = self.changed.notified();
+            let counts = self.snapshot();
+            if counts != seen {
+                return counts;
+            }
+            notified.await;
+        }
+    }
 }
 
 /// What the receive owner owes this delivery. The reader task never writes to
@@ -280,12 +428,40 @@ pub(crate) enum VerifiedIncoming {
 pub enum Delivery {
     /// An ordinary broker delivery to act on.
     Command,
-    /// The bounded lane was full; the owner owes this request one refusal.
+    /// The bounded lane refused the request; the owner owes it a refusal.
     Refuse,
     /// One or more id-less broker notices were dropped. Indistinguishable from
     /// a missed lifecycle change: treat it exactly as a broker lifecycle gap.
     Gap,
 }
+
+/// Why the verified incoming lane could not admit a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    TooLarge,
+    QueueFull,
+}
+
+/// Size and cause of a refusal by the verified incoming lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: RefusalReason,
+    /// Body and header key/value bytes, as counted by the lane.
+    pub bytes: usize,
+    /// Maximum bytes allowed per command, including header keys and values.
+    pub limit: usize,
+}
+
+/// The longest correlation a refusal may keep. A refused frame can be up to the
+/// 8 MiB frame limit, and the sender chooses where the bytes go, so the lane
+/// keeps `id`, `command` and `from` only when each fits these caps. A request
+/// over any of them is counted as lost instead, like a full refusal queue.
+/// Broker-routed requests carry `noded-<n>` ids and registered service names,
+/// far inside the caps; the values match noded's id cap for allow grants and
+/// its observe command and service caps.
+pub(crate) const REFUSAL_MAX_ID_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_COMMAND_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_FROM_BYTES: usize = 128;
 
 /// Immutable delivery paired with context parsed on its verified transport.
 /// No public constructor, deserialiser or mutable command accessor exists.
@@ -306,6 +482,7 @@ pub struct VerifiedCommand {
     command: IncomingCommand,
     context: CallerContext,
     delivery: Delivery,
+    refusal: Option<Refusal>,
 }
 
 impl VerifiedCommand {
@@ -317,6 +494,7 @@ impl VerifiedCommand {
             command,
             context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
+            refusal: None,
         }
     }
     pub(crate) fn with_delivery_identity(
@@ -332,11 +510,30 @@ impl VerifiedCommand {
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
-    pub(crate) fn refusal(self) -> Self {
-        Self {
-            delivery: Delivery::Refuse,
-            ..self
+    /// `None` when the correlation itself is over its cap: the lane then counts
+    /// the request as lost rather than retain sender-sized text.
+    pub(crate) fn refusal(mut self, refusal: Refusal) -> Option<Self> {
+        if self
+            .command
+            .id
+            .as_ref()
+            .is_some_and(|id| id.len() > REFUSAL_MAX_ID_BYTES)
+            || self.command.command.len() > REFUSAL_MAX_COMMAND_BYTES
+            || self.command.from.len() > REFUSAL_MAX_FROM_BYTES
+        {
+            return None;
         }
+        // Keep the one-way marker used by NodedClient::respond.
+        let one_way = self.command.header("type") == Some("event");
+        self.command.body = String::new();
+        self.command.args = serde_json::Value::Null;
+        self.command.headers = Default::default();
+        if one_way {
+            self.command.headers.insert("type".into(), "event".into());
+        }
+        self.delivery = Delivery::Refuse;
+        self.refusal = Some(refusal);
+        Some(self)
     }
     /// Carries no broker content and no principal: a gap is the absence of a
     /// delivery, never a delivery to act on.
@@ -353,12 +550,16 @@ impl VerifiedCommand {
             },
             context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
+            refusal: None,
         }
     }
     /// What the receive owner owes this delivery. Check this before the command:
     /// a refusal or a gap carries no admissible request.
     pub fn delivery(&self) -> Delivery {
         self.delivery
+    }
+    pub fn refusal_details(&self) -> Option<Refusal> {
+        self.refusal
     }
     pub fn command(&self) -> &IncomingCommand {
         &self.command
@@ -457,8 +658,13 @@ async fn connect_verified(
                 Ok(error) => error,
                 Err(error) => ConnectError::Protocol(error),
             })?;
+    let lost = match &incoming {
+        VerifiedIncoming::Bounded { lost, .. } => lost.clone(),
+        VerifiedIncoming::Unbounded(_) => Default::default(),
+    };
     Ok(VerifiedConnection {
         client,
+        lost,
         endpoint: path.to_owned(),
         server_peer_credentials: ServerPeerCredentials {
             pid,

@@ -4,7 +4,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- map/list literals (the kv → JSON body shape the edit.v1 DTOs expect), and
 -- a subscriber citizen recording the `edit.changed` feed (plan §6.3).
 -- Nothing here can reach the host Bus: private TCP port, private unix
--- socket, admission off, HOME and runtime dirs inside the temp dir.
+-- socket, remote policy in observe, HOME and runtime dirs inside the temp dir.
 -- Recovery files (editd 0.2.0, on by default) go to MIX_EDITD_RECOVERY_DIR
 -- inside the temp dir too: SIGTERM keeps a dirty buffer, SIGKILL after
 -- `edit.recovery.flush` loses nothing, a restart restores both, a durable
@@ -28,10 +28,12 @@ for each $bin in [$editd, $mix, $noded]
   if not exists($bin) then raise("TEST_CONFIG", "missing binary " .. $bin) end
 end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-edit-bus-test.XXXXXXXX"]))
+run_argv_must(["chmod", "0711", $tmp])
 $tag = uuid()
 $node = $tmp .. "/node.conf.mix"
-$env = {MIX_NODE_CONFIG: $node, MIX_STATS: "off", PATH: "/usr/bin:/bin",
+$env = {MIX_NODE_CONFIG: $node, MIX_RUN: $tmp, MIX_STATS: "off", PATH: "/usr/bin:/bin",
   HOME: $tmp, XDG_STATE_HOME: $tmp, XDG_RUNTIME_DIR: $tmp, RUST_LOG: "editd=debug",
+  MIX_BUS_SOCKET: $tmp .. "/bus.sock", MIX_BROKER_ACCOUNT: trim(run_argv_must(["id", "-un"])),
   MIX_EDITD_RECOVERY_DIR: $tmp .. "/recovery"}
 $recdir = $tmp .. "/recovery"
 $editd_pid = nil
@@ -131,7 +133,8 @@ try
   for each $attempt in range(1, 5)
     $port = random(48000, 48999)
     write_file($node, json_encode({node: "edit-bus-test-" .. $tag, wg_ip: "", mesh: "edit-bus-test.invalid",
-      noded: {port: $port, admission: "off", unix_socket: $tmp .. "/bus.sock"}}))
+     noded: {port: $port, admission: "enforce", frame_policy: "observe", remote_policy: "observe",
+       unix_socket: $tmp .. "/bus.sock"}}))
     $noded_pid = spawn([$noded, "serve", "--listen", "127.0.0.1:" .. to_string($port),
       "--node", "edit-bus-test-" .. $tag, "--no-monitor", "--no-log"],
       {detach: true, clear_env: true, env: $env, stdout: {file: $tmp .. "/noded.log"}, stderr: "stdout"})
@@ -156,6 +159,10 @@ try
   $editd_pid = start_editd("editd.log", {}).pid
   $ping = ok('edit.ping', {})
   check($ping.pong and $ping.service == "edit" and $ping.schema == "edit.v1", "ping shape: " .. json_encode($ping))
+  $list = run_argv_must([$mix, "-c", "send noded noded.list body={} timeout=5\nprint(json_encode($reply))"],
+    {clear_env: true, env: $env, timeout: 10})
+  $services = filter(json_parse($list), fn($service) = $service.name == "edit")
+  check(len($services) == 1 and $services[0].meta["noded.principal_version"] == 2, "edit principal registration: " .. $list)
   $epoch = $ping.epoch
   $info = ok('edit.info', {})
   check(not $info.volatile and $info.schema == "edit.v1" and $info.epoch == $epoch and $info.buffers == 0, "info: " .. json_encode($info))

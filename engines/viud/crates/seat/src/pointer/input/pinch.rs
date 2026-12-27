@@ -15,6 +15,8 @@ use world::state::Loop;
 /// decision is held on the seat accumulator for the whole begin→update*→end
 /// sequence so updates never flip target mid-pinch.
 pub fn begin<I: InputBackend>(event: &I::GesturePinchBeginEvent, loop_: &mut Loop) {
+    // A retarget a given-up lock owes the pointer comes first.
+    crate::pointer::input::settle_lock_retarget(loop_);
     let fingers = event.fingers();
     let time = event.time_msec();
     loop_.inner.gesture.pinch_prev_scale = 1.0;
@@ -32,6 +34,8 @@ pub fn begin<I: InputBackend>(event: &I::GesturePinchBeginEvent, loop_: &mut Loo
     loop_.inner.gesture.pinch_to_window = to_window;
 
     if to_window {
+        // The session lock's rule at delivery, as for a button or scroll.
+        crate::pointer::input::keep_main_seat_off_clients(loop_);
         let pointer = loop_.state.seat.seat.get_pointer().unwrap();
         pointer.gesture_pinch_begin(
             &mut loop_.state,
@@ -51,6 +55,12 @@ pub fn begin<I: InputBackend>(event: &I::GesturePinchBeginEvent, loop_: &mut Loo
 pub fn update<I: InputBackend>(event: &I::GesturePinchUpdateEvent, loop_: &mut Loop) {
     if loop_.inner.gesture.pinch_to_window {
         let delta = Point::<f64, Logical>::from((event.delta_x(), event.delta_y()));
+        // An owed retarget first, then the session lock's rule, as at begin.
+        // A pinch the pointer's focus left (a lock taking it) was ended there
+        // with `cancelled`, and smithay sends updates and the end only to the
+        // surface the pinch began on, so neither reaches a new focus.
+        crate::pointer::input::settle_lock_retarget(loop_);
+        crate::pointer::input::keep_main_seat_off_clients(loop_);
         let pointer = loop_.state.seat.seat.get_pointer().unwrap();
         pointer.gesture_pinch_update(
             &mut loop_.state,
@@ -85,6 +95,8 @@ pub fn update<I: InputBackend>(event: &I::GesturePinchUpdateEvent, loop_: &mut L
 /// latched state. The canvas needs no end signal (each update is self-contained).
 pub fn end<I: InputBackend>(event: &I::GesturePinchEndEvent, loop_: &mut Loop) {
     if loop_.inner.gesture.pinch_to_window {
+        crate::pointer::input::settle_lock_retarget(loop_);
+        crate::pointer::input::keep_main_seat_off_clients(loop_);
         let pointer = loop_.state.seat.seat.get_pointer().unwrap();
         pointer.gesture_pinch_end(
             &mut loop_.state,

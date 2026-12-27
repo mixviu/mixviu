@@ -25,7 +25,7 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unrea
   if type($status.standing_allows) != "list" or type($status.runtime_allows) != "list" or type($services) != "list" then
     raise("STATUS", "Expected the broker allow and citizen lists")
   end
-  $caller_aware = ["hostd", "comp", "inputd", "editd", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
+  $caller_aware = ["hostd", "comp", "inputd", "edit", "peers", "settingsd", "settings", "agentd", "agent", "maild", "mail"]
   $citizens = []
   $blocked = []
   for $service in $services
@@ -34,7 +34,7 @@ fn flip_report($status, $identity, $services, $accounts, $agent_nodes=[], $unrea
     push($citizens, {name:$service.name, principal_version:$version})
     if $version < 2 then
       $standing = any($status.standing_allows, fn($allow) = $allow.service == $service.name)
-      $aware = contains($caller_aware, $service.name) or $service.name == "workshop" or re_match($service.name, "^workshop-[0-9]+$")
+      $aware = contains($caller_aware, $service.name) or $service.name == "workshop" or re_match($service.name, "^workshop-[0-9]+$") or $service.name == "blobd" or starts_with($service.name, "blobd-")
       if $standing or $aware then
         push($blocked, {name:$service.name, caller_aware:$aware, standing_allow:$standing})
       end

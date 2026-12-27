@@ -1206,6 +1206,13 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         guard.pressed_keys.clone()
     }
 
+    /// compd: the key codes of the held keys whose press was forwarded to the
+    /// focus (not intercepted), so a client saw it.
+    pub fn forwarded_pressed_keys(&self) -> HashSet<Keycode> {
+        let guard = self.arc.internal.lock().unwrap();
+        guard.forwarded_pressed_keys.clone()
+    }
+
     /// Iterate over the keysyms of the currently pressed keys.
     pub fn with_pressed_keysyms<F, R>(&self, f: F) -> R
     where

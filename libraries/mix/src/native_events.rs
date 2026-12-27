@@ -1373,14 +1373,31 @@ impl NativeEvents {
         }
     }
 
-    pub fn own_child(&mut self, child: std::process::Child, tag: String) -> MixResult<u32> {
+    pub fn own_child(
+        &mut self,
+        child: std::process::Child,
+        tag: String,
+        keep: bool,
+    ) -> MixResult<u32> {
         let pid = child.id();
         self.children.push(crate::child_events::ChildWatch::new(
             child,
             tag,
+            keep,
             self.queue.clone(),
         )?);
         Ok(pid)
+    }
+
+    pub fn adopt_child(&mut self, pid: i32, start_ticks: u64, tag: String) -> MixResult<()> {
+        self.admit_child()?;
+        self.children.push(crate::child_events::ChildWatch::adopt(
+            pid,
+            start_ticks,
+            tag,
+            self.queue.clone(),
+        )?);
+        Ok(())
     }
 
     pub(crate) fn holds_managed_children(&self) -> bool {
@@ -1391,13 +1408,30 @@ impl NativeEvents {
             || self.processes.values().any(|process| !process.finished())
     }
 
-    pub fn signal_child(&self, pid: u32, signal: i32) -> Option<bool> {
+    pub fn child_start_ticks(&self, pid: i32) -> MixResult<u64> {
+        if let Some(child) = self.children.iter().rev().find(|c| c.pid == pid as u32) {
+            return child.start_ticks();
+        }
+        if self.has_pending_child_exit(pid as u32) {
+            return Err(refusal(
+                "PROC_GONE",
+                format!("process {pid} already exited"),
+            ));
+        }
+        crate::child_events::start_ticks(pid)
+    }
+
+    pub fn signal_child(&self, pid: u32, signal: i32, liveness: bool) -> Option<bool> {
         // A freshly admitted child can reuse a reaped worker's PID before
         // that old worker finishes publishing its terminal record.
         if let Some(child) = self.children.iter().rev().find(|c| c.pid == pid) {
-            return Some(child.signal(signal));
+            return Some(child.signal(signal, liveness));
         }
-        // A reaped child's event may still be queued after slot reclamation.
+        self.has_pending_child_exit(pid).then_some(false)
+    }
+
+    // A reaped child's event may still be queued after slot reclamation.
+    fn has_pending_child_exit(&self, pid: u32) -> bool {
         self.queue
             .pending
             .lock()
@@ -1405,7 +1439,6 @@ impl NativeEvents {
             .children
             .iter()
             .any(|v| v["pid"].as_u64() == Some(pid as u64))
-            .then_some(false)
     }
 
     /// `ws_on`: move a ws_connect handle into a subscription reader owned
@@ -2295,8 +2328,13 @@ mod process_tests {
         let mut events = NativeEvents::default();
         let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
         events.children.push(
-            crate::child_events::ChildWatch::new(child, "exec-probe".into(), events.queue.clone())
-                .unwrap(),
+            crate::child_events::ChildWatch::new(
+                child,
+                "exec-probe".into(),
+                false,
+                events.queue.clone(),
+            )
+            .unwrap(),
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

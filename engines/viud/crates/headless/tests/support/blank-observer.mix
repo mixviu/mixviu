@@ -5,9 +5,17 @@ $edges = []
 $inhibitors = []
 $record_states = []
 $placements = []
+$decorations = []
 subscribe("comp-headless.props.changed")
 subscribe("comp-headless.record.state")
 subscribe("comp-headless.window.menu.changed")
+subscribe("comp-headless.window.decorations.changed")
+on window.decorations.changed
+  push($decorations, $event.args)
+end
+on observer.decorations
+  reply(0, json_encode($decorations))
+end
 on window.menu.changed
   if $event.args.open == true then push($placements, $event.args) end
 end

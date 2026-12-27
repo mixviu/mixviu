@@ -324,6 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Initialize loop state
     let mut state = Loop::new(inner, &display.handle(), None, event_loop.handle());
+    policy_host::remember::restore(&mut state.inner.comp);
 
     // The user keys (bare F1–F12, Right Ctrl/Alt/Shift + arrows): the
     // session user's keymap, loaded before the first key and followed live.
@@ -383,6 +384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
             |_, display, state| {
+                state.refresh_popup_windows();
                 // Safety: we don't drop the display
                 unsafe {
                     // `D = Dispatch`: the wayland dispatch type is the protocol
@@ -441,16 +443,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The returned handles are the backend's integration surface (see
             // compositor_kernel_native_device_interface_base): the main project applies
             // runtime device settings through them.
-            // KMS: the one process-wide output scale, before any output exists.
-            kms::output::physical::set_scale(
-                cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0),
-            );
+            let scale = cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0);
+            state.inner.output_scales.startup = smithay::output::Scale::Fractional(scale);
             drm_restore = Some(background::wire(
                 &mut state,
                 &mut event_loop,
                 wayland_socket_name_default_subprocess,
                 background::initial_mode()?,
-                cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0),
+                scale,
                 &e.render_node,
             )?);
         }
@@ -717,6 +717,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Held keys are released to their client first, while it still has the
         // keyboard (once `service` enters the lock, focus is gone).
         policy_host::input::release_keys_for_lock(state);
+        // A lock given up before any pass saw it: the pointer finds what is
+        // under it now.
+        policy_host::input::retarget_after_given_up_lock(state);
         world::comp::session_lock::service(state);
         policy_host::project::service_inhibitors(state);
         world::comp::blank::service(state);

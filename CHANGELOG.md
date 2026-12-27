@@ -9,6 +9,12 @@ in `git log` and in [merged pull requests](https://github.com/mixviu/mixviu/pull
 The Solstice Alpha, MixViu's first public release, is planned for 21 December 2026.
 See the [known limits](docs/known-limits.md) before installing.
 
+### Changed
+
+- A restart keeps the [last saved window places](engines/viud/README.md#saved-window-places)
+  of closed apps. Up to 64 app IDs and their places persist without a time limit
+  until replaced, forgotten or evicted oldest closed app first.
+
 ### Added
 
 - [`mix`](engines/mix) provides a login shell, REPL and scripting language with structured values and a built-in manual.
@@ -23,5 +29,9 @@ See the [known limits](docs/known-limits.md) before installing.
 - Desktop tools include the [system monitor](apps/monitor), [screenshot tool](apps/screenshot) and [preferences](apps/prefs).
 - [deck](apps/deck) displays slides, [workshop](apps/workshop) provides an agent workspace and the [widget gallery](apps/gallery) shows the available widgets.
 - [`av`](services/av) renders audio and video timelines to AV1 and Opus WebM by default, or H.264 and AAC MP4; reads and writes MP3, FLAC, Ogg Vorbis, M4A and WAV; and converts PNG, JPEG, AVIF, WebP and GIF images. It is pure Rust, with no ffmpeg.
+
+### Fixed
+
+- A picture that makes its decoder panic now fails on its own. Later pictures and thumbnails still open.
 
 [Unreleased]: https://github.com/mixviu/mixviu/commits/main/

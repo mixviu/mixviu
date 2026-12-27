@@ -12,16 +12,22 @@ $nodes = require($dir .. "/../lib/volume-nodes.mix")
 for $id in ["vo_mark", "vi_mark"]
   if $nodes[$id].color != "panel.accent" then raise("TEST", $id .. " must use readable accent ink") end
 end
+$titles = require($dir .. "/tests/lib/title-bar.mix")
+$out = $titles.title_bar_cases($source)
+print($out.stdout .. $out.stderr)
+if not $out.ok then raise("TEST", "panel title bar probe failed: " .. json_encode($out)) end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-status.XXXXXXXX"]))
 try
   $probe = '$m = require(' .. json_encode($dir .. "/../lib/models.mix") .. ')
 $p = require(' .. json_encode($dir .. "/../lib/data.mix") .. ')
+$runtime = require(' .. json_encode($dir .. "/../lib/runtime.mix") .. ')
 $t = require(' .. json_encode($dir .. "/../lib/taskbar.mix") .. ')
+$notifications = require(' .. json_encode($dir .. "/../lib/notify-cache.mix") .. ')
 fn check($ok) if not $ok then raise("TEST", "status loading contract failed") end end
 $PW_RUNTIME = ""
 $APPS = "apps"
 $ICON_THEME = ""
-$r = {CLOCK:{h24:true,owed:0,changed:false},status_net:fn()={up:true,wireless:true},status_volume:fn($dir)={ok:true,level:52,muted:false}}
+$r = {PANEL_CLOCK:merge($runtime.PANEL_CLOCK,{h24:true}),status_net:fn()={up:true,wireless:true},status_volume:fn($dir)={ok:true,level:52,muted:false}}
 ' .. 'fn empty_icons()' .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\n" ..
     'fn apply_net()' .. before(after($source, "fn apply_net()"), "\n-- ── service state") .. '
 fn model() return status_model($m.panel($state, {}, 0), $state.net, $state.vol) end
@@ -69,6 +75,7 @@ $expected = {
   firefox:"icon:globe", "org.mozilla.Thunderbird-symbolic":"icon:mail", "ai.storyteller.photocraft":"icon:image",
   "/icons/colour.png":""
 }
+$state.notify = $notifications.empty()
 $state.tray = map(keys($expected), fn($name) = {key:$name, icon_name:$name, title:$name})
 $state.windows = [
   {id:1,app_id:"firefox",title:"Firefox",band:"normal",workspace:1},
@@ -77,6 +84,14 @@ $state.windows = [
 resolve_icons()
 $panel = $m.panel(snapshot(), $state.icons, 0)
 check($panel.clock.time == date_format(0, "%H:%M"))
+for $case in [[true,true,"%a %-d %b"],[true,false,"%-d %b"],[false,true,"%a"],[false,false,nil]]
+  $state.clock.show_date = $case[0]
+  $state.clock.show_weekday = $case[1]
+  $clock = $m.panel(snapshot(), $state.icons, 0).clock
+  check(deep_eq($clock.tip, $panel.clock.tip) and $clock.time == $panel.clock.time)
+  check($case[2] == nil ? not has_key($clock, "date") : $clock.date == date_format(0, $case[2]))
+end
+print("PASS panel snapshot follows both date switches and keeps the full tooltip")
 for $item in $panel.tray
   if $item.icon != $expected[$item.key] then raise("TEST", "tray icon for " .. $item.key .. " was " .. $item.icon) end
 end
@@ -89,10 +104,79 @@ resolve_icons()
 if len($requests) != $seen then raise("TEST", "tray and task lookups should be cached") end
 print("PASS tray status glyphs, symbolic theme fallback, app task and tray outlines, and cached lookups")
 '
+  $probe = $probe .. "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn fetch_notes()") ..
+    "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
+    "\nfn notification_event(" .. before(after($source, "fn notification_event("), "\non \"topic.*\"") .. '
+$NOTIFY = "notify"
+$lists = {count: 0, rows: [{id: 1}]}
+fn list_fixture()
+  $lists.count = $lists.count + 1
+  return {ok: true, value: $lists.rows}
+end
+$r.call = fn($target, $verb, $args) = list_fixture()
+$runtime = require(' .. json_encode(realpath($dir .. "/../lib/runtime.mix")) .. ')
+$r.arrived = fn($a, $name) = $runtime.arrived($a, $name)
+fn schedule() end
+fn arm_notification_confirm() end
+fn service_seen($name) end
+fn deliver($seq, $command, $args)
+  notification_event({command: $command, args: $args, headers: {topic: "notify.changed", topic_seq: to_string($seq)}})
+  check(read_notifications().ok)
+end
+check(read_notifications().ok and snapshot().notes_count == 1 and $lists.count == 1)
+deliver(1, "notification.created", {id: 2})
+check(snapshot().notes_count == 2)
+deliver(2, "notification.closed", {id: 1, outcome: {kind: "closed"}})
+check(snapshot().notes_count == 1)
+deliver(3, "notification.answered", {id: 2, outcome: {kind: "action"}})
+deliver(4, "notification.forgotten", {ids: [1, 2]})
+check(snapshot().notes_count == 0 and $lists.count == 1)
+$lists.rows = [{id: 3}, {id: 4}]
+deliver(6, "notification.created", {id: 4})
+check(snapshot().notes_count == 2 and read_notifications().ok and $lists.count == 2)
+notification_service_changed(["notify"], ["notify", "prefs"])
+notification_service_back({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
+check(read_notifications().ok and $lists.count == 2)
+$lists.rows = [{id: 5}]
+notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+notification_service_changed(["notify", "prefs"], ["notify", "prefs"])
+check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 1 and $lists.count == 3)
+$lists.rows = [{id: 6}, {id: 7}]
+notification_service_back({gap: true, lost_count: 1}, true)
+check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 2 and $lists.count == 4)
+-- notifyd leaves, returns and is read; the next record is lost.
+notification_service_changed(["notify", "prefs"], ["prefs"])
+$state.notes_retrying = true
+$state.notes_delay = 30
+notification_service_back({path: "services.registered", old: ["prefs"], new: ["prefs", "sound"]})
+check($state.notes_retrying and $state.notes_delay == 30)
+notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+check(not $state.notes_retrying and $state.notes_delay == 0.25)
+check(read_notifications().ok and $lists.count == 5)
+deliver(8, "notification.read", {id: 6, read: true})
+check($lists.count == 6)
+print("PASS notification count folds deltas, recovers a gap once and ignores roster churn")
+'
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   if not $out.ok then raise("TEST", "panel status probe failed: " .. json_encode($out)) end
+
+  -- The shipped handlers against a recorded compositor: ordinary changes are
+  -- applied to a local copy, and only a start or a gap lists again.
+  $fold = "$t = require(" .. json_encode($dir .. "/../lib/taskbar.mix") .. ")\n" .. read_file($dir .. "/tests/lib/comp-fold.mix") ..
+    "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
+    "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
+    "\nfn gap(\$event)" .. before(after($source, "fn gap(\$event)"), "\n-- Compositor (windows") ..
+    "\nfn ui_props(\$event)\n" .. before(after($source, "\non props.changed\n"), "\nend\n") .. "\nend" ..
+    replace("\nfn start_confirm()" .. before(after($source, "\nfn start_confirm()"), "\nend\n") .. "\nend", "task_start(", "asked(") ..
+    "\nfn ui_confirm(\$event)\n" .. before(after($source, "\non windows.confirm async\n"), "\nend\n") .. "\nend" ..
+    "\nfn ui_workspace(\$event)\n" .. before(after($source, "\non workspace.changed\n"), "\nend\n") ..
+    "\nend\nfold_cases(fn(\$e) = ui_props(\$e), fn() = fetch_windows(), fn() = read_windows(), fn(\$e) = ui_confirm(\$e), fn(\$e) = ui_workspace(\$e))\n"
+  write_file($tmp .. "/fold.mix", $fold)
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/fold.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  if not $out.ok then raise("TEST", "panel window probe failed: " .. json_encode($out)) end
 finally
   remove_dir($tmp)
 end

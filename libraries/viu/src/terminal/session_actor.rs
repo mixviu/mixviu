@@ -7,7 +7,8 @@
 use super::session_fd::{LaunchFd, fresh_key};
 use ::bus::native_client::session::{Deadline, ExpectedScope, GrantResult, Hello, SessionFailure};
 use ::bus::native_client::{
-    NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    LostRequestLog, LostRequests, NodedClient, UnixConnectOptions, UnixConnectOutcome,
+    VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
@@ -22,14 +23,20 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 const RPC_BUDGET: Duration = Duration::from_secs(2);
-const RENEW: Duration = Duration::from_secs(5);
+/// Lease left when a renewal falls due: a renewal and its retry can both time
+/// out (4 s) and a child's admission check still has an RPC and a second over.
+const RENEW_MARGIN: Duration = Duration::from_secs(7);
+/// Local housekeeping: retries, cleanup, the launch pool, aged input permits and
+/// recovery. It sends nothing by itself, so renewal has its own due time.
+const TICK: Duration = Duration::from_secs(5);
 /// Verified deliveries the broker may hold for this recipient before the reader
 /// starts refusing them. Bounded so stamped authority never accumulates
 /// unserved.
 const VERIFIED_LANE: usize = 256;
-/// Protected requests waiting on the server task. Bounded so a flood sheds with
+/// Protected requests waiting on the server. Bounded so a flood sheds with
 /// a uniform refusal instead of growing a backlog of stamped authority.
 const DISPATCH_QUEUE: usize = 64;
+const DRAIN_BUDGET: Duration = Duration::from_millis(50);
 
 /// One protected request, with the authority that was current when it arrived.
 /// A reconnect between arrival and service leaves this connection disconnected,
@@ -40,7 +47,43 @@ struct Dispatch {
     connection: Arc<VerifiedConnection>,
     parent: SessionRecord,
     own: (Hello, Deadline),
+    fence: LeaseFence,
     event: ::bus::native_client::VerifiedCommand,
+}
+
+impl Dispatch {
+    async fn respond(self, reply: ControlReply) -> bool {
+        self.connection
+            .client()
+            .respond(self.event.command(), reply.rc, &reply.body)
+            .await
+            .is_ok()
+    }
+
+    /// `own` is a copy, so it cannot show that the actor has since lost the
+    /// lease it was taken from. The fence can.
+    async fn serve(&self) -> ControlReply {
+        if !self.fence.holds() {
+            return ControlReply::error("FORBIDDEN");
+        }
+        self.control
+            .dispatch(&self.connection, &self.parent, &self.own, &self.event)
+            .await
+    }
+}
+
+/// The lease a queued request was admitted under. It stops holding as soon as
+/// the actor drops that lease, and stays so when a later renewal earns another.
+#[derive(Clone)]
+struct LeaseFence {
+    losses: Arc<AtomicU64>,
+    admitted: u64,
+}
+
+impl LeaseFence {
+    fn holds(&self) -> bool {
+        self.losses.load(Ordering::Acquire) == self.admitted
+    }
 }
 const GRANT_LIFETIME: Duration = Duration::from_secs(30);
 const RETRY_FLOOR: Duration = Duration::from_secs(120);
@@ -70,6 +113,12 @@ fn clock_ms() -> Option<u64> {
 fn present(activity: &AtomicU64, now: u64) -> bool {
     let last = activity.load(Ordering::Acquire);
     last != 0 && now >= last && now - last < PRESENCE_MS
+}
+
+fn report_lost(counts: Option<LostRequests>) {
+    if let Some(counts) = counts {
+        eprintln!("term native session: requests dropped without a reply: {counts}");
+    }
 }
 
 async fn close_connection(connection: &VerifiedConnection) {
@@ -650,7 +699,7 @@ impl Supervisor {
         let activity = Arc::new(AtomicU64::new(0));
         let actor_activity = activity.clone();
         let (startup_tx, startup) = mpsc::sync_channel(1);
-        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let (done_tx, done) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("term-native-session".into())
@@ -665,8 +714,11 @@ impl Supervisor {
                         url,
                         key,
                         connection: None,
+                        lost: LostRequestLog::default(),
                         parent: None,
                         own_lease: None,
+                        lease_losses: Arc::default(),
+                        renew_due: tokio::time::Instant::now(),
                         children: HashMap::new(),
                         shared: actor_shared,
                         provisioned: None,
@@ -676,12 +728,14 @@ impl Supervisor {
                         #[cfg(test)]
                         grant_creates: 0,
                         #[cfg(test)]
+                        renews: 0,
+                        #[cfg(test)]
                         faults: TestFaults::default(),
                     };
                     // Cancellation interrupts even a long reconciliation batch.
                     tokio::select! {
-                        _ = stopped => {},
-                        _ = async { actor.connect().await; actor.run(rx).await; } => {},
+                        _ = &mut stopped => {},
+                        _ = actor.connect() => actor.run_until(rx, stopped).await,
                     }
                     actor.shutdown().await;
                 });
@@ -830,17 +884,26 @@ impl PendingGrant {
 struct Actor {
     #[cfg(test)]
     grant_creates: usize,
+    /// Own-attachment renewals sent.
+    #[cfg(test)]
+    renews: usize,
     #[cfg(test)]
     faults: TestFaults,
     options: UnixConnectOptions,
     url: String,
     key: SigningKey,
     connection: Option<Arc<VerifiedConnection>>,
+    /// Requests the current connection dropped unanswered.
+    lost: LostRequestLog,
     parent: Option<SessionRecord>,
     /// The recipient's own conservative deadline and the context it is bound
     /// to, refreshed by the renew cadence so no protected request ever
     /// establishes it inside its own resolution (PROP-024).
     own_lease: Option<(Hello, Deadline)>,
+    /// How often the own lease has been dropped; see [`LeaseFence`].
+    lease_losses: Arc<AtomicU64>,
+    /// When the own lease is next to be renewed. A lost one waits for the tick.
+    renew_due: tokio::time::Instant,
     children: HashMap<u64, Child>,
     shared: Arc<std::sync::Mutex<Shared>>,
     provisioned: Option<u64>,
@@ -858,6 +921,10 @@ struct TestFaults {
     memfd: bool,
     create_ack: bool,
     fetch: bool,
+    /// Renewals to fail as timeouts.
+    renew: u8,
+    /// Answer the next renewal with an expired lease.
+    renew_expired: bool,
     grant_ack_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
@@ -868,6 +935,16 @@ async fn bounded<T>(
     tokio::time::timeout(RPC_BUDGET, future)
         .await
         .unwrap_or(Err(SessionFailure::InvalidResponse))
+}
+/// The shared two-thirds rule, or sooner if that leaves less than
+/// `RENEW_MARGIN`. Pane shells use the shared rule alone (mix-shell
+/// `native_session.rs`).
+fn renew_interval(lease_remaining_ms: Option<u64>) -> Duration {
+    let due = ::bus::native_client::session::renew_interval(lease_remaining_ms);
+    lease_remaining_ms.map_or(due, |lease| {
+        due.min(Duration::from_millis(lease).saturating_sub(RENEW_MARGIN))
+            .max(::bus::native_client::session::RENEW_FLOOR)
+    })
 }
 fn forbidden(error: &SessionFailure) -> bool {
     matches!(error, SessionFailure::Refused { error, .. } if error.error_code == ErrorCode::Forbidden)
@@ -904,26 +981,45 @@ impl Actor {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
     }
-    /// The one place a protected request is refused without being served.
-    /// Reached from three saturation points — the lane dropped it, Term's own
-    /// queue is full, or there is no attachment to serve it against — and they
-    /// share this so the refusals cannot drift apart. Detached so a saturated
-    /// or slow peer never blocks the identity loop, which is the whole reason
-    /// serving moved off it.
+    /// Detach ordinary refusals so a slow peer never blocks the identity loop.
     fn refuse(&self, event: ::bus::native_client::VerifiedCommand, code: &'static str) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
         tokio::spawn(async move {
-            let reply = ControlReply::error(code);
-            let _ = tokio::time::timeout(
-                RPC_BUDGET,
-                connection
-                    .client()
-                    .respond(event.command(), reply.rc, &reply.body),
-            )
-            .await;
+            let refusal = Self::send_refusal(&connection, &event, code);
+            let _ = tokio::time::timeout(RPC_BUDGET, refusal).await;
         });
+    }
+
+    async fn send_refusal(
+        connection: &VerifiedConnection,
+        event: &::bus::native_client::VerifiedCommand,
+        code: &'static str,
+    ) -> bool {
+        let reply = ControlReply::error(code);
+        connection
+            .client()
+            .respond(event.command(), reply.rc, &reply.body)
+            .await
+            .is_ok()
+    }
+
+    fn lease_fence(&self) -> LeaseFence {
+        LeaseFence {
+            losses: self.lease_losses.clone(),
+            admitted: self.lease_losses.load(Ordering::Acquire),
+        }
+    }
+    /// Drop the own lease and everything admitted under it: requests still
+    /// queued, and permits already issued. Every site that loses the lease goes
+    /// through here, so none can leave the control lane serving without one.
+    fn drop_lease(&mut self) {
+        self.own_lease = None;
+        self.lease_losses.fetch_add(1, Ordering::AcqRel);
+        if let Some(control) = self.control() {
+            control.invalidate(None);
+        }
     }
 
     /// Discard cached lifecycle authority and resynchronise. Reached from a
@@ -931,10 +1027,7 @@ impl Actor {
     /// event: either way a lifecycle notice may have been missed, and nothing
     /// may be resolved against the cached authority until it is re-earned.
     async fn session_gap(&mut self) {
-        self.own_lease = None;
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
+        self.drop_lease();
         self.reconcile().await;
         self.provision().await;
     }
@@ -943,21 +1036,48 @@ impl Actor {
     /// control lane reads can never be older than the lease that authorises
     /// it; a failed renew drops it rather than leaving stale authority behind.
     async fn renew_parent(&mut self) -> bool {
-        let refreshed = if let (Some(connection), Some(parent)) = (&self.connection, &self.parent) {
-            bounded(connection.session_renew_lease(parent.reference()))
-                .await
-                .ok()
-        } else {
-            None
-        };
+        let started = tokio::time::Instant::now();
+        let mut refreshed = None;
+        // One immediate retry, so contention does not cost the attachment. A
+        // refusal is an answer about this attachment and is not retried.
+        for _ in 0..2 {
+            let (Some(connection), Some(parent)) = (&self.connection, &self.parent) else {
+                break;
+            };
+            #[cfg(test)]
+            {
+                self.renews += 1;
+                if self.faults.renew > 0 {
+                    self.faults.renew -= 1;
+                    continue;
+                }
+            }
+            let renewed = bounded(connection.session_renew_lease(parent.reference())).await;
+            #[cfg(test)]
+            let renewed = if std::mem::take(&mut self.faults.renew_expired) {
+                Err(SessionFailure::LeaseExpired)
+            } else {
+                renewed
+            };
+            match renewed {
+                Ok(renewed) => {
+                    refreshed = Some(renewed);
+                    break;
+                }
+                Err(SessionFailure::Refused { .. } | SessionFailure::LeaseExpired) => break,
+                Err(_) => {}
+            }
+        }
         match refreshed {
             Some((result, hello, deadline)) => {
+                let lease = result.record.lease_remaining_ms.map(|lease| lease.0);
+                self.renew_due = started + renew_interval(lease);
                 self.parent = Some(result.record);
                 self.own_lease = Some((hello, deadline));
                 true
             }
             None => {
-                self.own_lease = None;
+                self.drop_lease();
                 false
             }
         }
@@ -1369,17 +1489,19 @@ impl Actor {
         self.shared.lock().unwrap().connected = false;
         self.shared.lock().unwrap().connecting = true;
         // No deadline survives a reconnect: it is bound to the old connection.
-        self.own_lease = None;
+        self.drop_lease();
         for child in self.children.values() {
             child.pane.control_ready.store(false, Ordering::Release);
         }
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
         self.withdraw_ready();
-        if let Some(old) = self.connection.take() {
-            close_connection(&old).await;
+        // Shutdown still needs the final counts if stop interrupts close.
+        if let Some(old) = &self.connection {
+            close_connection(old).await;
+            report_lost(self.lost.flush(old.lost_requests()));
+            self.connection = None;
         }
+        // The counts belong to one connection.
+        self.lost = LostRequestLog::default();
         let connection = tokio::time::timeout(
             RPC_BUDGET,
             NodedClient::connect_unix("", &self.url, &self.options, None),
@@ -1508,7 +1630,16 @@ impl Actor {
         retry_now: Instant,
         prepaid: bool,
     ) -> ResultSession<GrantResult> {
-        let result = self.grant_inner(id, retry_now, prepaid).await;
+        // A fetch and a create can hold this task for two RPC budgets. Renew
+        // first if the lease falls due meanwhile, so neither eats its margin.
+        // If that fails, stop: the timer reconnects, which reconciles children.
+        let due_soon = self.own_lease.is_some()
+            && tokio::time::Instant::now() + 2 * RPC_BUDGET >= self.renew_due;
+        let result = if due_soon && !self.renew_parent().await {
+            Err(SessionFailure::InvalidResponse)
+        } else {
+            self.grant_inner(id, retry_now, prepaid).await
+        };
         let expired = {
             let mut shared = self.shared.lock().unwrap();
             let expired = shared
@@ -1848,8 +1979,14 @@ impl Actor {
         }
     }
 
-    async fn run(&mut self, mut requests: UnboundedReceiver<Request>) {
-        // Protected requests are served by a sibling task, not on this loop.
+    #[cfg(test)]
+    async fn run(&mut self, requests: UnboundedReceiver<Request>) {
+        self.run_until(requests, std::future::pending::<()>()).await;
+    }
+
+    async fn run_until(&mut self, requests: UnboundedReceiver<Request>, stopped: impl Future) {
+        // Poll the server alongside the identity loop, borrowing the receiver
+        // so either stop path leaves queued requests available for refusal.
         // A bound caller's request can cost a lease-check round trip plus a
         // reply, and this loop is the one that renews the attachment and drains
         // revocation notices; serving inline let one slow caller push renew past
@@ -1857,23 +1994,68 @@ impl Actor {
         // a flood sheds instead of growing, and serving is serial because
         // dispatch already serialises on the model and policy locks.
         let (dispatch_tx, mut dispatch_rx) = tokio::sync::mpsc::channel::<Dispatch>(DISPATCH_QUEUE);
-        let server = tokio::spawn(async move {
+        // Keep a started write outside the server so shutdown can resume it
+        // without repeating the operation or starting a second response.
+        let mut writing = std::pin::pin!(None);
+        let mut unknown = false;
+        let server = async {
             while let Some(job) = dispatch_rx.recv().await {
-                let reply = job
-                    .control
-                    .dispatch(&job.connection, &job.parent, &job.own, &job.event)
-                    .await;
-                let _ = tokio::time::timeout(
-                    RPC_BUDGET,
-                    job.connection
-                        .client()
-                        .respond(job.event.command(), reply.rc, &reply.body),
-                )
-                .await;
+                unknown = true;
+                let reply = job.serve().await;
+                writing.set(Some(job.respond(reply)));
+                let write = writing.as_mut().as_pin_mut().unwrap();
+                let _ = tokio::time::timeout(RPC_BUDGET, write).await;
+                writing.set(None);
+                unknown = false;
+                // Recheck stop, renewal and notices even after a ready reply.
+                tokio::task::yield_now().await;
             }
-        });
-        let mut renew = tokio::time::interval(RENEW);
-        renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        };
+        {
+            // Always check both stop paths before polling the server. Each
+            // loop yields between jobs so they can share one task's budget.
+            let identity = self.identity_loop(requests, dispatch_tx);
+            tokio::pin!(stopped, identity, server);
+            std::future::poll_fn(|cx| {
+                if stopped.as_mut().poll(cx).is_ready() || identity.as_mut().poll(cx).is_ready() {
+                    std::task::Poll::Ready(())
+                } else {
+                    server.as_mut().poll(cx)
+                }
+            })
+            .await;
+        }
+        // Nothing queued may be served after the identity loop stops: shutdown
+        // is about to revoke the records those jobs would be answered against.
+        // A cancelled call may have run. Only jobs still queued can be refused.
+        let mut lost = dispatch_rx.len();
+        let _ = tokio::time::timeout(DRAIN_BUDGET, async {
+            if let Some(write) = writing.as_mut().as_pin_mut() {
+                unknown = !write.await;
+            }
+            while let Ok(job) = dispatch_rx.try_recv() {
+                if Self::send_refusal(&job.connection, &job.event, "FORBIDDEN").await {
+                    lost -= 1;
+                }
+            }
+        })
+        .await;
+        if lost != 0 || unknown {
+            eprintln!(
+                "term native session: requests dropped without a reply: shutdown={lost} outcome_unknown={}",
+                u8::from(unknown)
+            );
+        }
+    }
+
+    async fn identity_loop(
+        &mut self,
+        mut requests: UnboundedReceiver<Request>,
+        dispatch_tx: tokio::sync::mpsc::Sender<Dispatch>,
+    ) {
+        // When the last tick finished; none yet makes the first one due at once.
+        // Counting from its end leaves the other arms a turn after a slow one.
+        let mut ticked: Option<tokio::time::Instant> = None;
         // Revocation wakes this lane; it is never woken by a clock. The wake
         // appears once the render thread installs the control surface, so it
         // is picked up lazily rather than required at actor startup.
@@ -1882,10 +2064,21 @@ impl Actor {
             if control_wake.is_none() {
                 control_wake = self.control().map(|control| control.wake());
             }
+            // One timer: the next tick, or the renewal if that falls first.
+            let due = ticked.map_or_else(tokio::time::Instant::now, |at| {
+                let tick = at + TICK;
+                if self.own_lease.is_some() {
+                    tick.min(self.renew_due)
+                } else {
+                    tick
+                }
+            });
             tokio::select! {
                 biased;
-                _ = renew.tick() => {
-                    if !self.renew_parent().await { self.connect().await; }
+                _ = tokio::time::sleep_until(due) => {
+                    let renew = self.own_lease.is_none()
+                        || tokio::time::Instant::now() >= self.renew_due;
+                    if renew && !self.renew_parent().await { self.connect().await; }
                     // Notices schedule retries; this tick does not poll grants.
                     self.retry_due(Instant::now()).await;
                     let closing: Vec<_> = self.children.iter().filter(|(_, c)| !c.pane.live.load(Ordering::Acquire)).map(|(id, _)| *id).collect();
@@ -1897,6 +2090,7 @@ impl Actor {
                     if let (Some(control), Some(connection)) = (self.control(), &self.connection) {
                         control.flush_notices(connection).await;
                     }
+                    ticked = Some(tokio::time::Instant::now());
                 }
                 _ = async { match &control_wake { Some(wake) => wake.notified().await, None => std::future::pending().await } } => {
                     if let (Some(control), Some(connection)) = (self.control(), &self.connection) {
@@ -1914,6 +2108,9 @@ impl Actor {
                 event = async { self.connection.as_ref().expect("guarded connection").recv_shared().await }, if self.connection.is_some() => {
                     match event {
                         Some(event) => {
+                            if let Some(connection) = &self.connection {
+                                report_lost(self.lost.due(connection.lost_requests(), std::time::Instant::now()));
+                            }
                             // The lane says what this delivery is before the command
                             // does. A Gap is the absence of a delivery — the
                             // dropped envelope may have been a lifecycle notice,
@@ -1921,21 +2118,17 @@ impl Actor {
                             // gap. A Refuse carries correlation and nothing
                             // admissible; the OWNER answers it, because the reader
                             // task must never write.
+                            let command = event.command();
                             if event.delivery() == ::bus::native_client::Delivery::Gap {
                                 self.session_gap().await;
-                                continue;
-                            }
-                            if event.delivery() == ::bus::native_client::Delivery::Refuse {
+                            } else if event.delivery() == ::bus::native_client::Delivery::Refuse {
                                 self.refuse(event, "RESOURCE_LIMIT");
-                                continue;
-                            }
-                            let command = event.command();
-                            if command.command == "noded.session.lifecycle.gap" {
+                            } else if command.command == "noded.session.lifecycle.gap" {
                                 self.session_gap().await;
                             } else if command.command == "noded.session.lifecycle" {
                                 self.notice(&command.body).await;
                             } else if let (Some(control), Some(connection), Some(parent), Some(own)) = (self.control(), &self.connection, &self.parent, &self.own_lease) {
-                                // Hand the request to the server task and go
+                                // Hand the request to the server and go
                                 // straight back to the select. Serving it here
                                 // would hold this loop for a lease check plus a
                                 // reply, and this loop is what renews the lease
@@ -1945,6 +2138,7 @@ impl Actor {
                                     connection: connection.clone(),
                                     parent: parent.clone(),
                                     own: own.clone(),
+                                    fence: self.lease_fence(),
                                     event,
                                 };
                                 if let Err(error) = dispatch_tx.try_send(job) {
@@ -1961,18 +2155,23 @@ impl Actor {
                         None => { self.connect().await; }
                     }
                 }
+                // Below the receive arm, so a flood of drops never starves it.
+                // It catches a drop that queued nothing to receive.
+                counts = async { self.connection.as_ref().expect("guarded connection").lost_changed(self.lost.seen()).await }, if self.connection.is_some() => {
+                    report_lost(self.lost.due(counts, std::time::Instant::now()));
+                }
             }
+            // A higher priority wake may have won over end-of-stream. Do
+            // not give the server another turn once the stream is drained.
+            if requests.is_closed() && requests.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-        // Nothing queued may be served after the identity loop stops: shutdown
-        // is about to revoke the records those jobs would be answered against.
-        server.abort();
     }
 
     async fn shutdown(&mut self) {
-        self.own_lease = None;
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
+        self.drop_lease();
         // No unconsumed launch key or descriptor survives shutdown.
         self.shared.lock().unwrap().ready = None;
         self.pool_key = None;
@@ -1999,11 +2198,15 @@ impl Actor {
                     "term parent revoke unconfirmed; remaining records rely on 15s lease / 30s window expiry"
                 );
             }
-            close_connection(connection).await;
         } else {
             eprintln!(
                 "term stopped without a current parent connection (possibly during connect); skipped parent revoke, leaving any allocated records to 15s lease / 30s window expiry"
             );
+        }
+        if let Some(connection) = &self.connection {
+            // The reader can still record losses while the revoke is pending.
+            close_connection(connection).await;
+            report_lost(self.lost.flush(connection.lost_requests()));
         }
     }
 
@@ -2050,7 +2253,7 @@ impl Actor {
             .is_some_and(|p| p.record_id == notice.target.record_id)
             && notice.state != BindingState::Attached
         {
-            self.own_lease = None;
+            self.drop_lease();
         }
         let id = self.children.iter().find_map(|(id, child)| {
             child
@@ -2138,6 +2341,363 @@ pub(crate) mod tests {
 
     include!("session_actor_tests.rs");
 
+    #[derive(Default)]
+    struct CloseLane {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        stop: tokio::sync::Notify,
+        wake: Arc<tokio::sync::Notify>,
+        served_at_flush: AtomicU64,
+        served: AtomicU64,
+    }
+
+    impl ControlLane for CloseLane {
+        fn wake(&self) -> Arc<tokio::sync::Notify> {
+            self.wake.clone()
+        }
+        fn invalidate(&self, _: Option<&RecordRef>) {}
+        fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            let _ = self.served_at_flush.compare_exchange(
+                0,
+                self.served.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            Box::pin(async {})
+        }
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a VerifiedConnection,
+            _: &'a SessionRecord,
+            _: &'a (Hello, Deadline),
+            _: &'a ::bus::native_client::VerifiedCommand,
+        ) -> LaneFuture<'a, ControlReply> {
+            Box::pin(async {
+                if self.served.fetch_add(1, Ordering::Relaxed) == 0 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    self.stop.notify_one();
+                }
+                ControlReply::ok(serde_json::json!({}))
+            })
+        }
+    }
+
+    // Keep the first call blocked throughout. The log test below runs this
+    // scenario in a child process to check its single unanswered outcome.
+    #[test]
+    fn closing_refuses_only_the_queued_requests() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let lane = Arc::new(CloseLane::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified caller required")
+            };
+            let name = actor.parent.as_ref().unwrap().name.clone();
+            let headers = Default::default();
+            let call = || {
+                caller
+                    .client()
+                    .call_with_headers_raw(&name, "term.session", &headers, "{}")
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let losses = actor.lease_losses.clone();
+            let owners = Arc::strong_count(&losses);
+            let stop = async {
+                // Each admitted job owns one fence. Wait for all three.
+                while Arc::strong_count(&losses) < owners + 3 {
+                    tokio::task::yield_now().await;
+                }
+                drop(tx);
+            };
+            let queued = async {
+                lane.entered.notified().await;
+                let (a, b, ()) = tokio::join!(call(), call(), stop);
+                for answer in [a, b] {
+                    let (rc, body, _) = answer.unwrap();
+                    assert_eq!(rc, 10);
+                    assert_eq!(body, ControlReply::error("FORBIDDEN").body);
+                }
+            };
+            let session = async {
+                actor.run(rx).await;
+                actor.shutdown().await;
+            };
+            let ((), (), slow) = tokio::time::timeout(2 * RPC_BUDGET, async {
+                tokio::join!(session, queued, tokio::time::timeout(RPC_BUDGET, call()))
+            })
+            .await
+            .expect("queued callers must get answers before their own timeout");
+            assert!(slow.is_err(), "an in-flight call has an unknown outcome");
+            assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+            caller.client().close().await;
+        });
+    }
+
+    #[test]
+    fn closing_counts_the_unanswered_active_request() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["closing_refuses_only_the_queued_requests", "--nocapture"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.matches("outcome_unknown=1").count(), 1, "{log}");
+    }
+
+    // With the broker paused, park a real write holding the client's sink.
+    async fn hold_sink(connection: &VerifiedConnection) -> impl Future<Output = ()> + '_ {
+        let mut write = Box::pin(async {
+            let message = ::bus::BusMessage::new()
+                .with_header("to", "noded")
+                .with_header("command", "noded.ping")
+                .with_body(&" ".repeat(2 * 1024 * 1024));
+            connection.client().send_raw(&message).await.unwrap();
+        });
+        tokio::select! {
+            biased;
+            _ = &mut write => panic!("expected a blocked write"),
+            _ = std::future::ready(()) => {}
+        }
+        write
+    }
+
+    #[test]
+    fn closing_during_reconnect_keeps_the_old_counts_reachable() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.options.incoming_capacity = Some(1);
+            actor.connect().await;
+            let old = actor.connection.clone().unwrap();
+            // close aborts the reader before waiting on the sink. Force a real
+            // overflow while the reader is still running, without observing
+            // it through the actor's log until shutdown.
+            overflow_lane(&broker, &actor).await;
+            let changed = old.lost_changed(LostRequests::default());
+            let counts = tokio::time::timeout(RPC_BUDGET, changed).await.unwrap();
+            assert!(counts.queue_full > 0);
+            let paused = broker.pause();
+            let write = hold_sink(&old).await;
+            tokio::select! {
+                biased;
+                _ = actor.connect() => panic!("close should be blocked on the sink"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(!old.client().is_connected());
+            drop(paused);
+            write.await;
+            assert_eq!(actor.lost.seen(), LostRequests::default());
+            actor.shutdown().await;
+            assert_eq!(actor.lost.seen(), old.lost_requests());
+            assert_eq!(actor.lost.flush(old.lost_requests()), None);
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum ReadyQueue {
+        Stop,
+        EndOfStream,
+        Writing,
+        Notice,
+        Flood,
+    }
+
+    fn exercise_ready_queue(case: ReadyQueue) {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let connection = actor.connection.clone().unwrap();
+            let lane = Arc::new(CloseLane::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified caller required")
+            };
+            let caller = Arc::new(caller);
+            let name = actor.parent.as_ref().unwrap().name.clone();
+            let call = || {
+                let caller = caller.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    caller
+                        .client()
+                        .call_with_headers_raw(&name, "term.session", &Default::default(), "{}")
+                        .await
+                        .unwrap()
+                })
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let losses = actor.lease_losses.clone();
+            let owners = Arc::strong_count(&losses);
+            let stopped = tokio::sync::Notify::new();
+            let stop_now = tokio::sync::Notify::new();
+            let stop = async {
+                if case == ReadyQueue::Writing {
+                    lane.stop.notified().await;
+                } else {
+                    stop_now.notified().await;
+                }
+                stopped.notify_one();
+            };
+            let drive = async {
+                let mut tx = Some(tx);
+                let first = call();
+                lane.entered.notified().await;
+                let count = match case {
+                    ReadyQueue::Stop | ReadyQueue::EndOfStream => 4,
+                    ReadyQueue::Writing => 0,
+                    ReadyQueue::Notice | ReadyQueue::Flood => DISPATCH_QUEUE,
+                };
+                let queued: Vec<_> = (0..count).map(|_| call()).collect();
+                while Arc::strong_count(&losses) < owners + 1 + count {
+                    tokio::task::yield_now().await;
+                }
+                if case == ReadyQueue::Writing {
+                    let paused = broker.pause();
+                    let write = hold_sink(&connection).await;
+                    lane.release.notify_one();
+                    stopped.notified().await;
+                    drop(paused);
+                    write.await;
+                } else if case == ReadyQueue::Flood {
+                    // Replenish the identity stream faster than one poll can
+                    // consume it. Check dispatch progress before the flood ends.
+                    lane.release.notify_one();
+                    for _ in 0..32 {
+                        for _ in 0..256 {
+                            tx.as_ref().unwrap().send(Request::Provision).unwrap();
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                    let served = lane.served.load(Ordering::Relaxed);
+                    assert!(served > 4, "only {served} served during the flood");
+                } else {
+                    lane.release.notify_one();
+                    // The first fence drops with the completed write. Drive
+                    // runs immediately after that server poll, before another
+                    // dequeue. Both competitors are ready on the next poll.
+                    while Arc::strong_count(&losses) > owners + count {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+                    match case {
+                        ReadyQueue::Stop => stop_now.notify_one(),
+                        ReadyQueue::EndOfStream => drop(tx.take()),
+                        ReadyQueue::Notice => {
+                            lane.served_at_flush.store(0, Ordering::Relaxed);
+                            lane.wake.notify_one();
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                assert_eq!(first.await.unwrap().0, 0);
+                for answer in queued {
+                    let (rc, body, _) = answer.await.unwrap();
+                    if matches!(case, ReadyQueue::Stop | ReadyQueue::EndOfStream) {
+                        assert_eq!(rc, 10);
+                        assert_eq!(body, ControlReply::error("FORBIDDEN").body);
+                    } else {
+                        assert_eq!(rc, 0);
+                    }
+                }
+                drop(tx);
+            };
+            tokio::time::timeout(2 * RPC_BUDGET, async {
+                tokio::join!(biased; actor.run_until(rx, stop), drive);
+            })
+            .await
+            .expect("all callers must receive their replies");
+            if case == ReadyQueue::Notice {
+                assert_eq!(lane.served_at_flush.load(Ordering::Relaxed), 1);
+            } else if case != ReadyQueue::Flood {
+                assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+            }
+            caller.client().close().await;
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn closing_dispatch_progresses_during_an_identity_flood() {
+        exercise_ready_queue(ReadyQueue::Flood);
+    }
+
+    #[test]
+    fn closing_checks_stop_before_ready_jobs() {
+        exercise_ready_queue(ReadyQueue::Stop);
+    }
+
+    #[test]
+    fn closing_checks_end_of_stream_before_ready_jobs() {
+        exercise_ready_queue(ReadyQueue::EndOfStream);
+    }
+
+    #[test]
+    fn closing_finishes_a_pending_reply_write() {
+        exercise_ready_queue(ReadyQueue::Writing);
+    }
+
+    #[test]
+    fn closing_fast_queue_yields_to_revocation() {
+        exercise_ready_queue(ReadyQueue::Notice);
+    }
+
+    #[test]
+    fn closing_reports_a_reader_loss_once() {
+        let broker = Broker::start();
+        let mut actor = test_actor(&broker);
+        actor.options.incoming_capacity = Some(1);
+        let owner = runtime();
+        owner.block_on(actor.connect());
+        let connection = actor.connection.clone().unwrap();
+        // Keep the owner's single-threaded reader parked. Order three requests
+        // ahead of the revoke response. At most one delivery and one refusal
+        // fit, possibly fewer if a lifecycle notice already occupies the lane.
+        runtime().block_on(overflow_lane(&broker, &actor));
+        assert_eq!(connection.lost_requests(), LostRequests::default());
+        owner.block_on(actor.shutdown());
+        let counts = connection.lost_requests();
+        assert!(counts.queue_full > 0);
+        assert_eq!(actor.lost.flush(counts), None, "still owed a log line");
+    }
+
+    async fn overflow_lane(broker: &Broker, actor: &Actor) {
+        let UnixConnectOutcome::VerifiedUnix(caller) =
+            NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                .await
+                .unwrap()
+        else {
+            panic!("verified caller required")
+        };
+        for id in ["1", "2", "3"] {
+            let request = ::bus::BusMessage::new()
+                .with_header("to", &actor.parent.as_ref().unwrap().name)
+                .with_header("command", "term.session")
+                .with_header("type", "request")
+                .with_header("id", id)
+                .with_body("{}");
+            caller.client().send_raw(&request).await.unwrap();
+        }
+        caller.session_list().await.unwrap();
+        caller.client().close().await;
+    }
+
     #[test]
     fn issued_descriptor_and_lease_use_the_native_terminal_seam() {
         let broker = Broker::start();
@@ -2224,13 +2784,17 @@ pub(crate) mod tests {
     fn test_actor(broker: &Broker) -> Actor {
         Actor {
             grant_creates: 0,
+            renews: 0,
             faults: TestFaults::default(),
             options: broker.options(),
             url: broker.url.clone(),
             key: fresh_key().unwrap(),
             connection: None,
+            lost: LostRequestLog::default(),
             parent: None,
             own_lease: None,
+            lease_losses: Arc::default(),
+            renew_due: tokio::time::Instant::now(),
             children: HashMap::new(),
             shared: Arc::new(std::sync::Mutex::new(Shared::default())),
             provisioned: None,

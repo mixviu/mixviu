@@ -110,7 +110,6 @@ impl XwaylandRetryPolicy {
 /// The cascade: the first managed window sits this far in from the usable
 /// corner, each next one this much further (six steps, then round again).
 pub const CASCADE_ORIGIN: f32 = 36.0;
-pub const CASCADE_STEP: f32 = 48.0;
 pub const CASCADE_SLOTS: u32 = 6;
 /// The gap a default-sized window keeps from the usable edge.
 pub const OUTPUT_MARGIN: f32 = 24.0;
@@ -261,9 +260,10 @@ pub fn initial_geometry(placement: InitialPlacement) -> InitialGeometry {
         (rx, ry)
     } else {
         let slot = (placement.cascade_index % CASCADE_SLOTS) as f32;
+        let step = slot * crate::placement::CASCADE_STEP as f32;
         (
-            usable.x + CASCADE_ORIGIN + slot * CASCADE_STEP,
-            usable.y + CASCADE_ORIGIN + slot * CASCADE_STEP,
+            usable.x + CASCADE_ORIGIN + step,
+            usable.y + CASCADE_ORIGIN + step,
         )
     };
     if placement.extents.is_some() {

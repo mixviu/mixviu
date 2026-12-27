@@ -24,7 +24,8 @@ pub struct Display {
     pub mode: Option<String>,
     /// `always`, `auto` or `off`.
     pub vrr: String,
-    /// Percent, 50 to 320 in steps of 5; None is monitord's.
+    /// Authored percent. viud applies 100 through 300 in steps of 25.
+    /// None uses the startup scale.
     pub scale: Option<u32>,
     /// `normal`, `90`, `180` or `270`.
     pub rotation: String,

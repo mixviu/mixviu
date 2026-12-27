@@ -243,6 +243,9 @@ pub struct SurfaceSnapshot {
     /// every other role and before the first map.
     pub workspace: Option<u32>,
     pub decoration: Option<&'static str>,
+    /// Null for other surfaces, and while the session lock redacts the row.
+    pub title_bar: Option<&'static str>,
+    pub title_bar_reason: Option<&'static str>,
     /// Actual SSD menu eligibility, using chrome's live service lookup.
     pub menu_button: bool,
     pub action_count: usize,
@@ -259,6 +262,7 @@ pub struct SurfaceSnapshot {
 pub struct WindowExtras {
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
+    pub square_corners: bool,
     pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
@@ -352,8 +356,14 @@ impl LayerVisibilityReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    /// `None` (null) while the session lock redacts the row: unknown.
+    pub title_bar: Option<&'static str>,
+    pub title_bar_reason: Option<&'static str>,
+    pub interactive: Option<InteractiveSnapshot>,
+    pub resizing: bool,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
+    pub square_corners: bool,
     pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
@@ -394,6 +404,14 @@ pub struct WindowSnapshot {
     /// Volatile; filled only in read snapshots (never in diffed rows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation: Option<PresentationLeaves>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct InteractiveSnapshot {
+    pub op: &'static str,
+    pub edges: u32,
+    pub seat: &'static str,
+    pub source: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -885,6 +903,7 @@ macro_rules! window_snapshot {
                 match path {
                     [] => serialise_selected(self),
                     $([stringify!($field)] => serialise_selected(&self.$field),)+
+                    ["interactive", tail @ ..] => select_serialised(&self.interactive, tail),
                     ["float_geometry", tail @ ..] => select_serialised(&self.float_geometry, tail),
                     ["clip", tail @ ..] => select_serialised(&self.clip, tail),
                     ["scale", tail @ ..] => select_serialised(&self.scale, tail),
@@ -900,6 +919,7 @@ macro_rules! window_snapshot {
                 match path {
                     [] => Some(SnapshotNodeKind::Object),
                     $([stringify!($field)] => Some(SnapshotNodeKind::Leaf),)+
+                    ["interactive", tail @ ..] => serialised_node_kind(&self.interactive, tail),
                     ["float_geometry", tail @ ..] => serialised_node_kind(&self.float_geometry, tail),
                     ["clip", tail @ ..] => serialised_node_kind(&self.clip, tail),
                     ["scale", tail @ ..] => serialised_node_kind(&self.scale, tail),
@@ -915,8 +935,12 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    title_bar,
+    title_bar_reason,
+    resizing,
     wayland_surface_id,
     content_clipped,
+    square_corners,
     agent_seat,
     opacity,
     z,
@@ -1120,6 +1144,8 @@ impl SurfaceSnapshot {
             ["minimized"] => serialise_selected(&self.minimized),
             ["workspace"] => serialise_selected(&self.workspace),
             ["decoration"] => serialise_selected(&self.decoration),
+            ["title_bar"] => serialise_selected(&self.title_bar),
+            ["title_bar_reason"] => serialise_selected(&self.title_bar_reason),
             ["menu_button"] => serialise_selected(&self.menu_button),
             ["action_count"] => serialise_selected(&self.action_count),
             ["layer"] => serialise_selected(&self.layer),
@@ -1138,7 +1164,7 @@ impl SurfaceSnapshot {
                 | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
                 | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
                 | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
-                | "foreign_id" | "generation",
+                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1154,6 +1180,10 @@ impl SurfaceSnapshot {
 /// The `windows.*` row of a mapped managed toplevel's `surfaces.*` row.
 pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
     WindowSnapshot {
+        title_bar: surface.title_bar,
+        title_bar_reason: surface.title_bar_reason,
+        interactive: None,
+        resizing: false,
         agent_seat: false,
         placement: if surface.maximized {
             "maximized"
@@ -1181,6 +1211,7 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         fullscreen: surface.fullscreen,
         wayland_surface_id: surface.window.wayland_surface_id,
         content_clipped: surface.window.content_clipped,
+        square_corners: surface.window.square_corners,
         fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
@@ -1815,6 +1846,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "1-based workspace of a mapped managed toplevel (X11 included), else null; write windows.s<id>.workspace to move"
     ),
     descriptor!(&[L("surfaces"), S, L("decoration")], String, "Committed decoration mode or null", enum = &["server", "client", "unbound"]),
+    descriptor!(&[L("surfaces"), S, L("title_bar")], String, "Title bar state for a window; null for other surfaces and while the session lock hides it", enum = &["shown", "hidden", "client"]),
+    descriptor!(
+        &[L("surfaces"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
+    ),
     descriptor!(
         &[L("surfaces"), S, L("menu_button")],
         Bool,
@@ -1875,6 +1912,38 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         &[L("windows"), S, L("app_id")],
         String,
         "Cached toplevel app id"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar")],
+        String,
+        "Title bar state, or null while the session lock hides it",
+        enum = &["shown", "hidden", "client"]
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("interactive")],
+        Object,
+        "Active interactive grab, or null; published as one property"
+    ),
+    descriptor!(&[L("windows"), S, L("interactive"), L("op")], String, "Grab operation",
+        enum = &["move", "resize"]),
+    descriptor!(
+        &[L("windows"), S, L("interactive"), L("edges")],
+        Number,
+        "xdg resize edge bits, or zero for a move"
+    ),
+    descriptor!(&[L("windows"), S, L("interactive"), L("seat")], String, "Seat holding the grab",
+        enum = &["human", "agent"]),
+    descriptor!(&[L("windows"), S, L("interactive"), L("source")], String, "What started the grab",
+        enum = &["client", "shortcut", "chrome"]),
+    descriptor!(
+        &[L("windows"), S, L("resizing")],
+        Bool,
+        "The compositor has configured or staged xdg Resizing"
     ),
     descriptor!(
         &[L("windows"), S, L("x")],
@@ -2004,7 +2073,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("content_clipped")],
         Bool,
-        "viud owns the floating content corner clip; clients may omit their matching mask"
+        "viud owns the content corners, including square ones. Clients should omit their own mask"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("square_corners")],
+        Bool,
+        "Clients must paint square corners when tiled, maximised, fullscreen or when the server title bar is hidden"
     ),
     descriptor!(
         &[L("windows"), S, L("wayland_surface_id")],

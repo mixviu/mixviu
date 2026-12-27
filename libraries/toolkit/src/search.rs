@@ -44,8 +44,10 @@ pub fn show<S>(
             );
             if first {
                 field.request_focus();
+                crate::dialog::rewind(ui, "results");
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt("results");
+            list.show(ui, |ui| {
                 for action in registry.search(&query, state, strings) {
                     if action.id != "view.search"
                         && ui

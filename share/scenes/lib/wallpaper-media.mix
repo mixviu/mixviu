@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 fn system_folder($prefix=env("MIX_PREFIX","/opt/mix"))
   return path_join($prefix,"share/wallpapers")
@@ -22,18 +23,39 @@ fn supported($path)
   return type($path)=="string" and contains(["avif","jpg","jpeg","png","webp","webm"],extension($path))
 end
 fn video($path)
+  -- extension normalises case for both the gallery and the decoder.
   return $path!=nil and extension($path)=="webm"
+end
+fn codec_hint($path)
+  return {reason:"Choose a WebM with an AV1 video track (V_AV1).",command:"ffmpeg -i "..shell_quote($path).." -an -c:v libaom-av1 "..shell_quote($path..".av1.webm")}
+end
+fn check_video($path)
+  $detail="No video track."
+  try
+    $codec=viu_image("webm-video",$path)
+    if $codec=="V_AV1" then return end
+    if $codec!="" then $detail="Found "..$codec.."." end
+  catch $message $detail=$message end
+  $hint=codec_hint($path)
+  raise("VIDEO_CODEC",$hint.reason.." "..$detail.." Try "..$hint.command,{hint:$hint})
+end
+fn poster_hint($path)
+  $target=path_join(dirname($path),stem($path)..".avif")
+  return {reason:"Choose a WebM with a readable same-name AVIF, PNG, JPEG or WebP poster.",command:"av frame "..shell_quote($path).." "..shell_quote($target).." --at 0"}
+end
+fn posters($path)
+  return map([".avif",".png",".jpg",".webp",".jpeg"],fn($ext)=path_join(dirname($path),stem($path)..$ext))
 end
 fn still($path)
   if not video($path) then return $path end
-  for $ext in [".avif",".png",".jpg",".jpeg"]
-    $candidate=path_join(dirname($path),stem($path)..$ext)
+  for $candidate in posters($path)
     if is_file($candidate) then return $candidate end
   end
   return nil
 end
 fn welcome($root)
-  -- Switch to the WebM when backdrop can play wallpaper videos.
+  $film=path_join($root,"mixart/welcome-ailien.webm")
+  if is_file($film) and still($film)!=nil then return $film end
   $path=path_join($root,"mixart/welcome-ailien.avif")
   return if is_file($path) then $path else nil end
 end

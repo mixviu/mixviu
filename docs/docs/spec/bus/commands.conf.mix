@@ -26,10 +26,17 @@
 -- version, status, class, schema, with no comments inside the commands list. Status is
 -- accepted, draft or deprecated; versions are release versions
 -- (MAJOR.MINOR.PATCH).
+-- Both maild stats reads below have contract class query. Under remote
+-- enforcement, maild.rules.stats is private and the broker promotes
+-- maild.stats.server to intent under its maild.* rule. Both need an allow.
 --
 -- Schema 5 (docs/docs/decisions/2026-10-24-bus-commands-and-actions.md) is
 -- schema 4 renamed: the list is `commands` and the registry is the command
 -- registry. The fields are unchanged.
+--
+-- The blobd reads below have contract class query. Under remote enforcement
+-- only blob.has and blob.lane.get are free; blob.list and the other reads are
+-- private and need an allow, as the writes and blob.fetch do.
 --
 -- Schema 4 added `schema` to every command and family, last: a serde request
 -- type deriving JsonSchema (crate::Type), none (no body or {}), or pending
@@ -119,6 +126,7 @@
     {name:"blob.path", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.url", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.has", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"blob.lane.get", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.pin", owner:"blobd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"blob.unpin", owner:"blobd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"blob.list", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
@@ -135,55 +143,55 @@
     {name:"term.info", owner:"term", version:"0.3.5", status:"accepted", class:"query", schema:"none"},
     {name:"maild.submit", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.queue.cancel", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::QueueCancelRequest"},
-    {name:"maild.sieve.list", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"maild::bus::sieve::Request"},
-    {name:"maild.sieve.get", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"maild::bus::sieve::Request"},
+    {name:"maild.sieve.list", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::sieve::Request"},
+    {name:"maild.sieve.get", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::sieve::Request"},
     {name:"maild.sieve.put", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::sieve::Request"},
     {name:"maild.sieve.activate", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::sieve::Request"},
-    {name:"maild.submission.status", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.props.get", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.props.list", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.props.describe", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.props.watch", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.props.audit.watch", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.submission.status", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.props.get", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.props.list", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.props.describe", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.props.watch", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.props.audit.watch", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.props.set", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.props.delete", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.rules.reload", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.attachment.list", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.attachment.list", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.attachment.ref", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.message.ref", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.blob.migrate", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.rules.stats", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.rules.explain", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.bayesian.stats", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.bayesian.classify", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.rules.explain", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.bayesian.stats", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.bayesian.classify", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.bayesian.train", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.bayesian.untrain", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.bayesian.rebuild", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.bayesian.rebuild_status", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.bayesian.rebuild_status", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.accounts.seed_mailboxes", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.accounts.seed_content", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.accounts.revoke_tokens", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.accounts.verify", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.accounts.verify", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.accounts.lock", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.accounts.unlock", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.search.rebuild", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.stats.mailboxes", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.stats.account", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.stats.online", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.stats.mailboxes", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.stats.account", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.stats.online", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.stats.server", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.stats.top", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.retention.status", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.stats.top", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.retention.status", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.retention.run", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.vtoken.mint_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.vtoken.list_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.vtoken.lookup_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.vtoken.list_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.vtoken.lookup_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.vtoken.disable_opaque", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.dkim.generate", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.dkim.rotate", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.dkim.retire", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.tls.reload", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
-    {name:"maild.dkim.check", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
-    {name:"maild.accounts.lookup", owner:"maild", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"maild.dkim.check", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.accounts.lookup", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"noded.commands.set", owner:"noded", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"noded.props.subscribe_grant", owner:"noded", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"settings.describe", owner:"settingsd", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
@@ -191,6 +199,7 @@
     {name:"settings.palette", owner:"settingsd", version:"1.0.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.validate", owner:"settingsd", version:"0.4.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.apply", owner:"settingsd", version:"0.4.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"settings.import", owner:"settingsd", version:"1.0.0", status:"accepted", class:"intent", schema:"settings::import::ImportRequest"},
     {name:"settings.reset", owner:"settingsd", version:"0.3.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"settings.status", owner:"settingsd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.mirror.attach", owner:"settingsd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
@@ -706,6 +715,7 @@
     {name:"comp.props.describe", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.windows.list", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.windows.remembered", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"comp.rules.list", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
     {name:"comp.windows.snapshot", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.windows.forget", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.window.maximize", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
@@ -723,12 +733,14 @@
     {name:"comp.window.lower", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.close", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.decorations", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.action", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.expect", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place_as", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.tile_key", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.tiles.get", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"comp.tiles.split", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.wait", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.window.stats", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.window.stats.reset", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
@@ -746,6 +758,7 @@
     {name:"comp.input.release_all", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"viud.truth", owner:"viud", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
     {name:"scenes.close", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
+    {name:"scenes.edge.mode", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.disable", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.editor.action", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.editor.close", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
@@ -756,6 +769,7 @@
     {name:"scenes.install", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.list", owner:"viud", version:"0.2.5", status:"accepted", class:"query", schema:"none"},
     {name:"scenes.model", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
+    {name:"scenes.model.patch", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.move", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.open", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.promote", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
@@ -788,6 +802,7 @@
     {name:"shell.panel.state", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.hold", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.mode", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"shell.panel.modes.adopt", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.page.set", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.order", owner:"viu", version:"0.2.0", status:"draft", class:"intent", schema:"none"},
     {name:"shell.panel.resize", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
@@ -1081,10 +1096,21 @@
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string",
-      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
+      "expected_revision?": "settings revision (canonical decimal string); requires an adopted snapshot",
+      "intent?": "restore (apply live without writing)"
     },
-    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
-    "source": "engines/viu/src/runtime.rs:878"
+    "reply": "{edge:string,output:string,mode:string,mode_owner:string|null,persisted:bool,pending?:bool,reason?:string,hint?:string}",
+    "source": "engines/viu/src/runtime.rs"
+  },
+  "shell.panel.modes.adopt": {
+    "params": {"modes":"map from edge to hidden|pinned|docked"},
+    "reply": "{generation:string,applied:[edge],owners:{edge:settings|scenes|null}}",
+    "source": "engines/viu/src/runtime/mode.rs"
+  },
+  "scenes.edge.mode": {
+    "params": {"edge":"left|right|top|bottom","mode":"hidden|pinned|docked","output":"string","page":"string","seat":"human|agent|bus","generation":"string","seq":"positive safe integer","workspace?":"reserved; ignored"},
+    "reply": "{edge:string,mode:string,stored:bool,ignored?:bool}",
+    "source": "engines/viud/scripts/lib/scenes.mix"
   },
   "shell.panel.page.set": {
     "params": {
@@ -1339,8 +1365,19 @@
       "generation": "positive integer",
       "value": "object (complete model; <=262144 encoded bytes)"
     },
-    "reply": "{name:string,accepted:true,revision:number}",
-    "source": "engines/viud/scripts/lib/scenes.mix:2083"
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
+  },
+  "scenes.model.patch": {
+    "params": {
+      "name": "string",
+      "generation": "positive integer",
+      "base": "patch_base from the last successful publication",
+      "path": "list of 1 to 32 existing nonempty map keys without dots",
+      "value": "non-null replacement (complete result <=262144 encoded bytes)"
+    },
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
   },
   "scenes.fork": {
     "params": {

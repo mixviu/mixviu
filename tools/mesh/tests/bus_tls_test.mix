@@ -6,9 +6,10 @@ fn check($ok,$message)
   if not $ok then raise("TEST",$message) end
 end
 $key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+$d2 = {kind:"d2",pubkey:"DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=",from_epoch:1,until_epoch:nil}
 $inv = {epoch:3,subnet:"192.0.2.0/24",hub:["alpha"],members:[{name:"alpha",mesh_ip:"192.0.2.5",bus:true,status:"active",credentials:[
   {kind:"wg",pubkey:"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=",from_epoch:1,until_epoch:nil},
-  {kind:"bus-tls",pubkey:$key,from_epoch:1,until_epoch:nil}]}]}
+  {kind:"bus-tls",pubkey:$key,from_epoch:1,until_epoch:nil},$d2]}]}
 if len(args()) > 0 then
   $case = args()[0]
   if $case == "no-bus" then $inv.members[0].bus = false end
@@ -28,6 +29,7 @@ if len(args()) > 0 then
     $other.name = "beta"
     $other.mesh_ip = "192.0.2.6"
     $other.credentials[1].from_epoch = 5
+    $other.credentials[2].pubkey = "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA="
     $inv.members = concat($inv.members,[$other])
   end
   $m.validate_inventory($inv)
@@ -50,7 +52,9 @@ $tomb = $inv
 $tomb.members[0].status = "tombstoned"
 $tomb.members[0].bus = false
 $tomb.hub = ["beta"]
-$tomb.members = concat($tomb.members,[{name:"beta",mesh_ip:"192.0.2.6",bus:true,status:"active",credentials:[{kind:"wg",pubkey:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",from_epoch:1,until_epoch:nil}]}])
+$beta_d2 = $d2
+$beta_d2.pubkey = "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA="
+$tomb.members = concat($tomb.members,[{name:"beta",mesh_ip:"192.0.2.6",bus:true,status:"active",credentials:[{kind:"wg",pubkey:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",from_epoch:1,until_epoch:nil},$beta_d2]}])
 $m.validate_inventory($tomb)
 $target = $targets.parse_targets({schema_version:1,project:"example",targets:[{node:"alpha",host:"example-host",kind:"desk",machine:"example-desk",profile:"/var/lib/example/desk",session:3,account:"desktop",admission:"observe"}]}).targets[0]
 fn fake_guest($job)

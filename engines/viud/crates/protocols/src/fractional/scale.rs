@@ -46,6 +46,8 @@ pub struct Fractional {
     /// Sharpest scale currently held by a visible surface — the seed handed to a
     /// surface at creation, before it is mapped into any pane.
     pub last_emitted_scale: Option<f64>,
+    /// A settings-driven output change must publish on the first repaint.
+    pub output_scale_changed: bool,
 }
 
 impl Fractional {
@@ -55,6 +57,15 @@ impl Fractional {
 
     /// Debounce the pending batch; `true` means submit all of it now.
     pub fn tick(&mut self, pending: Option<u64>) -> bool {
+        if std::mem::take(&mut self.output_scale_changed) {
+            self.last_observed = None;
+            self.cycle = None;
+            self.armed = false;
+            if pending.is_some() {
+                self.last_emit_at = Some(Instant::now());
+                return true;
+            }
+        }
         let r = run_tick(
             &self.cfg,
             self.last_observed,

@@ -185,7 +185,7 @@ fn with_model($source, $model)
 end
 
 fn entry($name)
-  return {name:$name, installed:true, enabled:false, mounted:false, revision:0,
+  return {name:$name, installed:true, enabled:false, mounted:false, revision:0, patch_base:0, model_unsure:false,
     source:nil, model:nil, digest:"", attempted:"", behaviour_digest:"", meta_digest:"",
     generation:0, pid:nil, retiring:nil, status:"disabled", ready:false, converged:false, crashes:0, started:0, restart_at:nil,
     diagnostic:nil, load_diagnostic:nil, diagnostics:[], exit:nil, page:nil, edge:nil, kind:nil, pending:false, legacy_page:false,
@@ -245,6 +245,8 @@ fn initial($root, $templates, $host, $me, $io)
   $s = {root:$root, root_handle:dir_open($root), templates:$templates, host:$host, me:$me, io:$io,
     desired:{schema_version:1, enabled:[], origins:{}, recovery:{}}, state_digest:"",
     state_ok:true, state_error:nil,
+    mode_attempted:nil, -- nil outside a refresh or read, false when available, true once spent
+    mode_generation:nil, mode_seq:{}, adopted_modes:{}, mode_diagnostic:nil, mode_fallback_outputs:{}, mode_retry_needed:false,
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
     recovery_attempted:{}, recovery_diagnostics:{}, faults:[], holds:{}, holds_started:false,
@@ -399,6 +401,7 @@ fn inventory($s)
     $usage = review_totals($paths)
     $notice = upgrade_notice($s, $name, $paths, $usage)
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
+      boot_held:($s.boot_held ?? {})[$name] == true,
       revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
       template:$s.desired.origins[$name], stale:$notice != nil,
       template_retired:has_key($s.retired_templates ?? {}, $s.desired.origins[$name] ?? ""),
@@ -413,7 +416,7 @@ fn inventory($s)
   end
   return {needs_setup:needs_setup($s), root:$s.root, templates_root:$s.templates, state_ok:$s.state_ok,
     panel_retry_reads:$s.panel_retry_reads ?? 0,
-    editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic, recovery_prune_error:$s.recovery_prune_error,
+    editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic ?? $s.mode_diagnostic, recovery_prune_error:$s.recovery_prune_error,
     retired:retired_rows($s), retired_list_error:$s.retired_list_error,
     review_usage:review_totals($reviews.all)}
 end
@@ -554,6 +557,14 @@ fn read_state($s)
     fail("SCENES_STATE", "invalid state schema", {file:$path})
   end
   if len($v.enabled) > 128 or len(keys($v.origins)) > 128 then fail("SCENES_LIMIT", "too many scenes", {}) end
+  if has_key($v, "modes") then
+    if type($v.modes) != "map" then fail("SCENES_STATE", "invalid edge modes map", {}) end
+    for $edge in $EDGES
+      if has_key($v.modes, $edge) and not valid_mode($v.modes[$edge]) then
+        fail("SCENES_STATE", "invalid saved edge mode", {edge:$edge})
+      end
+    end
+  end
   for each $n in $v.enabled
     if not valid_name($n) then fail("SCENES_NAME", "invalid enabled scene name", {name:$n}) end
   end
@@ -651,7 +662,7 @@ fn invalidate($s, $name)
   if $s.host_live and $e.mounted and $e.source != nil then
     try
       $r = load_managed($s, $e.source, $e.model, 0)
-      $s.scenes[$name].revision = $r.revision
+      $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
     catch $message, $error
       -- Never lose the owned retirement after stop has already happened.
       $s.scenes[$name].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
@@ -662,6 +673,13 @@ fn invalidate($s, $name)
 end
 
 fn start($s, $name)
+  -- The old tree can be mounted while the boot pass is pending. Every
+  -- automatic launch route obeys the hold. An explicit start releases
+  -- only the launch, never the obligation to compare the template.
+  if ($s.boot_held ?? {})[$name] == true then
+    if $s.command_start != true then return $s end
+    $s.boot_held = delete($s.boot_held, $name)
+  end
   -- A rescan validates every scene before starting any children. Otherwise
   -- the first child waits on scenes.ready behind all remaining lint/host RPCs
   -- while the serial loader handler still owns the writer permit.
@@ -702,7 +720,7 @@ fn start($s, $name)
     $e.converged = false
     -- Install the host fence before admitting any messages from the child.
     $r = load_managed($s, $e.source, $e.model, $e.generation)
-    $e.revision = $r.revision
+    $e = with_receipt($e, $r.revision)
     $e.pid = $s.io.launch($dir, $name, $e.generation, $s.host, $s.me)
     $e.status = "starting"
     $e.diagnostic = nil
@@ -831,6 +849,15 @@ fn candidate($s, $name, $dir)
     fail("SCENES_METADATA", "invalid strict template metadata", {file:$dir .. "/template.conf.mix", upstream:{error_code:$error.code, message:$message}})
   end
   if type($meta) != "map" then fail("SCENES_METADATA", "template metadata must be strict map data", {file:$dir .. "/template.conf.mix"}) end
+  $default_mode = metadata_mode($meta, $dir)
+  $origin = ($s.desired.origins ?? {})[$name]
+  if $default_mode == nil and valid_name($origin) and (($s.desired.forks ?? {})[$name]) == nil then
+    $shipped = $s.templates .. "/" .. $origin
+    if $shipped != $dir and regular($shipped .. "/template.conf.mix") then
+      $shipped_meta = data_parse(bounded_read($shipped .. "/template.conf.mix", 65536))
+      $default_mode = metadata_mode($shipped_meta, $shipped)
+    end
+  end
   $behaviour = ""
   if exists($dir .. "/behaviour.mix", {follow_symlinks:false}) then
     if not regular($dir .. "/behaviour.mix") then fail("SCENES_FILES", "behaviour must be a regular file", {}) end
@@ -843,8 +870,19 @@ fn candidate($s, $name, $dir)
   $edge = $doc.mount.edge
   if not contains(["left", "top", "bottom"], $edge) then $edge = "right" end
   if seated($kind) then $edge = nil end
-  return {source:$source, model:$doc.model, page:$page, edge:$edge, kind:$kind, title:$meta.title ?? $name,
+  return {source:$source, model:$doc.model, page:$page, edge:$edge, kind:$kind, title:$meta.title ?? $name, default_mode:$default_mode,
     digest:$source_digest, behaviour_digest:$behaviour, meta_digest:hash_sha256($meta_text)}
+end
+
+fn valid_mode($mode)
+  return contains(["hidden", "pinned", "docked"], $mode)
+end
+
+fn metadata_mode($meta, $dir)
+  if type($meta) != "map" or (has_key($meta, "default_mode") and not valid_mode($meta.default_mode)) then
+    fail("SCENES_METADATA", "default_mode must be hidden, pinned or docked", {file:$dir .. "/template.conf.mix"})
+  end
+  return $meta.default_mode
 end
 
 -- Per-file attempted digests and display fields, whatever the scene's state.
@@ -933,14 +971,14 @@ fn remount($s, $name, $c, $model)
   $s.remount_error = nil
   try
     $r = load_managed($s, $c.source, $model, $e.generation)
-    $s.scenes[$name].revision = $r.revision
+    $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
     $s.scenes[$name].mounted = true
     return $s
   catch $message, $error
     $new = {error_code:$error.code, message:$message, context:$error.details}
     try
       $r = load_managed($s, $e.source, $e.model, $e.generation)
-      $s.scenes[$name].revision = $r.revision
+      $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
       $s.scenes[$name].mounted = true
       $s.remount_error = $new
     catch $message2, $error2
@@ -1030,9 +1068,10 @@ fn reconcile_one($s, $name, $force)
           fail($failure.error_code, $failure.message, $failure.context)
         end
         $e.revision = $s.scenes[$name].revision
+        $e.patch_base = $s.scenes[$name].patch_base
       else
         $r = load_managed($s, $c.source, $model, $e.generation)
-        $e.revision = $r.revision
+        $e = with_receipt($e, $r.revision)
       end
       $e.source = $c.source
       $e.model = $model
@@ -1097,6 +1136,9 @@ fn rescan_inner($s, $force)
   end
   $s.diagnostic = nil
   $s = recover_records($s, nil)
+  if $s.host_live and $s.upgrade_boot == true and $s.boot_held == nil then
+    $s = plan_boot($s)
+  end
   $names = unique(concat(keys($s.scenes), $s.desired.enabled, keys($s.desired.origins)))
   if is_dir($s.root) then
     for each $n in ls($s.root)
@@ -1464,7 +1506,12 @@ fn reload_group($s, $scope, $name)
   $s.library_retry = false
   if $scope == "scene" then
     if len($s.reload_blocked ?? []) > 0 then
+      -- Repair the library as an internal reload. Only the named reload
+      -- below has permission to start a held behaviour.
+      $explicit = $s.command_start
+      $s.command_start = false
       $s = reload_group($s, "lib", nil)
+      $s.command_start = $explicit
       if $s.rc != 0 then return $s end
     end
     return reload_group_once($s, $scope, $name, $s.library_seen)
@@ -1526,7 +1573,7 @@ fn reload_group_once($s, $scope, $name, $validated)
     $s.scenes[$n].digest = $c.digest
     $s.scenes[$n].behaviour_digest = $c.behaviour_digest
     $s.scenes[$n].meta_digest = $c.meta_digest
-    $s.scenes[$n].revision = $receipt.revisions[$n]
+    $s.scenes[$n] = with_receipt($s.scenes[$n], $receipt.revisions[$n])
     $s.scenes[$n].mounted = true
     $s.scenes[$n].page = $c.page
     $s.scenes[$n].edge = $c.edge
@@ -2054,7 +2101,8 @@ end
 fn drive_popups_inner($s)
   for each $edge in keys($s.holds)
     $h = $s.holds[$edge]
-    if $h.name != $s.open then
+    -- A remount can move the open scene before the next panel snapshot.
+    if $h.name != $s.open or $s.scenes[$h.name].edge != $edge then
       $s = hold_command($s, $edge, false, nil)
       $s.holds = delete($s.holds, $edge)
     end
@@ -2085,7 +2133,7 @@ fn drive_popups_inner($s)
       $p = $s.panels[$edge]
     end
     if $p.page == $previous and $p.mode != $r.mode then
-      $s = panel_command($s, $edge, "shell.panel.mode", {edge:$edge, mode:$r.mode})
+      $s = panel_command($s, $edge, "shell.panel.mode", {edge:$edge, mode:$r.mode, intent:"restore"})
       $p = $s.panels[$edge]
     end
     -- Restoration owns selection and persistent mode, not pointer/holder
@@ -2200,6 +2248,9 @@ fn validate_panel_snapshot_inner($s, $snapshot)
   for $edge in $EDGES
     $p = $snapshot.panels[$edge]
     if not panel_fields($p, $spec.panel) then fail("SCENES_SNAPSHOT", "missing panel fields", {edge:$edge}) end
+    if $p.mode_owner != nil and not contains(["settings", "scenes"], $p.mode_owner) then
+      fail("SCENES_SNAPSHOT", "invalid panel mode owner", {edge:$edge})
+    end
     if $p.output != $snapshot.output or $p.edge != $edge or not all($p.pages, fn($id) = type($id) == "string") or len(unique($p.pages)) != len($p.pages) or not all($p.declared, fn($id) = type($id) == "string") then
       fail("SCENES_SNAPSHOT", "inconsistent panel identity", {edge:$edge})
     end
@@ -2240,7 +2291,7 @@ fn accept_panel_snapshot($s, $snapshot)
     $s.holds = {}
     for $name in keys($s.scenes) $s.scenes[$name].pending = false end
   end
-  if $s.panel_generation != nil and $s.panel_generation != $snapshot.generation then $s.sync_needed = true end
+  $restarted = $s.panel_generation != nil and $s.panel_generation != $snapshot.generation
   $s.panels = $snapshot.panels
   $s.dialog = $snapshot.dialog
   $s.panel_generation = $snapshot.generation
@@ -2248,6 +2299,26 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and $s.mode_diagnostic.generation != $snapshot.generation then
+    -- A refusal before remount may belong to a different host. Allow one
+    -- confirmation now that we have a generation, even on the first read.
+    if $s.mode_diagnostic.generation == nil then
+      if $s.mode_attempted != nil then $s.mode_attempted = false end
+      $s.mode_retry_needed = $s.host_live
+    end
+    $s.mode_diagnostic = nil
+  end
+  if $restarted then
+    if $s.panel_retry_exhausted then $s = panel_retry_quiet($s) end
+    $s.sync_needed = true
+    -- Service recovery may already have adopted this host.
+    if $s.mode_generation != $snapshot.generation then
+      $s.mode_generation = nil
+      $s.mode_retry_needed = $s.host_live and ($s.mode_diagnostic ?? {}).error_code != "SCENES_HOST_TOO_OLD"
+    end
+  end
+  -- The bounded panel-read timer also takes a snapshot after remounting.
+  if $s.mode_retry_needed then $s = retry_edge_modes($s) end
   return $s
 end
 
@@ -2282,18 +2353,57 @@ end
 
 fn panel_pending($s)
   if $s.sync_needed == true or $s.panel_retry_needed == true then return true end
+  if $s.mode_retry_needed and $s.host_live and $s.state_ok then return true end
   if $s.open != nil and ($s.scenes[$s.open] ?? {}).pending == true then return true end
   -- An open popup retains its restore record until close. That record is
   -- settled while its owner is open, and must not keep the retry timer alive.
   return any(values($s.desired.recovery), fn($r) = $r.phase != "failed" and $r.name != $s.open)
 end
 
+-- The entry owns the native timer. Keep its budget and arming decision
+-- here so tests can advance the same recovery clock without sleeping.
+fn panel_retry_plan($s)
+  if not panel_pending($s) then
+    $s.panel_retry_armed = false
+    return panel_retry_quiet($s)
+  end
+  $s.panel_retry_armed = ($s.panel_retry_count ?? 0) < 3
+  if not $s.panel_retry_armed then return panel_retry_exhaust($s) end
+  return $s
+end
+
+fn panel_retry_begin($s)
+  $s.panel_retry_armed = false
+  $s.panel_retry_count = ($s.panel_retry_count ?? 0) + 1
+  $s.panel_retry_reads = ($s.panel_retry_reads ?? 0) + 1
+  return $s
+end
+
+fn panel_retry_read($s, $refresh)
+  try
+    if $s.sync_needed then
+      $s = $refresh($s, true, false)
+    else
+      $s = panel_snapshot($s)
+    end
+  catch $message, $error
+    $s.panel_retry_needed = panel_transient($error)
+    $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+  return $s
+end
+
 fn panel_snapshot($s)
+  -- Popup commands may accept further snapshots during the same read.
+  $standalone = $s.mode_attempted == nil
+  if $standalone then $s.mode_attempted = false end
   $args = $s.panel_output == nil ? {} : {output:$s.panel_output}
   $snapshot = panel_read($s, "shell.props.get", $args)
   $s = accept_panel_snapshot($s, $snapshot)
   $s = editor_observe($s)
-  return drive_popups($s)
+  $s = drive_popups($s)
+  if $standalone then $s.mode_attempted = nil end
+  return $s
 end
 
 fn panel_changed($s, $event)
@@ -2305,6 +2415,179 @@ fn panel_changed($s, $event)
   -- The host releasing the legacy citizen's pages shows up here; retry an
   -- owed handover that the seat rule refused.
   return legacy_handover($s)
+end
+
+fn edge_mode_table($s)
+  $modes = {}
+  for $edge in $EDGES
+    $saved = ($s.desired.modes ?? {})[$edge]
+    if $saved != nil then $modes[$edge] = $saved end
+  end
+  for $name in sort($s.desired.enabled)
+    try
+      $scene = candidate($s, $name, scene_dir($s, $name))
+      if $scene.edge != nil and $scene.default_mode != nil and not has_key($modes, $scene.edge) then
+        $modes[$scene.edge] = $scene.default_mode
+      end
+    catch $ignored
+      -- Reconciliation reports the candidate diagnostic.
+    end
+  end
+  return $modes
+end
+
+fn adopt_edge_modes($s, $returning = false)
+  if not $s.state_ok or not $s.host_live or $s.mode_attempted then return $s end
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and ($s.mode_diagnostic.generation == nil or $s.mode_diagnostic.generation == $s.panel_generation) then return $s end
+  $modes = edge_mode_table($s)
+  if not $returning and $s.mode_generation != nil and $s.mode_diagnostic == nil and deep_eq($modes, $s.adopted_modes) then return $s end
+  if $s.mode_attempted != nil then $s.mode_attempted = true end
+  try
+    -- viu's adopt_table checks protected_mode before applying a saved mode
+    -- so retries preserve choices queued or in flight on the host.
+    $reply = $s.io.rpc($s.host, "shell.panel.modes.adopt", {modes:$modes})
+    if contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], $reply.error_code) then
+      fail("SCENES_HOST_TOO_OLD", "the host cannot adopt edge modes", {})
+    end
+    if type($reply.generation) != "string" or $reply.generation == "" or type($reply.owners) != "map" then
+      fail("SCENES_MODE_RECEIPT", "missing panel mode adoption receipt", {})
+    end
+    if $s.mode_generation != $reply.generation then $s.mode_seq = {} end
+    $s.mode_generation = $reply.generation
+    $s.mode_retry_needed = false
+    $s.adopted_modes = $modes
+    $s.mode_diagnostic = nil
+  catch $message, $error
+    if $error.code == "SCENES_HOST_TOO_OLD" or contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], (($error.details ?? {}).upstream ?? {}).error_code) then
+      $s.mode_generation = nil
+      $s.mode_retry_needed = false
+      -- Service recovery adopts before reading the returning host. The
+      -- previous snapshot may belong to the host that just went away.
+      $generation = $returning and $s.mode_attempted ? nil : $s.panel_generation
+      $s.mode_diagnostic = {error_code:"SCENES_HOST_TOO_OLD", generation:$generation, message:"the host cannot adopt edge modes", hint:"ship viu with shell.panel.modes.adopt"}
+    else
+      $s.mode_retry_needed = $s.mode_generation == nil
+      $s.mode_diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    end
+  end
+  return $s
+end
+
+-- The mode of a seated topbar at boot while the exchange is unavailable: the
+-- saved choice, or the default. It never writes the durable edge choice.
+fn restore_topbar_default($s)
+  -- Only adoption protects queued and in-flight choices on the new host.
+  -- A missing receipt can mean the host applied the table but its reply was lost.
+  if $s.mode_retry_needed then return $s end
+  $bar = $s.scenes.topbar
+  -- A desk need not have a topbar scene at all.
+  if $bar == nil or not $s.host_live or $s.mode_diagnostic == nil or $bar.mounted != true or $bar.edge != "top" then return $s end
+  $outputs = [nil]
+  try
+    $rows = $s.io.rpc(env("COMP_SERVICE", "comp"), "comp.props.get", {path:"outputs"})
+    if type($rows) == "map" and len($rows) > 0 then $outputs = keys($rows) end
+  catch $ignored
+    -- The host can still resolve its default output.
+  end
+  for each $output in $outputs
+    if $output != nil and $s.panel_generation != nil and $s.mode_fallback_outputs[$output] == $s.panel_generation then continue end
+    try
+      $selector = $output == nil ? {edge:"top"} : {edge:"top", output:$output}
+      $snapshot = $s.io.rpc($s.host, "shell.panel.state", $selector)
+      $top = $snapshot.panels.top
+      if type($snapshot.generation) != "string" or type($snapshot.output) != "string" or $top.page != $bar.page or $top.held == true then continue end
+      if $s.mode_fallback_outputs[$snapshot.output] == $snapshot.generation then continue end
+      -- A hover reveal can be visible while the bar is still hidden by mode.
+      if $top.mode == "hidden" then
+        if $top.mode_owner == "settings" then continue end
+        $args = {edge:"top", output:$snapshot.output}
+        if $s.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" then
+          if $s.mode_diagnostic.generation != $snapshot.generation then continue end
+          $reply = $s.io.rpc($s.host, "shell.panel.pin", $args)
+        else
+          -- The adoption failed, not the choice: a saved mode comes first.
+          $mode = ($s.desired.modes ?? {}).top ?? candidate($s, "topbar", scene_dir($s, "topbar")).default_mode
+          if $mode == nil then continue end
+          -- This host already holds that mode: hidden is then a newer choice,
+          -- and its write may still be on the way here.
+          if $s.mode_generation == $snapshot.generation and $s.adopted_modes.top == $mode then continue end
+          if $mode != "hidden" then
+            $reply = $s.io.rpc($s.host, "shell.panel.mode", merge($args, {mode:$mode, intent:"restore"}))
+          else
+            $reply = {}
+          end
+        end
+        if $reply == nil or $reply.accepted == false or $reply.applied == false or $reply.error_code != nil then continue end
+      elif not contains(["pinned", "docked"], $top.mode) then
+        continue
+      end
+      $s.mode_fallback_outputs[$snapshot.output] = $snapshot.generation
+    catch $ignored
+      -- Retry this output on a later lifecycle event.
+    end
+  end
+  return $s
+end
+
+fn retry_edge_modes($s)
+  if $s.mode_generation != nil and $s.mode_diagnostic == nil then return $s end
+  return restore_topbar_default(adopt_edge_modes($s))
+end
+
+fn edge_mode_intent($s, $headers, $args)
+  $s.rc = 10
+  if $headers.broker_origin != "local" or $headers.from != $s.host or $headers.topic != nil then
+    $s.response = {error_code:"FORBIDDEN", hint:"send panel choices from the local scene host"}
+    return $s
+  end
+  if (type($args) != "map" or type($args.generation) != "string" or $args.generation == "" or
+      not contains($EDGES, $args.edge) or not valid_mode($args.mode) or
+      type($args.seq) != "number" or $args.seq < 1 or $args.seq > 9007199254740991 or floor($args.seq) != $args.seq or
+      type($args.output) != "string" or $args.output == "" or type($args.page) != "string" or $args.page == "" or
+      not contains(["human", "agent", "bus"], $args.seat)) then
+    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send a generation, edge, mode, output, seated page, seat and positive sequence"}
+    return $s
+  end
+  -- The new host can send a choice before the next recovery tick if only
+  -- the adoption reply was lost. Recover the receipt before checking it.
+  if $s.mode_retry_needed and $args.generation == $s.panel_generation then
+    $s = retry_edge_modes($s)
+  end
+  if $s.mode_generation == nil or $args.generation != $s.mode_generation then
+    $s.response = {error_code:"STALE_HOST", hint:"the host restarted; it will send its current choice again"}
+    return $s
+  end
+  $edge = $args.edge
+  if not $s.state_ok then
+    $s.response = {error_code:"SCENES_STATE_UNREADABLE", hint:$STATE_UNREADABLE}
+    return $s
+  end
+  if $args.seq <= ($s.mode_seq[$edge] ?? 0) then
+    $s.rc = 0
+    $saved = ($s.desired.modes ?? {})[$edge]
+    $s.response = {edge:$edge, mode:$saved, stored:$saved == $args.mode, ignored:true}
+    return $s
+  end
+  $previous = $s.desired
+  try
+    require_state($s)
+    if ($s.desired.modes ?? {})[$edge] != $args.mode then
+      if $s.desired.modes == nil then $s.desired.modes = {} end
+      $s.desired.modes[$edge] = $args.mode
+      $s = persist($s)
+    end
+  catch $message, $error
+    $s.desired = $previous
+    $s.state_digest = ""
+    $s = load_state($s)
+    $s.response = {error_code:$error.code, message:$message, hint:$message, context:$error.details}
+    return $s
+  end
+  $s.mode_seq[$edge] = $args.seq
+  $s.adopted_modes[$edge] = $args.mode
+  $s.rc = 0
+  $s.response = {edge:$edge, mode:$args.mode, stored:true}
+  return $s
 end
 
 -- A host-side unload notice for one of our scenes (dialog pre-emption).
@@ -2329,7 +2612,16 @@ fn scene_notice($s, $notice)
   return $s
 end
 
-fn services($s, $names, $reconnect)
+fn services($s, $names, $reconnect, $mode_event = true)
+  -- A remount's reads share one attempt with registration. Only an
+  -- unbound refusal needs a second attempt to confirm the generation.
+  $s.mode_attempted = false
+  $s = reconcile_services($s, $names, $reconnect, $mode_event)
+  $s.mode_attempted = nil
+  return $s
+end
+
+fn reconcile_services($s, $names, $reconnect, $mode_event)
   if type($names) != "list" then fail("SCENES_SNAPSHOT", "expected full service registration snapshot", {}) end
   for each $name in $names
     if type($name) != "string" then fail("SCENES_SNAPSHOT", "malformed service snapshot", {}) end
@@ -2348,12 +2640,28 @@ fn services($s, $names, $reconnect)
       $s.scenes[$name].mounted = false
     end
   end
+  if not $live then
+    $s.mode_generation = nil
+    $s.mode_retry_needed = false
+  end
   if $returning then
+    -- A timer refresh can be the first observation of host registration.
+    $mode_event = $mode_event or not $was_live
     $s.sync_needed = true
     $s.dialog_capable = nil
     -- Visibility is not replayed: a remounted dialog comes back hidden.
     $s.scenes.editor.visible = false
     try
+    if $mode_event then
+      $s = load_state($s)
+      if not $was_live or $reconnect then
+        $s = adopt_edge_modes($s, true)
+      elif not $s.mode_retry_needed then
+        -- A snapshot may have adopted before registration. An outstanding
+        -- restart retry runs on the authoritative read after remount below.
+        $s = retry_edge_modes($s)
+      end
+    end
     -- A broker reconnect need not mean Quoin restarted. Recover the actual
     -- loader-owned mounts so an offline disable cannot leave an old seat up.
     $hosted = $s.io.rpc($s.host, "shell.scenes.list", {})
@@ -2378,7 +2686,7 @@ fn services($s, $names, $reconnect)
           legacy_guard($s, $e.page)
           $r = load_managed($s, $e.source, $e.model, $e.generation)
           $s.scenes[$name].mounted = true
-          $s.scenes[$name].revision = $r.revision
+          $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
         catch $message, $error
           $s.scenes[$name].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
         end
@@ -2397,6 +2705,7 @@ fn services($s, $names, $reconnect)
       $s.desired.recovery[$edge].phase = $s.desired.recovery[$edge].name == $s.open ? "select" : "recover"
     end
     $s = panel_snapshot($s)
+    if $mode_event then $s = restore_topbar_default($s) end
     $s.sync_needed = false
     catch $message, $error
       $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
@@ -2414,12 +2723,14 @@ fn services($s, $names, $reconnect)
   end
   -- Release rescans the disk; every later snapshot retries an owed handover
   -- (state, not the edge: the first mount after release may have failed).
+  -- The returning path already attempted adoption for this event.
   if $live and not $returning then
     if $released then
       $s = rescan($s, false)
     else
       $s = legacy_handover($s)
     end
+    if $mode_event then $s = retry_edge_modes($s) end
   end
   -- A native exit proves the process is gone, but the broker may still be
   -- retiring its name. A fresh registry read in start closes that handover.
@@ -2680,6 +2991,8 @@ fn editor_open($s, $args)
     $s.scenes.editor.restart_at = nil
     $s.scenes.editor.status = "disabled"
   end
+  -- First run also opens the dialog directly, without a Bus command.
+  if $s.boot_held != nil then $s.boot_held = delete($s.boot_held, "editor") end
   $s = editor_mount($s, $pick, $s.editor_fallback)
   $s.editor_pick = nil
   $s.editor_fallback = nil
@@ -2803,6 +3116,8 @@ fn editor_reset($s)
       return $s
     end
   else
+    -- The running shipped copy was not replaced: keep its accepted model.
+    if $e.copy != "user" then $s.scenes.editor.model = $e.model end
     $s.scenes.editor.user_dirty = true
   end
   $s.response = {name:"editor"}
@@ -2896,6 +3211,7 @@ fn promote($s, $args)
   -- Complete on disk from here: a failure is a diagnostic, never an undo,
   -- and never a raise that would drop the process records reconcile just
   -- changed (review m1). The placed record is finished by the next rescan.
+  if $s.boot_held != nil then $s.boot_held = delete($s.boot_held, $to) end
   $s = reconcile_safe($s, $to, true)
   $s = promote_finish($s, $s.desired.promoting)
   $recovery = [$backup]
@@ -3030,6 +3346,114 @@ end
 fn code_equal($a, $b)
   if type($a) != "map" or type($b) != "map" then return false end
   return deep_eq(delete($a, "settings_digest"), delete($b, "settings_digest"))
+end
+
+-- Keep validation hints separate from durable intent and recovery records.
+-- Bump the format when staging or the fingerprint contract changes.
+fn boot_context($s)
+  try
+    -- Checks and children use this running executable. A replacement has
+    -- a new inode, and rewriting one between boots changes its ctime.
+    -- Reading the entire debug executable can take several seconds.
+    $exe = stat("/proc/self/exe")
+    if not $exe.is_file or $exe.nlink == 0 then return nil end
+    -- Write validation compiles Theme::load() from the shared etc root.
+    -- Only a missing file in a searchable directory means embedded defaults.
+    $path = mix_path("etc", "theme.conf.mix")
+    $theme = "embedded"
+    if exists($path, {follow_symlinks:false}) then
+      if not regular($path) then return nil end
+      $theme = hash_file($path, "sha256")
+    elif not access(dirname($path), "x") then
+      return nil
+    end
+    -- The host owns write validation. Ignore per-registration identifiers,
+    -- but never reuse a proof across dirty or unidentified host builds.
+    for $host in $s.io.rpc("noded", "noded.list", {})
+      if $host.name != $s.host then continue end
+      if $host.git_dirty != false or not re_match($host.git_sha ?? "", "^[0-9a-f]{7,64}$") or len($host.build_time ?? "") == 0 then return nil end
+      return hash_sha256(json_encode(["v4", $theme, mix_version(), $exe.dev, $exe.ino,
+        $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s),
+        $host.name, $host.binary, $host.version, $host.git_sha, $host.build_time]))
+    end
+    return nil
+  catch $ignored
+    return nil
+  end
+end
+
+fn boot_proof($context, $name, $record)
+  return hash_sha256(json_encode([$context, $name, $record]))
+end
+
+fn boot_unchanged($s, $name, $origin, $proof)
+  $old = ($s.desired.templates ?? {})[$name]
+  if $s.boot_context == nil or $old == nil or type($proof) != "string" or $proof != boot_proof($s.boot_context, $name, $old) then return false end
+  try
+    -- stage_from rewrites the header even for an unrenamed install.
+    $dir = $s.templates .. "/" .. $origin
+    if stat($dir, {follow_symlinks:false}).is_symlink then return false end
+    $new = template_record($dir, $origin)
+    $new.digest = hash_sha256(rewrite_install(bounded_read($dir .. "/scene.mix", 262144), $name, nil))
+    $new.files["scene.mix"] = $new.digest
+    return deep_eq($new, $old) and code_equal(template_record($s.root .. "/" .. $name, $origin), $old)
+  catch $ignored
+    return false
+  end
+end
+
+fn plan_boot($s)
+  -- Plan launches once. Changes before the writer returns can invalidate
+  -- proofs but cannot add holds to children already started by a command.
+  $s.boot_held = {}
+  $s.boot_proofs = {}
+  $s = delete($s, "boot_context")
+  $proofs = {}
+  $path = $s.root .. "/.boot-validation"
+  try
+    $proofs = $s.io.boot_validation($path)
+  catch $ignored
+    -- Missing or unreadable hints simply cost one full pass.
+  end
+  $retired = retired_list($s).entries
+  for $name, $origin in $s.desired.origins
+    if ($s.desired.forks ?? {})[$name] != nil then continue end
+    $proof = $proofs[$name]
+    if $retired[$origin] == nil and ($s.desired.templates ?? {})[$name] != nil and type($proof) == "string" and re_match($proof, "^[0-9a-f]{64}$") then
+      if not has_key($s, "boot_context") then $s.boot_context = boot_context($s) end
+      if boot_unchanged($s, $name, $origin, $proof) then
+        $s.boot_proofs[$name] = $proof
+        continue
+      end
+    end
+    if contains($s.desired.enabled, $name) and ($s.scenes[$name] ?? {}).pid == nil then
+      $s.boot_held[$name] = true
+    end
+  end
+  return $s
+end
+
+fn release_boot($s)
+  $held = $s.boot_held ?? {}
+  $s.boot_held = nil
+  $s.boot_proofs = nil
+  if not $s.state_ok then return $s end
+  for $name in keys($held)
+    if $s.scenes[$name] == nil then continue end
+    $s = reconcile_safe($s, $name, false)
+  end
+  return $s
+end
+
+fn save_boot_proofs($s)
+  $path = $s.root .. "/.boot-validation"
+  try
+    $text = json_encode($s.boot_proofs)
+    if exists($path, {follow_symlinks:false}) and not regular($path) then return end
+    write_atomic($path, $text, {mode:0o600, max_bytes:65536})
+  catch $message
+    eprint("scenes boot validation cache: " .. $message)
+  end
 end
 
 fn fingerprint_equal($dir, $record)
@@ -3251,6 +3675,7 @@ fn retire_scene($s, $name, $origin, $dir, $reason)
 end
 
 fn upgrade_inner($s, $retry, $only)
+  $boot = not $retry and $only == nil and $s.upgrade_boot == false and $s.boot_held != nil
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
   -- or perform a recovery/inventory pass when it has nothing left to upgrade.
@@ -3258,6 +3683,16 @@ fn upgrade_inner($s, $retry, $only)
   $s = load_state($s)
   require_state($s)
   $s = prune_upgrades($s)
+  -- Cold boots defer context discovery until staging can earn proofs.
+  -- Recheck a planned context only when reusing a proof.
+  $new_proofs = false
+  if $boot and len($s.desired.origins) != 0 and (not has_key($s, "boot_context") or len($s.boot_proofs) != 0) then
+    $context = boot_context($s)
+    if $context != $s.boot_context then
+      $s.boot_proofs = {}
+      $s.boot_context = $context
+    end
+  end
   $pending = upgrade_pending($s)
   $retired = {}
   $needed_setup = needs_setup($s)
@@ -3294,6 +3729,10 @@ fn upgrade_inner($s, $retry, $only)
       continue
     end
     if not is_dir($dir) then continue end
+    if $boot and $s.boot_proofs[$name] != nil then
+      if boot_unchanged($s, $name, $origin, $s.boot_proofs[$name]) then continue end
+      $s.boot_proofs = delete($s.boot_proofs, $name)
+    end
     $tmp = nil
     try
       require_review_capacity($s, $name)
@@ -3319,6 +3758,10 @@ fn upgrade_inner($s, $retry, $only)
         $s.upgrades[$name].old = $old
         $s.upgrades[$name].local = $local
         $s.upgrades[$name].new = $new
+      elif $boot and ($s.scenes[$name] ?? {}).pid != nil and not deep_eq($old, $new) then
+        -- A command already started these bytes. Keep the live child,
+        -- but make the pending update visible and explicitly actionable.
+        $s = upgrade_failure($s, $name, "template updated while running: upgrade to apply", "SCENES_UPDATE_AVAILABLE", {})
       elif not deep_eq($old, $new) then
         -- Synchronous loader handler owns the writer lock through reset.
         $s.upgrade_expected = $local
@@ -3330,6 +3773,10 @@ fn upgrade_inner($s, $retry, $only)
           $s = upgrade_failure($s, $name, $d.message, $d.error_code, $d.context)
         end
       end
+      if $boot and $s.boot_context != nil and $s.upgrades[$name] == nil and deep_eq(($s.desired.templates ?? {})[$name], $new) then
+        $s.boot_proofs[$name] = boot_proof($s.boot_context, $name, $new)
+        $new_proofs = true
+      end
     catch $message, $error
       if $tmp != nil and is_dir($tmp) then remove_dir($tmp) end
       $resetting = $s.upgrade_expected != nil
@@ -3340,8 +3787,12 @@ fn upgrade_inner($s, $retry, $only)
       $s = upgrade_failure($s, $name, $message, $error.code, $error.details)
       -- A placed reset must finish (or roll back) before the next scene.
       $s = recover_records($s, $name)
-      if ($only == nil or $resetting) and $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
+      if ($only == nil or $resetting) and $s.scenes[$name] != nil and not ($boot and $s.scenes[$name].pid != nil) then $s = reconcile_safe($s, $name, true) end
     end
+  end
+  if $boot then
+    if $new_proofs and $s.boot_context == boot_context($s) then save_boot_proofs($s) end
+    $s = release_boot($s)
   end
   $s = cap_recovery($s, nil)
   if $only != nil then
@@ -3455,7 +3906,83 @@ fn reset_scene_locked($s, $name, $e)
   return $s
 end
 
+-- A restarted host can issue the same render revision on remount while
+-- the behaviour generation survives. Fence every receipt in the loader.
+fn with_receipt($e, $revision)
+  $e.revision = $revision
+  $e.patch_base = ($e.patch_base ?? 0) + 1
+  $e.model_unsure = false
+  return $e
+end
+
+fn replace_model_path($model, $path, $index, $value)
+  $key = $path[$index]
+  if type($key) != "string" or $key == "" or contains($key, ".") or type($model) != "map" or $model[$key] == nil then
+    fail("SCENES_MODEL", "path must name existing non-null map keys without dots", {index:$index})
+  end
+  if $index + 1 == len($path) then
+    $model[$key] = $value
+  else
+    $model[$key] = replace_model_path($model[$key], $path, $index + 1, $value)
+  end
+  return $model
+end
+
+fn publish_scene_model($s, $e, $args, $partial)
+  $name = $e.name
+  $model = $args.value
+  $path = "model"
+  if $partial then
+    if len($args) != 5 or type($args.base) != "number" or type($args.path) != "list" or len($args.path) == 0 or len($args.path) > 32 or $args.value == nil then
+      fail("SCENES_MODEL", "expected scenes.model.patch {name,generation,base,path,value} with nonempty path of at most 32 keys and non-null value", {})
+    end
+    if $e.model == nil or $e.model_unsure or $args.base != $e.patch_base then
+      fail("SCENES_MODEL_BASE", "publish the complete model with scenes.model {name,generation,value}", {name:$name})
+    end
+    $model = replace_model_path($e.model, $args.path, 0, $args.value)
+    $path = "model." .. join($args.path, ".")
+  elif has_key($args, "base") or has_key($args, "path") then
+    fail("SCENES_MODEL", "use scenes.model.patch for base and path", {})
+  elif len($args) != 3 then
+    fail("SCENES_MODEL", "expected scenes.model {name,generation,value}", {})
+  end
+  if type($model) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
+  $encoded = json_encode($model)
+  if byte_length($encoded) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
+  if $e.model_unsure or $encoded != json_encode($e.model) then
+    $r = $s.io.rpc($s.host, "shell.scene.patch", {scene:$name, path:$path, value:$args.value, generation:$e.generation})
+    if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
+    $e = with_receipt($e, $r.revision)
+    $e.model = $model
+    if type($r.diagnostics) == "list" then $e.diagnostics = $r.diagnostics end
+  end
+  $e.diagnostic = nil
+  $e.converged = true
+  $s.scenes[$name] = $e
+  $s.response = {name:$name, accepted:true, revision:$e.revision, patch_base:$e.patch_base}
+  return $s
+end
+
 fn request($s, $command, $args)
+  if $s.boot_held == nil then return request_inner($s, $command, $args) end
+  -- A full manual pass settles the whole plan, including unchanged scenes.
+  -- Its successful completion already invalidates the queued task sequence.
+  if $command == "upgrade" and type($args) == "map" and not has_key($args, "name") then
+    $s = request_inner($s, $command, $args)
+    if $s.rc == 0 then
+      $s.upgrade_boot = false
+      $s = release_boot($s)
+      $s.response = inventory($s)
+    end
+    return $s
+  end
+  $s.command_start = contains(["enable", "reload", "reset", "install", "upgrade", "quoin.reload"], $command)
+  $s = request_inner($s, $command, $args)
+  $s.command_start = false
+  return $s
+end
+
+fn request_inner($s, $command, $args)
   $previous_desired = $s.desired
   $s.rc = 0
   $s.response = {}
@@ -3488,7 +4015,11 @@ fn request($s, $command, $args)
     if $command == "editor.close" then return editor_close($s, $args) end
     if $command == "fork" then return fork($s, $args) end
     if $command == "promote" then return promote($s, $args) end
-    if $command == "move" then return move($s, $args) end
+    if $command == "move" then
+      $s = move($s, $args)
+      if $s.rc == 0 then $s = adopt_edge_modes($s) end
+      return $s
+    end
     if contains(["install", "remove", "enable", "disable", "reset", "open", "close", "toggle"], $command) then require_state($s) end
     if $command == "open" and has_key($args, "expected_open") then
       if type($args.name) != "string" then fail("SCENES_ARGUMENT", "open requires a string name", {}) end
@@ -3527,7 +4058,9 @@ fn request($s, $command, $args)
       end
       if $args.enable == true and not contains($s.desired.enabled, $name) then $s.desired.enabled = push($s.desired.enabled, $name) end
       $s = persist($s)
+      $s = adopt_edge_modes($s)
       $s = reconcile_one($s, $name, false)
+      $s = restore_topbar_default($s)
       $s.response = {name:$name, installed:true, enabled:$args.enable == true}
       if failure($s.scenes[$name]) != nil then
         $s.rc = 10
@@ -3553,7 +4086,9 @@ fn request($s, $command, $args)
         if $s.open == $name then $s.open = nil end
       end
       $s = persist($s)
+      $s = adopt_edge_modes($s)
       $s = reconcile_one($s, $name, false)
+      $s = restore_topbar_default($s)
       $s = drive_popups($s)
     elif $command == "reload" then
       -- An explicit reload also retries a crash record naming this scene.
@@ -3597,12 +4132,13 @@ fn request($s, $command, $args)
       end
       $s.response = {name:$name, recovery:$backup}
       $s = cap_recovery($s, $backup)
+      if $retirement == nil then $s = adopt_edge_modes($s) end
       return $s
     elif $command == "reset" then
       -- Restoring a retired template would only have the next start retire it.
       require_current_template($s, $s.desired.origins[$name] ?? "")
       return reset_scene($s, $name, $e)
-    elif contains(["ready", "confirm", "model"], $command) then
+    elif contains(["ready", "confirm", "model", "model.patch"], $command) then
       if not $e.enabled or $e.pid == nil or type($args.generation) != "number" or $e.generation != $args.generation then
         fail("SCENES_STALE_GENERATION", "behaviour generation is no longer current", {name:$name})
       end
@@ -3616,17 +4152,7 @@ fn request($s, $command, $args)
         $s.scenes[$name].converged = true
         $s.response = {name:$name, generation:$e.generation, converged:true}
       else
-        if not has_key($args, "value") or type($args.value) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
-        if bytes_len(string_to_bytes(json_encode($args.value))) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
-        if not deep_eq($args.value, $e.model) then
-          $r = $s.io.rpc($s.host, "shell.scene.patch", {scene:$name, path:"model", value:$args.value, generation:$e.generation})
-          if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
-          $s.scenes[$name].model = $args.value
-          $s.scenes[$name].revision = $r.revision
-          if type($r.diagnostics) == "list" then $s.scenes[$name].diagnostics = $r.diagnostics end
-        end
-        $s.scenes[$name].diagnostic = nil
-        $s.scenes[$name].converged = true
+        $s = publish_scene_model($s, $e, $args, $command == "model.patch")
       end
       $s = drive_popups($s)
     elif contains(["open", "close", "toggle"], $command) then
@@ -3677,6 +4203,12 @@ fn request($s, $command, $args)
     $s.response = {error_code:$error.code, message:$message, context:$error.details}
     if type($args) == "map" and type($args.name) == "string" and has_key($s.scenes, $args.name) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT"], $error.code) then
       $s.scenes[$args.name].diagnostic = $s.response
+    end
+    -- The host may have applied a publish whose receipt was lost. Until it
+    -- confirms a whole model, this copy is no base for a partial and no
+    -- reason to skip an equal one.
+    if contains(["model", "model.patch"], $command) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT", "SCENES_SNAPSHOT"], $error.code) then
+      $s.scenes[$args.name].model_unsure = true
     end
     -- Failed persistence must not leave an uncommitted desire in memory.
     -- A full-durability write can fail after rename; reread the real file.

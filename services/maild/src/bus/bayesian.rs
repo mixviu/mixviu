@@ -45,7 +45,7 @@
 //! reflected by the next rebuild. The result is folder state as of enumeration,
 //! plus every correction made before the swap.
 //!
-//! Rebuild accepts every Bus caller. Actions return rc=0 on success and
+//! Actions return rc=0 on success and
 //! rc>=10 for caller or engine errors, including failed waited rebuilds.
 
 use std::collections::{HashMap, HashSet};
@@ -1800,7 +1800,7 @@ mod tests {
         let mds_root = dir.path().join("mds");
         std::fs::create_dir(&mds_root).unwrap();
         let mds = Arc::new(SqliteCasMds::open(&mds_root).unwrap());
-        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
         (dir, mds, store)
     }
 
@@ -1822,6 +1822,7 @@ mod tests {
         db::Db {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
+            queue_wake: Default::default(),
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),

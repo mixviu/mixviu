@@ -60,6 +60,7 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    ListRules,
     SnapshotWindows,
     RememberedWindows {
         app_id: Option<String>,
@@ -88,6 +89,11 @@ pub enum WindowOp {
     TilesGet {
         output: Option<String>,
         workspace: Option<u32>,
+    },
+    TilesSplit {
+        output: Option<String>,
+        workspace: Option<u32>,
+        spec: crate::tiling::SplitSpec,
     },
     State {
         id: u64,
@@ -134,6 +140,12 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
         location: Option<(i32, i32)>,
+    },
+    Decorations {
+        id: u64,
+        generation: u64,
+        show: bool,
+        remember: bool,
     },
     Action {
         id: u64,
@@ -190,6 +202,8 @@ pub enum WindowOp {
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectPlacement {
+    /// A saved session place is a fallback below per-app rules.
+    pub remembered: bool,
     pub keep_above: bool,
     pub all_workspaces: bool,
     pub pid: Option<u32>,
@@ -200,6 +214,13 @@ pub struct ExpectPlacement {
     pub ttl_ms: u64,
     pub geometry: Option<RestoreGeometry>,
     pub ordinal: Option<u8>,
+    /// The window's own title-bar choice: true shown, false hidden. A saved
+    /// session row sets it, and any `comp.window.expect` caller may. `None`
+    /// leaves the per-app memory and rules to decide. Unlike
+    /// `comp.window.decorations` it is not refused for an app that draws its own
+    /// title bar: the window does not exist yet, so nobody can know. On such a
+    /// window the choice has no effect while the app draws its own.
+    pub title_bar: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -953,6 +974,22 @@ pub fn parse_window_command(
 ) -> Result<WindowCommand, ControlReply> {
     let empty = serde_json::Map::new();
     match command_name {
+        "comp.rules.list" => {
+            args_object(args, &empty, &[]).map_err(|refusal| {
+                let field = match refusal {
+                    ControlReply::InvalidArgs { field, .. } => field,
+                    _ => "args".to_owned(),
+                };
+                let hint = format!(
+                    "{field} is not supported. Call comp.rules.list with {{}} to read the active window rules."
+                );
+                ControlReply::refused(
+                    "invalid_args",
+                    json!({"field":field,"allowed":[],"hint":hint}),
+                )
+            })?;
+            Ok(WindowCommand::Op(WindowOp::ListRules))
+        }
         "comp.display.blank" => {
             let object = args_object(args, &empty, &["on"])?;
             let on = object
@@ -997,8 +1034,10 @@ pub fn parse_window_command(
                     "ttl_ms",
                     "geometry",
                     "ordinal",
+                    "remembered",
                     "keep_above",
                     "all_workspaces",
+                    "title_bar",
                 ],
             )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
@@ -1057,6 +1096,7 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                remembered: bool_arg(o, "remembered", false)?,
                 keep_above: bool_arg(o, "keep_above", false)?,
                 all_workspaces: bool_arg(o, "all_workspaces", false)?,
                 pid,
@@ -1081,6 +1121,14 @@ pub fn parse_window_command(
                             .filter(|n| (1..=8).contains(n))
                             .map(|n| n as u8)
                             .ok_or_else(|| bad("ordinal"))
+                    })
+                    .transpose()?,
+                title_bar: o
+                    .get("title_bar")
+                    .map(|v| {
+                        v.as_bool().ok_or_else(|| {
+                            invalid_argument("title_bar", "launch placement", "true or false")
+                        })
                     })
                     .transpose()?,
             })))
@@ -1144,8 +1192,14 @@ pub fn parse_window_command(
                 direction,
             }))
         }
-        "comp.tiles.get" => {
-            let object = args_object(args, &empty, &["output", "workspace"])?;
+        "comp.tiles.get" | "comp.tiles.split" => {
+            let setting = command_name == "comp.tiles.split";
+            let allowed: &'static [&'static str] = if setting {
+                &["output", "workspace", "spec"]
+            } else {
+                &["output", "workspace"]
+            };
+            let object = args_object(args, &empty, allowed)?;
             let workspace = match object.get("workspace") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -1158,9 +1212,24 @@ pub fn parse_window_command(
                         })?,
                 ),
             };
-            Ok(WindowCommand::Op(WindowOp::TilesGet {
-                output: output_arg(object)?,
-                workspace,
+            let output = output_arg(object)?;
+            Ok(WindowCommand::Op(if setting {
+                let spec = object
+                    .get("spec")
+                    .and_then(crate::tiling::SplitSpec::parse)
+                    .ok_or_else(|| {
+                        ControlReply::refused(
+                            "invalid_argument",
+                            json!({"argument": "spec", "hint": crate::tiling::SPLIT_FORMS}),
+                        )
+                    })?;
+                WindowOp::TilesSplit {
+                    output,
+                    workspace,
+                    spec,
+                }
+            } else {
+                WindowOp::TilesGet { output, workspace }
             }))
         }
         "comp.window.exit_fullscreen" => {
@@ -1256,6 +1325,20 @@ pub fn parse_window_command(
                 id,
                 generation,
                 location: None,
+            }))
+        }
+        "comp.window.decorations" => {
+            let object = args_object(args, &empty, &["id", "generation", "show", "remember"])?;
+            let (id, generation) = required_target(object)?;
+            let show = object
+                .get("show")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid_argument("show", "bool", "required"))?;
+            Ok(WindowCommand::Op(WindowOp::Decorations {
+                id,
+                generation,
+                show,
+                remember: bool_arg(object, "remember", false)?,
             }))
         }
         "comp.window.action" => {
@@ -2501,9 +2584,11 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
             generation,
         });
     }
-    if let Some(command_name) = window_command(command)
-        .or_else(|| (command == "comp.tiles.get").then_some("comp.tiles.get"))
-    {
+    if let Some(command_name) = window_command(command).or(match command {
+        "comp.tiles.get" => Some("comp.tiles.get"),
+        "comp.tiles.split" => Some("comp.tiles.split"),
+        _ => None,
+    }) {
         let parsed = if malformed {
             Err(invalid_argument("args", "JSON object", "{id, generation}"))
         } else {

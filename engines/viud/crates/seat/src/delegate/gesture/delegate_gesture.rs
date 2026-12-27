@@ -17,6 +17,8 @@ use world::state::Loop;
 /// caller can continue matching.
 pub fn process_input_event<I: InputBackend>(_loop: &mut Loop, event: &InputEvent<I>) -> bool {
     match event {
+        // Swipes stay compositor-side. The lock rule relies on this: any
+        // future client delivery must enforce the same lock check as pinch.
         InputEvent::GestureSwipeBegin { event, .. } => _loop.inner.gesture.begin(event.fingers()),
         InputEvent::GestureSwipeUpdate { event, .. } => {
             _loop.inner.gesture.update(event.delta_x(), event.delta_y());
@@ -57,6 +59,8 @@ pub fn process_input_event<I: InputBackend>(_loop: &mut Loop, event: &InputEvent
                 crate::pointer::input::pinch::end::<I>(event, _loop);
             }
         }
+        // The lock rule relies on discarding holds here. Guard any future
+        // client delivery as for pinch.
         InputEvent::GestureHoldBegin { .. } | InputEvent::GestureHoldEnd { .. } => {}
         _ => return false,
     }

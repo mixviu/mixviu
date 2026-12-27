@@ -190,8 +190,16 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
         Kind::Chords => chords(path, value),
         Kind::Spawn => spawn(path, value),
         Kind::StartupPlacement => startup_placement(path, value),
+        // viud reports invalid entries and still applies the valid rules.
+        Kind::WindowRule => Ok(value.clone()),
         // The domain module checks the whole domain after the write.
         Kind::AppDomain => Ok(value.clone()),
+        Kind::ImportMarker => serde_json::from_value::<crate::import::Marker>(value.clone())
+            .map_err(|error| Diagnostic::new("validation_failed", path, error.to_string()))
+            .and_then(|marker| {
+                serde_json::to_value(marker)
+                    .map_err(|error| Diagnostic::new("validation_failed", path, error.to_string()))
+            }),
         Kind::Tunable => tunable(path, value),
         Kind::Catalogue(_) => Err(Diagnostic::new("live_key", path, "Live host state")),
     }

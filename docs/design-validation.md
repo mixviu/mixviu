@@ -21,7 +21,8 @@ remain ordinary host errors. A repaired source clears its report and notice;
 repair alone does not restyle the running app.
 
 The worker observes installed source snapshots and checks file-backed sources
-for content changes. Hand edits, including generic editor saves, are a bypass
+for content changes. With no file registered it sleeps until the next source
+or the end of the app. Hand edits, including generic editor saves, are a bypass
 of write-time admission. They receive the background report without an
 automatic restyle. A later context choice reads and validates the current
 file snapshot before use. No save policy is imposed on the generic editor.

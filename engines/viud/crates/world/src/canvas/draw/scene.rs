@@ -7,7 +7,7 @@ use crate::window::draw::occlude::{Occluders, Visible};
 use crate::window::interface::record::window::LoopWindow;
 use smithay::backend::renderer::{ImportAll, ImportMem, Renderer, Texture};
 use smithay::desktop::Window;
-use smithay::utils::{Physical, Point, Size};
+use smithay::utils::{Physical, Point, Rectangle, Size};
 use std::collections::{HashMap, HashSet};
 use ui_surface::{HandleId, Transform as UiTransform, UiRenderElement, UiSpace};
 use uuid::Uuid;
@@ -16,7 +16,17 @@ use uuid::Uuid;
 /// UI surface. Windows and world UI interleave here by the
 /// renderer-agnostic DrawOrder ("everything interleaves").
 pub enum ContentItem<R: Renderer> {
-    Canvas { elem: Box<Element<R>> },
+    Window {
+        window: Window,
+        elements: Vec<crate::window::draw::element::Element<R>>,
+    },
+    CulledWindow {
+        window: Window,
+        reach: Rectangle<i32, Physical>,
+    },
+    Canvas {
+        elem: Box<Element<R>>,
+    },
     UI(UiRenderElement),
     Ghost(crate::window::draw::ghost::Ghost<R>),
 }
@@ -51,6 +61,7 @@ pub fn scene<R>(
     state: &mut Loop,
     renderer: &mut R,
     size: Size<i32, Physical>,
+    sample_coverage: bool,
 ) -> (Vec<ContentItem<R>>, Visible)
 where
     R: Renderer + ImportAll + ImportMem + dispatcher::frame::SceneDispatch,
@@ -105,31 +116,40 @@ where
 
     let draw_window = |state: &mut Loop,
                        renderer: &mut R,
-                       window: &Window,
+                       window: Window,
                        content: &mut Vec<ContentItem<R>>,
                        visible: &mut Visible,
                        occ: &mut Occluders| {
-        if !placed(window) {
+        if !placed(&window) {
             return;
         }
         let (elems, drawn) = crate::window::draw::frame::scene::scene(
             state,
             renderer,
             size,
-            window,
+            &window,
             &canvas_context,
             occ,
         );
-        visible.note(window, &drawn);
+        visible.note(&window, &drawn);
         occ.extend(&drawn.opaque);
         if elems.is_empty() {
+            if sample_coverage {
+                if let Some(reach) = drawn.culled_reach {
+                    content.push(ContentItem::CulledWindow { window, reach });
+                } else if drawn.on_pane {
+                    content.push(ContentItem::Window {
+                        window,
+                        elements: elems,
+                    });
+                }
+            }
             return;
         }
-        for e in elems {
-            content.push(ContentItem::Canvas {
-                elem: Box::new(Element::Window(e)),
-            });
-        }
+        content.push(ContentItem::Window {
+            window,
+            elements: elems,
+        });
     };
 
     for uuid in &order {
@@ -148,7 +168,7 @@ where
             draw_window(
                 state,
                 renderer,
-                &window,
+                window,
                 &mut content,
                 &mut visible_windows,
                 &mut occluders,
@@ -179,7 +199,7 @@ where
         draw_window(
             state,
             renderer,
-            &window,
+            window,
             &mut content,
             &mut visible_windows,
             &mut occluders,

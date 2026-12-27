@@ -130,12 +130,13 @@ fn reserve(
 
 pub async fn dispatch(
     cmd: &IncomingCommand,
+    actor: &str,
     db: &Db,
     store: &Arc<SqliteMailStore>,
     aliases: &Arc<Runtime>,
     max_message_size: usize,
 ) -> (u8, String) {
-    match submit(cmd, db, store, aliases, max_message_size).await {
+    match submit(cmd, actor, db, store, aliases, max_message_size).await {
         Ok(receipt) => (0, receipt),
         Err(error) => (
             10,
@@ -178,26 +179,15 @@ pub async fn status(cmd: &IncomingCommand, db: &Db) -> (u8, String) {
     }
 }
 
-/// The actor is audit data only; it never selects the sending account.
-fn submission_actor(cmd: &IncomingCommand) -> String {
-    if !cmd.from.is_empty() {
-        cmd.from.clone()
-    } else {
-        cmd.header("broker_connection")
-            .filter(|connection| !connection.is_empty())
-            .map(|connection| format!("connection:{connection}"))
-            .unwrap_or_else(|| "bus".into())
-    }
-}
-
+/// The actor is audit data only; the request selects the sending account.
 async fn submit(
     cmd: &IncomingCommand,
+    actor: &str,
     db: &Db,
     store: &Arc<SqliteMailStore>,
     aliases: &Arc<Runtime>,
     max_message_size: usize,
 ) -> Result<String> {
-    let actor = submission_actor(cmd);
     ensure!(actor.len() <= 256, "Bus actor exceeds byte bound");
     ensure!(
         cmd.body.len() <= MAX_REQUEST
@@ -274,6 +264,7 @@ async fn submit(
     // retries remain identical after reconnect or process restart.
     let operation = request.operation_id.clone();
     let conn = db.conn.clone();
+    let actor = actor.to_owned();
     let reservation = tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
@@ -357,7 +348,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mds = Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds")).unwrap());
-        let store = Arc::new(SqliteMailStore::new(mds));
+        let store = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
         for account in [sender.id, local.id] {
             crate::props::accounts::seed_default_mailboxes_idempotent(&store, account).unwrap();
         }
@@ -372,18 +363,19 @@ mod tests {
             command: "maild.submit".into(),
             id: None,
             args: Value::Null,
-            headers: [
-                ("broker_origin".into(), "mesh".into()),
-                ("broker_peer".into(), "peer-one".into()),
-                ("broker_connection".into(), "peer-one/epoch-1".into()),
-            ]
-            .into(),
+            headers: Default::default(),
             body: json!({"operation_id":"once-1",
                 "account":"sender@example.test","to":["local@example.test","remote@outside.test"],
                 "subject":"Native test","text":"Plain text ✓"})
             .to_string(),
         };
-        assert_eq!(dispatch(&cmd, &db, &store, &aliases, 1).await.0, 10);
+        let original_actor = "operator@alpha";
+        assert_eq!(
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1)
+                .await
+                .0,
+            10
+        );
         assert_eq!(
             db.conn
                 .lock()
@@ -393,7 +385,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        let first = dispatch(&cmd, &db, &store, &aliases, 1024 * 1024).await;
+        let first = dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024).await;
         assert_eq!(first.0, 0, "{}", first.1);
         let actor: String = db
             .conn
@@ -405,17 +397,17 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(actor, "connection:peer-one/epoch-1");
-        assert_eq!(dispatch(&cmd, &db, &store, &aliases, 1).await, first);
+        assert_eq!(actor, original_actor);
         assert_eq!(
-            dispatch(&cmd, &db, &store, &aliases, 1024 * 1024).await,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1).await,
             first
         );
-        cmd.from = "reconnected-native-test".into();
-        cmd.headers
-            .insert("broker_connection".into(), "peer-one/epoch-2".into());
         assert_eq!(
-            dispatch(&cmd, &db, &store, &aliases, 1024 * 1024).await,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024).await,
+            first
+        );
+        assert_eq!(
+            dispatch(&cmd, "operator@beta", &db, &store, &aliases, 1024 * 1024).await,
             first
         );
         let queued = crate::smtp::queue::list(&db.conn, 10).await.unwrap();
@@ -439,7 +431,9 @@ mod tests {
         changed["text"] = json!("different");
         cmd.body = changed.to_string();
         assert_eq!(
-            dispatch(&cmd, &db, &store, &aliases, 1024 * 1024).await.0,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024)
+                .await
+                .0,
             10
         );
         assert_eq!(
@@ -457,39 +451,15 @@ mod tests {
         changed["operation_id"] = json!("locked-2");
         cmd.body = changed.to_string();
         assert_eq!(
-            dispatch(&cmd, &db, &store, &aliases, 1024 * 1024).await.0,
+            dispatch(&cmd, original_actor, &db, &store, &aliases, 1024 * 1024)
+                .await
+                .0,
             10
         );
         assert_eq!(
             crate::smtp::queue::list(&db.conn, 10).await.unwrap().len(),
             1
         );
-    }
-
-    #[test]
-    fn submission_actor_falls_back_without_rejecting_anonymous_callers() {
-        let mut cmd = IncomingCommand {
-            generation: 0,
-            from: String::new(),
-            command: "maild.submit".into(),
-            id: None,
-            args: Value::Null,
-            body: String::new(),
-            headers: Default::default(),
-        };
-        assert_eq!(submission_actor(&cmd), "bus");
-        cmd.headers.insert("broker_origin".into(), "mesh".into());
-        assert_eq!(submission_actor(&cmd), "bus");
-        cmd.headers.insert("broker_peer".into(), "peer-two".into());
-        cmd.headers
-            .insert("broker_connection".into(), "peer-two/epoch-1".into());
-        let first = submission_actor(&cmd);
-        assert_eq!(first, "connection:peer-two/epoch-1");
-        cmd.headers
-            .insert("broker_connection".into(), "peer-two/epoch-2".into());
-        assert_ne!(first, submission_actor(&cmd));
-        cmd.from = "local-agent".into();
-        assert_eq!(submission_actor(&cmd), "local-agent");
     }
 
     #[test]

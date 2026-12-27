@@ -143,12 +143,38 @@ lines ending at `\n---\n`. A header starting with `[` or `{` must be JSON,
 not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
 `window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
 
-`key_focus: "host"` is the default and keeps native widget focus traversal
-and activation. `key_focus: "app"` gives the Mix app its content focus:
+`key_focus: "host"` is the default and keeps native focus traversal and
+activation. When Enter or Space activates a focused control such as a button,
+link or menu item, the host withholds all Enter and Space presses in that
+input batch from `viu.key`. This includes modified presses such as Ctrl+Enter.
+When Alt+Space opens the window menu, the menu consumes it before the focused
+button or app can act. Otherwise Alt+Space follows the usual activation rule.
+
+With `keyboard_events` enabled, the app still receives unconsumed presses
+when nothing has focus or the target has no keyboard click action, as with
+the picture canvas or a slider. A drag value enters edit mode on focus.
+Enter ends editing and Space leaves the editor open.
+
+egui's click report has no widget ID. If another control reports an action
+click in the same batch as Enter or Space on a click target such as the
+picture canvas, the host can mistake that report for keyboard activation
+and withhold the key. A primary pointer click in the batch leaves key
+delivery unchanged because the click source is ambiguous.
+
+With host focus and `keyboard_capture`, the scene takes the remaining keys
+it subscribes to before widgets draw. An open window menu handles its keys
+before capture. A menu bar drawn afterwards cannot use captured keys.
+
+`key_focus: "app"` gives the Mix app its content focus:
 Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
 host traversal, widget activation or a host focus ring in the content.
 The declaration enables reserved key delivery without requiring `keyboard_events` in
 the model. Real keyboard input and drive `ui.key` use the same input route.
+Modified Enter and Space outside that reserved set follow the same native
+activation rule as under host focus, including on a focused menu row.
+Presses reserved for the app before widgets draw survive a native activation
+in the same batch. A native menu or Alt+Space suspends that reservation for
+the whole batch, even if the window menu cannot open.
 Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
 CSD controls and Alt+Space's native window menu retain their own behaviour
 while a native menu is open. A parked header focus cannot steal app keys.
@@ -265,7 +291,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
-| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:183` |
+| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13 when fit is absent, fit:o? ({min, max}), bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs` |
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
 | button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
@@ -298,20 +324,61 @@ SceneView validation as presentation/navigation, including painter support.
 `image.color` is optional and binding-capable, like `text.color`. Both use
 the shell renderer's colour resolver: hex colours or `panel.background`,
 `panel.hover`, `panel.foreground`, `panel.muted`, `panel.selected` and
-`panel.selected-foreground`. Missing or unrecognised colours use the current
-foreground ink. Image colour tints symbolic SVG icons only; full-colour SVGs
-(including `brand:cyclops`) and raster artwork retain their original colours.
+`panel.selected-foreground`, or a design role as `design.NAME`. Missing or
+unrecognised colours use the current foreground ink. Image colour tints symbolic
+SVG icons only; full-colour SVGs (including `brand:cyclops`) and raster artwork
+retain their original colours.
 The schema checks the string type, as it does for `text.color`; colour tokens
-resolve at paint time (`engines/viu/src/view/paint.rs`).
+resolve at paint time (`node_colour` in `libraries/viu/src/view.rs`).
 
 Additional ports (no defaults unless shown):
 
 | Applies to | Ports | Evidence |
 |---|---|---|
-| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:393` |
+| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), optional:b? (one child per row or column), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs` |
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
+
+In shell furniture, `text.fit` takes the place of `size` for a single line.
+Give the text at least one definite axis, such as a fixed width or space
+allocated by its parent. The free axis follows the fitted line. The host
+scales both bounds with the text style and chooses the largest whole pixel
+size that fits. Width stops shrinking the font at the scaled minimum, where
+`elide` can shorten the line. Height can reduce the size below that minimum.
+The design's line height applies.
+
+A row or column with a definite main axis can mark one child `optional: true`.
+The child goes when the children cannot fit that axis with fitted text at its
+scaled minimum. A column whose `scroll` is on or bound cannot have an
+`optional` child, because children outside the viewport can scroll into view.
+A bound `scroll` counts as on whatever its value, because the check runs before
+the scene has a model. A row can have one, since `scroll` does not move its
+children.
+A box with its own width (or height, in a column) counts at
+that size, and a box with a maximum counts at no more than that, even if its
+children spill out of it. A column or list that scrolls counts at the height the
+layout gives it. An optional child cannot use `fill` or `grow`. The omitted
+child reads as hidden in `shell.scene.layout`.
+
+Marking a child `optional` does not change how the room is shared: the layout
+runs as usual, and the child goes if that leaves it less room than its children
+need. An optional box that may shrink below its children can therefore go while
+a neighbour with a `basis` still has room to spare. `min_width: 0` allows that,
+and so does `fit` text inside the box. Without either, a neighbour that can
+shrink gives way first.
+
+This clock uses the pill's 40 px height to fit the time, with any remaining
+height available to the date. The tooltip still shows the date if the line
+is omitted.
+
+```mix
+root: {widget: "row", height: 52, align: "center", children: ["clock"]}
+clock: {widget: "row", height: 40, padding: 8, align: "center", children: ["clock_lines"], tooltip: {title: "Sunday 27 December"}}
+clock_lines: {widget: "column", align: "center", children: ["time", "date"]}
+time: {widget: "text", text: "9:59", bold: true, fit: {min: 15, max: 19}}
+date: {widget: "text", text: "Sun 27 Dec", size: 11, optional: true}
+```
 
 SceneView rows with visible descendants outside the measurable families (text,
 image, drawing, spacer, field, button, control, row, column and grid) use native
@@ -432,11 +499,37 @@ the complete patch. (`libraries/scene/src/bindings.rs:244`,
 The host accepts `shell.scene.patch {scene,path,value,generation?}`. A managed
 model requires the current nonzero generation. Literal node.port patches
 change the authored document and undergo acceptance again. Accepted changes
-advance revision and digest; mount moves via model patch fail. Behaviours
-currently publish a **whole model**, not fine-grained patches:
-`publish_model` -> `scenes.model` -> `shell.scene.patch {path:"model"}`.
-Equal models are suppressed. (`engines/viu/src/store.rs:574`,
-`share/scenes/lib/runtime.mix:92`, `engines/viud/scripts/lib/scenes.mix:2179`.)
+advance revision and digest. Model patches cannot move a mount.
+
+### Shell scene model publication
+
+Behaviours call `publish_model` with a complete map. The first request for a
+scene and generation is `scenes.model {name,generation,value}`. That verb
+rejects `base` and `path`. Both publication verbs return
+`{name,accepted:true,revision,patch_base}` on success, even for an unchanged
+model. Only a numeric `patch_base` enables partial requests. Older loaders
+returning just a render revision continue to receive complete maps.
+
+For a change, `scenes.model.patch {name,generation,base,path,value}` carries
+the last accepted `patch_base` and one nonempty list of existing map keys.
+The runtime chooses the deepest common path covering all changes. Lists
+travel whole. Added or removed keys, nulls, empty keys and keys containing
+dots require replacing their parent. Changes across top-level keys and
+partials no smaller than a complete request use `scenes.model`. The runtime
+suppresses equal models when it has an acknowledged base.
+
+The loader checks the generation and base, reconstructs the map and checks
+the 262,144-byte limit on the full JSON result. A change sends one
+`shell.scene.patch` with path `model` or, for example, `model.clock.time`.
+Only the host receipt commits the new map and advances the base. Reloads
+and remounts also advance it, even if a restarted host reuses a revision.
+If a publish ends without a receipt, the host may still have applied it, so
+the loader takes no partial, and skips no equal model, until the host
+confirms a whole one. A path has at most 32 keys.
+A missing model or stale base returns `SCENES_MODEL_BASE`. On a refused
+partial the runtime retries once with the complete map. Errors clear the
+cached base. A newer overlapping publish sends a complete map and supersedes
+the earlier call so its late reply cannot restore stale state.
 
 Lists instantiate row templates with `$item`; legacy cells substitution runs
 after binding evaluation and never reinterprets bound results as substitution
@@ -528,7 +621,8 @@ the inventory. A render revision alone does not change the inventory.
 `scenes.list {names?, fields?}` returns a scoped snapshot for initialisation
 and recovery. The furniture host consumes the diagnostic changes and draws a marked error strip
 over last-good content. Clicking opens `scenes.editor.open {scene}`. Successful
-reload clears it. The strip does not change the accepted scene layout.
+reload clears it. The strip does not change the accepted scene layout. It sits at the
+foot of a page, and at the top of a toast.
 (`engines/viud/scripts/lib/scenes_io.mix:81`,
 `engines/viud/scripts/lib/scenes.mix:2053`,
 `engines/viud/scripts/lib/scenes.mix:991`.)

@@ -13,7 +13,8 @@
 //! It unlocks on SIGUSR1, or after `--hold` seconds (default 60).
 //!
 //! Prints, one per line: `locked` when the compositor confirms the lock,
-//! `key <evdev code> pressed|released` for each key it is sent, `unlocked`
+//! `key <evdev code> pressed|released` for each key it is sent,
+//! `button <evdev code> pressed|released` for each pointer button, `unlocked`
 //! after it unlocks. Exits 0 after unlocking; 3 on `finished` (the lock was
 //! refused or lost before it was confirmed); 2 on a setup or protocol error.
 
@@ -25,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_keyboard, wl_keyboard::WlKeyboard,
-    wl_output::WlOutput, wl_registry, wl_registry::WlRegistry, wl_seat::WlSeat, wl_shm,
-    wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+    wl_output::WlOutput, wl_pointer, wl_pointer::WlPointer, wl_registry, wl_registry::WlRegistry,
+    wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -133,6 +134,25 @@ impl Dispatch<WlKeyboard, ()> for State {
     }
 }
 
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button { button, state, .. } = event {
+            let state = match state {
+                WEnum::Value(wl_pointer::ButtonState::Pressed) => "pressed",
+                _ => "released",
+            };
+            println!("button {button} {state}");
+        }
+    }
+}
+
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
@@ -224,12 +244,13 @@ fn main() {
             .collect()
     };
     let (seats, outputs) = (named("wl_seat"), named("wl_output"));
-    let _keyboards: Vec<(WlSeat, WlKeyboard)> = seats
+    let _devices: Vec<(WlSeat, WlKeyboard, WlPointer)> = seats
         .into_iter()
         .map(|(name, version)| {
             let seat: WlSeat = registry.bind(name, version.min(7), &qh, ());
             let keyboard = seat.get_keyboard(&qh, ());
-            (seat, keyboard)
+            let pointer = seat.get_pointer(&qh, ());
+            (seat, keyboard, pointer)
         })
         .collect();
     let outputs: Vec<WlOutput> = outputs

@@ -15,5 +15,6 @@ pub mod idle_inhibit;
 pub mod protocol_input;
 pub mod state;
 pub mod wayland;
+pub mod window_actions;
 pub mod wire;
 pub mod xwm;

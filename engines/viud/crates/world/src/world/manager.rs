@@ -98,6 +98,10 @@ impl WorldManager {
         self.worlds.iter().map(|w| w.id).collect()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &World> {
+        self.worlds.iter()
+    }
+
     /// Every world's storage, including parked worlds, for owner-independent GC.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut World> {
         self.worlds.iter_mut()

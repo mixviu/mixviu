@@ -28,6 +28,28 @@ use crate::token::StringPart;
 use crate::value::Value;
 
 impl Evaluator {
+    // Its own frame: locals here would otherwise grow every nested call's
+    // stack use, and a debug test thread has only 2 MiB.
+    #[inline(never)]
+    fn eval_proc_identity(&self, name: &str, args: &[Value]) -> MixResult<Value> {
+        self.check_capability(name)?;
+        if name == "proc_start_ticks" {
+            return crate::builtins::proc_start_ticks_native(
+                args,
+                Some(&self.globals.borrow().native_events),
+            );
+        }
+        let mut globals = self.globals.borrow_mut();
+        if globals.reload_candidate {
+            return Err(crate::native_events::refusal(
+                "PROC_ADOPT_RELOAD_CANDIDATE",
+                "proc_adopt cannot run during reload preparation; use on lifecycle.commit",
+            ));
+        }
+        crate::builtins::proc_adopt_native(args, &mut globals.native_events)?;
+        Ok(Value::Nil)
+    }
+
     // Keep clipboard I/O out of the recursive evaluator's future layout.
     // A larger inline variant can exhaust the default module-test stack.
     fn clipboard_builtin<'a>(
@@ -180,13 +202,24 @@ fn undefined_in_interpolation(name: &str) -> MixError {
     } else {
         ""
     };
+    // A default would hide this mistake for good, so do not offer one.
+    let hint = match without_inner_dollar(name) {
+        // Only the head of the path is known here, so no corrected form.
+        Some(_) => "drop the inner $: interpolation takes the bare name".to_owned(),
+        None => format!("use ${{{name} ?? default}} for a fallback"),
+    };
     MixError::RuntimeError {
         span: None,
-        msg: format!(
-            "undefined variable '${name}' in interpolation \
-             (use ${{{name} ?? default}} for a fallback){number}"
-        ),
+        msg: format!("undefined variable '${name}' in interpolation ({hint}){number}"),
     }
+}
+
+/// The spec of `${$name…}` as it was meant, `name…`; nothing for any other
+/// spec. A `$` further in, as in `${m[$key]}`, is an ordinary expression.
+pub(crate) fn without_inner_dollar(spec: &str) -> Option<&str> {
+    let bare = spec.trim().strip_prefix('$')?;
+    bare.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        .then_some(bare)
 }
 
 pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce, &str)>) {
@@ -1098,6 +1131,8 @@ pub struct IncomingEvent {
 }
 
 const TOPIC_FALLBACK: &str = "topic.*";
+/// The handler for a broker drop marker, whatever command the lost records had.
+const TOPIC_GAP: &str = "bus.gap";
 
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
@@ -3247,6 +3282,8 @@ pub(crate) const INLINE_SPECIAL_FORMS: &[&str] = &[
     "script_version",
     "script_path",
     "is_reload_candidate",
+    "proc_adopt",
+    "proc_start_ticks",
     "fs_watch",
     "fs_unwatch",
     "timer_once",
@@ -6356,11 +6393,10 @@ impl Evaluator {
     /// Queue the one post-swap `lifecycle.commit` event for this generation.
     ///
     /// Called by the serve driver AFTER the swap has committed: the old
-    /// evaluator's managed children were reaped (`close_native_events`), the
+    /// evaluator's managed children were retired (`close_native_events`), the
     /// shared identity was bumped (`committed_reload`), and the legacy
     /// `die_with_parent` children of earlier generations were swept — so a
-    /// handler that starts behaviour here can never overlap the old
-    /// generation's children.
+    /// handler can adopt children the old generation released.
     ///
     /// The event is a LOCAL queue injection, not a Bus self-emit: it is
     /// dispatched by the pump independent of the broker connection, it is
@@ -6930,6 +6966,12 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
+        //
+        // A drop marker (the broker lost records on a topic) names only the
+        // latest lost command, so `on bus.gap` takes it ahead of that
+        // command's handler. One chain runs either way. The test is on
+        // `type`, not on a missing `id`: the viu scene worker gives every
+        // event an id of its own.
         let entries: Vec<HandlerEntry> = {
             let globals = self.globals.borrow();
             let handlers = &globals.handlers;
@@ -6940,10 +6982,22 @@ impl Evaluator {
                     event.headers.get("type").map(String::as_str),
                     None | Some("event")
                 );
-            handlers
-                .get(&event.command)
-                .filter(|_| event.command != TOPIC_FALLBACK)
-                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+            let is_drop_marker = event.headers.contains_key("topic")
+                && event.headers.get("gap").map(String::as_str) == Some("true")
+                && event.headers.get("type").map(String::as_str) == Some("event");
+            is_drop_marker
+                .then(|| handlers.get(TOPIC_GAP))
+                .flatten()
+                .or_else(|| {
+                    handlers
+                        .get(&event.command)
+                        .filter(|_| event.command != TOPIC_FALLBACK)
+                })
+                .or_else(|| {
+                    (is_topic || is_drop_marker)
+                        .then(|| handlers.get(TOPIC_FALLBACK))
+                        .flatten()
+                })
                 .cloned()
                 .unwrap_or_default()
         };
@@ -14496,6 +14550,9 @@ impl Evaluator {
                         )
                         .map(|v| v.unwrap_or(Value::Nil));
                     }
+                    if matches!(name.as_str(), "proc_adopt" | "proc_start_ticks") {
+                        return self.eval_proc_identity(name, &eval_args);
+                    }
                     if matches!(name.as_str(), "kill" | "process_alive") && !eval_args.is_empty() {
                         self.check_capability(name)?;
                         let pid = crate::builtins::pid_int_arg(name, "pid", &eval_args[0])?;
@@ -14508,11 +14565,11 @@ impl Evaluator {
                             }
                         };
                         if pid > 0
-                            && let Some(ok) = self
-                                .globals
-                                .borrow()
-                                .native_events
-                                .signal_child(pid as u32, signal)
+                            && let Some(ok) = self.globals.borrow().native_events.signal_child(
+                                pid as u32,
+                                signal,
+                                name == "process_alive",
+                            )
                         {
                             return Ok(Value::Bool(ok));
                         }

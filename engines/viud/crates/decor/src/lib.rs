@@ -33,6 +33,7 @@ pub mod seat;
 pub mod state;
 pub mod text;
 pub mod theme;
+pub mod title_bar;
 pub mod window;
 
 pub use input::{Clicks, Intent};

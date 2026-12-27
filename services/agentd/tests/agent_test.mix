@@ -139,6 +139,24 @@ refuses("unknown agent", "UNKNOWN_AGENT", fn() = $a.check_new($conf, {agent: "no
 refuses("cwd outside roots", "OUTSIDE_ROOTS", fn() = $a.check_new($conf, {agent: "fake", cwd: $tmp .. "/outside"}))
 refuses("cwd through an escaping symlink", "OUTSIDE_ROOTS", fn() = $a.check_new($conf, {agent: "fake", cwd: $tmp .. "/root/escape"}))
 refuses("additional dir outside roots", "OUTSIDE_ROOTS", fn() = $a.check_new($conf, {agent: "fake", cwd: $tmp .. "/root/ws", additional_dirs: [$tmp .. "/outside"]}))
+-- The refusal says where the agent may work, the same way for a missing path.
+$two = $a.check_conf({agents: {fake: {argv: ["mix", "fake.mix"], roots: [$tmp .. "/root", $tmp .. "/rootx, b"]}}})
+fn refusal($args)
+  try
+    $a.check_new($two, $args)
+  catch $msg
+    return $msg
+  end
+  return ""
+end
+$allowed = " is not an existing path under the roots of agent fake: [\"" .. $tmp .. "/root\",\"" .. $tmp .. "/rootx, b\"]"
+for each $case in [["cwd", {agent: "fake", cwd: $tmp .. "/outside"}, "/outside"],
+    ["cwd", {agent: "fake", cwd: $tmp .. "/root/nope"}, "/root/nope"],
+    ["additional dir", {agent: "fake", cwd: $tmp .. "/root/ws", additional_dirs: [$tmp .. "/outside"]}, "/outside"]]
+  $got = refusal($case[1])
+  check("the refusal names the roots: " .. $case[0] .. " " .. $case[2], $got == $case[0] .. " " .. $tmp .. $case[2] .. $allowed)
+  if $got != $case[0] .. " " .. $tmp .. $case[2] .. $allowed then print("     got " .. $got) end
+end
 refuses("missing cwd", "USAGE", fn() = $a.check_new($conf, {agent: "fake"}))
 refuses("17 additional dirs", "USAGE", fn() = $a.check_new($conf, {agent: "fake", cwd: $tmp .. "/root/ws", additional_dirs: map(range(0, 17), fn($i) = $tmp .. "/root/ws")}))
 refuses("additional dirs that are not a list", "USAGE", fn() = $a.check_new($conf, {agent: "fake", cwd: $tmp .. "/root/ws", additional_dirs: "x"}))

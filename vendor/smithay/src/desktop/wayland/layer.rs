@@ -55,18 +55,7 @@ pub fn layer_map_for_output(o: &Output) -> MutexGuard<'_, LayerMap> {
         Mutex::new(LayerMap {
             layers: IndexSet::new(),
             output: o.downgrade(),
-            zone: Rectangle::from_size(
-                o.current_mode()
-                    .map(|mode| {
-                        let logical_size = mode
-                            .size
-                            .to_f64()
-                            .to_logical(o.current_scale().fractional_scale())
-                            .to_i32_round();
-                        o.current_transform().transform_size(logical_size)
-                    })
-                    .unwrap_or_else(|| (0, 0).into()),
-            ),
+            zone: Rectangle::from_size(o.logical_size().unwrap_or_default()),
         })
     });
     userdata.get::<Mutex<LayerMap>>().unwrap().lock().unwrap()
@@ -255,19 +244,7 @@ impl LayerMap {
             let span = debug_span!("layer_map", output = output.name());
             let _guard = span.enter();
 
-            let output_rect = Rectangle::from_size(
-                output
-                    .current_mode()
-                    .map(|mode| {
-                        let logical_size = mode
-                            .size
-                            .to_f64()
-                            .to_logical(output.current_scale().fractional_scale())
-                            .to_i32_round();
-                        output.current_transform().transform_size(logical_size)
-                    })
-                    .unwrap_or_else(|| (0, 0).into()),
-            );
+            let output_rect = Rectangle::from_size(output.logical_size().unwrap_or_default());
             let zone = output_rect;
             let mut zone: Rectangle<_, Logical> = Rectangle::new(
                 Point::new(Saturating(zone.loc.x), Saturating(zone.loc.y)),

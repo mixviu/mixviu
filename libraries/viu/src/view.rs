@@ -1295,6 +1295,7 @@ impl SceneView {
                             let mut actions=Vec::new();
                             let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
                                 toolkit::panel::group_with_actions(ui,&key,|ui|{
+                                    let labels=section_labels_fit(ui,items);
                                     ui.horizontal(|ui|for item in items {
                                         if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
@@ -1305,7 +1306,9 @@ impl SceneView {
                                                 });
                                                 continue;
                                             }
-                                            let r=ui.add_enabled(item["enabled"]!=false,toolkit::button::Link::new(icon,item["label"].as_str().unwrap_or("")));
+                                            let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
+                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
+                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
                                     });
@@ -1380,7 +1383,15 @@ impl SceneView {
                             if minimum {widget.minimum_width(ui,&self.tree.model)}else{widget.intrinsic_width(ui,&self.tree.model)}.expect("validated intrinsic label")
                         };
                         let groups=band_groups(node,crate::window_frame::Metrics::of(ui.ctx()).caption_width*3.0,ui.ctx().data(|d| d.get_temp::<design::title_band::Alignment>(egui::Id::unique("viu-caption-alignment"))).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).captions.alignment(design::title_band::Alignment::Right)),Some(ui.ctx()),&measure).expect("validated band groups");
-                        let active=children(node).zip(groups).filter(|(child,_)|nodes.get(*child).is_some_and(|child|child.ports.get("hidden").and_then(Value::as_bool)!=Some(true)&&child.ports.get("slot_only").and_then(Value::as_str).is_none_or(|name|self.slots.contains_key(name)))).collect::<Vec<_>>();
+                        let mut active=children(node).zip(groups).filter(|(child,_)|nodes.get(*child).is_some_and(|child|child.ports.get("hidden").and_then(Value::as_bool)!=Some(true)&&child.ports.get("slot_only").and_then(Value::as_str).is_none_or(|name|self.slots.contains_key(name)))).collect::<Vec<_>>();
+                        if self.tree.name == "gold-frame" && key == "gold-band" {
+                            crate::gold_frame::fit_band(
+                                ui.ctx(), area.width(), &mut active,
+                                self.tree.model["frame"]["prefer_standard_room"] == true
+                                    && node.ports["groups"]["gold-toolbar"]["minimum"] == "content.minimum",
+                                || measure("gold-menu", true),
+                            );
+                        }
                         let groups=active.iter().map(|(_,group)|*group).collect::<Vec<_>>();
                         let rectangles=design::title_band::layout(area.width(),&groups);
                         for ((child,_),rect) in active.into_iter().zip(rectangles) {
@@ -1447,7 +1458,7 @@ impl SceneView {
                     }
                     "text" => {
 
-                        let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
+                        let colour=node_colour(ui.ctx(),node).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                         let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
@@ -1502,7 +1513,8 @@ impl SceneView {
                             ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
                         } else if let Some(icon)=text(node,"src").strip_prefix("icon:").and_then(crate::icons::Icon::from_name) {
                             let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,ui.visuals().text_color()).fit_to_exact_size(Vec2::new(w,h)));
+                            let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
+                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,colour).fit_to_exact_size(Vec2::new(w,h)));
                         } else if text(node,"src").starts_with("raster:") {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.allocate_ui(Vec2::new(w,h), |ui| {
@@ -1655,6 +1667,12 @@ impl SceneView {
                                 let last_key=stretch_last.then(||layout_height_key(ui,node,&key,ui.available_width(),self.frame_palette));
                                 let previous_last=last_key.and_then(|k|measure_get::<(f32,f32)>(ui,k));
                                 let last=if stretch_last {children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).last()}else{None};
+                                let greedy = if node.family == "row" {
+                                    self.greedy_children(node, nodes)
+                                } else {
+                                    Vec::new()
+                                };
+                                let lone_fill = lone_fill_starves(node, nodes, &greedy);
                                 let mut last_natural=0.;
                                 let mut last_layout_growth=0.;
                                 let mut draw = |ui: &mut egui::Ui| {
@@ -1801,7 +1819,7 @@ impl SceneView {
                                                 } else {self.node(ui,child,nodes,route,depth+1,events);}
                                             }
                                         });
-                                    } else if text(node,"justify")=="between" && node.ports.contains_key("cross_align") && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
+                                    } else if text(node,"justify")=="between" && (node.ports.contains_key("cross_align") || between_fill_starves(&greedy)) && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
                                         let fill_count=active.iter().filter(|c|nodes[**c].ports.get("fill")==Some(&Value::Bool(true))).count();
                                         let fixed:f32=active.iter().filter(|c|nodes[**c].ports.get("fill")!=Some(&Value::Bool(true))).map(|c|intrinsic_text_width(ui,&nodes[*c],nodes,&self.tree.model,&mut self.numbers,false,0)).sum();
@@ -1840,6 +1858,7 @@ impl SceneView {
                                             })
                                             .nth(1)
                                             .is_some()
+                                        || lone_fill
                                     {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
                                         let available=(bounded_layout(ui.available_width(),1e6)-ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32).max(0.);
@@ -1866,7 +1885,7 @@ impl SceneView {
                                         let origin=ui.available_rect_before_wrap().min;let row_id=ui.scope_id();
                                         let equal=node.ports.get("equal_height")==Some(&Value::Bool(true));
                                         let equal_keys:Vec<_>=if equal{active.iter().zip(&widths).map(|(c,w)|layout_height_key(ui,&nodes[*c],&format!("{key}/{c}"),*w,self.frame_palette)).collect()}else{Vec::new()};
-                                        let cross_min = if measured_buttons || node.ports.contains_key("cross_align") {
+                                        let cross_min = if measured_buttons || lone_fill || node.ports.contains_key("cross_align") {
                                             num(node, "height").unwrap_or(0.)
                                         } else {
                                             0.
@@ -2146,6 +2165,28 @@ impl SceneView {
                 .any(|(id, child)| self.column_child_visible(id, child) && grows(child))
     }
 
+    /// For each child that a row draws, whether it takes all the room it is
+    /// given. In a row that is not measured, only these families fill, and a
+    /// width of the child's own comes before its `fill`.
+    fn greedy_children(&self, node: &Node, nodes: &BTreeMap<String, Node>) -> Vec<bool> {
+        children(node)
+            .filter_map(|id| Some((id, nodes.get(id)?)))
+            .filter(|(id, child)| {
+                child.ports.get("hidden") != Some(&Value::Bool(true))
+                    && self.column_child_visible(id, child)
+            })
+            .map(|(_, child)| {
+                matches!(child.family.as_str(), "text" | "row" | "column")
+                    // A titled group draws its own frame, without a fill.
+                    && text(child, "group_title").is_empty()
+                    && child.ports.get("fill") == Some(&Value::Bool(true))
+                    && ["width", "min_width", "max_width"]
+                        .iter()
+                        .all(|port| num(child, port).is_none())
+            })
+            .collect()
+    }
+
     fn column_child_visible(&self, id: &str, node: &Node) -> bool {
         !self.overlays.contains(id)
             && node
@@ -2223,7 +2264,9 @@ impl SceneView {
             let cell_height = if measured {
                 size.height
             } else {
-                (area.bottom() - y).max(0.)
+                // A child that fills its space must not be measured, and
+                // remembered, above its own maximum.
+                (area.bottom() - y).max(0.).min(size.max)
             };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(area.left(), y),
@@ -2928,6 +2971,7 @@ impl SceneView {
                         .invisible()
                         .sizing_pass(),
                 );
+                let focus = self.widgets.hold_focus();
                 self.node(
                     &mut measure,
                     child,
@@ -2936,10 +2980,14 @@ impl SceneView {
                     depth + 1,
                     &mut Vec::new(),
                 );
+                self.widgets.restore_focus(focus);
                 let height = measure.min_rect().height().ceil().min(limit);
+                // Content that does not fit moves the panel's own top down.
+                let top = remaining.max.y - height;
                 let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(remaining));
                 let panel = egui::Panel::bottom(egui::Id::unique((key, child, "intrinsic")))
                     .frame(egui::Frame::new())
+                    .show_separator_line(placement["separator"] != false)
                     .exact_size(height)
                     .show(&mut panel_ui, |ui| {
                         self.node(ui, child, nodes, route, depth + 1, events);
@@ -2948,7 +2996,7 @@ impl SceneView {
                     d.remove::<f32>(marker);
                 });
                 remaining = panel_ui.available_rect_before_wrap();
-                remaining.max.y = remaining.max.y.min(panel.response.rect.top());
+                remaining.max.y = remaining.max.y.min(panel.response.rect.top()).min(top);
                 continue;
             }
             if edge == "bottom" && placement["size"] == "content" {
@@ -3056,6 +3104,11 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
+            // A declared largest share bounds a size or a fraction as it bounds a
+            // drag: a share of `dimension`, the base of every fraction here.
+            let maximum = placement["max_fraction"].as_f64().map_or(maximum, |share| {
+                maximum.min((share as f32 * dimension).max(0.0))
+            });
             let size = requested.clamp(0.0, maximum);
             let mut rect = remaining;
             match edge {
@@ -3422,6 +3475,9 @@ fn validate_controls(
                     if p.get("resizable").is_some_and(|v| !v.is_boolean()) {
                         return Err("dock resizable must be bool".into());
                     }
+                    if p.get("separator").is_some_and(|v| !v.is_boolean()) {
+                        return Err("dock separator must be bool".into());
+                    }
                 }
                 if fill != 1 {
                     return Err("dock requires one fill child".into());
@@ -3727,6 +3783,30 @@ fn route_event(
         });
     }
 }
+/// Whether a section header has room for its actions with their labels. If not,
+/// they are drawn as icons with the label as the tooltip, clear of the panel menu.
+fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
+    let widths = items.iter().map(|item| {
+        if item["separator"] == true {
+            return toolkit::bars::divider_slot_of(ui.ctx());
+        }
+        // Without a known icon an action is not drawn.
+        let known = item["icon"]
+            .as_str()
+            .is_some_and(|name| crate::icons::Icon::from_name(name).is_some());
+        if !known {
+            0.0
+        } else if item["children"].is_array() {
+            ui.spacing().interact_size.y * 0.8
+        } else {
+            toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
+        }
+    });
+    let widths: Vec<f32> = widths.filter(|width| *width > 0.0).collect();
+    let gaps = widths.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+    widths.iter().sum::<f32>() + gaps <= ui.available_width()
+}
+
 fn num(node: &Node, port: &str) -> Option<f32> {
     node.ports.get(port)?.as_f64().map(|n| {
         let v = n as f32;
@@ -3760,6 +3840,19 @@ fn num(node: &Node, port: &str) -> Option<f32> {
         } else {
             v
         }
+    })
+}
+/// The `color` port of a text or symbolic icon: hex, `panel.*` or `design.*`.
+/// `None` when it is missing or unknown, so the painter keeps its own ink.
+fn node_colour(ctx: &egui::Context, node: &Node) -> Option<Color32> {
+    let name = text(node, "color");
+    color(name).or_else(|| {
+        let role = if name.starts_with("panel.") {
+            name
+        } else {
+            name.strip_prefix("design.")?
+        };
+        crate::appearance::colour(ctx, role)
     })
 }
 fn color(s: &str) -> Option<Color32> {
@@ -4627,6 +4720,9 @@ mod motion_identity_tests;
 #[path = "view_binding_tests.rs"]
 mod binding_tests;
 #[cfg(test)]
+#[path = "view_icon_colour_tests.rs"]
+mod icon_colour_tests;
+#[cfg(test)]
 #[path = "view_list_scroll_tests.rs"]
 mod list_scroll_tests;
 fn image_extent(node: &Node) -> egui::Vec2 {
@@ -5174,6 +5270,43 @@ mod round7_tests {
     }
 
     #[test]
+    fn dock_strips_keep_to_their_largest_share() {
+        // A share of the whole dock, or of `reference_extent` where the scene
+        // gives one, not of the room the head leaves. With no share set, only
+        // that room bounds the strip.
+        for (foot, tops) in [
+            ("size:300,max_fraction:0.25", [1300., 600., 375.]),
+            ("fraction:0.5,max_fraction:0.25", [1200., 600., 375.]),
+            (
+                "size:300,max_fraction:0.25,reference_extent:400",
+                [1500., 700., 400.],
+            ),
+            ("size:1290", [310., 300., 300.]),
+        ] {
+            let source = r#"---
+scene: 1
+name: dock-share
+citizen: test
+---
+```mix
+{root:{widget:"dock",children:["head","foot","body"],placements:{head:{edge:"top",size:300},foot:{edge:"bottom",FOOT},body:{edge:"fill"}}},
+ head:{widget:"column",children:[]},
+ foot:{widget:"column",children:[]},
+ body:{widget:"column",children:[]}}
+```
+"#
+            .replace("FOOT", foot);
+            let mut view = SceneView::new(&source).unwrap();
+            let ctx = egui::Context::default();
+            for (height, top) in [1600., 800., 500.].into_iter().zip(tops) {
+                show_column_scene(&ctx, &mut view, height);
+                assert_eq!(view.geometry["foot"].top(), top, "{foot} in {height}");
+                assert_eq!(view.geometry["body"].top(), 300.);
+            }
+        }
+    }
+
+    #[test]
     fn dock_fill_reflows_rows_and_their_stretched_children() {
         let mut view = SceneView::new(
             r#"---
@@ -5208,6 +5341,38 @@ citizen: test
             assert!(!view.geometry.contains_key("hidden"));
         }
     }
+}
+
+/// Whether one fill takes the room of children that a row draws after it.
+/// `align: "end"` draws from the right, so there it is the children before it.
+/// A baseline row of texts gives each its natural width, and has no fault.
+/// Rows that are measured for another reason are left as they are.
+fn lone_fill_starves(node: &Node, nodes: &BTreeMap<String, Node>, greedy: &[bool]) -> bool {
+    let measured = node.ports.get("equal_height") == Some(&Value::Bool(true))
+        || children(node).filter_map(|c| nodes.get(c)).any(|n| {
+            n.ports.get("hidden") != Some(&Value::Bool(true))
+                && ["grow", "shrink", "basis"]
+                    .iter()
+                    .any(|p| num(n, p).unwrap_or(0.) > 0.)
+        });
+    if measured {
+        return false;
+    }
+    let mut at = greedy.iter().enumerate().filter(|(_, greedy)| **greedy);
+    let (Some((fill, _)), None) = (at.next(), at.next()) else {
+        return false;
+    };
+    match text(node, "align") {
+        "end" => fill > 0,
+        "baseline" => false,
+        _ => fill + 1 < greedy.len(),
+    }
+}
+
+/// A `justify: "between"` row draws its first child, then the others from the
+/// right. A fill then takes all the room of the children drawn after it.
+fn between_fill_starves(greedy: &[bool]) -> bool {
+    greedy.len() > 1 && (greedy[0] || greedy.iter().skip(2).any(|greedy| *greedy))
 }
 
 fn row_measurable(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {

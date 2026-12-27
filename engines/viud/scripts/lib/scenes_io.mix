@@ -41,6 +41,18 @@ fn rpc_inner($target, $command, $body)
   end
 end
 
+-- The installed interpreter's bounded read follows links. Use a bounded
+-- no-follow open for this optional cache, including a swap after lstat.
+fn boot_validation($path)
+  $st = stat($path, {follow_symlinks:false})
+  if not $st.is_file or $st.size > 65536 then return {} end
+  $r = run_argv(["dd", "if=" .. $path, "iflag=nofollow,nonblock", "bs=65537", "count=1", "status=none"],
+    {timeout:1, max_output:65537})
+  if not $r.ok or $r.stdout_truncated or $r.utf8_lossy or byte_length($r.stdout) != $st.size then return {} end
+  $saved = json_parse($r.stdout)
+  return type($saved) == "map" ? $saved : {}
+end
+
 -- Refuse even a clean open buffer: it could be edited after this snapshot.
 -- Unavailable/malformed registry or editor replies fail closed via rpc.
 fn upgrade_guard($dir)

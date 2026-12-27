@@ -20,6 +20,8 @@ fn key(_loop: &mut Loop, code: u32, pressed: bool, time: u32) {
     let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
         return;
     };
+    // The session lock's rule at delivery, as for a key from the keyboard.
+    crate::pointer::input::keep_main_seat_off_clients(_loop);
     let serial = SERIAL_COUNTER.next_serial();
     let st = if pressed {
         KeyState::Pressed
@@ -77,6 +79,10 @@ pub fn wheel(_loop: &mut Loop, mods: &[u32], v120: i32, time: u32) {
     for &m in mods {
         key(_loop, m, true, time);
     }
+    // An owed retarget first, then the session lock's rule at delivery, as
+    // for a scroll from the mouse.
+    crate::pointer::input::settle_lock_retarget(_loop);
+    crate::pointer::input::keep_main_seat_off_clients(_loop);
     if let Some(pointer) = _loop.state.seat.seat.get_pointer() {
         let value = (v120 as f64 / 120.0) * 15.0;
         let frame = AxisFrame::new(time)

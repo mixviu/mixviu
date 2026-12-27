@@ -434,6 +434,7 @@ where
                         &ingress,
                         session.mail_from.as_deref().unwrap_or(""),
                         session.ehlo_host.as_deref().unwrap_or("unknown"),
+                        &data_buf,
                         || async {
                             Ok(session
                                 .state
@@ -449,12 +450,8 @@ where
                     )
                     .await;
                     if let Err(error) = result {
-                        let reply = if error.is::<crate::sieve::delivery::Rejected>() {
-                            "550 5.7.1 ownDomainSpfFail"
-                        } else {
-                            "451 4.3.0 Authentication policy unavailable"
-                        };
-                        write_line(writer, reply).await?;
+                        let reply = auth_policy_reply(&error);
+                        write_line(writer, &reply).await?;
                         session.reset_transaction();
                         data_buf.clear();
                         continue;
@@ -1271,6 +1268,14 @@ async fn read_line<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>) -> R
         if total > 1024 * 1024 {
             bail!("Line too long");
         }
+    }
+}
+
+pub(super) fn auth_policy_reply(error: &anyhow::Error) -> String {
+    if let Some(reason) = error.downcast_ref::<crate::sieve::delivery::Rejected>() {
+        format!("550 5.7.1 {}", reason.0)
+    } else {
+        "451 4.3.0 Authentication policy unavailable".into()
     }
 }
 

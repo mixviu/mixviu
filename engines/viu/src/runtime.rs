@@ -3,6 +3,8 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+pub(crate) mod escape_fixture;
 mod mode;
 mod order;
 mod readback;
@@ -32,6 +34,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+type EngagedCorners = BTreeMap<String, (String, String)>;
 const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
@@ -214,6 +217,10 @@ struct State {
     mode_writes: Vec<mode::Pending>,
     mode_flight: Option<mode::Flight>,
     mode_refresh: bool,
+    mode_seq: u64,
+    scene_mode_owner: Option<String>,
+    scene_modes: BTreeMap<String, PanelMode>,
+    scene_mode_flight: Option<mode::Pending>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -226,6 +233,8 @@ struct State {
     look_revision: u64,
     corner_events: u64,
     corner_phases: Vec<String>,
+    // Each seat has one corner detector. Keep its output name and corner.
+    engaged_corners: EngagedCorners,
     outputs: Value,
     publish: Vec<String>,
     hover: Value,
@@ -246,6 +255,11 @@ struct PanelHold {
     owner: String,
     page: Option<String>,
     anchor: Option<(f64, f64)>,
+    opened_at: u64,
+}
+
+fn is_bar(edge: &str) -> bool {
+    matches!(edge, "top" | "bottom")
 }
 
 impl State {
@@ -257,6 +271,41 @@ impl State {
         let page = hold.page.as_ref()?;
         let (name, content) = self.content(output, edge)?;
         (mount::page_id(&content.tree) == *page).then_some(name)
+    }
+
+    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
+        if window_menu::dismiss_scene(self, output, name) {
+            return None;
+        }
+        let mode = self.panel(output, edge).snapshot().mode;
+        let bar = is_bar(edge);
+        if !bar
+            && let Some(hold) = self.holds.get(&(output.into(), edge.into()))
+            && let Some(scene) = self.held_scene(output, edge, hold)
+        {
+            return Some(scene);
+        }
+        if bar {
+            // Keyboard focus can stay on the bar when a popup opens.
+            let popup = self
+                .holds
+                .iter()
+                .filter(|((target_output, _), _)| target_output == output)
+                .filter_map(|((_, target_edge), hold)| {
+                    self.held_scene(output, target_edge, hold)
+                        .map(|scene| (hold.opened_at, scene))
+                })
+                .max_by_key(|(opened_at, _)| *opened_at);
+            if let Some((_, scene)) = popup {
+                return Some(scene);
+            }
+        }
+        if mode == PanelMode::Hidden {
+            self.input(output, edge, PanelInput::Escape);
+        } else if !bar {
+            self.input(output, edge, PanelInput::SetMode(PanelMode::Hidden));
+        }
+        None
     }
 
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
@@ -301,6 +350,10 @@ impl State {
             mode_writes: Vec::new(),
             mode_flight: None,
             mode_refresh: false,
+            mode_seq: 0,
+            scene_mode_owner: None,
+            scene_modes: BTreeMap::new(),
+            scene_mode_flight: None,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -313,6 +366,7 @@ impl State {
             look_revision: 0,
             corner_events: 0,
             corner_phases: Vec::new(),
+            engaged_corners: BTreeMap::new(),
             outputs: Value::Null,
             publish: Vec::new(),
             hover: Value::Null,
@@ -346,8 +400,68 @@ impl State {
         if self.bus_connected != Some(connected) {
             self.bus_connected = Some(connected);
             self.bus_outage_warned = false;
+            if !connected {
+                self.engaged_corners.clear();
+            }
             self.wake();
         }
+    }
+
+    fn update_corners(&mut self, update: impl FnOnce(&mut EngagedCorners)) {
+        // One seat can move between outputs, or join another on the same one.
+        // Compare only the requested tips whose visibility depends on a corner.
+        let hidden = |corners: &EngagedCorners| {
+            self.tips
+                .keys()
+                .filter(|output| corners.values().any(|(o, _)| o == *output))
+                .collect::<BTreeSet<_>>()
+        };
+        let before = hidden(&self.engaged_corners);
+        update(&mut self.engaged_corners);
+        if before != hidden(&self.engaged_corners) {
+            self.wake();
+        }
+    }
+
+    fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
+        let registered = body["path"] == "services.registered";
+        if registered && let Some(names) = body["new"].as_array() {
+            self.release_absent_holders(names);
+        }
+        let contains = |names: &Value| {
+            names
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == comp))
+        };
+        let was_present = registered && contains(&body["old"]);
+        let present = registered && contains(&body["new"]);
+        if present || was_present {
+            self.window_previews = false;
+        }
+        // A coalesced restart looks like an unrelated registration when the
+        // compositor stays in both lists. Clearing then would show a waiting
+        // tip under a live corner. Keep it hidden until a gap or membership change.
+        if gap || present != was_present {
+            self.update_corners(BTreeMap::clear);
+        }
+        present || gap
+    }
+
+    fn sync_outputs(&mut self, outputs: Value) {
+        if self.outputs != outputs {
+            self.outputs = outputs;
+            self.outputs_changed();
+        }
+    }
+
+    fn outputs_changed(&mut self) {
+        self.engaged_corners.retain(|_, (output, _)| {
+            self.outputs
+                .as_object()
+                .is_some_and(|rows| rows.values().any(|row| row["name"] == *output))
+        });
+        self.observe_panels();
+        self.wake();
     }
 
     fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
@@ -374,18 +488,16 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        let geometry = self.output_geometry(output);
-        self.panels
-            .entry((output.into(), edge.into()))
-            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge, geometry))
+        let key = (output.into(), edge.into());
+        if !self.panels.contains_key(&key) {
+            let panel = self.fresh_panel(edge, self.output_geometry(output));
+            self.panels.insert(key.clone(), panel);
+        }
+        self.panels.get_mut(&key).unwrap()
     }
-    fn fresh_panel(
-        preferences: &crate::preferences::Preferences,
-        edge: &str,
-        geometry: Option<edges::LogicalSize>,
-    ) -> PanelStateMachine {
+    fn fresh_panel(&self, edge: &str, geometry: Option<edges::LogicalSize>) -> PanelStateMachine {
         let pref = shell_edge(edge)
-            .and_then(|edge| preferences.record(edge))
+            .and_then(|edge| self.preferences.record(edge))
             .map(|r| r.preference);
         let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
@@ -402,7 +514,7 @@ impl State {
         model
             .apply(
                 Duration::ZERO,
-                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+                PanelInput::SetMode(self.stored_mode(edge).unwrap_or(PanelMode::Hidden)),
             )
             .unwrap();
         model
@@ -486,9 +598,21 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
-        self.input_at(output, edge, input, None);
+        self.input_at(output, edge, input, Some(mode::Source::human()));
     }
-    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+    fn input_at(
+        &mut self,
+        output: &str,
+        edge: &str,
+        input: PanelInput,
+        source: Option<mode::Source>,
+    ) {
+        let explicit = mode::explicit(input);
+        let page = explicit.then(|| self.edge_page(output, edge)).flatten();
+        let page_output = page.as_ref().map_or(output, |(name, _)| name.as_str());
+        if explicit && self.holds.contains_key(&(page_output.into(), edge.into())) {
+            return;
+        }
         let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
@@ -505,16 +629,20 @@ impl State {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
         }
-        if before != after
-            && !matches!(
+        if (before != after
+            || (matches!(
                 input,
-                PanelInput::Reveal
-                    | PanelInput::ToggleShown
-                    | PanelInput::HolderReveal
-                    | PanelInput::HolderConceal
-            )
+                PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock
+            ) && self.stored_mode(edge) != Some(after)
+                && !self.protected_mode(edge)
+                && self.mode_flight.is_none()))
+            && explicit
+            && let Some(source) = source
+            && (self.mode_owner(edge) != mode::Owner::Scenes || page.is_some())
+            && let Some(id) = self.resolve_output(Some(output))
         {
-            mode::queue(self, edge, before, after, revision);
+            let page = page.map_or_else(String::new, |(_, page)| page);
+            mode::queue(self, edge, id, page, before, after, source);
         }
         self.observe_panels();
         self.bus_wake.notify_one();
@@ -656,6 +784,17 @@ impl State {
         snap.mapped.then_some(snap)
     }
 
+    fn clear_panel_tip(&mut self, output: &str, edge: &str) {
+        if self
+            .tips
+            .get(output)
+            .is_some_and(|(owner, _)| owner == edge)
+        {
+            self.tips.remove(output);
+            self.wake();
+        }
+    }
+
     fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
         if let Some((x, y)) = self.panel_anchor(output, name) {
             return egui::vec2(x.round() as f32, y.round() as f32);
@@ -681,11 +820,50 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
+    SceneInput(String, String, Value, &'static str),
     Register(String, String),
+    #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
 }
+
+// Classify at the event's egui pass, before the Bus task drains the channel.
+fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+    let input =
+        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+            "bus"
+        } else {
+            "physical"
+        };
+    Outgoing::SceneInput(to.into(), command.into(), body, input)
+}
+
+#[test]
+fn scene_input_follows_the_pass_that_clicked_the_button() {
+    let ctx = egui::Context::default();
+    toolkit::drive::install(&ctx, "shell");
+    let mut clicked = false;
+    for frame in 0..12 {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            if ui.button("Choose").clicked() {
+                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                clicked = true;
+            }
+        })
+        .drop_without_applying_deltas();
+        let _answers = toolkit::drive::logic(&ctx);
+        if frame == 2 {
+            let args = json!({"label": "Choose"});
+            assert!(toolkit::drive::request(&ctx, 1, "ui.click", &args).is_none());
+        }
+    }
+    assert!(clicked);
+    let event = scene_input(&ctx, "scene", "choose", json!({}));
+    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+}
+
 struct Program {
     edge: String,
     state: Shared,
@@ -929,6 +1107,32 @@ mod notes_handover_tests {
     }
 
     #[test]
+    fn removed_panel_drops_only_its_own_tip() {
+        let mut panel = right_panel();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        for edge in ["top", "right"] {
+            let tip = view::TipAt {
+                tip: view::Tip::default(),
+                anchor: egui::Rect::ZERO,
+            };
+            panel
+                .state
+                .lock()
+                .unwrap()
+                .tips
+                .insert("test".into(), (edge.into(), tip));
+            panel.removed(&egui::Context::default(), &info);
+            let state = panel.state.lock().unwrap();
+            assert_eq!(state.tips.contains_key("test"), edge == "top");
+        }
+    }
+
+    #[test]
     fn handover_panel_release_prunes_output_state() {
         let mut panel = right_panel();
         {
@@ -1080,14 +1284,11 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
-        if (!has_content || !snap.mapped)
-            && state
-                .tips
-                .get(output)
-                .is_some_and(|(edge, _)| edge == &self.edge)
-        {
-            state.tips.remove(output);
-            state.wake();
+        if !has_content || !snap.mapped {
+            state.clear_panel_tip(output, &self.edge);
+            if let Some((_, view, _, _)) = self.views.get_mut(output) {
+                view.update(SceneMessage::ForgetTip);
+            }
         }
         if let Some((size, margin)) = popup {
             self.surface_origins
@@ -1160,7 +1361,6 @@ impl LayerProgram for Program {
             look,
             look_revision,
             fully_visible,
-            held_page,
             opacity,
         ) = {
             let mut state = self.state.lock().unwrap();
@@ -1193,10 +1393,6 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state
-                    .holds
-                    .get(&(output.clone(), self.edge.clone()))
-                    .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
                     state.notes_motion(&output).map_or(1.0, |snap| {
                         (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
@@ -1242,8 +1438,6 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
-        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
-        let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
@@ -1257,7 +1451,11 @@ impl LayerProgram for Program {
             (info, || origin),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
-            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+            && crate::dev_loop::error_strip(
+                ui,
+                &format!("{error} — open Scene Editor"),
+                egui::Align::Max,
+            )
         {
             let _ = self.send.send(Outgoing::Fire(
                 crate::dev_loop::scenes_service(),
@@ -1276,20 +1474,22 @@ impl LayerProgram for Program {
                 }
                 continue;
             }
-            if let Some((service, command, mut body)) = view::event_of(&message) {
+            if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self
-                    .send
-                    .send(Outgoing::Fire(service.into(), command.into(), body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                if held {
-                    close = true;
-                } else {
-                    let _ = self.send.send(Outgoing::Mode(
-                        output.clone(),
-                        self.edge.clone(),
-                        "hidden".into(),
+                let close = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .escape_edge(&output, &self.edge, &name);
+                if let Some(scene) = close {
+                    let (command, body) = popup_close(&scene);
+                    let _ = self.send.send(Outgoing::Fire(
+                        crate::dev_loop::scenes_service(),
+                        command.into(),
+                        body,
                     ));
                 }
             }
@@ -1309,14 +1509,6 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
-        }
-        if close {
-            let (command, body) = popup_close(&name);
-            let _ = self.send.send(Outgoing::Fire(
-                crate::dev_loop::scenes_service(),
-                command.into(),
-                body,
-            ));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -1371,6 +1563,7 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         state.contexts.remove(&key);
         state.layouts.visibility(&key, None);
+        state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
             state.closing_notes.remove(output);
             state.notes_reveals.remove(output);
@@ -1491,6 +1684,8 @@ impl LayerProgram for TooltipProgram {
                 );
             }
             Some((at.anchor, at.tip.clone()))
+        } else if shared.engaged_corners.values().any(|(o, _)| o == output) {
+            None
         } else {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut tip = at.tip.clone();
@@ -1551,11 +1746,9 @@ impl LayerProgram for TooltipProgram {
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         self.cards.remove(output);
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), "tooltip".into()));
+        let mut shared = self.state.lock().unwrap();
+        shared.contexts.remove(&(output.into(), "tooltip".into()));
+        shared.engaged_corners.retain(|_, (o, _)| o != output);
     }
 }
 
@@ -2173,7 +2366,7 @@ async fn worker_connected(
     mut outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
-    let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes = mode::loader_service();
     let scenes_topic = if scenes == "scenes" {
         "scenes.changed".to_owned()
     } else {
@@ -2219,6 +2412,8 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut panel_publish = PanelPublish::new();
+    let mut scene_mode_write = None;
+    let mut scene_mode_reply = None::<(u64, bus::IncomingCommand, Value)>;
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
     let mut scenes_refresh = None;
@@ -2253,6 +2448,8 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
+                // The connection watch can coalesce a disconnect and reconnect.
+                state.lock().unwrap().update_corners(BTreeMap::clear);
                 pending_scene_deltas.clear();
                 scene_floor = None;
                 scenes_stale = true;
@@ -2288,8 +2485,7 @@ async fn worker_connected(
                     .as_u64()
                     .unwrap_or(250);
                 drop(previews);
-                shared.outputs = outputs;
-                shared.observe_panels();
+                shared.sync_outputs(outputs);
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -2348,8 +2544,6 @@ async fn worker_connected(
             let mut shared = state.lock().unwrap();
             if let Ok(preferences) = preferences {
                 mode::adopted(&mut shared, &snapshot);
-                let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
-                let now = shared.started.elapsed();
                 for ((_, edge), panel) in &mut shared.panels {
                     if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
                         && record.preference.thickness() > 0.0
@@ -2357,17 +2551,15 @@ async fn worker_connected(
                         let _ = panel.restore_thickness(record.preference.thickness());
                     }
                 }
-                {
-                    for ((_, edge), panel) in &mut shared.panels {
-                        if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
-                            && !protected.contains(edge)
-                        {
-                            let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
-                        }
-                    }
-                }
+                let previous = mode::EDGES.map(|edge| shared.mode_owner(edge));
                 shared.preferences = preferences;
                 shared.settings_snapshot = Some(snapshot.clone());
+                for (edge, old) in mode::EDGES.into_iter().zip(previous) {
+                    let owner = shared.mode_owner(edge);
+                    if owner == mode::Owner::Settings || owner != old {
+                        shared.apply_stored_mode(edge);
+                    }
+                }
             }
             shared.panel_preferences =
                 serde_json::to_value(&snapshot.values).expect("accepted preference values");
@@ -2378,6 +2570,15 @@ async fn worker_connected(
             }
         }
         let _ = mode::flush(&state, &client).await;
+        if scene_mode_write.is_none()
+            && let Some((owner, args)) = mode::start_scene_write(&mut state.lock().unwrap())
+        {
+            let client = client.clone();
+            scene_mode_write = Some(tokio::spawn(async move {
+                let seq = args["seq"].as_u64().unwrap();
+                (seq, mode::submit_scene(&client, owner, args).await)
+            }));
+        }
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -2450,6 +2651,32 @@ async fn worker_connected(
             }
         }
         tokio::select! {
+            result=async {
+                match scene_mode_write.as_mut() {
+                    Some(write)=>write.await,
+                    None=>std::future::pending().await,
+                }
+            }=>{
+                scene_mode_write=None;
+                let (seq, (rc, reply)) = result.expect("panel mode task");
+                let stored = mode::finish_scene_write(&mut state.lock().unwrap(), rc, &reply);
+                if scene_mode_reply.as_ref().is_some_and(|(waiting, _, _)| *waiting <= seq)
+                    && let Some((waiting, command, mut receipt)) = scene_mode_reply.take()
+                {
+                    receipt.as_object_mut().unwrap().remove("pending");
+                    receipt["persisted"] = json!(stored && waiting == seq);
+                    let (rc, body) = if waiting != seq {
+                        receipt["reason"] = json!("SUPERSEDED");
+                        receipt["hint"] = json!("Read shell.panel.state for the newer mode");
+                        (0, receipt)
+                    } else if stored {
+                        (0, receipt)
+                    } else if rc == 0 && reply["hint"].is_null() {
+                        (10, mode::scene_mode_reply_error())
+                    } else { (10, reply) };
+                    let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                }
+            }
             body=async {
                 match scenes_refresh.as_mut() {
                     Some(refresh)=>refresh.await,
@@ -2486,7 +2713,12 @@ async fn worker_connected(
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
+                    Outgoing::SceneInput(to,command,body,input)=>{
+                        let headers = BTreeMap::from([("viu_input".into(), input.into())]);
+                        let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
+                    }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
+                    #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
                     Outgoing::Frame(name,time)=>{
@@ -2505,15 +2737,8 @@ async fn worker_connected(
                             // Names-only native registry hints cannot identify
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
-                            if body["path"] == "services.registered" && let Some(names) = body["new"].as_array() {
-                                state.lock().unwrap().release_absent_holders(names);
-                            }
-                            let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            let left = body["path"] == "services.registered" && !arrived && body["old"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            if arrived || left {
-                                state.lock().unwrap().window_previews = false;
-                            }
-                            if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            let gap = body["gap"] == true || command.header("gap")==Some("true");
+                            if state.lock().unwrap().registry_changed(&comp, &body, gap) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     if generation==Some(command.generation)
                         && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
@@ -2545,8 +2770,14 @@ async fn worker_connected(
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            if command.topic()==Some(format!("{comp}.props.changed").as_str()) && (body["gap"]==true || command.header("gap")==Some("true")) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            topic(&state,&comp,command.topic().unwrap_or(""),&body);
+                            let name = command.topic().unwrap_or("");
+                            let gap = body["gap"]==true || command.header("gap")==Some("true");
+                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
+                                && generation != Some(command.generation) {
+                                continue;
+                            }
+                            topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
@@ -2565,16 +2796,58 @@ async fn worker_connected(
                     }
                     continue;
                 }
+                let previous_seq = state.lock().unwrap().mode_seq;
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
-                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
+                let settings_seq = {
+                    let shared=state.lock().unwrap();
+                    (rc == 0 && body["pending"] == true && body["mode_owner"] == "settings")
+                        .then(|| shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq))
+                        .flatten()
+                };
+                let failure = mode::flush(&state, &client).await;
+                if let Some(seq) = settings_seq {
+                    if let Some(failure) = failure {
+                        (rc, body) = failure;
+                    } else if !state.lock().unwrap().mode_writes.iter().any(|p| p.seq == seq) {
+                        body.as_object_mut().unwrap().remove("pending");
+                        body.as_object_mut().unwrap().remove("hint");
+                        body["persisted"] = json!(true);
+                    }
+                }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
                     headers.insert("name".into(),format!("{service}.scene.changed"));
                     headers.insert("retain".into(),"false".into());
                     let _=client.call_with_headers_raw("noded","topic.publish",&headers,&wire).await;
+                }
+                let (scene_seq, scene_write) = {
+                    let mut shared = state.lock().unwrap();
+                    let seq = if rc == 0 && command.id.is_some()
+                        && body["pending"] == true && body["mode_owner"] == "scenes"
+                    {
+                        shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq)
+                    } else { None };
+                    let write = if scene_mode_write.is_none() {
+                        mode::start_scene_write(&mut shared)
+                    } else { None };
+                    (seq, write)
+                };
+                if let Some((owner, args)) = scene_write {
+                    let seq = args["seq"].as_u64().unwrap();
+                    let finalise = scene_seq == Some(seq);
+                    if finalise {
+                        scene_mode_reply = Some((seq, command, body));
+                    } else if command.id.is_some() {
+                        let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                    }
+                    let client = client.clone();
+                    scene_mode_write = Some(tokio::spawn(async move {
+                        (seq, mode::submit_scene(&client, owner, args).await)
+                    }));
+                    continue;
                 }
                 if command.id.is_some() {let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;}
             }
@@ -2592,7 +2865,7 @@ fn update_scene_errors(state: &Shared, diagnostics: &crate::dev_loop::Diagnostic
     }
 }
 
-fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
+fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
     let mut shared = state.lock().unwrap();
     if topic == format!("{comp}.chrome.action.hover") {
         shared.hover = body["hover"].clone();
@@ -2604,13 +2877,17 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             return;
         };
         if path == "outputs" {
-            shared.outputs = body["new"].clone();
+            shared.sync_outputs(body["new"].clone());
+            return;
         } else if let Some(rest) = path.strip_prefix("outputs.") {
             if rest.contains('.') {
                 let pointer = format!("/{}", rest.replace('.', "/"));
                 let Some(slot) = shared.outputs.pointer_mut(&pointer) else {
                     return;
                 };
+                if *slot == body["new"] {
+                    return;
+                }
                 *slot = body["new"].clone();
             } else {
                 if !shared.outputs.is_object() {
@@ -2618,7 +2895,11 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
                 }
                 let rows = shared.outputs.as_object_mut().unwrap();
                 if body["new"].is_null() {
-                    rows.remove(rest);
+                    if rows.remove(rest).is_none() {
+                        return;
+                    }
+                } else if rows.get(rest) == Some(&body["new"]) {
+                    return;
                 } else {
                     rows.insert(rest.into(), body["new"].clone());
                 }
@@ -2626,8 +2907,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         } else {
             return;
         }
-        shared.observe_panels();
-        shared.wake();
+        shared.outputs_changed();
         return;
     }
     if topic == format!("{comp}.corner.input") {
@@ -2647,6 +2927,29 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         .map(|(o, _)| o)
         .find(|o| o.as_str() == key || comp_model::snapshot::output_key(o) == key)
         .cloned();
+    let entered = topic == format!("{comp}.corner.entered");
+    if entered || topic == format!("{comp}.corner.left") {
+        let output = output.or_else(|| shared.outputs[key]["name"].as_str().map(String::from));
+        shared.update_corners(|corners| {
+            // A gap can arrive alone or accompany a fresh event.
+            if gap {
+                corners.clear();
+            }
+            let Some(output) = output else { return };
+            let (Some(seat @ ("human" | "agent")), Some(corner @ ("tl" | "tr" | "bl" | "br"))) =
+                (body["seat"].as_str(), body["corner"].as_str())
+            else {
+                return;
+            };
+            let engagement = (output, corner.to_owned());
+            if entered {
+                corners.insert(seat.into(), engagement);
+            } else if corners.get(seat) == Some(&engagement) {
+                corners.remove(seat);
+            }
+        });
+        return;
+    }
     let Some(output) = output else {
         return;
     };
@@ -2675,16 +2978,29 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             Some("right") => PanelInput::DockToggle,
             _ => return,
         };
-        shared.input(&output, edge, input);
-        shared.panel_seats.insert(
-            (output, edge.into()),
-            if body["seat"] == "agent" {
-                "agent"
-            } else {
-                "human"
-            }
-            .into(),
+        let page_output = shared
+            .edge_page(&output, edge)
+            .map_or_else(|| output.clone(), |(name, _)| name);
+        if shared.holds.contains_key(&(page_output, edge.into())) {
+            return;
+        }
+        let seat = if body["seat"] == "agent" {
+            "agent"
+        } else {
+            "human"
+        };
+        shared.input_at(
+            &output,
+            edge,
+            input,
+            Some(mode::Source {
+                seat,
+                revision: None,
+            }),
         );
+        shared
+            .panel_seats
+            .insert((output, edge.into()), seat.into());
     }
 }
 fn dispatch(
@@ -2845,6 +3161,9 @@ fn dispatch_inner(
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
         }
+        SceneCommand::PanelModesAdopt => {
+            return mode::adopt_table(shared, command, args);
+        }
         SceneCommand::PanelHold => {
             if output.is_empty() {
                 return (10, shared.output_refusal(args["output"].as_str()));
@@ -2882,24 +3201,48 @@ fn dispatch_inner(
                 if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
+                let page = page.and_then(Value::as_str);
+                // An idempotent hold or anchor update keeps its place.
+                let opened_at = shared
+                    .holds
+                    .get(&key)
+                    .filter(|hold| hold.page.as_deref() == page)
+                    .map_or_else(
+                        || {
+                            shared
+                                .holds
+                                .values()
+                                .map(|hold| hold.opened_at)
+                                .max()
+                                .unwrap_or(0)
+                                + 1
+                        },
+                        |hold| hold.opened_at,
+                    );
                 shared.holds.insert(
                     key,
                     PanelHold {
                         owner: owner.into(),
-                        page: page.and_then(Value::as_str).map(str::to_owned),
+                        page: page.map(str::to_owned),
                         anchor,
+                        opened_at,
                     },
                 );
             } else {
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
-                    let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
-                    // even under the pointer, unless it already has a dock.
+                    // even under the pointer. Keep docks and pinned bars.
+                    let base_seated = shared
+                        .page_order(&output, edge)
+                        .iter()
+                        .any(|id| id != &page);
+                    let panel = shared.panel(&output, edge);
                     let mode = panel.snapshot().mode;
-                    dismiss = mode != PanelMode::Docked;
-                    if mode == PanelMode::Pinned {
+                    dismiss = mode == PanelMode::Hidden
+                        || (mode == PanelMode::Pinned && !is_bar(edge) && !base_seated);
+                    if dismiss && mode == PanelMode::Pinned {
                         let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
                     }
                     if dismiss {
@@ -2976,13 +3319,15 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
-            if output.is_empty() {
-                return (10, shared.output_refusal(args["output"].as_str()));
-            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
-                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode"})),
+                    None => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"}),
+                        );
+                    }
                 },
                 SceneCommand::Panel { kind, .. } => match kind {
                     crate::panels::PanelCommand::Show => PanelInput::Reveal,
@@ -2994,10 +3339,24 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if kind == SceneCommand::PanelMode
-                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
-            {
-                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+            let restore = kind == SceneCommand::PanelMode && args["intent"] == "restore";
+            if kind == SceneCommand::PanelMode && args.get("intent").is_some() && !restore {
+                return (
+                    10,
+                    json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}),
+                );
+            }
+            let legacy_restore = kind == SceneCommand::PanelMode
+                && shared.scene_mode_owner.is_none()
+                && args.get("intent").is_none()
+                && args.get("expected_revision").is_none()
+                && command.header("broker_origin") == Some("local")
+                && command.from == mode::loader_service();
+            let explicit = mode::explicit(input);
+            let page = explicit.then(|| shared.edge_page(&output, edge)).flatten();
+            let page_output = page.as_ref().map_or(output.as_str(), |(name, _)| name);
+            if explicit && let Some(hold) = shared.holds.get(&(page_output.into(), edge.into())) {
+                let hint = if let Some(scene) = shared.held_scene(page_output, edge, hold) {
                     let (command, _) = popup_close(&scene);
                     if scene == "editor" {
                         format!("{command} {{}}")
@@ -3008,7 +3367,7 @@ fn dispatch_inner(
                     format!(
                         "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
                         json!(edge),
-                        json!(resolved),
+                        json!(shared.resolve_output(Some(page_output))),
                         json!(hold.owner)
                     )
                 };
@@ -3021,21 +3380,90 @@ fn dispatch_inner(
                     }),
                 );
             }
-            // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top.
-            let unmanaged = edge != "top"
-                && shell_edge(edge)
-                    .and_then(|e| shared.preferences.record(e))
-                    .is_none();
-            shared.input_at(&output, edge, input, args.get("expected_revision"));
-            let mode = shared.panel(&output, edge).snapshot().mode.as_str();
-            if edge == "top" {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
-            } else if unmanaged {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"PANEL_NOT_MANAGED"})
+            let revision = if explicit && let Some(value) = args.get("expected_revision") {
+                let Some(snapshot) = shared.settings_snapshot.as_ref() else {
+                    return (10, State::settings_refusal());
+                };
+                match serde_json::from_value(value.clone()) {
+                    Ok(revision) if revision == snapshot.revision => Some(revision),
+                    Ok(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}),
+                        );
+                    }
+                    Err(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"}),
+                        );
+                    }
+                }
             } else {
-                json!({"edge":edge,"mode":mode})
+                None
+            };
+            if output.is_empty() {
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
+            let owner = shared.mode_owner(edge);
+            let own_scene = explicit && !restore && {
+                let pages: BTreeSet<_> = shared
+                    .outputs
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|rows| rows.values())
+                    .filter_map(|row| row["name"].as_str())
+                    .flat_map(|name| shared.page_order(name, edge))
+                    .collect();
+                shared.store.scenes().any(|(_, entry)| {
+                    entry.document.citizen == command.from
+                        && pages.contains(&mount::page_id(entry.tree()))
+                })
+            };
+            let mut receipt = json!({"edge":edge,"output":resolved,"mode_owner":owner.as_str(),"persisted":false});
+            if own_scene && shared.scene_mode_owner.is_some() {
+                receipt["mode"] = json!(shared.panel(&output, edge).snapshot().mode.as_str());
+                receipt["applied"] = json!(false);
+                receipt["reason"] = json!("SCENE_SELF_MODE");
+                receipt["hint"] = json!(
+                    "set default_mode in template.conf.mix; the user's choice is stored per edge"
+                );
+                return (0, receipt);
+            }
+            let source = (!restore && !legacy_restore && !own_scene).then_some(mode::Source {
+                seat: "bus",
+                revision,
+            });
+            shared.input_at(&output, edge, input, source);
+            let live = shared.panel(&output, edge).snapshot().mode;
+            receipt["mode"] = json!(live.as_str());
+            if explicit && owner == mode::Owner::Scenes && page.is_none() {
+                receipt["reason"] = json!("EDGE_EMPTY");
+                receipt["hint"] = json!(format!(
+                    "scenes.move {{name, edge:{}}} puts a panel here",
+                    json!(edge)
+                ));
+            } else if restore || legacy_restore || own_scene {
+                receipt["reason"] = json!("LIVE_ONLY");
+                receipt["hint"] = json!("Use a panel control to make a stored choice");
+            } else if explicit {
+                let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
+                if queued {
+                    receipt["pending"] = json!(true);
+                    receipt["hint"] = json!("The panel owner will confirm the queued mode");
+                } else if shared.stored_mode(edge) == Some(live) {
+                    receipt["persisted"] = json!(true);
+                } else {
+                    receipt["reason"] = json!("UNCHANGED");
+                    receipt["hint"] = json!("The panel is already in this mode");
+                }
+            } else if input == PanelInput::Hide && live != PanelMode::Hidden {
+                receipt["hint"] = json!(format!(
+                    "shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden",
+                    json!(edge)
+                ));
+            }
+            receipt
         }
         SceneCommand::Frame => match shared
             .store
@@ -3839,7 +4267,8 @@ mod idle_tests {
         let state = Arc::new(Mutex::new(State::new()));
         state.lock().unwrap().panel("example", "bottom");
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
-        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let (caller, _incoming, caller_forward) = idle_bus::native(&broker, "caller").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
             client,
             "shell".into(),
@@ -3850,16 +4279,17 @@ mod idle_tests {
         ));
         comp.wait("comp.panel.mode", 1).await;
         assert_eq!(comp.count("comp.props.get"), 1);
-        send.send(Outgoing::Mode(
-            "example".into(),
-            "bottom".into(),
-            "hidden".into(),
-        ))
-        .unwrap();
-        state_ready(&state, "mode refusal recorded", |state| {
-            state.errors.contains_key("panel.mode.bottom")
-        })
-        .await;
+        let error = caller
+            .call(
+                "shell",
+                "shell.panel.mode",
+                json!({
+                    "edge":"bottom","mode":"hidden","expected_revision":"1"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("SETTINGS_NOT_READY"), "{error}");
         assert_eq!(
             state
                 .lock()
@@ -3869,7 +4299,6 @@ mod idle_tests {
                 .mode,
             PanelMode::Docked
         );
-        assert!(state.lock().unwrap().errors["panel.mode.bottom"].contains("SETTINGS_NOT_READY"));
         assert_eq!(
             comp.count("comp.panel.mode"),
             1,
@@ -3883,6 +4312,125 @@ mod idle_tests {
         .await;
         task.abort();
         forward.abort();
+        caller_forward.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_modes_drain_on_first_snapshots_and_after_echo_timeout() {
+        let broker = test_broker::Broker::start();
+        let settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let (scenes, mut requests, scenes_forward) =
+            idle_bus::native(&broker, &mode::loader_service()).await;
+        settings
+            .responses
+            .lock()
+            .unwrap()
+            .insert("settings.apply".into(), json!({"receipt":{"revision":"2"}}));
+        let state = Arc::new(Mutex::new(State::new()));
+        {
+            let mut shared = state.lock().unwrap();
+            for (edge, before, after) in [
+                ("bottom", PanelMode::Docked, PanelMode::Pinned),
+                ("top", PanelMode::Hidden, PanelMode::Docked),
+                ("left", PanelMode::Hidden, PanelMode::Docked),
+            ] {
+                mode::queue(
+                    &mut shared,
+                    edge,
+                    "o_example".into(),
+                    "scene-panel".into(),
+                    before,
+                    after,
+                    mode::Source::human(),
+                );
+            }
+        }
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        settings.wait("settings.apply", 1).await;
+        assert_eq!(settings.count("settings.get"), 1);
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        {
+            let mut shared = state.lock().unwrap();
+            mode::queue(
+                &mut shared,
+                "bottom",
+                "o_example".into(),
+                "scene-panel".into(),
+                PanelMode::Pinned,
+                PanelMode::Hidden,
+                mode::Source::human(),
+            );
+        }
+        // The authority acknowledges apply but withholds the echo. A later
+        // command leaves the queued intent eligible after the refresh.
+        comp.client
+            .call("shell", "shell.ui.stats", json!({}))
+            .await
+            .unwrap();
+        settings.wait("settings.get", 2).await;
+        settings.wait("settings.apply", 2).await;
+        scenes
+            .call(
+                "shell",
+                "shell.panel.modes.adopt",
+                json!({"modes":{"top":"pinned","left":"pinned"}}),
+            )
+            .await
+            .unwrap();
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        // The settings echo releases the first scene write. Its reply alone
+        // releases the next write, with no other command sent to the worker.
+        settings.settings_changed(2, "first").await;
+        for edge in ["top", "left"] {
+            loop {
+                let request = idle_bus::ready("next queued scene write", requests.recv())
+                    .await
+                    .unwrap();
+                let (reply, submitted) = match request.command.as_str() {
+                    "scenes.list" => (json!({"scenes":[]}), false),
+                    "scenes.edge.mode" => {
+                        assert_eq!(request.args["edge"], edge);
+                        assert_eq!(request.args["mode"], "docked");
+                        (json!({"edge":edge,"mode":"docked","stored":true}), true)
+                    }
+                    command => panic!("unexpected loader command: {command}"),
+                };
+                scenes
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &reply.to_string(),
+                    )
+                    .await
+                    .unwrap();
+                if submitted {
+                    break;
+                }
+            }
+        }
+        state_ready(&state, "both scene modes committed", |s| {
+            ["top", "left"]
+                .iter()
+                .all(|edge| s.scene_modes.get(*edge) == Some(&PanelMode::Docked))
+        })
+        .await;
+        assert!(state.lock().unwrap().mode_writes.is_empty());
+        task.abort();
+        forward.abort();
+        scenes_forward.abort();
     }
 
     #[tokio::test]
