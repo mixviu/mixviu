@@ -260,7 +260,7 @@ fn messages_pane() {
 
         pair.sam.wheel(300.0);
         pair.wait(|p, _, _| p.sam.probe()["at_bottom"] == false);
-        for _ in 0..10 {
+        for _ in 0..30 {
             pair.frame();
             sleep(Duration::from_millis(15));
         }
@@ -272,8 +272,11 @@ fn messages_pane() {
             .expect("visible history block");
         pair.start("Incoming while reading back");
         pair.wait(|p, _, b| p.sam.probe()["new"] == 1 && !b.contains("Incoming while reading back"));
+        let after_y = pair.sam.host.view.geometry[&anchor].top();
+        let after_viewport = pair.sam.host.view.geometry["lines"];
+        assert!((after_y - anchor_y).abs() < 1.0,
+            "history row moved {anchor_y} → {after_y}; viewport {viewport:?} → {after_viewport:?}");
         pair.sam.screenshot(&root.join("new-lines.png"));
-        assert!((pair.sam.host.view.geometry[&anchor].top() - anchor_y).abs() < 1.0);
         pair.sam.click("newer");
         pair.wait(|p, _, b| p.sam.probe()["at_bottom"] == true && b.contains("Incoming while reading back"));
 
