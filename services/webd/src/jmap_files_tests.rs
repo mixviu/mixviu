@@ -224,13 +224,13 @@ async fn range_head_and_statuses_keep_upstream_headers() {
             },
             _ => panic!("unexpected range"),
         };
-        let body = match (*req.method(), status) {
+        let body = match (req.method(), status) {
             // Give Hyper an unknown size hint so it writes the representation
             // length header on the bodyless 304.
             (_, StatusCode::NOT_MODIFIED) => {
                 Body::from_stream(stream::empty::<Result<Bytes, std::io::Error>>())
             }
-            (axum::http::Method::HEAD, _) => Body::empty(),
+            (&axum::http::Method::HEAD, _) => Body::empty(),
             _ => Body::from(body),
         };
         let mut response = (
