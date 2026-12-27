@@ -331,17 +331,67 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
     );
 }
 
-#[test]
-fn a_shortcut_list_reopens_at_its_top() {
-    let mut h = fixture("gold", "", Value::Null, choices());
-    h.state_mut().widget.initial["shortcuts"] = (0..60_u8)
+fn sixty_shortcuts() -> Value {
+    (0..60_u8)
         .map(|i| {
             let modifier = ["ctrl", "alt", "ctrl+shift"][usize::from(i / 26)];
             let key = char::from(b'A' + i % 26);
             json!({"id":format!("command-{i}"),"label":format!("Command {i}"),
                 "enabled":true,"keys":[format!("{modifier}+{key}")]})
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_wheel_scrolls_beside_a_shortcut_list_without_widening_the_dialog() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    let width = h.state().widgets.geometry["dialog"].width();
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+    h.run_steps(4);
+    let dialog = h.state().widgets.geometry["dialog"];
+    assert_eq!(dialog.width(), width);
+    let row = h.get_by_label("Command 3").rect();
+    let at = egui::pos2(dialog.right() - 30.0, row.center().y);
+    wheel_down(&mut h, at);
+    let last = h.get_by_label("Command 59").rect();
+    let save = h.get_by_label("Save").rect();
+    assert!(last.bottom() <= save.top(), "{last:?} below {save:?}");
+    let bar = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+    assert!(
+        bar.left() > at.x && bar.right() <= dialog.right(),
+        "{bar:?} in {dialog:?}"
+    );
+}
+
+#[test]
+fn a_short_dialog_keeps_the_footer_below_a_single_shortcut_list() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    h.set_size(egui::vec2(800.0, 400.0));
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+    h.state_mut().widget.initial["footer"] = json!("The end");
+    reopen(&mut h);
+    h.run_steps(4);
+    let row = h.get_by_label("Command 3").rect();
+    let footer = h.get_by_label("The end").rect();
+    wheel_down(&mut h, row.center());
+    let last = h.get_by_label("Command 59").rect();
+    let save = h.get_by_label("Save").rect();
+    assert_eq!(h.get_by_label("The end").rect(), footer);
+    assert!(
+        last.bottom() <= footer.top() && footer.bottom() <= save.top(),
+        "last {last:?}, footer {footer:?}, Save {save:?}"
+    );
+    assert_eq!(
+        h.query_all_by_role(egui::accesskit::Role::ScrollBar)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_shortcut_list_reopens_at_its_top() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
     h.run_steps(4);
     let row = h.get_by_label("Command 3").rect();
     let save = h.get_by_label("Save").rect();
