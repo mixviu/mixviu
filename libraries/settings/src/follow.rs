@@ -29,9 +29,6 @@ use std::time::Duration;
 
 /// The settings service.
 pub const SERVICE: &str = "settingsd";
-/// The desktop profile an app follows.
-pub const PROFILE: &str = "default";
-
 /// One settingsd call to perform: a `settings.get` read, or a
 /// [`Follower::apply`] (whose ticket is 0: no answer is awaited).
 #[derive(Clone, Debug, PartialEq)]
@@ -132,18 +129,23 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// Follow the default profile of settingsd `instance` (the host name is
+    /// Follow the session profile of settingsd `instance` (the host name is
     /// the usual guess; settingsd runs as `--instance %H`). An invalid name
     /// falls back to "host", which settingsd corrects with `wrong_target`.
-    pub fn new(instance: &str) -> Self {
+    pub fn new(instance: &str) -> Result<Self, crate::Diagnostic> {
+        Self::with_profile(instance, crate::session::profile()?)
+    }
+
+    fn with_profile(instance: &str, profile: String) -> Result<Self, crate::Diagnostic> {
         let mut binding = Binding {
             instance: instance.to_owned(),
-            profile: PROFILE.into(),
+            profile,
         };
         if binding.validate().is_err() {
             binding.instance = "host".into();
         }
-        Self {
+        binding.validate()?;
+        Ok(Self {
             topics: hint_topics(&binding.profile),
             binding,
             retargeted: false,
@@ -154,7 +156,7 @@ impl Follower {
             lost: false,
             failures: 0,
             retarget_now: false,
-        }
+        })
     }
 
     /// The topics whose deliveries are hints for this follower: the
@@ -369,6 +371,19 @@ enum Meaning {
 mod tests {
     use super::*;
 
+    fn default_follower(instance: &str) -> Follower {
+        Follower::with_profile(instance, crate::session::DEFAULT_PROFILE.into()).unwrap()
+    }
+
+    #[test]
+    fn a_non_default_profile_owns_the_hint_topics_and_reads() {
+        let mut follower = Follower::with_profile("example", "other".into()).unwrap();
+        assert_eq!(follower.topics(), hint_topics("other"));
+        assert!(follower.is_hint("settingsd.desktop.look.other"));
+        assert!(!follower.is_hint("settingsd.desktop.look.default"));
+        assert_eq!(follower.read().unwrap().body["binding"]["profile"], "other");
+    }
+
     /// A `settings.get {view: values}` answer, as contract 1.0.0 gives it.
     fn snapshot(incarnation: &str, revision: &str, scheme: &str) -> String {
         json!({"status":"current",
@@ -382,7 +397,7 @@ mod tests {
 
     #[test]
     fn it_follows_the_look_and_app_domain_topics_and_reads_the_values_view() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         assert_eq!(
             f.topics(),
             [
@@ -401,7 +416,7 @@ mod tests {
 
     #[test]
     fn the_look_is_the_look_view_of_the_values() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         let mut body: Value = serde_json::from_str(&snapshot("i", "3", "studio")).unwrap();
         body["values"]["window.decorations"] = json!("ssd");
@@ -430,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_look_carries_the_key_bindings() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         let mut body: Value = serde_json::from_str(&snapshot("i", "3", "studio")).unwrap();
         body["values"]["keymaps.dopus.nav.parent"] = json!(["Ctrl+U"]);
@@ -456,7 +471,7 @@ mod tests {
 
     #[test]
     fn an_apply_is_fenced_on_the_last_look_read() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let changes = json!({"terminal.font.size": 14.0});
         assert_eq!(f.apply("op-1", changes.clone()), None, "no look yet");
         assert!(!f.following());
@@ -484,7 +499,7 @@ mod tests {
 
     #[test]
     fn the_look_carries_the_terminal_settings() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         let mut body: Value = serde_json::from_str(&snapshot("i", "3", "studio")).unwrap();
         body["values"]["terminal.padding"] = json!(8);
@@ -512,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_look_carries_the_email_settings() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         let mut body: Value = serde_json::from_str(&snapshot("i", "3", "studio")).unwrap();
         body["values"]["email.accounts"] = json!([{"id":"acct-1","name":"Home",
@@ -540,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_custom_source_is_reported() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         let mut body: Value = serde_json::from_str(&snapshot("i", "7", "forest")).unwrap();
         body["values"]["appearance.source"] = json!("design: {}");
@@ -553,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_read_yields_the_look_once_per_revision() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let read = f.read().unwrap();
         assert_eq!(read.command, "settings.get");
         assert_eq!(read.body["binding"]["instance"], "example");
@@ -573,7 +588,7 @@ mod tests {
 
     #[test]
     fn an_older_revision_is_ignored_a_new_incarnation_is_not() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let r = f.read().unwrap();
         f.answered(r.ticket, Some((0, &snapshot("i", "9", "forest"), None)));
         let r = f.read().unwrap();
@@ -586,7 +601,7 @@ mod tests {
 
     #[test]
     fn hints_while_reading_fold_into_one_read_after() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let r = f.read().unwrap();
         assert!(f.read().is_none() && f.read().is_none());
         let (_, next) = f.answered(r.ticket, Some((0, &snapshot("i", "1", "studio"), None)));
@@ -597,7 +612,7 @@ mod tests {
 
     #[test]
     fn a_stale_ticket_is_ignored() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let r = f.read().unwrap();
         assert_eq!(f.answered(r.ticket + 1, None), (None, None));
         assert!(f.read().is_none(), "the real read is still in flight");
@@ -605,7 +620,7 @@ mod tests {
 
     #[test]
     fn wrong_target_adopts_the_instance_once_never_the_profile() {
-        let mut f = Follower::new("guess");
+        let mut f = default_follower("guess");
         let r = f.read().unwrap();
         let body =
             json!({"status":"wrong_target","binding":{"instance":"real","profile":"default"}})
@@ -620,19 +635,19 @@ mod tests {
         let (followed, next) = f.answered(next.ticket, Some((10, &again, None)));
         assert!(matches!(followed, Some(Followed::Fault { .. })) && next.is_none());
 
-        let mut f = Follower::new("guess");
+        let mut f = default_follower("guess");
         let r = f.read().unwrap();
         let other =
             json!({"status":"wrong_target","binding":{"instance":"real","profile":"other"}})
                 .to_string();
         let (followed, next) = f.answered(r.ticket, Some((10, &other, None)));
         assert!(matches!(followed, Some(Followed::Fault { .. })) && next.is_none());
-        assert_eq!(f.binding().profile, PROFILE);
+        assert_eq!(f.binding().profile, crate::session::DEFAULT_PROFILE);
     }
 
     #[test]
     fn missing_settingsd_and_failures() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let r = f.read().unwrap();
         let (followed, _) = f.answered(
             r.ticket,
@@ -649,7 +664,7 @@ mod tests {
 
     #[test]
     fn after_settingsd_was_missing_the_same_revision_is_the_look_again() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         let r = f.read().unwrap();
         f.answered(r.ticket, Some((0, &snapshot("i", "7", "forest"), None)));
         let r = f.read().unwrap();
@@ -679,7 +694,7 @@ mod tests {
 
     #[test]
     fn transient_faults_back_off_and_reset_on_an_answer() {
-        let mut f = Follower::new("example");
+        let mut f = default_follower("example");
         assert_eq!(f.retry_delay(), None);
         let mut delays = Vec::new();
         for _ in 0..10 {
@@ -710,6 +725,6 @@ mod tests {
 
     #[test]
     fn an_invalid_instance_starts_from_host() {
-        assert_eq!(Follower::new("bad name").binding().instance, "host");
+        assert_eq!(default_follower("bad name").binding().instance, "host");
     }
 }
