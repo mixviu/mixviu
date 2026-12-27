@@ -70,9 +70,11 @@ fn checked_marker(key: &str, marker: Marker) -> Result<Value, Value> {
     Ok(value)
 }
 
-/// The bytes `text` takes in the store, where a control character is six.
+/// The bytes `text` takes between its quotes in the store, whose encoder
+/// escapes more than JSON does (`$`, for one).
 fn stored_len(text: &str) -> usize {
-    json!(text).to_string().len() - 2
+    let encoded = |text: &str| crate::store::encode(&text).map_or(usize::MAX, |bytes| bytes.len());
+    encoded(text).saturating_sub(encoded(""))
 }
 
 fn refusal(code: &str, hint: &str) -> ImportRefusal {
@@ -193,6 +195,7 @@ impl Authority {
         if !registry::scoped_id(&request.group) {
             return Err(json!({
                 "status":"validation_failed",
+                "message":"Not a valid import group name",
                 "hint":"Use a registered group of 1–64 ASCII letters, digits, dashes or underscores"
             }));
         }
@@ -387,8 +390,9 @@ mod tests {
         let kept = refusal("bad", &"a".repeat(128));
         assert_eq!((kept.code.as_str(), kept.hint.len()), ("bad", 128));
         // Each is short enough as text, and too long once it is escaped.
-        for hint in ["\u{1}".repeat(22), "\"".repeat(65), "\\".repeat(65)] {
-            let refused = refusal(&"\u{1}".repeat(6), &hint);
+        for c in ["\u{1}", "\"", "\\", "$"] {
+            let hint = c.repeat(65);
+            let refused = refusal(&c.repeat(17), &hint);
             assert_eq!(refused.code, "validation_failed");
             assert!(refused.hint.starts_with("Check the value"), "{hint:?}");
         }
