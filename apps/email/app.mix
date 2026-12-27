@@ -256,7 +256,7 @@ fn apply_email($id,$origin)
     return composer_open($a)
   elif $id=="view.attachments_inline" then $attachments_inline=not $attachments_inline
   elif contains(["view.next_account","view.previous_account"],$id) then
-    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_account($entries[$at].id)
+    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_address($entries[$at].id)
   elif starts_with($id,"view.theme.") or starts_with($id,"view.mode") or starts_with($id,"view.style.") or starts_with($id,"view.decorations.") or starts_with($id,"view.captions.") then
     $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
     $parts=split($id,".");$value=$parts[len($parts)-1]
@@ -450,7 +450,7 @@ on email.account.connect
   $r=wire_start("email.account.connect",$event.args,nil,"connect");reply($r.rc,json_encode(if $r.rc==0 then {id:$event.args.id} else $r.body end))
 end
 on email.account.select
-  $r=surface_account($event.args.id);publish_email();reply($r.rc,json_encode($r.body))
+  $r=surface_address($event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.mailbox.select
   $r=surface_mailbox($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
