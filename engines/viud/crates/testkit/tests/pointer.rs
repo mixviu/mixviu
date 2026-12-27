@@ -7,6 +7,11 @@
 use seat::inject::{button, button_on};
 use surfaces::SeatKind::{self, Agent, Human};
 use testkit::Harness;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface::XdgSurface,
+    xdg_toplevel::{ResizeEdge, XdgToplevel},
+};
 use world::state::Loop;
 
 const BTN_LEFT: u32 = 0x110;
@@ -90,15 +95,19 @@ fn close_while_pressed(seat: SeatKind, buttons: &[u32]) -> Harness {
 }
 
 fn map_other_client(h: &mut Harness) -> usize {
+    other_window(h).0
+}
+
+fn other_window(h: &mut Harness) -> (usize, WlSurface, XdgSurface, XdgToplevel) {
     let b = h.add_client();
     let surface = h.extra_clients[b].create_surface();
-    let _window = h.extra_clients[b].toplevel(&surface);
+    let (xdg, top) = h.extra_clients[b].toplevel(&surface);
     h.extra_clients[b].commit(&surface);
     h.roundtrip_client(b);
     h.extra_clients[b].attach(&surface, 320, 240);
     h.roundtrip_client(b);
     h.tick_frame();
-    b
+    (b, surface, xdg, top)
 }
 
 #[test]
@@ -389,6 +398,42 @@ fn lock_cycle(press_before_lock: bool, release_before_unlock: bool) {
 }
 
 #[test]
+fn lock_surface_press_does_not_follow_its_client_across_unlock() {
+    let mut h = Harness::new();
+    let _window = h.mapped_toplevel(320, 240);
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    let surface = h.client.create_surface();
+    let role = h.client.lock_surface(&lock, &surface);
+    h.roundtrip();
+    let (w, height) = h.client.state.lock_configure_sizes[0];
+    h.client.attach(&surface, w as i32, height as i32);
+    h.roundtrip();
+    let output = h.wire.inner.output.name();
+    h.wire.state.session_lock.mark_built(&output);
+    h.wire.state.session_lock.mark_presented(&output);
+    route(&mut h, world::comp::session_lock::service);
+    over_window(&mut h, Human, |lp| button(lp, BTN_LEFT, true, 1));
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    let focus = pointer.current_focus().unwrap();
+    assert!(h.wire.state.session_lock.owns(&focus));
+    assert!(matches!(h.client.state.buttons[..], [(_, BTN_LEFT, true, _)]));
+    lock.unlock_and_destroy();
+    role.destroy();
+    surface.destroy();
+    h.roundtrip();
+    route(&mut h, world::comp::session_lock::service);
+    over_window(&mut h, Human, |lp| {
+        assert_ne!(pointer.current_focus().unwrap(), focus);
+        button(lp, BTN_LEFT, false, 2);
+    });
+    assert!(pointer.current_pressed().is_empty());
+    assert_eq!(h.client.state.buttons.len(), 1);
+    next_click(&mut h, Human);
+    assert_click(&h.client.state.buttons[1..]);
+}
+
+#[test]
 fn lock_screen_press_without_focus_does_not_escape_on_unlock() {
     lock_cycle(false, false);
 }
@@ -441,10 +486,112 @@ fn agent_pointer_off_after_destruction_allows_a_fresh_click() {
     assert_click(&h.extra_clients[b].state.buttons);
 }
 
+fn foreign_release(kind: &str) {
+    let mut h = close_while_pressed(Human, &[BTN_LEFT]);
+    let (b, surface, xdg, top) = other_window(&mut h);
+    route(&mut h, |lp| button(lp, BTN_RIGHT, true, 3));
+    h.roundtrip_client(b);
+    let client = &mut h.extra_clients[b];
+    let (serial, _, _, seat) = client.state.buttons[0];
+    match kind {
+        "popup" => {
+            let menu = client.create_surface();
+            let (_xdg, popup) = client.popup(&menu, &xdg);
+            popup.grab(client.seat(seat), serial);
+            client.commit(&menu);
+            h.roundtrip_client(b);
+            h.extra_clients[b].attach(&menu, 20, 20);
+        }
+        "move" => top._move(client.seat(seat), serial),
+        "resize" => top.resize(client.seat(seat), serial, ResizeEdge::BottomRight),
+        "dnd" => {
+            client.bind_data_devices();
+            client.start_drag(seat, &surface, serial, b"payload");
+        }
+        _ => unreachable!(),
+    }
+    h.roundtrip_client(b);
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    assert!(pointer.has_grab(serial.into()));
+    assert_eq!(pointer.current_pressed(), [BTN_LEFT, BTN_RIGHT]);
+    let active = |h: &mut Harness| match kind {
+        "popup" => h.wire.state.in_popup_grab(),
+        "dnd" => h.wire.state.dnd.for_seat(Human).active,
+        _ => h.comp().interactive.is_some_and(|grab| !grab.ended),
+    };
+    assert!(active(&mut h));
+    route(&mut h, |lp| button(lp, BTN_LEFT, false, 4));
+    h.roundtrip_client(b);
+    assert_eq!(pointer.current_pressed(), [BTN_RIGHT]);
+    assert!(pointer.has_grab(serial.into()));
+    assert!(active(&mut h));
+    route(&mut h, |lp| button(lp, BTN_RIGHT, false, 5));
+    h.roundtrip_client(b);
+    assert!(pointer.current_pressed().is_empty());
+    // A menu stays up after the release that opened it.
+    assert_eq!(active(&mut h), kind == "popup");
+    assert_eq!(pointer.is_grabbed(), kind == "popup");
+    let events = &h.extra_clients[b].state.buttons;
+    let edges: Vec<_> = events.iter().map(|&(_, b, down, _)| (b, down)).collect();
+    if matches!(kind, "move" | "resize") {
+        assert_eq!(edges, [(BTN_RIGHT, true)]);
+    } else {
+        assert_eq!(edges, [(BTN_RIGHT, true), (BTN_RIGHT, false)]);
+    }
+}
+
+#[test]
+fn foreign_release_during_popup_grab() {
+    foreign_release("popup");
+}
+
+#[test]
+fn foreign_release_during_move() {
+    foreign_release("move");
+}
+
+#[test]
+fn foreign_release_during_resize() {
+    foreign_release("resize");
+}
+
+#[test]
+fn foreign_release_during_drag() {
+    foreign_release("dnd");
+}
+
+#[test]
+fn destroying_a_grabbed_popup_root_does_not_target_the_next_window() {
+    let mut h = Harness::new();
+    let (a, xdg, top) = h.mapped_toplevel(320, 240);
+    over_window(&mut h, Human, |lp| button(lp, BTN_LEFT, true, 2));
+    let (serial, _, _, seat) = h.client.state.buttons[0];
+    let menu = h.client.create_surface();
+    let (_xdg, popup) = h.client.popup(&menu, &xdg);
+    popup.grab(h.client.seat(seat), serial);
+    h.client.commit(&menu);
+    h.roundtrip();
+    h.client.attach(&menu, 20, 20);
+    h.roundtrip();
+    assert!(h.wire.state.in_popup_grab());
+    top.destroy();
+    xdg.destroy();
+    a.destroy();
+    h.roundtrip();
+    let b = map_other_client(&mut h);
+    route(&mut h, |lp| button(lp, BTN_LEFT, false, 3));
+    h.roundtrip_client(b);
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    assert!(pointer.current_pressed().is_empty());
+    assert!(!pointer.is_grabbed());
+    assert_eq!(h.extra_clients[b].state.buttons, []);
+    next_click(&mut h, Human);
+    h.roundtrip_client(b);
+    assert_click(&h.extra_clients[b].state.buttons);
+}
+
 #[test]
 fn destroying_a_move_resize_or_drag_origin_does_not_target_the_next_window() {
-    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
-
     for kind in ["move", "resize", "dnd"] {
         let mut h = Harness::new();
         h.client.bind_data_devices();
