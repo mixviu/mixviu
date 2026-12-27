@@ -5,11 +5,12 @@
 
 use super::{FileError, blob_id, owner};
 use crate::jmap::AppState;
+use crate::mailstore::account_id_to_setid;
 use axum::{
     Json, Router,
     body::{Body, BodyDataStream},
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use rusqlite::OptionalExtension;
@@ -41,6 +42,8 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         ]);
     Router::new()
         .route("/jmap/files/{account}", axum::routing::post(upload))
+        // This answers HEAD too.
+        .route("/jmap/files/{account}/{blob}", axum::routing::get(download))
         .layer(cors)
         .layer(DefaultBodyLimit::disable())
 }
@@ -125,6 +128,105 @@ fn refuse_upload(answer: Response, mut rest: BodyDataStream) -> Response {
             tokio::time::timeout(Duration::from_secs(60), rest.next()).await
         {}
     });
+    answer
+}
+
+/// The part of a file that a `Range` asks for, as start and length. None for
+/// the whole file, which is also the answer to a range that makes no sense or
+/// asks for several parts. An error when it starts past the end.
+fn range(headers: &HeaderMap, etag: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u64>().ok()).flatten()
+    };
+    // A half that belongs to another file is no use.
+    if headers.contains_key(header::IF_RANGE) && text(header::IF_RANGE) != Some(etag) {
+        return Ok(None);
+    }
+    let asked = text(header::RANGE)
+        .and_then(|value| value.trim().strip_prefix("bytes="))
+        .and_then(|value| value.split_once('-'));
+    let (start, end) = match asked {
+        Some(("", last)) => match number(last) {
+            Some(last) => (size.saturating_sub(last), size),
+            None => return Ok(None),
+        },
+        Some((start, "")) => match number(start) {
+            Some(start) => (start, size),
+            None => return Ok(None),
+        },
+        Some((start, end)) => match (number(start), number(end)) {
+            (Some(start), Some(end)) if start <= end => (start, size.min(end.saturating_add(1))),
+            _ => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    if start >= size {
+        return Err(());
+    }
+    Ok(Some((start, end - start)))
+}
+
+async fn download(
+    State(state): State<Arc<AppState>>,
+    Path((account, blob)): Path<(String, String)>,
+    Query(Named { name }): Query<Named>,
+    headers: HeaderMap,
+) -> Response {
+    let account = match caller(&state, &headers, &account).await {
+        Ok((account, _)) => account,
+        Err(answer) => return answer,
+    };
+    let Some(files) = state.mailstore.files() else {
+        return FileError::Unavailable.into_response();
+    };
+    let blob = serde_json::Value::from(blob);
+    let Ok(hash) = crate::blob_lane::blob_hex(&blob) else {
+        return not_found();
+    };
+    let found = files.find(account_id_to_setid(account), hash.into()).await;
+    let (kind, size) = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(err) => return err.into_response(),
+    };
+    let etag = format!("\"{hash}\"");
+    let part = range(&headers, &etag, size);
+    let Ok(part) = part else {
+        let mut answer = refuse(
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "invalidArguments",
+            "The file ends before this range.",
+        );
+        let whole = HeaderValue::try_from(format!("bytes */{size}")).expect("ASCII");
+        answer.headers_mut().insert(header::CONTENT_RANGE, whole);
+        return answer;
+    };
+    let (start, length) = part.unwrap_or((0, size));
+    let body = match files.open(hash, size).await {
+        Ok(opened) => opened.stream(start, length).await,
+        Err(err) => return err.into_response(),
+    };
+    let body = match body {
+        Ok(body) => Body::from_stream(body),
+        Err(err) => return other(err),
+    };
+    let mut answer = body.into_response();
+    let headers = answer.headers_mut();
+    let name = if name_ok(&name) { &name } else { "download" };
+    crate::jmap::attachment_headers(headers, name, Some(&kind));
+    let mut set = |name, value: String| {
+        headers.insert(name, HeaderValue::try_from(value).expect("ASCII"));
+    };
+    set(header::ACCEPT_RANGES, "bytes".into());
+    set(header::CONTENT_LENGTH, length.to_string());
+    set(header::ETAG, etag);
+    if part.is_some() {
+        let end = start + length - 1;
+        set(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
     answer
 }
 

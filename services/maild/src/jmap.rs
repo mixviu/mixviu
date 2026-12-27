@@ -710,20 +710,27 @@ fn download_headers(
     if response.status() != StatusCode::OK {
         return response;
     }
+    attachment_headers(
+        response.headers_mut(),
+        params.name.as_deref().unwrap_or("download"),
+        params.accept.as_deref(),
+    );
+    response
+}
+
+/// Nothing that people sent each other may open as a page of this server.
+pub(crate) fn attachment_headers(headers: &mut HeaderMap, name: &str, mime: Option<&str>) {
     let mut disposition = String::from("attachment; filename*=UTF-8''");
-    for byte in params.name.as_deref().unwrap_or("download").bytes() {
+    for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             disposition.push(char::from(byte));
         } else {
             disposition.push_str(&format!("%{byte:02X}"));
         }
     }
-    let mime = params
-        .accept
-        .as_deref()
+    let mime = mime
         .and_then(parse_media_type)
         .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
-    let headers = response.headers_mut();
     headers.insert("content-type", mime);
     headers.insert(
         "content-disposition",
@@ -737,7 +744,6 @@ fn download_headers(
         "content-security-policy",
         axum::http::HeaderValue::from_static("sandbox"),
     );
-    response
 }
 
 pub(crate) fn parse_media_type(value: &str) -> Option<HeaderValue> {

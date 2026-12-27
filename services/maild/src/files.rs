@@ -24,6 +24,7 @@ use crate::bus::subscribe_granter::SharedBrokerHandle;
 use crate::mailstore::files as table;
 
 pub(crate) mod http;
+mod open;
 mod send;
 mod upload;
 pub(crate) use send::Named;

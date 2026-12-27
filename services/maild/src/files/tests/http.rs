@@ -20,7 +20,10 @@ pub(crate) struct Server {
 
 impl Server {
     pub async fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::at(tempfile::tempdir().unwrap(), Stand::new()).await
+    }
+
+    async fn at(root: tempfile::TempDir, stand: Arc<Stand>) -> Self {
         let path = |name| root.path().join(name).to_str().unwrap().to_owned();
         let config = crate::config::Config {
             database_path: path("db"),
@@ -38,7 +41,6 @@ impl Server {
         };
         let built = build_runtime(&config, opts).await.unwrap();
         let state = &built.app_state;
-        let stand = Stand::new();
         let (files, worker) = Files::new(
             state.mailstore.mds().clone(),
             state.db.conn.clone(),
@@ -99,6 +101,38 @@ impl Server {
             .unwrap()
     }
 
+    /// One JMAP call as this person, and its answer.
+    async fn call(&self, account: i32, address: &str, method: &str, mut args: Value) -> Value {
+        args["accountId"] = json!(account.to_string());
+        let request = json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", CHAT],
+            "methodCalls": [[method, args, "0"]],
+        });
+        let sent = self.request(Method::POST, address, "/jmap").json(&request).send();
+        let answer: Value = sent.await.unwrap().json().await.unwrap();
+        assert_eq!(answer["methodResponses"][0][0], method, "{answer}");
+        answer["methodResponses"][0][1].clone()
+    }
+
+    /// Send one file to someone, without text.
+    async fn send(&self, account: i32, address: &str, to: &str, blob: &str) -> Value {
+        let line = json!({
+            "to": to, "lineId": uuid::Uuid::new_v4(), "text": "",
+            "files": [{"blob": blob, "name": "a.pdf"}],
+        });
+        let args = json!({"create": {"line": {CHAT: line}}});
+        let answer = self.call(account, address, "Email/set", args).await;
+        assert_eq!(answer["created"]["line"]["state"], "delivered", "{answer}");
+        answer["created"]["line"].clone()
+    }
+
+    async fn download(&self, account: i32, address: &str, blob: &str) -> Response {
+        self.request(Method::GET, address, &format!("/jmap/files/{account}/{blob}?name=a.pdf"))
+            .send()
+            .await
+            .unwrap()
+    }
+
     fn needed(&self, account: i32) -> Vec<String> {
         let set = account_id_to_setid(account);
         table::needed(&self.files.mds, &set, self.files.now()).unwrap()
@@ -110,6 +144,8 @@ impl Server {
 }
 
 const ALICE: &str = "alice@example.com";
+const BOB: &str = "bob@example.com";
+const CHAT: &str = "https://mixviu.ai/jmap/chat";
 
 async fn refusal(answer: Response) -> (u16, String, String) {
     let status = answer.status().as_u16();
@@ -252,6 +288,239 @@ async fn an_upload_that_breaks_off_leaves_nothing() {
     assert!(s.needed(alice).is_empty());
     assert!(s.stand.pins(&s.owner(alice)).is_empty());
     assert_eq!(s.files.coming.load(Ordering::Relaxed), 0);
+}
+
+fn header(answer: &Response, name: &str) -> String {
+    let value = answer.headers().get(name);
+    value.map_or("", |value| value.to_str().unwrap()).to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_has_a_length_its_hash_and_ranges() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let bytes: Vec<u8> = (0..1_000_000u32).map(|n| (n % 251) as u8).collect();
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    let to = format!("/jmap/files/{alice}?name=x.html");
+    let sent = s.request(Method::POST, ALICE, &to).header("content-type", "text/html");
+    assert_eq!(sent.body(bytes.clone()).send().await.unwrap().status(), 201);
+
+    let path = format!("/jmap/files/{alice}/b3:{hash}?name=caf%C3%A9%22.html");
+    for method in [Method::GET, Method::HEAD] {
+        let answer = s.request(method.clone(), ALICE, &path).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(header(&answer, "content-length"), "1000000");
+        assert_eq!(header(&answer, "etag"), format!("\"{hash}\""));
+        assert_eq!(header(&answer, "accept-ranges"), "bytes");
+        assert_eq!(header(&answer, "content-type"), "text/html");
+        assert_eq!(header(&answer, "x-content-type-options"), "nosniff");
+        assert_eq!(
+            header(&answer, "content-disposition"),
+            "attachment; filename*=UTF-8''caf%C3%A9%22.html"
+        );
+        let body = answer.bytes().await.unwrap();
+        assert!(if method == Method::GET { body == bytes } else { body.is_empty() });
+    }
+    let part = |asked: &'static str, half_of: Option<String>| {
+        let mut request = s.request(Method::GET, ALICE, &path).header("range", asked);
+        if let Some(etag) = half_of {
+            request = request.header("if-range", etag);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    for (asked, start, end) in [
+        ("bytes=0-0", 0, 0),
+        ("bytes=999990-", 999_990, 999_999),
+        ("bytes=-5", 999_995, 999_999),
+        ("bytes=300000-700000", 300_000, 700_000),
+        ("bytes=10-99999999999", 10, 999_999),
+        ("bytes=-99999999999", 0, 999_999),
+    ] {
+        let answer = part(asked, None).await;
+        assert_eq!(answer.status(), 206, "{asked}");
+        assert_eq!(header(&answer, "content-range"), format!("bytes {start}-{end}/1000000"));
+        assert_eq!(answer.bytes().await.unwrap(), bytes[start..=end], "{asked}");
+    }
+    for asked in ["bytes=5-2", "bytes=0-1,5-6", "lines=0-1", "bytes=a-", "bytes=-"] {
+        assert_eq!(part(asked, None).await.status(), 200, "{asked}");
+    }
+    for asked in ["bytes=1000000-", "bytes=-0"] {
+        let answer = part(asked, None).await;
+        assert_eq!(answer.status(), 416, "{asked}");
+        assert_eq!(header(&answer, "content-range"), "bytes */1000000");
+    }
+    let same = part("bytes=0-9", Some(format!("\"{hash}\""))).await;
+    assert_eq!(same.status(), 206);
+    let other = part("bytes=0-9", Some("\"other\"".into())).await;
+    assert_eq!(other.status(), 200);
+}
+
+/// The whole answer, without the time.
+async fn whole(answer: Response) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let status = answer.status().as_u16();
+    let mut headers: Vec<_> = answer
+        .headers()
+        .iter()
+        .filter(|(name, _)| *name != "date")
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    headers.sort();
+    (status, headers, answer.bytes().await.unwrap().to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_is_not_yours_reads_like_one_that_does_not_exist() {
+    let s = Server::new().await;
+    let (alice, bob) = (s.account(ALICE), s.account(BOB));
+    let file: Value = s.upload(bob, BOB, "a", b"secret").await.json().await.unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let absent = whole(s.download(alice, ALICE, &blob_id(&"0".repeat(64))).await).await;
+    assert_eq!(absent.0, 404);
+    assert_eq!(whole(s.download(alice, ALICE, blob).await).await, absent);
+    assert_eq!(whole(s.download(bob, ALICE, blob).await).await, absent);
+    assert_eq!(whole(s.download(alice, ALICE, "b3:x").await).await, absent);
+    // Not even whether blobd is there.
+    s.stand.state.lock().unwrap().down = true;
+    assert_eq!(whole(s.download(alice, ALICE, blob).await).await, absent);
+    assert_eq!(refusal(s.download(bob, BOB, blob).await).await.0, 503);
+    s.stand.state.lock().unwrap().down = false;
+
+    let line = s.send(bob, BOB, ALICE, blob).await;
+    assert_eq!(s.download(alice, ALICE, blob).await.bytes().await.unwrap(), "secret");
+    let args = json!({"chatId": line["chatId"], "after": 0});
+    let page = s.call(alice, ALICE, "Chat/lines", args).await;
+    let copy = &page["lines"][0]["id"];
+    let gone = s.call(alice, ALICE, "Email/set", json!({"destroy": [copy]})).await;
+    assert_eq!(gone["destroyed"], json!([copy]), "{gone}");
+    assert_eq!(whole(s.download(alice, ALICE, blob).await).await, absent);
+    // The other person still has it.
+    s.files.tidy().await;
+    assert_eq!(s.download(bob, BOB, blob).await.bytes().await.unwrap(), "secret");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_upload_the_same_bytes_and_one_deletes() {
+    let s = Server::new().await;
+    let (alice, bob) = (s.account(ALICE), s.account(BOB));
+    s.account("carol@example.com");
+    let mut lines = Vec::new();
+    for (account, address) in [(alice, ALICE), (bob, BOB)] {
+        let file: Value = s.upload(account, address, "a", b"same").await.json().await.unwrap();
+        let blob = file["blob"].as_str().unwrap().to_owned();
+        let line = s.send(account, address, "carol@example.com", &blob).await;
+        lines.push((blob, line));
+    }
+    assert_eq!(lines[0].0, lines[1].0);
+    let blob = &lines[0].0;
+    let hers = json!({"destroy": [lines[0].1["id"]]});
+    s.call(alice, ALICE, "Email/set", hers).await;
+    s.files.testing.pass(DAY);
+    s.files.tidy().await;
+    assert!(s.stand.pins(&s.owner(alice)).is_empty());
+    assert_eq!(s.download(alice, ALICE, blob).await.status(), 404);
+    assert_eq!(s.download(bob, BOB, blob).await.bytes().await.unwrap(), "same");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_never_follows_a_link_or_another_size() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let file: Value = s.upload(alice, ALICE, "a", b"bytes").await.json().await.unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let path = s.stand.path(&blob[3..]);
+    let elsewhere = s.root.path().join("elsewhere");
+    std::fs::write(&elsewhere, "bytes").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert_eq!(refusal(s.download(alice, ALICE, blob).await).await.0, 503);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "more bytes").unwrap();
+    assert_eq!(refusal(s.download(alice, ALICE, blob).await).await.0, 503);
+    std::fs::write(&path, "bytes").unwrap();
+    assert_eq!(s.download(alice, ALICE, blob).await.status(), 200);
+}
+
+fn memory() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    let kilobytes = line.unwrap().trim().trim_end_matches(" kB");
+    kilobytes.parse::<u64>().unwrap() * 1024
+}
+
+/// Client and server share this process, so the limit holds for both together.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "writes 5 GiB, twice where the file system has no reflinks"]
+async fn five_gibibytes_go_up_and_come_down_in_little_memory() {
+    const SIZE: u64 = 5 << 30;
+    // The temporary directory may be in memory. The build's own is not.
+    let beside = std::env::current_exe().unwrap();
+    let place = || tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
+    let s = Server::at(place(), Stand::at(place())).await;
+    let alice = s.account(ALICE);
+    let source = s.root.path().join("sparse");
+    let file = std::fs::File::create(&source).unwrap();
+    file.set_len(SIZE).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&file, b"the end", SIZE - 7).unwrap();
+    drop(file);
+    s.upload(alice, ALICE, "small", b"warm up").await;
+
+    let before = memory();
+    let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let sampled = peak.clone();
+    let sampler = tokio::spawn(async move {
+        loop {
+            sampled.fetch_max(memory(), Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let started = std::time::Instant::now();
+    let mut file = tokio::fs::File::open(&source).await.unwrap();
+    let mut left = SIZE;
+    let body = async_stream::try_stream! {
+        while left > 0 {
+            let mut piece = vec![0; left.min(256 * 1024) as usize];
+            file.read_exact(&mut piece).await?;
+            left -= piece.len() as u64;
+            yield piece;
+        }
+    };
+    let body: std::pin::Pin<
+        Box<dyn tokio_stream::Stream<Item = std::io::Result<Vec<u8>>> + Send + Sync>,
+    > = Box::pin(body);
+    let answer = s
+        .request(Method::POST, ALICE, &format!("/jmap/files/{alice}?name=big"))
+        .header("content-length", SIZE)
+        .body(reqwest::Body::wrap_stream(body))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201);
+    let up = started.elapsed();
+    let file: Value = answer.json().await.unwrap();
+    assert_eq!(file["size"], SIZE);
+
+    let blob = file["blob"].as_str().unwrap();
+    let path = format!("/jmap/files/{alice}/{blob}?name=big");
+    let get = |asked: &str| s.request(Method::GET, ALICE, &path).header("range", asked).send();
+    let last = get("bytes=5368709110-").await.unwrap();
+    assert_eq!(last.status(), 206);
+    assert_eq!(last.bytes().await.unwrap(), "\0\0\0the end");
+    let mut all = get("bytes=0-").await.unwrap();
+    assert_eq!(all.status(), 206);
+    assert_eq!(header(&all, "content-length"), SIZE.to_string());
+    let mut hash = blake3::Hasher::new();
+    while let Some(piece) = all.chunk().await.unwrap() {
+        hash.update(&piece);
+    }
+    sampler.abort();
+    assert_eq!(blob_id(hash.finalize().to_hex().as_str()), blob);
+    let more = peak.load(Ordering::Relaxed).saturating_sub(before);
+    println!(
+        "5 GiB up in {up:?}, both ways in {:?}, {} MB more memory at the peak",
+        started.elapsed(),
+        more / 1_000_000
+    );
+    assert!(more < 100_000_000, "{more} bytes");
 }
 
 #[tokio::test(flavor = "multi_thread")]

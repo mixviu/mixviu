@@ -65,8 +65,12 @@ pub(crate) struct State {
 
 impl Stand {
     pub fn new() -> Arc<Self> {
+        Self::at(tempfile::tempdir().unwrap())
+    }
+
+    pub fn at(root: tempfile::TempDir) -> Arc<Self> {
         Arc::new(Self {
-            root: tempfile::tempdir().unwrap(),
+            root,
             state: Mutex::new(State {
                 pins: BTreeSet::new(),
                 down: false,
