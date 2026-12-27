@@ -106,6 +106,10 @@ async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
     }
 }
 
+pub(super) async fn may_send(runtime: &::props::Runtime, address: &str) -> Result<bool> {
+    Ok(!group(runtime, domain(address)).await?.is_empty())
+}
+
 async fn admitted(
     runtime: &::props::Runtime,
     sender: &Member,

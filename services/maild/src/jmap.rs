@@ -222,19 +222,38 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     state.jmap_activity.touch(account_id);
 
-    let username = match db::account::get_by_id(&state.db.conn, account_id).await {
-        Ok(Some(account)) => account.email,
+    let account = match db::account::get_by_id(&state.db.conn, account_id).await {
+        Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
+    let may_send_chat = session_chat_permission(&state, &account).await;
     Json(session_document(
         account_id,
-        username,
+        account.email,
         session_base_url(&state, &headers),
+        may_send_chat,
     ))
     .into_response()
 }
 
-fn session_document(account_id: i32, username: String, base_url: &str) -> Session {
+async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
+    if account.password.starts_with('!') {
+        return false;
+    }
+    chat::may_send(&state.domains_runtime, &account.email)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+            false
+        })
+}
+
+fn session_document(
+    account_id: i32,
+    username: String,
+    base_url: &str,
+    may_send_chat: bool,
+) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
     capabilities.insert(
@@ -255,7 +274,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    // Advertise version 1 of the chat capability here once Chat/get and Chat/set are available.
+    capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -291,6 +310,10 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    account_caps.insert(
+        chat::PROPERTY.into(),
+        serde_json::json!({"maySend":may_send_chat}),
+    );
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -379,7 +402,9 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let session_state = session_document(account_id, account.email, &state.base_url).state;
+    let may_send_chat = session_chat_permission(&state, &account).await;
+    let session_state =
+        session_document(account_id, account.email, &state.base_url, may_send_chat).state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -1466,6 +1491,136 @@ mod push_tests {
                 .unwrap(),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn chat_session_keeps_read_access_when_sending_is_disabled() {
+        use ::props::{
+            record::{Actor, RecordKey},
+            runtime::SetOpts,
+            store::MergeMode,
+            value::PropValue,
+        };
+        use serde_json::json;
+
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "sender@example.com");
+        stream_account(&state, "recipient@example.com");
+        let token = "test-session-token";
+        db::token::insert(
+            &state.db.conn,
+            account,
+            &auth::tokens::hash_token(token),
+            None,
+            120,
+        )
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        async fn body(response: axum::response::Response) -> serde_json::Value {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+                .await
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        let document = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(document["capabilities"][chat::PROPERTY], json!({"version":1}));
+        assert_eq!(
+            document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":true})
+        );
+
+        chat::create(
+            &state.db,
+            &state.mailstore,
+            &state.domains_runtime,
+            account,
+            &json!({(chat::PROPERTY):{
+                "to":"recipient@example.com","lineId":uuid::Uuid::new_v4(),"text":"old line"
+            }}),
+        )
+        .await
+        .unwrap();
+        let domains = &state.domains_runtime;
+        let mut config = crate::props::domains::defaults_value("example.com");
+        if let PropValue::Object(values) = &mut config {
+            values.insert("chat_group".into(), PropValue::String(String::new()));
+        }
+        domains
+            .set(
+                RecordKey::collection(crate::props::domains::namespace_name(), "example.com"),
+                config,
+                SetOpts {
+                    expected_version: None,
+                    merge: MergeMode::Replace,
+                    actor: Actor::service("chat-tests").unwrap(),
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let disabled = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(disabled["capabilities"][chat::PROPERTY], json!({"version":1}));
+        assert_eq!(
+            disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":false})
+        );
+        assert_ne!(disabled["state"], document["state"]);
+
+        for using_chat in [false, true] {
+            let using = if using_chat {
+                vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
+            } else {
+                vec![CAPABILITY_CORE.into()]
+            };
+            let response = body(
+                api(
+                    State(state.clone()),
+                    headers.clone(),
+                    Json(JmapRequest {
+                        using,
+                        method_calls: vec![
+                            MethodCall("Chat/get".into(), json!({"ids":null}), "chat".into()),
+                            MethodCall(
+                                "Email/query".into(),
+                                json!({(chat::PROPERTY):{"show":"chats"}}),
+                                "mixed".into(),
+                            ),
+                            MethodCall("Email/query".into(), json!({}), "plain".into()),
+                        ],
+                        created_ids: None,
+                    }),
+                )
+                .await
+                .into_response(),
+            )
+            .await;
+            let calls = &response["methodResponses"];
+            assert_eq!(response["sessionState"], disabled["state"]);
+            if using_chat {
+                assert_eq!(calls[0][0], "Chat/get");
+                assert_eq!(calls[0][1]["list"].as_array().unwrap().len(), 1);
+                assert_eq!(calls[1][1]["total"], 1);
+            } else {
+                assert_eq!(calls[0][1]["type"], "unknownMethod");
+                assert_eq!(calls[1][1]["type"], "invalidArguments");
+            }
+            assert!(calls[2][1].get(chat::PROPERTY).is_none());
+        }
     }
 
     #[tokio::test]
