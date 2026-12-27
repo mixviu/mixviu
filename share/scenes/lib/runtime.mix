@@ -118,6 +118,20 @@ fn arrived($a, $name)
   return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
 end
 
+-- The async entry records demand. The plain entry takes it under the
+-- writer lock, so recovery stays serial with the ordinary event handlers.
+fn mark_gap($read)
+  global $gap_reads
+  $gap_reads[$read] = true
+end
+
+fn take_gaps()
+  global $gap_reads
+  $pending = $gap_reads
+  $gap_reads = {}
+  return $pending
+end
+
 fn respond($outcome)
   reply($outcome.rc, json_encode($outcome.value))
 end
