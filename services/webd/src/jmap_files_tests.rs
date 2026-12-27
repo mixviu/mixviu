@@ -162,7 +162,7 @@ async fn receive_file(
 async fn paced_upload() -> (String, shutdown::AbortTask<()>, oneshot::Receiver<()>) {
     let (release, wait) = oneshot::channel();
     let release = Arc::new(std::sync::Mutex::new(Some(release)));
-    let (base, _upstream) = upstream(Router::new().fallback(move |req: Request| async move {
+    let (base, task) = upstream(Router::new().fallback(move |req: Request| async move {
         assert_eq!(req.method(), "POST");
         assert_eq!(req.uri(), UPLOAD);
         assert_eq!(req.headers()[header::CONTENT_LENGTH], SIZE.to_string());
@@ -172,7 +172,7 @@ async fn paced_upload() -> (String, shutdown::AbortTask<()>, oneshot::Receiver<(
         (StatusCode::CREATED, "stored")
     }))
     .await;
-    (base, _upstream, wait)
+    (base, task, wait)
 }
 
 #[tokio::test]
@@ -212,7 +212,7 @@ async fn h2_upload_streams_64_mib_before_eof() {
 async fn paced_download(path: String) -> (String, shutdown::AbortTask<()>, oneshot::Sender<()>) {
     let (release, wait) = oneshot::channel();
     let wait = Arc::new(std::sync::Mutex::new(Some(wait)));
-    let (base, _upstream) = upstream(Router::new().fallback(move |req: Request| async move {
+    let (base, task) = upstream(Router::new().fallback(move |req: Request| async move {
         assert_eq!(req.method(), "GET");
         assert_eq!(req.uri().to_string(), path);
         let wait = wait.lock().unwrap().take().unwrap();
@@ -222,7 +222,7 @@ async fn paced_download(path: String) -> (String, shutdown::AbortTask<()>, onesh
         )
     }))
     .await;
-    (base, _upstream, release)
+    (base, task, release)
 }
 
 async fn check_download(path: String) {
@@ -322,25 +322,31 @@ async fn upload_can_return_413_before_eof_and_411_without_length() {
 
 type UploadHeaders = Arc<std::sync::Mutex<Vec<(SocketAddr, Option<axum::http::HeaderValue>)>>>;
 
-async fn framing_upstream() -> (String, shutdown::AbortTask<()>, UploadHeaders) {
+async fn framing_upstream() -> (String, shutdown::AbortTask<()>, UploadHeaders, Arc<tokio::sync::Notify>) {
     let uploads = UploadHeaders::default();
     let observed = uploads.clone();
+    let first_chunk = Arc::new(tokio::sync::Notify::new());
+    let notify = first_chunk.clone();
     let app = Router::new()
-        .route("/jmap", axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+        .route("/jmap/files/{account}/{blob}", axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
             ([("x-upstream-peer", peer.to_string())], "ordinary reply")
         }))
         .route("/jmap/files/{account}", axum::routing::post(
             move |ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request| async move {
                 let length = req.headers().get(header::CONTENT_LENGTH).cloned();
                 observed.lock().unwrap().push((peer, length.clone()));
-                if axum::body::to_bytes(req.into_body(), 64).await.is_err() {
-                    return StatusCode::BAD_REQUEST;
+                let mut data = req.into_body().into_data_stream();
+                while let Some(chunk) = data.next().await {
+                    if chunk.is_err() {
+                        return StatusCode::BAD_REQUEST;
+                    }
+                    notify.notify_one();
                 }
                 if length.is_some() { StatusCode::CREATED } else { StatusCode::LENGTH_REQUIRED }
             },
         ));
     let (base, task) = upstream(app).await;
-    (base, task, uploads)
+    (base, task, uploads, first_chunk)
 }
 
 fn assert_upstream_not_reused(headers: &HeaderMap, uploads: &UploadHeaders) {
@@ -351,7 +357,7 @@ fn assert_upstream_not_reused(headers: &HeaderMap, uploads: &UploadHeaders) {
 }
 
 async fn check_h2_upload_length(declared: u64) {
-    let (base, _upstream, uploads) = framing_upstream().await;
+    let (base, _upstream, uploads, _) = framing_upstream().await;
     let td = TempDir::new().unwrap();
     let (mut client, _webd, _connection) = h2_browser(webd(&td, &base)).await;
     timeout(DEADLINE, async {
@@ -368,7 +374,7 @@ async fn check_h2_upload_length(declared: u64) {
             let _ = response.into_body().collect().await;
         }
         let next = Request::builder()
-            .uri(format!("https://{HOST}/jmap"))
+            .uri(format!("https://{HOST}{}", download(":")))
             .body(Body::empty())
             .unwrap();
         let response = client.send_request(next).await.unwrap();
@@ -391,7 +397,7 @@ async fn h2_upload_rejects_less_than_content_length() {
 
 #[tokio::test]
 async fn h1_chunked_upload_with_content_length_keeps_pool_in_sync() {
-    let (base, _upstream, uploads) = framing_upstream().await;
+    let (base, _upstream, uploads, _) = framing_upstream().await;
     let td = TempDir::new().unwrap();
     let (addr, _webd) = listen_with_tls(webd(&td, &base), None).await;
     let client = browser();
@@ -410,7 +416,7 @@ async fn h1_chunked_upload_with_content_length_keeps_pool_in_sync() {
             eprintln!("HTTP/1.1 upload with both framing headers: {status}");
             assert!(matches!(status, "400" | "411"), "{reply}");
 
-            let reply = client.get(format!("http://{addr}/jmap"))
+            let reply = client.get(format!("http://{addr}{}", download(":")))
                 .header(header::HOST, HOST).send().await.unwrap();
             assert_eq!(reply.status(), StatusCode::OK);
             assert_eq!(reply.text().await.unwrap(), "ordinary reply");
@@ -421,12 +427,16 @@ async fn h1_chunked_upload_with_content_length_keeps_pool_in_sync() {
 
 #[tokio::test]
 async fn file_upload_checks_for_data_after_the_declared_length() {
-    let (base, _upstream, uploads) = framing_upstream().await;
+    let (base, _upstream, uploads, first_chunk) = framing_upstream().await;
     let td = TempDir::new().unwrap();
     let app = webd(&td, &base);
     // Supply separate body chunks at the handler boundary to test the proxy's own check.
-    let body = stream::iter([b"data".as_slice(), b"x".as_slice()]
-        .map(|bytes| Ok::<_, std::io::Error>(Bytes::from_static(bytes))));
+    let body = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"da"))])
+        .chain(stream::once(async move {
+            first_chunk.notified().await;
+            Ok(Bytes::from_static(b"ta"))
+        }))
+        .chain(stream::iter([Ok(Bytes::from_static(b"x"))]));
     let req = Request::builder()
         .method("POST")
         .uri(UPLOAD)
@@ -436,11 +446,65 @@ async fn file_upload_checks_for_data_after_the_declared_length() {
         .unwrap();
     let response = timeout(DEADLINE, app.clone().oneshot(req)).await.unwrap().unwrap();
     assert!(!response.status().is_success());
-    let req = Request::builder().uri("/jmap").header(header::HOST, HOST).body(Body::empty()).unwrap();
+    assert_eq!(uploads.lock().unwrap().len(), 1);
+    let req = Request::builder().uri(download(":")).header(header::HOST, HOST).body(Body::empty()).unwrap();
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_upstream_not_reused(response.headers(), &uploads);
     assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ordinary reply");
+}
+
+#[tokio::test]
+async fn a_body_passes_only_at_its_declared_length() {
+    async fn passed(parts: &[&'static str], declared: Option<u64>) -> (String, bool) {
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|part| Ok::<_, std::io::Error>(Bytes::from_static(part.as_bytes())))
+            .collect();
+        let mut out = String::new();
+        let mut body = std::pin::pin!(exact_length(stream::iter(parts), declared));
+        while let Some(chunk) = body.next().await {
+            let Ok(chunk) = chunk else {
+                assert!(body.next().await.is_none());
+                return (out, false);
+            };
+            out.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+        (out, true)
+    }
+    for (parts, declared, out, whole) in [
+        (&["da", "ta"][..], Some(4), "data", true),
+        (&["da", "ta", ""], Some(4), "data", true),
+        (&["da", "ta"], None, "data", true),
+        (&[], Some(0), "", true),
+        (&["da", "ta"], Some(5), "data", false),
+        (&[], Some(1), "", false),
+        // The piece that completes the length is held until the body ends.
+        (&["da", "ta", "x"], Some(4), "da", false),
+        (&["da", "ta"], Some(3), "da", false),
+        (&["x"], Some(0), "", false),
+    ] {
+        let result = passed(parts, declared).await;
+        assert_eq!(result, (out.to_owned(), whole), "{parts:?} {declared:?}");
+    }
+}
+
+#[tokio::test]
+async fn file_upload_discards_length_if_both_headers_reach_the_proxy() {
+    let (base, _upstream, uploads, _) = framing_upstream().await;
+    let td = TempDir::new().unwrap();
+    let app = webd(&td, &base);
+    let req = Request::builder()
+        .method("POST")
+        .uri(UPLOAD)
+        .header(header::HOST, HOST)
+        .header(header::TRANSFER_ENCODING, "chunked")
+        .header(header::CONTENT_LENGTH, 4)
+        .body(Body::from("data"))
+        .unwrap();
+    let response = timeout(DEADLINE, app.clone().oneshot(req)).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::LENGTH_REQUIRED);
+    assert!(matches!(uploads.lock().unwrap().as_slice(), [(_, None)]));
 }
 
 #[tokio::test]
