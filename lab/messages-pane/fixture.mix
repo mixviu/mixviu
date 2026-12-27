@@ -1,6 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 
+-- The two test addresses: MESSAGES_PANE_PAIR="one@example.test,two@example.test".
+$pair=split(env("MESSAGES_PANE_PAIR","alex@example.test,sam@example.test"),",")
+
+fn named($address)
+  $local=split($address,"@")[0]
+  return upper(substr($local,0,1))..substr($local,1)
+end
+
 fn check($condition,$message)
   if not $condition then raise("MESSAGES_FIXTURE",$message) end
 end
@@ -59,7 +67,7 @@ fn login_fixture($n,$user,$peer,$password)
   $email=jmap_call($client,"Email/import",{emails:{one:{blobId:$blob.blobId,mailboxIds:$boxes}}}).created.one.id
   $client.email_id=$email
   $client.peer=$peer
-  $client.peer_name=if starts_with($peer,"alex") then "Alex" else "Sam" end
+  $client.peer_name=named($peer)
   $client.ca_pem=read_file($n.cert)
   return $client
 end
@@ -99,7 +107,7 @@ fn start($bin)
   $env={PATH:$bin..":/opt/mix/bin:/usr/local/bin:/usr/bin:/bin",HOME:$root.."/home",XDG_CONFIG_HOME:$root.."/etc",
     XDG_STATE_HOME:$root.."/var",XDG_DATA_HOME:$root.."/data",XDG_CACHE_HOME:$root.."/cache",XDG_RUNTIME_DIR:$root.."/run",
     MIX_ETC:$root.."/etc",MIX_RUN:$root.."/run",MIX_VAR:$root.."/var",MIX_NODE_CONFIG:$node_config,
-    MIX_BUS_SOCKET:$socket,MIX_NODED_URL:"",MIX_BROKER_ACCOUNT:$owner,MESSAGES_PANE_FIXTURE:$root,RUST_LOG:"warn"}
+    MIX_BUS_SOCKET:$socket,MIX_NODED_URL:"",MIX_BROKER_ACCOUNT:$owner,MESSAGES_PANE_FIXTURE:$root,MESSAGES_PANE_PAIR:join($pair,","),RUST_LOG:"warn"}
   $node=launch([$bin.."/noded","serve","--no-monitor","--no-log"],$env,$root.."/noded.log")
   $deadline=monotonic()+8
   while not exists($socket)
@@ -120,9 +128,11 @@ fn start($bin)
     tls_cert:$n.cert,tls_key:$key,remote_delivery:false,spam_enabled:false}),0o600)
   $n=boot($n)
   $cli=[$n.maild,"--config",$n.config]
-  run_argv_must(concat($cli,["domain","add","example.test"]),{env:$env,clear_env:true})
+  for $domain in unique(map($pair,fn($a)=split($a,"@")[1]))
+    run_argv_must(concat($cli,["domain","add",$domain]),{env:$env,clear_env:true})
+  end
   $password=uuid()
-  $addresses=["alex@example.test","sam@example.test"]
+  $addresses=$pair
   for $address in $addresses
     run_argv_must(concat($cli,["account","add",$address,"--stdin"]),{env:$env,clear_env:true,stdin:$password.."\n"})
   end
@@ -160,8 +170,8 @@ end
 
 fn windows($bin,$app,$n,$wayland,$options={})
   $e=merge($n.env,{WAYLAND_DISPLAY:$wayland})
-  $a=launch([$bin.."/viu","run",$app,"--service","chat-alex","--title","Messages · Alex",profile($n,$n.alex,$options)],$e,$n.root.."/alex.log")
-  $b=launch([$bin.."/viu","run",$app,"--service","chat-sam","--title","Messages · Sam",profile($n,$n.sam,$options)],$e,$n.root.."/sam.log")
+  $a=launch([$bin.."/viu","run",$app,"--service","chat-alex","--title","Messages · "..named($n.alex.user),profile($n,$n.alex,$options)],$e,$n.root.."/alex.log")
+  $b=launch([$bin.."/viu","run",$app,"--service","chat-sam","--title","Messages · "..named($n.sam.user),profile($n,$n.sam,$options)],$e,$n.root.."/sam.log")
   return [$a,$b]
 end
 

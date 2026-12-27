@@ -9,7 +9,13 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub(crate) const VENDOR: &str = "https://mixviu.ai/jmap/chat";
-const PAIR: [&str; 2] = ["alex@example.test", "sam@example.test"];
+static PAIR: LazyLock<[String; 2]> = LazyLock::new(|| {
+    let set = std::env::var("MESSAGES_PANE_PAIR").unwrap_or_default();
+    match set.split_once(',') {
+        Some((a, b)) => [a.to_string(), b.to_string()],
+        None => ["alex@example.test".into(), "sam@example.test".into()],
+    }
+});
 
 #[derive(Clone)]
 pub(crate) struct Change {
@@ -82,8 +88,8 @@ fn pair(db: &db::Db, account: i32) -> Result<(Member, Member, String)> {
         };
         Ok(Member {id, email: email.into(), key})
     };
-    let a = member(PAIR[0])?;
-    let b = member(PAIR[1])?;
+    let a = member(&PAIR[0])?;
+    let b = member(&PAIR[1])?;
     tx.commit()?;
     let mut keys = [&a.key, &b.key];
     keys.sort_unstable();
