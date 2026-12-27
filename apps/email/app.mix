@@ -68,7 +68,7 @@ end
 -- for it, and with that every later change of the window.
 fn reader_shown($text)
   if length($text)<=200000 then return $text end
-  return substr($text,0,200000).."\n\n[This email is too long to show in full. Print it to read all of it.]"
+  return substr($text,0,200000).."\n\n[This text is too long to show in full.]"
 end
 fn reader_text($m)
   return "Subject: "..substr($m.subject ?? "",0,120).."\nFrom: "..substr(json_encode($m.from),0,120)

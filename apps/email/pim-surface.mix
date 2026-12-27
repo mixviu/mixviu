@@ -86,6 +86,6 @@ fn pim_model($m)
     $m.values["pim-line-"..to_string($i)]=$lines[$i] ?? ""
     $m["pim_line_"..to_string($i)]=$lines[$i]!=nil
   end
-  $m.values["pim-body"]=join($body,"\n")
+  $m.values["pim-body"]=reader_shown(join($body,"\n"))
   return $m
 end

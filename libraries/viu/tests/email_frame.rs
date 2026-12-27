@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -603,6 +603,22 @@ on test.long
   $reader_markdown=$event.args.markdown
   publish_email();reply(0,"{}")
 end
+on test.long_fields
+  $long=repeat("🙂 long ",2000);$mode=$event.args.mode;$status=$long
+  $entries=[{id:"a",name:$long,label:$long,user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:$event.args.state,error:$long,unread:0};$connected=true
+  $boxes=[{id:"inbox",name:$long,role:"inbox"}];$box="inbox"
+  $mail_emails=[{id:"e1",subject:$long,from:[{name:$long,email:$long}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
+  $rows=gold_rows($mail_emails);$total=1
+  $message={id:"e1",subject:$long,from:[{name:$long,email:$long}],to:map(range(1,3000),fn($n)={email:"user"..to_string($n).."@example.test"}),text:"Body",
+    attachments:[{partId:"1",blobId:"b",name:$long,type:$long,size:1}]}
+  $wire_data.a={boxes:$boxes,emails:$mail_emails,box:"inbox",
+    calendars:[{id:"c",name:$long}],calendar:"c",open_event:"v",
+    events:[{id:"v",title:$long,start:"2026-11-07T08:00:00Z",end:"2026-11-07T09:00:00Z",calendarId:"c",data:{description:$long}}],
+    books:[{id:"k",name:$long}],book:"k",open_contact:"p",
+    contacts:[{id:"p",name:$long,email:$long,phone:$long,company:$long,addressBookId:"k",data:{emails:{x:{address:$long}}}}]}
+  publish_email();reply(0,"{}")
+end
 "#,
     );
     let (_root, mut runtime, rx) = isolated_runtime();
@@ -610,9 +626,49 @@ end
     complete(&runtime, &rx);
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
-    // 5 kB, 90 kB and 9 MB, as plain text, as formatted text and as HTML source.
+    let draw = |model: Value, what: &str| {
+        let mut view = viu::gold_frame::mount(&bundle.scene, model)
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    // Whatever a sender, a server or a calendar can write, 18 kB of it.
+    for (mode, state) in [
+        ("mail", "ready"),
+        ("calendar", "ready"),
+        ("contacts", "ready"),
+        ("mail", "failed"),
+    ] {
+        runtime
+            .event(
+                "test.long_fields".into(),
+                json!({"mode":mode,"state":state}),
+            )
+            .unwrap();
+        let model = complete(&runtime, &rx).model.unwrap();
+        assert!(
+            model["values"]["message-subject"]
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
+        draw(model, &format!("long fields, {mode}, {state}"));
+    }
+    // 5 kB, 95 kB and 950 kB (the app holds no text over 1 MiB), as plain text, as
+    // formatted text and as HTML source.
     for (part, markdown) in [("text", false), ("text", true), ("html", false)] {
-        for lines in [300, 5_000, 500_000] {
+        for lines in [300, 5_000, 50_000] {
             runtime
                 .event(
                     "test.long".into(),
@@ -624,24 +680,10 @@ end
             assert!(shown.starts_with("Zoë wrote a line.\n"));
             assert_eq!(
                 shown.contains("too long to show in full"),
-                lines == 500_000,
+                lines == 50_000,
                 "{part} with {lines} lines"
             );
-            let mut view = viu::gold_frame::mount(&bundle.scene, model)
-                .unwrap_or_else(|error| panic!("{part} with {lines} lines: {error}"));
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1040.0, 680.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    view.show(ui);
-                },
-            )
-            .drop_without_applying_deltas();
+            draw(model, &format!("{part} with {lines} lines"));
         }
     }
 }
