@@ -355,6 +355,19 @@ answer_ok({id:"email",chatId:"c",lineId:"twin",seq:61,state:"delivered"})
 equal([current().pending,map(current().lines,fn($l)=$l.seq)],[nil,[59,60,61]])
 equal($shape_test.page({chatId:"c",lines:[merge(line(59),{lineId:"twin",mine:false}),merge(line(60),{lineId:"twin",mine:true})],lastSeq:60,more:false},{chatId:"c",limit:100}).lastSeq,60)
 
+-- Open takes the file of the line it was pressed on.
+start(true)
+$theirs=merge($file,{name:"theirs.pdf"})
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+answer_ok(page("c",[merge(line(59),{lineId:"twin",files:[$theirs]}),merge(line(60,"delivered",true),{lineId:"twin",files:[$file]})],60))
+$opens=filter(shown().lines.initial,fn($r)=starts_with($r.id,"actions:0:"))
+equal(len($opens),2)
+for $one in [[0,"theirs.pdf"],[1,"plan.pdf"]]
+  go(merge({kind:"file_open"},$opens[$one[0]].choices[0].value))
+  equal($effects[0].file.name,$one[1])
+end
+
 -- Refused three times: opening the same chat again asks again.
 start()
 go({kind:"open",account:"a",chatId:"c"})
