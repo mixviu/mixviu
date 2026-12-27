@@ -35,7 +35,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::core::reference::{self};
-use crate::core::store::{PRIVATE_OWNER_PREFIX, PutOptions, StatInfo, Store, StoreError};
+use crate::core::store::{
+    PRIVATE_OWNER_PREFIX, PutOptions, StatInfo, Store, StoreError, UploadSession,
+};
 use crate::fetch::{FetchTarget, Fetcher, SubmitOutcome, TOPIC_FETCHED};
 use crate::props::{BlobProps, PropsInput, props_diff_events};
 
@@ -313,7 +315,7 @@ impl Citizen {
                     .upload_list(owner)?
                     .iter()
                     .filter(|s| {
-                        *caller == CallerId::Local || !s.owner.starts_with(PRIVATE_OWNER_PREFIX)
+                        *caller == CallerId::Local || !self.private_session(s)
                     })
                     .map(|s| s.to_json())
                     .collect::<Vec<_>>();
@@ -527,6 +529,18 @@ impl Citizen {
             ));
         }
         Ok((0, json!({"port": lane.port()}).to_string(), Vec::new()))
+    }
+
+    /// Whether an upload is for a private owner, or names a file that somebody
+    /// holds as private. A hash that can't be read or looked up counts as one.
+    fn private_session(&self, session: &UploadSession) -> bool {
+        session.owner.starts_with(PRIVATE_OWNER_PREFIX)
+            || [&session.expected_hash, &session.actual_hash]
+                .into_iter()
+                .flatten()
+                .any(|hex| {
+                    blob::from_hex(hex).is_none_or(|hash| self.store.private(&hash).unwrap_or(true))
+                })
     }
 
     /// Whether `caller` must be told that this node doesn't hold `hash`. Only
@@ -1913,6 +1927,13 @@ mod tests {
         }
         let named = json!({"owner": "file:person"});
         assert_eq!(ask("blob.quota", named, &away).0["owners"], json!({}));
+        // An owner that uses nothing else isn't in the list.
+        let hash = mds::blob::hash_bytes(b"private");
+        c.store.pin(&hash, "quiet").unwrap();
+        let owners = |caller| ask("blob.quota", json!({}), caller).0["owners"].clone();
+        assert_eq!(owners(&CallerId::Local)["quiet"]["used"], 7);
+        assert!(owners(&away).get("quiet").is_none());
+        c.store.unpin(&hash, "quiet").unwrap();
         // A pin from before pins had a size counts the file's.
         rusqlite::Connection::open(dir.path().join("store/blobd.sqlite"))
             .unwrap()
@@ -1923,7 +1944,6 @@ mod tests {
 
         // A node with an older pin can let go of it, and hears what it would
         // about a file that was never here.
-        let hash = mds::blob::hash_bytes(b"private");
         c.store.pin(&hash, "operator@alpha").unwrap();
         let never = reference::blob_id(&mds::blob::hash_bytes(b"never stored"));
         let mut absent = ask("blob.unpin", json!({"blob": never}), &away).0;
@@ -2514,7 +2534,20 @@ mod tests {
             node: "alpha".into(),
             account: Some("operator".into()),
         };
-        for (caller, count) in [(&CallerId::Local, 2), (&away, 1)] {
+        // Nor an ordinary owner's, for a file that somebody holds as private.
+        let hidden = mds::blob::put(&c.store.blobs_root(), b"private").unwrap();
+        c.store.pin(&hidden, "file:person").unwrap();
+        c.store
+            .upload_create(&crate::core::store::UploadCreate {
+                owner: "tester".into(),
+                size: 7,
+                expected_hash: Some(hidden),
+                mime: "application/octet-stream".into(),
+                name: None,
+                key: None,
+            })
+            .unwrap();
+        for (caller, count) in [(&CallerId::Local, 3), (&away, 1)] {
             let (_, body, _) =
                 c.dispatch_from(&command("blob.upload.list", "tester", json!({})), caller);
             let list: Value = serde_json::from_str(&body).unwrap();

@@ -756,7 +756,8 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let hex = blob::hex(hash);
-        let (mime, name, _) = settle_attrs(&tx, &hex, owner, mime, name, &self.options.origin)?;
+        let (mime, name, origin) =
+            settle_attrs(&tx, &hex, owner, mime, name, &self.options.origin)?;
         let pinned = pin_with_cap(
             &tx,
             &blob::hex(hash),
@@ -781,7 +782,7 @@ impl Store {
                 size,
                 mime,
                 name,
-                origin: self.options.origin.clone(),
+                origin,
             },
             newly_pinned: pinned,
         })
@@ -1368,6 +1369,14 @@ impl Store {
                         .map_or(u64::MAX, |file| file.len());
                 }
                 quota.used = quota.used.saturating_sub(hidden);
+            }
+            // Nor may the list show an owner that has only such files.
+            if owner.is_none() {
+                owners.retain(|name, quota| {
+                    quota.used > 0
+                        || quota.reserved > 0
+                        || self.options.owner_limits.contains_key(name)
+                });
             }
         }
         let total_used = db
