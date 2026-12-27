@@ -331,7 +331,7 @@ impl Files {
     }
 
     /// Give back the pins that nothing in this account needs. Returns
-    /// whether blobd dropped any, and when to look again.
+    /// whether any row went, and when to look again.
     pub(crate) async fn release(self: &Arc<Self>, set: SetId) -> (bool, Option<i64>) {
         let Ok(lane) = self.lane(&set).try_write_owned() else {
             return (false, Some(self.now() + millis(BUSY_RETRY)));
@@ -356,15 +356,17 @@ impl Files {
             }
         };
         let mut next = check.next;
-        let mut dropped = false;
+        let mut forgot = false;
         for (hash, owner) in check.unneeded {
             let args = json!({"blob": blob_id(&hash), "owner": owner});
             let result = match self.blobd.call("blob.unpin", args, CALL_WAIT).await {
-                Ok(answer) => {
-                    dropped |= answer["pinned"] == true;
+                // blobd may have dropped the pin before now, when its answer
+                // was lost or maild stopped. The bytes still wait for a sweep.
+                Ok(_) => {
                     self.point("unpinned");
-                    self.blocking(move |files| Ok(table::forget_pin(&files.mds, &set, &hash)?))
-                        .await
+                    let forget = self
+                        .blocking(move |files| Ok(table::forget_pin(&files.mds, &set, &hash)?));
+                    forget.await.map(|()| forgot = true)
                 }
                 Err(err) => Err(anyhow::anyhow!("{err}")),
             };
@@ -374,7 +376,7 @@ impl Files {
                 break;
             }
         }
-        (dropped, next)
+        (forgot, next)
     }
 
     /// What this account's pins are still for. Everything stays as it is when
@@ -471,7 +473,8 @@ impl Worker {
         let mut due = HashMap::<SetId, i64>::new();
         // When to sweep next, and whether a sweep may ask for one more. Other
         // services' young blobs must not keep it going.
-        let mut sweep: Option<(i64, bool)> = None;
+        // The first is for a stop between a give-back and its sweep.
+        let mut sweep = Some((self.files.now(), true));
         self.files.look_everywhere();
         loop {
             let next = due.values().copied().chain(sweep.map(|(at, _)| at)).min();
@@ -500,9 +503,9 @@ impl Worker {
                 .collect();
             for set in ready {
                 due.remove(&set);
-                let (dropped, next) = self.files.release(set).await;
+                let (forgot, next) = self.files.release(set).await;
                 due.extend(next.map(|at| (set, at)));
-                if dropped {
+                if forgot {
                     sweep = Some((now, true));
                 }
             }

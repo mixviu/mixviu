@@ -322,6 +322,29 @@ impl Bench {
         assert!(self.stand.pins(&self.owner).is_empty());
     }
 
+    /// Start maild's part again, at the same time of day.
+    fn restart(&mut self) {
+        let later = self.files.testing.later();
+        let (files, worker) = Files::new(
+            self.files.mds.clone(),
+            self.files.db.clone(),
+            self.stand.clone(),
+            self.files.stage.clone(),
+        );
+        files.testing.pass(Duration::from_millis(later as u64));
+        (self.files, self.worker) = (files, Some(worker));
+    }
+
+    /// A file that is pinned for an upload, and the upload has run out.
+    async fn expired(&self) {
+        let hash = self.stand.plant(b"bytes");
+        let mut taken = self.hold(&hash).await.unwrap();
+        taken.pin(&hash, 5).await.unwrap();
+        self.upload(&hash, self.files.now() + millis(DAY));
+        taken.finish().await;
+        self.files.testing.pass(DAY);
+    }
+
     fn upload(&self, hash: &str, expires_at: i64) {
         let file = ChatFile {
             hash: hash.into(),
@@ -429,6 +452,60 @@ async fn a_pin_left_by_a_stop_is_given_back() {
         assert_eq!(b.held(), 0, "{stop}");
         assert!(b.stand.pins(&b.owner).is_empty(), "{stop}");
     }
+}
+
+async fn within_ten_seconds(done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Down to the bytes, wherever a give-back stopped.
+#[tokio::test]
+async fn a_start_brings_back_the_space_after_a_stop() {
+    let mut b = Bench::new();
+    b.expired().await;
+    b.files.testing.stop_at(Some("unpinned"));
+    let stopped = b.worker.take().unwrap().spawn().await;
+    assert!(stopped.unwrap_err().is_panic());
+    assert!(b.stand.pins(&b.owner).is_empty());
+    assert_eq!((b.held(), b.stand.stored().len()), (1, 1));
+    b.restart();
+    let worker = b.worker.take().unwrap().spawn();
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
+    assert_eq!(b.held(), 0);
+    worker.abort();
+
+    // The row went too, but the sweep never came.
+    let mut b = Bench::new();
+    b.expired().await;
+    b.files.release(b.set).await;
+    assert_eq!((b.held(), b.stand.stored().len()), (0, 1));
+    b.restart();
+    let worker = b.worker.take().unwrap().spawn();
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
+    worker.abort();
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_an_unpin_brings_back_the_space() {
+    let mut b = Bench::new();
+    let worker = b.worker.take().unwrap().spawn();
+    // The sweep at the start is over.
+    let swept = || b.stand.state.lock().unwrap().calls.contains(&"blob.gc".into());
+    within_ten_seconds(swept).await;
+    b.stand.state.lock().unwrap().lose = Some("blob.unpin");
+    b.expired().await;
+    b.files.look(b.set);
+    within_ten_seconds(|| b.stand.state.lock().unwrap().lose.is_none()).await;
+    b.files.look(b.set);
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
+    assert_eq!(b.held(), 0);
+    worker.abort();
 }
 
 #[tokio::test]
@@ -581,13 +658,7 @@ async fn the_worker_gives_back_the_pins_of_a_removed_account() {
         .execute("DELETE FROM accounts", [])
         .unwrap();
     b.files.look_everywhere();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !b.stand.stored().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
     assert_eq!(b.held(), 0);
     worker.abort();
 }
