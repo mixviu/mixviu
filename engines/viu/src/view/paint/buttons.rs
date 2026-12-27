@@ -202,3 +202,134 @@ fn shell_button_labels_fit() {
     });
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+fn network_panel_text_fits() {
+    const SOURCE: &str = include_str!("../../../../../share/scenes/network/scene.mix");
+    const IPV4: &str = "192.0.2.10/24";
+    const IPV6: &str = "2001:db8:abcd:1234:5678:9abc:def0:1234/64";
+    let model_line = SOURCE.lines().find(|line| line.starts_with("model:")).unwrap();
+    let mut model: Value = serde_json::from_str(&model_line["model:".len()..]).unwrap();
+    model["count"] = json!("3 interfaces");
+    model["summary"] = json!("Connected via example0 (Ethernet)");
+    model["gateway"] = json!("192.0.2.1 on example0");
+    model["has_gateway"] = json!(true);
+    model["dns"] = json!("192.0.2.53, 2001:db8::53");
+    model["has_dns"] = json!(true);
+    model["new_tunnels"] = json!([{
+        "id": "wg_example", "cells": [], "label": "New tunnel: wg0"
+    }]);
+    model["has_new_tunnels"] = json!(true);
+    model["empty"] = json!(false);
+    model["row_height"] = json!(100);
+    model["rows"] = json!([
+        {"id":"one", "cells":[], "name":"example1", "sub":"Ethernet · up",
+         "addresses": IPV4, "address_height":16, "address_lines":[IPV4],
+         "editable":false, "has_detail":false, "background":"panel.raised"},
+        {"id":"two", "cells":[], "name":"example2", "sub":"Virtual · up",
+         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+         "address_lines":[IPV4, IPV6], "editable":true, "cta":"Configure",
+         "has_detail":true, "detail":"default route · networkd: configured",
+         "background":"panel.raised"},
+        {"id":"three", "cells":[], "name":"example3", "sub":"Ethernet · down",
+         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+         "address_lines":[IPV4, IPV6], "editable":false, "has_detail":false,
+         "background":"panel.raised"}
+    ]);
+    let mut failures = Vec::new();
+    for scale in [1., 1.5, 2., 3.] {
+        let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+        look.text_scale = scale;
+        let ctx = egui::Context::default();
+        for editor in ["link", "wg", "wifi"] {
+            let case = format!("{editor} at {scale}");
+            let edit = &mut model["edit"];
+            for kind in ["link", "wg", "wifi"] {
+                edit[format!("is_{kind}")] = json!(editor == kind);
+            }
+            edit["title"] = json!(format!("Configure {editor}"));
+            edit["shown"] = json!(true);
+            edit["is_static"] = json!(editor == "link");
+            edit["has_pubkey"] = json!(editor == "wg");
+            edit["wg_pubkey"] = json!("abcdefghijklmnopqrstuvwxyz0123456789ABCDEF=");
+            edit["has_networks"] = json!(editor == "wifi");
+            edit["show_pass"] = json!(editor == "wifi");
+            edit["pass_value"] = json!("");
+            edit["has_undo"] = json!(editor != "wifi");
+            edit["networks"] = json!([{
+                "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
+                "info":"WPA2 · −70 dBm", "background":"panel.raised"
+            }]);
+            let source = SOURCE.replace(model_line, &format!("model: {model}"));
+            let mut scene = SceneUi::with_look(content(&source, None, false), Arc::new(look.clone()));
+            scene.setup(&ctx);
+            // Leave room to inspect every row's ink in one pass. The shipped
+            // scene's scroll behaviour is covered separately.
+            let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 1800.));
+            let input = egui::RawInput { screen_rect: Some(panel), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                ui.style_mut().animation_time = 0.0;
+                scene.show(ui, &mut Vec::new());
+            });
+            let placed = &scene.layout().placed;
+            assert_eq!(scene.layout().nodes["n_route_v"].left(), scene.layout().nodes["n_dns_v"].left(), "{case}");
+            if scale == 1. {
+                eprintln!("{case}: {:?}", placed.iter().filter(|item| matches!(
+                    item.id.as_str(), "n_row" | "f_row" | "n_newwg_btn" | "e_dhcp" | "e_static" | "w_hs"
+                )).map(|item| (&item.id, item.rect)).collect::<Vec<_>>());
+            }
+            let mut address_lines = Vec::new();
+            for (i, item) in placed.iter().enumerate() {
+                for sibling in &placed[..i] {
+                    if item.parent == sibling.parent && item.rect.intersect(sibling.rect).is_positive() {
+                        failures.push(format!("{case}: {} overlaps {}", item.key, sibling.key));
+                    }
+                }
+                if item.cell {
+                    continue;
+                }
+                let node = node_of(&scene, item).unwrap();
+                let label = match node.family.as_str() {
+                    "text" => port_text(node, "text"),
+                    "button" => port_text(node, "label"),
+                    "field" => port_text(node, "placeholder"),
+                    _ => continue,
+                };
+                if label.is_empty() {
+                    continue;
+                }
+                let Some((text, clip)) = output.shapes.iter().find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return None };
+                    let painted = &text.galley.job.text;
+                    let matches = painted == label || painted.strip_suffix('…')
+                        .is_some_and(|prefix| label.starts_with(prefix));
+                    (matches && item.rect.contains(text.pos + text.galley.size() * 0.5))
+                        .then_some((text, shape.clip_rect))
+                }) else {
+                    failures.push(format!("{case}: missing {label:?} in {}", item.key));
+                    continue;
+                };
+                let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) || !panel.contains_rect(ink) {
+                    failures.push(format!("{case}: {} ink {ink:?} outside {:?}", item.key, item.rect));
+                }
+                let mut parent = item.parent.as_ref();
+                while let Some(key) = parent {
+                    let ancestor = placed.iter().find(|ancestor| &ancestor.key == key).unwrap();
+                    if !ancestor.rect.contains_rect(ink) {
+                        failures.push(format!("{case}: {} ink {ink:?} outside {}", item.key, ancestor.key));
+                    }
+                    parent = ancestor.parent.as_ref();
+                }
+                if item.key.contains("#two/") && (label.starts_with(IPV4) || label == IPV6) {
+                    address_lines.push(text.galley.job.text.as_str());
+                }
+            }
+            if address_lines.len() != 2 || address_lines[0] != IPV4
+                || (scale >= 2. && !address_lines[1].ends_with('…')) {
+                failures.push(format!("{case}: expected two address lines, got {address_lines:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
