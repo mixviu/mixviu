@@ -182,12 +182,12 @@ fn surface_address($id)
   if $inbox==nil then return $r end
   if $box!=$inbox.id then
     $kept=$message
-    surface_mailbox($id,$inbox.id)
+    surface_mailbox($id,$inbox.id);$search_text=""
     if $wire_sessions[$id]==nil then
       -- Nothing can replace an open message until the account connects, and an
       -- answer still on its way must not bring the old folder back.
       $message=$kept;$wire_data[$id].message=$kept;$wire_list_targets=delete($wire_list_targets,$id)
-    else $search_text="" end
+    end
     return $r
   end
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
@@ -213,7 +213,7 @@ fn surface_mailbox($account,$id)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
-  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0
+  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={}
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
   return {rc:0,body:{account:$account,id:$id}}
 end
