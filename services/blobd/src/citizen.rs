@@ -733,9 +733,12 @@ impl Citizen {
         let id = reference::blob_id(&hash);
 
         // If the CAS already has it, pin to the caller and done — the
-        // reply is the completion.
-        if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true)) {
-            self.refuse_private(&hash, caller)?;
+        // reply is the completion. For another node a private file is not
+        // here, so that fetch goes on like any other.
+        let away = *caller != CallerId::Local;
+        if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
+            && (!away || self.store.offered(&hash)?)
+        {
             let before = self.props_input()?;
             let changed = self.store.pin(&hash, &owner)?;
             let mut events = Vec::new();
@@ -759,7 +762,7 @@ impl Citizen {
             instance: instance.clone(),
         });
         let before = self.props_input()?;
-        let outcome = self.fetcher.submit(hash, target, owner);
+        let outcome = self.fetcher.submit(hash, target, owner, away);
         if outcome == SubmitOutcome::Busy {
             return Err(StoreError::Busy(
                 "the fetch queue is full (fetch_queue_max)",
@@ -1660,11 +1663,11 @@ mod tests {
 
         let never = json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"never stored"))});
         let absent = ask("blob.pin", never, &away);
-        for name in ["blob.pin", "blob.fetch"] {
-            let (rc, body) = ask(name, one.clone(), &away);
-            assert_eq!(rc, absent.0, "{name}: {body}");
-            assert_eq!(body["hint"], absent.1["hint"], "{name}");
-        }
+        let (rc, body) = ask("blob.pin", one.clone(), &away);
+        assert_eq!(rc, absent.0, "{body}");
+        assert_eq!(body["hint"], absent.1["hint"]);
+        let (rc, body) = ask("blob.fetch", one.clone(), &away);
+        assert_eq!((rc, &body["present"]), (0, &json!(false)), "{body}");
         assert_eq!(c.store.stat(&hash).unwrap().pins, ["file:person"]);
 
         // An allowed remote caller may read more, and still learns nothing.
