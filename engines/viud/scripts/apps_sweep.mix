@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- On compositor stop, retire the processes that apps@ leaves behind.
+fn members($dir)
+  $path = $dir .. "/cgroup.procs"
+  try
+    return map(filter(lines(read_file($path)), fn($line) = re_match($line, "^[1-9][0-9]*$")), fn($line) = to_number($line))
+  catch $why
+    if not is_dir($dir) then return [] end
+    raise("APPS_SWEEP", $why)
+  end
+end
+
+fn signal_members($pids, $signal)
+  for $pid in $pids
+    try
+      kill($pid, $signal)
+    catch $why
+      eprint("apps_sweep: pid " .. $pid .. ": " .. $why)
+    end
+  end
+end
+
+fn sweep($dir, $grace)
+  if len(members($dir)) == 0 then return end
+  -- The watch only ends the grace early. Without it the apps must still go.
+  $watch = nil
+  try
+    $watch = fs_watch($dir .. "/cgroup.events", {events: ["modified", "deleted"]})
+  catch $why
+    if not is_dir($dir) then return end
+    eprint("apps_sweep: no watch, checking by time: " .. $why)
+  end
+  try
+    -- Arm before TERM so a quick exit cannot be missed.
+    $deadline = monotonic() + $grace
+    signal_members(members($dir), 15)
+    $remaining = members($dir)
+    while len($remaining) > 0
+      $left = $deadline - monotonic()
+      if $left <= 0 then break end
+      if $watch == nil then sleep(min($left, 0.1)) else fs_wait($watch, {timeout: $left}) end
+      $remaining = members($dir)
+    end
+    signal_members($remaining, 9)
+  finally
+    if $watch != nil then fs_unwatch($watch) end
+  end
+end
+
+$instance = $1 ?? ""
+if not re_match($instance, "^[0-9]+$") then raise("APPS_SWEEP", "expected a session VT number") end
+sweep("/sys/fs/cgroup/system.slice/system-apps.slice/apps@" .. $instance .. ".service", 6)

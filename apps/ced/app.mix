@@ -148,7 +148,9 @@ on viu.job.completed
         -- A document whose file is gone is tried again every 30 s, because the
         -- file may come back. Its warning is kept with the document, never in
         -- the shared status, where it would replace a newer message.
-        if $job.kind=="reattach" then $state.reattach_told[$job.payload.document]=$words
+        if $job.kind=="reattach" then
+          $state.reattach_told[$job.payload.document]=$words;$state.reattach_wait[$job.payload.document]=true
+          viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document})
         else $state.status=$words;$state.status_failure=$job.kind end
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
@@ -168,7 +170,6 @@ on viu.job.completed
           if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
         end
       end
-      if $job.kind=="reattach" then $state.reattach_wait[$job.payload.document]=true;viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document}) end
     end
     $state=$ced_core.pump($ced_core.startup_placeholder($state));$ced_core.publish_ced($state)
   end

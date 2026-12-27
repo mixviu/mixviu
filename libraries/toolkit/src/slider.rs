@@ -74,7 +74,9 @@ impl<'a> Slider<'a> {
         self
     }
 
-    /// Snap pointer and accessibility values to steps from the lower bound.
+    /// Snap pointer and accessibility values to steps from the lower bound. A
+    /// key or a wheel notch then moves to the next step in its direction, also
+    /// from a value between two steps.
     pub fn snap(mut self, step: f64) -> Self {
         self.step = Some(step);
         self.snap = step.is_finite() && step > 0.0;
@@ -343,6 +345,21 @@ impl Widget for Slider<'_> {
                 v
             }
         };
+        // With stops, a move goes to a stop: the next one in its direction, or
+        // further by as many stops as the amount holds.
+        let moved_by = |v: f64, amount: f64| {
+            if snap && amount != 0.0 {
+                let stops = (amount.abs() / step).round().max(1.0);
+                clamp(crate::field::along(
+                    clamp(v),
+                    &range,
+                    step,
+                    stops.copysign(amount),
+                ))
+            } else {
+                clamp(v + amount)
+            }
+        };
         let id = response.id;
         let enabled = ui.is_enabled();
         let focused = enabled && response.has_focus();
@@ -401,7 +418,7 @@ impl Widget for Slider<'_> {
                         effects,
                         &Chrome::of(ui.ctx()).style,
                     );
-                    *value = value_on_step(clamp(*value + amount));
+                    *value = moved_by(*value, amount);
                 };
             match event {
                 Event::PointerMoved(to) => gesture.feed_with_tokens(
