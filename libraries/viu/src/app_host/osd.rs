@@ -1392,10 +1392,30 @@ mod tests {
             // Measured on main with the same 72 px margin and 2.5 device scale.
             let scene = json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160});
             for (scale, edge, backing, ink) in [
-                (1.5, "top", [581.6, 71.6, 372.4, 96.4], [594., 84., 348., 72.]),
-                (1.5, "bottom", [581.6, 695.6, 372.4, 96.4], [594., 708., 348., 72.]),
-                (2., "top", [523.6, 71.6, 488.4, 120.4], [536., 84., 464., 96.]),
-                (2., "bottom", [523.6, 671.6, 488.4, 120.4], [536., 684., 464., 96.]),
+                (
+                    1.5,
+                    "top",
+                    [581.6, 71.6, 372.4, 96.4],
+                    [594., 84., 348., 72.],
+                ),
+                (
+                    1.5,
+                    "bottom",
+                    [581.6, 695.6, 372.4, 96.4],
+                    [594., 708., 348., 72.],
+                ),
+                (
+                    2.,
+                    "top",
+                    [523.6, 71.6, 488.4, 120.4],
+                    [536., 84., 464., 96.],
+                ),
+                (
+                    2.,
+                    "bottom",
+                    [523.6, 671.6, 488.4, 120.4],
+                    [536., 684., 464., 96.],
+                ),
             ] {
                 let item = Frame::at_text_scale(scene.clone(), edge, 72, scale).draw();
                 for (field, [x, y, width, height]) in
