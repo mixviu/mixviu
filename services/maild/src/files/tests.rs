@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::mailstore::files::ChatFile;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// A clock that tests move, and one place at which to stop as a crash would.
+#[derive(Default)]
+pub(crate) struct Testing {
+    later: AtomicI64,
+    stop: Mutex<Option<String>>,
+}
+
+impl Testing {
+    pub fn later(&self) -> i64 {
+        self.later.load(Ordering::Relaxed)
+    }
+
+    pub fn pass(&self, time: Duration) {
+        self.later.fetch_add(millis(time), Ordering::Relaxed);
+    }
+
+    pub fn stop_at(&self, point: &str) {
+        *self.stop.lock().unwrap() = Some(point.into());
+    }
+
+    pub fn point(&self, name: &str) {
+        let mut stop = self.stop.lock().unwrap();
+        if stop.as_deref() == Some(name) {
+            stop.take();
+            drop(stop);
+            panic!("stopped at {name}");
+        }
+    }
+}
+
+/// blobd as maild sees it: real files, pins by owner, shares and a sweep.
+pub(crate) struct Stand {
+    root: tempfile::TempDir,
+    pub state: Mutex<State>,
+}
+
+pub(crate) struct State {
+    pub pins: BTreeSet<(String, String)>,
+    pub down: bool,
+    /// Do this command, then lose the answer.
+    pub lose: Option<&'static str>,
+    pub share: u64,
+    pub total: u64,
+    pub lane: String,
+    pub calls: Vec<String>,
+}
+
+impl Stand {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            root: tempfile::tempdir().unwrap(),
+            state: Mutex::new(State {
+                pins: BTreeSet::new(),
+                down: false,
+                lose: None,
+                share: 1 << 40,
+                total: 1 << 40,
+                lane: String::new(),
+                calls: Vec::new(),
+            }),
+        })
+    }
+
+    pub fn path(&self, hash: &str) -> PathBuf {
+        mds::blob::blob_path(self.root.path(), &mds::blob::from_hex(hash).unwrap())
+    }
+
+    /// Bytes that are there without anyone's pin, as another service's are.
+    pub fn plant(&self, bytes: &[u8]) -> String {
+        let source = self.root.path().join("source");
+        std::fs::write(&source, bytes).unwrap();
+        let (hash, _) =
+            mds::blob::put_path(self.root.path(), &source, mds::blob::PutMode::Copy).unwrap();
+        std::fs::remove_file(source).unwrap();
+        mds::blob::hex(&hash)
+    }
+
+    pub fn pins(&self, owner: &str) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let of_owner = state.pins.iter().filter(|(name, _)| name == owner);
+        of_owner.map(|(_, hash)| hash.clone()).collect()
+    }
+
+    fn size(&self, hash: &str) -> Option<u64> {
+        std::fs::metadata(self.path(hash)).ok().map(|file| file.len())
+    }
+
+    fn used(&self, state: &State, owner: Option<&str>) -> u64 {
+        let counted = state.pins.iter().filter(|(name, _)| owner.is_none_or(|o| o == name));
+        counted.map(|(_, hash)| self.size(hash).unwrap_or(0)).sum()
+    }
+
+    fn pin(&self, state: &mut State, owner: &str, hash: &str) -> Result<bool, CallError> {
+        let size = self
+            .size(hash)
+            .ok_or_else(|| CallError::Refused("blob is not here".into()))?;
+        let key = (owner.to_owned(), hash.to_owned());
+        if state.pins.contains(&key) {
+            return Ok(false);
+        }
+        if self.used(state, Some(owner)) + size > state.share
+            || self.used(state, None) + size > state.total
+        {
+            return Err(CallError::Refused("quota".into()));
+        }
+        Ok(state.pins.insert(key))
+    }
+
+    fn answer(&self, command: &str, args: &Value) -> Result<Value, CallError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(command.into());
+        if state.down {
+            return Err(CallError::Failed("blobd is down".into()));
+        }
+        let owner = args["owner"].as_str().unwrap_or_default();
+        let hash = args["blob"].as_str().map_or("", |id| &id[3..]);
+        let answer = match command {
+            "blob.put" => {
+                assert_eq!(args["mode"], "reflink");
+                assert!(args.get("name").is_none() && args.get("mime").is_none());
+                let source = PathBuf::from(args["path"].as_str().unwrap());
+                let size = std::fs::metadata(&source).unwrap().len();
+                if self.used(&state, Some(owner)) + size > state.share {
+                    return Err(CallError::Refused("quota".into()));
+                }
+                let (hash, size) =
+                    mds::blob::put_path(self.root.path(), &source, mds::blob::PutMode::Reflink)
+                        .map_err(|err| CallError::Refused(err.to_string()))?;
+                let hash = mds::blob::hex(&hash);
+                self.pin(&mut state, owner, &hash)?;
+                json!({"blob": blob_id(&hash), "size": size})
+            }
+            "blob.pin" => json!({"pinned": self.pin(&mut state, owner, hash)?}),
+            "blob.unpin" => {
+                json!({"pinned": state.pins.remove(&(owner.to_owned(), hash.to_owned()))})
+            }
+            "blob.stat" => {
+                let pins: Vec<_> = state.pins.iter().filter(|(_, held)| held == hash).collect();
+                json!({
+                    "present": self.size(hash).is_some(), "size": self.size(hash),
+                    "pins": pins.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                })
+            }
+            "blob.path" => {
+                self.size(hash)
+                    .ok_or_else(|| CallError::Refused("blob is not here".into()))?;
+                json!({"path": self.path(hash)})
+            }
+            "blob.quota" => json!({
+                "owners": {owner: {"used": self.used(&state, Some(owner)), "limit": state.share, "reserved": 0}},
+                "total": {"used": self.used(&state, None), "limit": state.total, "reserved": 0},
+            }),
+            "blob.gc" => {
+                let kept: BTreeSet<_> = state.pins.iter().map(|(_, hash)| hash.clone()).collect();
+                for hash in self.stored() {
+                    if !kept.contains(&hash) {
+                        std::fs::remove_file(self.path(&hash)).unwrap();
+                    }
+                }
+                json!({"skipped": {"young": 0}})
+            }
+            "blob.props.get" => json!({"bind": state.lane}),
+            other => panic!("unexpected {other}"),
+        };
+        if state.lose == Some(command) {
+            state.lose = None;
+            return Err(CallError::Failed("the answer was lost".into()));
+        }
+        Ok(answer)
+    }
+
+    /// Every blob on disk.
+    pub fn stored(&self) -> Vec<String> {
+        fn walk(directory: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), found);
+                } else if name.len() == 64 {
+                    found.push(name);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(self.root.path(), &mut found);
+        found.sort();
+        found
+    }
+}
+
+impl Blobd for Stand {
+    fn call<'a>(&'a self, command: &'a str, args: Value, _wait: Duration) -> Answer<'a> {
+        Box::pin(async move { self.answer(command, &args) })
+    }
+}
+
+/// One account's files, without the rest of maild.
+struct Bench {
+    files: Arc<Files>,
+    worker: Option<Worker>,
+    stand: Arc<Stand>,
+    set: SetId,
+    owner: String,
+    _root: tempfile::TempDir,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mds = Arc::new(SqliteCasMds::open(root.path()).unwrap());
+        let set = SetId(uuid::Uuid::new_v4());
+        mds.create_set(&set).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts(chat_key TEXT); INSERT INTO accounts VALUES('key');",
+        )
+        .unwrap();
+        let stand = Stand::new();
+        let (files, worker) = Files::new(mds, Arc::new(Mutex::new(db)), stand.clone());
+        Self {
+            files,
+            worker: Some(worker),
+            stand,
+            set,
+            owner: owner("key"),
+            _root: root,
+        }
+    }
+
+    async fn hold(&self, hash: &str) -> Result<Taken, FileError> {
+        self.files
+            .hold(self.set, self.owner.clone(), vec![hash.into()], CALL_WAIT)
+            .await
+    }
+
+    fn upload(&self, hash: &str, expires_at: i64) {
+        let file = ChatFile {
+            hash: hash.into(),
+            name: "a.txt".into(),
+            kind: "text/plain".into(),
+            size: 5,
+        };
+        table::add_upload(&self.files.mds, &self.set, &file, expires_at).unwrap();
+    }
+
+    fn held(&self) -> i64 {
+        self.files
+            .mds
+            .with_set_read(&self.set, |db| {
+                Ok(db
+                    .query_row("SELECT COUNT(*) FROM mail_file_pins", [], |r| r.get(0))
+                    .unwrap())
+            })
+            .unwrap()
+    }
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+
+#[tokio::test]
+async fn an_upload_keeps_its_pin_until_it_expires() {
+    let b = Bench::new();
+    let hash = b.stand.plant(b"bytes");
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, 5).await.unwrap();
+    // The check cannot run between the pin and the row that needs it.
+    let (dropped, next) = b.files.release(b.set).await;
+    assert!(!dropped && next.is_some());
+    assert_eq!(b.stand.pins(&b.owner), [hash.clone()]);
+    b.upload(&hash, b.files.now() + millis(DAY));
+    taken.finish().await;
+
+    let (dropped, next) = b.files.release(b.set).await;
+    assert!(!dropped);
+    assert!(next.unwrap() > b.files.now());
+    b.files.testing.pass(DAY);
+    let (dropped, next) = b.files.release(b.set).await;
+    assert!(dropped);
+    assert_eq!(next, None);
+    assert_eq!(b.held(), 0);
+    assert!(b.stand.pins(&b.owner).is_empty());
+    b.files.sweep().await.unwrap();
+    assert!(b.stand.stored().is_empty());
+}
+
+#[tokio::test]
+async fn a_pin_left_by_a_stop_is_given_back() {
+    for stop in ["held", "pinned", "unpinned"] {
+        let b = Bench::new();
+        let hash = b.stand.plant(b"bytes");
+        b.files.testing.stop_at(stop);
+        let stopped = {
+            let (files, set, owner, hash) = (b.files.clone(), b.set, b.owner.clone(), hash.clone());
+            tokio::spawn(async move {
+                let mut taken = files
+                    .hold(set, owner, vec![hash.clone()], CALL_WAIT)
+                    .await
+                    .unwrap();
+                taken.pin(&hash, 5).await.unwrap();
+                files.point("pinned");
+                taken.finish().await;
+                files.release(set).await;
+            })
+            .await
+        };
+        assert!(stopped.unwrap_err().is_panic(), "{stop}");
+        assert_eq!(b.held(), 1, "{stop}");
+        // A call from before the stop could still be running in blobd.
+        b.files.testing.pass(CALL_WAIT + LATE_CALL);
+        b.files.release(b.set).await;
+        assert_eq!(b.held(), 0, "{stop}");
+        assert!(b.stand.pins(&b.owner).is_empty(), "{stop}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_looked_up_and_an_unknown_one_waits() {
+    let b = Bench::new();
+    let hash = b.stand.plant(b"bytes");
+    b.stand.state.lock().unwrap().lose = Some("blob.pin");
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, 5).await.unwrap();
+    drop(taken);
+
+    let mut taken = b.hold(&hash).await.unwrap();
+    b.stand.state.lock().unwrap().down = true;
+    assert!(matches!(
+        taken.pin(&hash, 5).await,
+        Err(FileError::Unavailable)
+    ));
+    taken.finish().await;
+    b.stand.state.lock().unwrap().down = false;
+    // Judging it now could miss a pin that blobd is only about to take.
+    assert!(!b.files.release(b.set).await.0);
+    assert_eq!(b.held(), 1);
+    b.files.testing.pass(CALL_WAIT + LATE_CALL);
+    // And a blobd that is away keeps the note for another time.
+    b.stand.state.lock().unwrap().down = true;
+    let (dropped, next) = b.files.release(b.set).await;
+    assert!(!dropped && next.is_some());
+    assert_eq!(b.held(), 1);
+    b.stand.state.lock().unwrap().down = false;
+    assert!(b.files.release(b.set).await.0);
+    assert_eq!(b.held(), 0);
+}
+
+#[tokio::test]
+async fn the_worker_gives_back_the_pins_of_a_removed_account() {
+    let mut b = Bench::new();
+    let hash = b.stand.plant(b"bytes");
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, 5).await.unwrap();
+    b.upload(&hash, b.files.now() + millis(DAY));
+    taken.finish().await;
+    let worker = b.worker.take().unwrap().spawn();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(b.stand.pins(&b.owner), [hash.clone()]);
+    // Nothing is due, so it says nothing to blobd.
+    let calls = b.stand.state.lock().unwrap().calls.len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(b.stand.state.lock().unwrap().calls.len(), calls);
+
+    b.files
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts", [])
+        .unwrap();
+    b.files.look_everywhere();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !b.stand.stored().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(b.held(), 0);
+    worker.abort();
+}

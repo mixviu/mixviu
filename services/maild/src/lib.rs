@@ -24,6 +24,7 @@ pub mod config;
 pub mod dav;
 pub mod db;
 pub mod dkim_rebuild;
+pub(crate) mod files;
 pub mod imap;
 pub mod jmap;
 pub mod keyword;

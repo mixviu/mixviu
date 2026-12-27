@@ -47,8 +47,7 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
-#[cfg(test)]
-pub(crate) fn create_benchmark_schema(db: &rusqlite::Connection) -> mds::Result<()> {
+pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)
 }
 
@@ -57,7 +56,7 @@ std::thread_local! {
     pub(crate) static LAST_CHAT_COMMIT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) const VISIBLE: &str = "
+pub(crate) const VISIBLE: &str = "
     EXISTS(SELECT 1 FROM membership WHERE item_id=l.item_id)
     AND NOT EXISTS(
         SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
@@ -78,6 +77,8 @@ pub struct ChatEvent {
 pub(super) struct ChatChanges {
     pub events: Vec<ChatEvent>,
     pub only_chat: bool,
+    /// A line lost its message, and files went with it.
+    pub released: bool,
 }
 
 pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
@@ -242,9 +243,14 @@ pub(super) fn finish_mutations(
         } else {
             false
         };
+    let released = files::drop_dead_lines(db, true)?;
     db.execute("DELETE FROM mail_chat_pending", [])
         .map_err(sql)?;
-    Ok(ChatChanges { events, only_chat })
+    Ok(ChatChanges {
+        events,
+        only_chat,
+        released,
+    })
 }
 
 #[derive(Debug)]
@@ -647,7 +653,7 @@ impl SqliteMailStore {
         };
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
-                tx.tx().execute_batch(SCHEMA).map_err(sql)?;
+                create_schema(tx.tx())?;
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(

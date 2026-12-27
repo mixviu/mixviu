@@ -1993,7 +1993,7 @@ mod push_tests {
     #[tokio::test]
     #[ignore = "optimised mixed-list and live delivery timing fixture"]
     async fn chat_list_lines_search_and_commit_event_timings() {
-        use crate::mailstore::chat::{Chat, LAST_CHAT_COMMIT, create_benchmark_schema};
+        use crate::mailstore::chat::{Chat, LAST_CHAT_COMMIT, create_schema};
         use crate::mailstore::{EmailImport, account_id_to_setid};
         use mds::{ContainerAttrs, Flags, Tags};
         use serde_json::json;
@@ -2047,7 +2047,7 @@ mod push_tests {
         let set = account_id_to_setid(account);
         store.mds().with_set_tx(&set, |tx| {
             let db = tx.tx();
-            create_benchmark_schema(db)?;
+            create_schema(db)?;
             db.execute("INSERT INTO mail_chat_box VALUES (1,?1)",[box_id.0.to_string()]).unwrap();
             for (n,key) in keys.iter().enumerate() {
                 db.execute("INSERT INTO mail_chats(chat_id,peer_key,last_seq,newest_seq,unread) VALUES(?1,?2,500,500,500)",
