@@ -504,7 +504,7 @@ on test.edit
   publish_email();reply(0,json_encode({window:$test_key}))
 end
 on test.draft
-  reply(0,json_encode({draft:exists(path_join(viu_app_dirs("email").state,"drafts/"..$composers[$test_key].draft_id..".json")),error:$composers[$test_key].error}))
+  reply(0,json_encode({draft:exists(composer_draft_path($composers[$test_key])),error:$composers[$test_key].error}))
 end
 fn test_draft($key)=exists(composer_draft_path($composers[$key]))
 on test.attachment
@@ -541,7 +541,8 @@ end
         complete(&runtime, &rx);
         runtime.event("test.draft".into(), json!({})).unwrap();
         let state = complete(&runtime, &rx).reply.unwrap().body;
-        assert_eq!(state["draft"], kept, "{body:?}, sending: {sending}: {state}");
+        let expected = json!({"draft":kept,"error":null});
+        assert_eq!(state, expected, "{body:?}, sending: {sending}");
     }
     // The only attachment removed, by its own button and by the menu.
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
