@@ -35,8 +35,8 @@ accesskit_unix and atspi require zbus 5.
   `Fields::set`, so that both decoders share it. Its arms are unchanged.
 - `src/message/mod.rs`, `src/connection/socket/mod.rs`: both places that decode
   the fields of a received message use `EncodedFields`. The socket returns
-  `Missing file descriptors` when a message needs more descriptors than the
-  handshake left buffered.
+  `Missing file descriptors` when a message needs more descriptors than were
+  already buffered.
 - `src/message/header.rs`: unknown flags are dropped, not refused.
 
 A header with known fields only is decoded as before. Code 0, which the
