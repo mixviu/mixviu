@@ -19,6 +19,13 @@ for $argv in [["plan"],["create","--dry-run"],["--id","246","status"],["--id","2
     raise("TEST","mixit install " .. join($argv," ") .. ": exit " .. to_string($r.exit_code) .. " " .. $r.stdout .. $r.stderr)
   end
 end
+-- A syntactically safe but incomplete version must reach the shared
+-- parser inside the embedded install command before any host checks.
+$pin = run_argv([$static,"install","--id","246","--version","1.0","upgrade"],{timeout:20})
+if $pin.exit_code != 1 or not starts_with($pin.stderr,"VERSION: Invalid release version.") then
+  raise("TEST","Embedded upgrade version check: " .. $pin.stdout .. $pin.stderr)
+end
+print("Embedded install upgrade version check PASS")
 for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix","tools/try_check.mix","tools/try_download_size.mix","tools/release_static.mix","tools/release_deps.mix","tools/release_stage.mix","tools/release_stage_check.mix","tools/release_stage_test.mix","tools/install.mix","tools/bundle_units.mix",
   "engines/viud/scripts/desktop_scenes.mix","engines/viud/scripts/lib/desktop_scenes.mix","engines/viud/scripts/lib/scenes.mix","engines/viud/tests/desktop-scenes.mix",
   "engines/viud/scripts/desktop_ready.mix","engines/viud/scripts/lib/desktop_readiness.mix","engines/viud/tests/desktop-readiness.mix"]

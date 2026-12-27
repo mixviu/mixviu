@@ -75,7 +75,9 @@ fn install_parse($argv)
   if ($o["release-dir"] == nil) != ($o["trust-file"] == nil) or ($o["release-dir"] == nil and $o["revoked-file"] != nil) then
     refuse("USAGE","Use --release-dir DIR --trust-file FILE [--revoked-file FILE] for a local release. For the published release, run " .. install_hint($o,$action,{"release-dir":nil,"trust-file":nil,"revoked-file":nil}))
   end
-  if not re_match($o.version ?? $install_version,'^[0-9][A-Za-z0-9.+-]*$') then
+  -- Reject malformed pins before host checks, including in embedded mixit.
+  $pin = $o.version ?? $install_version
+  if not re_match($pin,'^[0-9][A-Za-z0-9.+-]*$') or ($action == "upgrade" and install_semver($pin) == nil) then
     refuse("VERSION","Invalid release version. Run " .. install_hint($o,$action,{version:$install_version}))
   end
   for $key in ["node","bridge","storage"]
