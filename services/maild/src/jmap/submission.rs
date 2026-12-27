@@ -61,6 +61,7 @@ pub async fn set(
                     let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
                         Some(crate::submission_guard::Refusal::Recipient) => "forbiddenToSend",
                         Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
+                        None if e.is::<ChatSubmission>() => "forbiddenToSend",
                         None => "serverFail",
                     };
                     let description = if kind == "serverFail" {
@@ -118,6 +119,17 @@ pub(crate) async fn create_submission_strict(
     create_submission(db, mailstore, aliases_runtime, account_id, obj, true).await
 }
 
+#[derive(Debug)]
+struct ChatSubmission;
+
+impl std::fmt::Display for ChatSubmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A chat line cannot be submitted as email. Write a new email instead.")
+    }
+}
+
+impl std::error::Error for ChatSubmission {}
+
 async fn create_submission(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
@@ -160,10 +172,15 @@ async fn create_submission(
     // ownership gate has no analogue in the CAS world.
     let ms_for_get = mailstore.clone();
     let record =
-        tokio::task::spawn_blocking(move || ms_for_get.get_email(account_id, ItemId(email_uuid)))
+        tokio::task::spawn_blocking(move || {
+            let item = ItemId(email_uuid);
+            if ms_for_get.is_chat_item(account_id, item)? {
+                return Err(ChatSubmission.into());
+            }
+            ms_for_get.get_email(account_id, item)
+        })
             .await
-            .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("get_email failed for {}: {e}", sub.email_id))?;
+            .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))??;
 
     // Determine envelope
     let (from_addr, to_addrs) = if let Some(env) = sub.envelope {
