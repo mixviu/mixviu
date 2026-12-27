@@ -199,7 +199,7 @@ async fn an_upload_answers_with_its_hash_and_keeps_one_row() {
     assert_eq!(first["type"], "application/pdf");
     assert_eq!(first["size"], 3_000_000);
     assert_eq!(std::fs::read(s.stand.path(&hash)).unwrap(), bytes);
-    assert_eq!(s.stand.pins(&s.owner(alice)), [hash.clone()]);
+    assert_eq!(s.stand.pins(&s.owner(alice)), std::slice::from_ref(&hash));
     assert_eq!(s.staged(), 0);
 
     tokio::time::sleep(Duration::from_millis(5)).await;
