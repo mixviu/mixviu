@@ -6,6 +6,11 @@ $email_protocol_transport={tokens:{},ambiguous:true}
 $arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$suggest=require("suggest.mix");$printing=require("printing.mix")
 on job.run
   $a=$event.args
+  if $a.chat_lab==true then
+    $chat_lab=require("chat-lab/request.mix")
+    reply(0,json_encode($chat_lab.run_request($a)))
+    return
+  end
   try
     if contains(["email.account.set","email.account.remove","email.account.default","email.account.password.set","email.account.migrate"],$a.command) then
       $answer=$accounts.update($a.command,$a.args,$a.binding)

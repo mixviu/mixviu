@@ -137,6 +137,19 @@ fn line($client,$chat,$text,$id=uuid())
   return $r.created.line
 end
 
+fn seed_history($n,$chat,$size)
+  for $first=1 to $size step 50
+    $client=if floor(($first-1)/50)%2==0 then $n.alex else $n.sam end
+    $create={}
+    for $i=$first to min($size,$first+49)
+      $key=fmt("%06d",$i)
+      $create[$key]={"https://mixviu.ai/jmap/chat":{id:$chat,lineId:uuid(),text:"Fixture history "..$i}}
+    end
+    $answer=jmap_call($client,"Email/set",{create:$create})
+    check(len(keys($answer.created ?? {}))==len(keys($create)),"fixture seed batch failed")
+  end
+end
+
 fn profile($node,$client,$options={})
   $name=split($client.user,"@")[0]
   $path=$node.root.."/"..$name..".json"

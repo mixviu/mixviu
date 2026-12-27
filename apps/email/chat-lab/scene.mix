@@ -5,11 +5,11 @@ citizen: chat-alex
 ---
 ```mix
 {
-  root:{widget:"column",native_spacing:true,gap:8,children:["header","opening","chat","email"]},
+  root:{widget:"column",native_spacing:true,gap:8,children:["header","error","chat","email"]},
   header:{widget:"row",native_spacing:true,gap:8,children:["route","switch"]},
   route:{widget:"control",definition:"= $model.route"},
   switch:{widget:"control",definition:"= $model.switch",on_intent:"chat.intent"},
-  opening:{widget:"control",definition:"= $model.error",hidden:"= !$model.has_error"},
+  error:{widget:"control",definition:"= $model.error",hidden:"= !$model.has_error"},
   chat:{widget:"column",native_spacing:true,gap:6,hidden:"= $model.email",children:["history","lines","composer","buttons"]},
   history:{widget:"row",native_spacing:true,gap:8,children:["older","newer"]},
   older:{widget:"control",definition:"= $model.older",on_intent:"chat.intent"},

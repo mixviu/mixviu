@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 fn call($config,$method,$args)
+  if not re_match($config.base,'^https://127\.0\.0\.1:[0-9]+$') then
+    raise("FIXTURE","The Messages lab needs its loopback fixture")
+  end
   $body={using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","https://mixviu.ai/jmap/chat"],
     methodCalls:[[$method,merge({accountId:$config.account},$args),"chat"]]}
   $request={url:$config.base.."/jmap",method:"POST",body:json_encode($body),

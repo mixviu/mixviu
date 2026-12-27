@@ -8,7 +8,7 @@ if not re_match($config.base,"^https://127\\.0\\.0\\.1:[0-9]+$") then
   raise("FIXTURE","The Messages lab needs its loopback fixture")
 end
 $request=require("request.mix")
-$job_path=path_join(dirname(script_path()),"job.mix")
+$job_path=path_join(dirname(dirname(script_path())),"wire-job.mix")
 $job_source=read_file($job_path)
 $line_rows=[];$pending=nil;$draft="";$chat=nil;$last=0;$wanted=0;$wake=nil;$reading=false;$sending=false
 $show_email=false;$email_body="Opening email…";$error="";$at_bottom=true;$new=0;$jump=0;$more=false
@@ -72,7 +72,7 @@ fn publish_chat($append_hint=nil)
 end
 
 fn request_start($op,$extra={})
-  $a=merge({op:$op,config:$config,chat:$chat},$extra)
+  $a=merge({op:$op,config:$config,chat:$chat,chat_lab:true},$extra)
   if $config.direct==true then
     completed($a,$request.run_request($a))
   else
