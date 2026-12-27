@@ -2754,7 +2754,10 @@ mod tests {
         let ask = json!({"blob": reference::blob_id(&kept), "from": "A"});
         let (rc, reply, _) = citizen.dispatch_from(&command("blob.fetch", "x", ask), &away);
         let reply: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!((rc, &reply["accepted"], &reply["present"]), (0, &json!(true), &json!(false)));
+        assert_eq!(
+            (rc, &reply["accepted"], &reply["present"]),
+            (0, &json!(true), &json!(false))
+        );
         let hidden = sink
             .wait(
                 TOPIC_FETCHED,

@@ -370,7 +370,12 @@ impl Citizen {
         let outcome = self.store.put(std::path::Path::new(path), &opts)?;
         let mut events = Vec::new();
         if outcome.newly_pinned {
-            events.extend(pin_event(&self.store, TOPIC_PINNED, &outcome.reference.hash, &owner));
+            events.extend(pin_event(
+                &self.store,
+                TOPIC_PINNED,
+                &outcome.reference.hash,
+                &owner,
+            ));
         }
         self.append_props_events(before, &mut events);
         Ok((0, outcome.reference.to_json().to_string(), events))
@@ -1736,7 +1741,9 @@ mod tests {
                 c.dispatch_from(&command(name, "tester", body), &CallerId::Local);
             assert_eq!(rc, 0, "{body}");
             assert!(
-                events.iter().all(|e| ![TOPIC_PINNED, TOPIC_UNPINNED].contains(&e.topic)),
+                events
+                    .iter()
+                    .all(|e| ![TOPIC_PINNED, TOPIC_UNPINNED].contains(&e.topic)),
                 "{name}"
             );
         }
