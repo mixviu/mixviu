@@ -1020,7 +1020,11 @@ async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
     tokio::time::pause();
     let mut body = Box::pin(opened.stream(0, SIZE));
     let mut got = body.next().await.unwrap().unwrap().len() as u64;
-    tokio::time::sleep(open::time_for(SIZE) - Duration::from_secs(1)).await;
+    // However long the file is, only what was handed over gives it more time:
+    // the piece that came, and two that wait.
+    let given = open::time_for(3 * 256 * 1024);
+    assert_eq!(given, Duration::from_secs(600 + 12));
+    tokio::time::sleep(given - Duration::from_secs(1)).await;
     assert_eq!(open_files(&path), 1);
     // Nobody polls the body now.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1034,8 +1038,35 @@ async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
     assert!(matches!(end, Some(Err(_))), "{end:?}");
     // Only a few pieces had been read ahead.
     assert!(got <= 1 << 20, "{got}");
-    // 5 GiB at 64 KiB a second, and ten minutes.
-    assert_eq!(open::time_for(5 << 30), Duration::from_secs(81_920 + 600));
+}
+
+/// The slowest line that is allowed takes much longer than ten minutes. One
+/// at half its speed is cut off once it is ten minutes behind.
+#[tokio::test]
+async fn a_slow_download_goes_on_while_it_keeps_up() {
+    use tokio_stream::StreamExt;
+    const SIZE: usize = 50_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE]);
+    tokio::time::pause();
+    for (seconds, whole) in [(4, true), (8, false)] {
+        let started = tokio::time::Instant::now();
+        let opened = b.files.reading(b.set, &hash).open(SIZE as u64).await;
+        let mut body = Box::pin(opened.unwrap().stream(0, SIZE as u64));
+        let mut got = 0;
+        let end = loop {
+            match body.next().await {
+                Some(Ok(piece)) => got += piece.len(),
+                end => break end,
+            }
+            // 256 KiB in four seconds is the slowest rate.
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        };
+        assert_eq!((end.is_none(), got == SIZE), (whole, whole), "{end:?}");
+        let lasted = started.elapsed().as_secs();
+        let expected = if whole { 750..800 } else { 1200..1260 };
+        assert!(expected.contains(&lasted), "{lasted}");
+    }
 }
 
 #[tokio::test]

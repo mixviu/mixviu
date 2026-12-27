@@ -107,8 +107,10 @@ logs a warning.
 
 An account can have four uploads in progress, and they count against its share.
 Each may take ten minutes and the time its length needs at 256 KiB a second. A
-download may take ten minutes and its length at 64 KiB a second; after that the
-client can go on with a range.
+download may take ten minutes and the time that the bytes sent so far need at
+64 KiB a second, so one that the client doesn't read ends after about ten
+minutes. The client can go on with a range. Until a download ends, its file
+counts in the account's share, also when it has been deleted.
 
 ## Ingress authentication
 

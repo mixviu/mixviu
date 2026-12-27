@@ -12,12 +12,13 @@ use tokio_stream::Stream;
 const READ_SIZE: u64 = 256 * 1024;
 /// Pieces that wait for a client which reads slowly.
 const AHEAD: usize = 2;
-/// The longest for a whole download: this, and its length at the slowest rate.
+/// The longest for a download: this, and the time that the bytes handed over so
+/// far need at the slowest rate.
 const TIME: Duration = Duration::from_secs(600);
 const SLOWEST: u64 = 64 * 1024;
 
-pub(super) fn time_for(length: u64) -> Duration {
-    TIME + Duration::from_secs(length / SLOWEST)
+pub(super) fn time_for(sent: u64) -> Duration {
+    TIME + Duration::from_secs(sent / SLOWEST)
 }
 
 /// The downloads of one file by one account.
@@ -179,23 +180,28 @@ impl Opened {
     ) -> impl Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static {
         let (pieces, mut ready) = mpsc::channel(AHEAD);
         let opened = Arc::new(self);
-        tokio::spawn(tokio::time::timeout(time_for(length), async move {
+        tokio::spawn(async move {
+            let started = tokio::time::Instant::now();
             let mut sent = 0;
             while sent < length {
                 let size = (length - sent).min(READ_SIZE) as usize;
                 // A read that outlives this task still has the file open, and
                 // so a part of `opened`.
                 let file = opened.clone();
-                let read = tokio::task::spawn_blocking(move || file.read(start + sent, size)).await;
-                let read = read.unwrap_or_else(|err| Err(err.into()));
-                let failed = read.is_err();
-                // The other end goes away with the client.
-                if pieces.send(read).await.is_err() || failed {
+                let read = tokio::task::spawn_blocking(move || file.read(start + sent, size));
+                let hand_over = async {
+                    let read = read.await.unwrap_or_else(|err| Err(err.into()));
+                    let whole = read.is_ok();
+                    // The other end goes away with the client.
+                    pieces.send(read).await.is_ok() && whole
+                };
+                let end = started + time_for(sent);
+                if tokio::time::timeout_at(end, hand_over).await != Ok(true) {
                     return;
                 }
                 sent += size as u64;
             }
-        }));
+        });
         async_stream::try_stream! {
             let mut left = length;
             while left > 0 {
