@@ -352,6 +352,7 @@ pub async fn build_runtime_with_sockets(
     let mut mailstore = mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname);
     mailstore.max_message_size = cfg.max_message_size.unwrap_or(mailstore.max_message_size);
     let mailstore = Arc::new(mailstore);
+    mailstore.upgrade_chats()?;
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
     let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();

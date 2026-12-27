@@ -823,6 +823,90 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
 }
 
 #[tokio::test]
+async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
+    let f = Fixture::new().await;
+    f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let first = f.send(f.alice, start(BOB, "first")).await;
+    let id = first["chatId"].as_str().unwrap();
+    let carol = create_account(&f.db, "carol@example.com");
+    let sql = |account: i32, statement: &str| {
+        f.store
+            .mds()
+            .with_set_tx(&account_id_to_setid(account), |tx| {
+                tx.tx()
+                    .execute_batch(statement)
+                    .map_err(|err| mds::Error::Other(err.to_string()))
+            })
+            .unwrap();
+    };
+    // Move the past back, so that the dates differ without waiting.
+    sql(
+        f.alice,
+        "UPDATE mail_chats SET started_at=1000; UPDATE item SET received_at=1000;",
+    );
+    f.send(f.alice, start("carol@example.com", "between")).await;
+    let list = || async {
+        email::query(
+            &f.db,
+            &f.store,
+            f.alice,
+            json!({"calculateTotal":true,(PROPERTY):{"show":"chats"}}),
+        )
+        .await
+        .unwrap()
+    };
+    let row = |page: &Value, at: usize| {
+        page[PROPERTY]["chats"][page["ids"][at].as_str().unwrap()].clone()
+    };
+    let page = list().await;
+    assert_eq!(row(&page, 1)["id"], id);
+    assert_eq!(row(&page, 1)["startedAt"], "1970-01-01T00:00:01.000Z");
+    assert_eq!(row(&page, 1)["newestAt"], "1970-01-01T00:00:01.000Z");
+
+    // A new line moves the row up. Its start stays.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    f.send(f.alice, start(BOB, "second")).await;
+    let page = list().await;
+    assert_eq!(row(&page, 0)["id"], id);
+    assert_eq!(row(&page, 0)["startedAt"], "1970-01-01T00:00:01.000Z");
+    assert_ne!(row(&page, 0)["newestAt"], "1970-01-01T00:00:01.000Z");
+    f.store
+        .delete_email(f.alice, item(&first["id"]))
+        .unwrap();
+    let got = |account| async move {
+        f.chat_call(account, "Chat/get", json!({"ids":[id]}))
+            .await
+            .unwrap()["list"][0]
+            .clone()
+    };
+    let row = got(f.alice).await;
+    assert_eq!((&row["lines"], &row["newestSeq"]), (&json!(1), &json!(2)));
+    assert_eq!(row["startedAt"], "1970-01-01T00:00:01.000Z");
+
+    // Stores of the first builds have no such column.
+    for account in [f.alice, f.bob, carol] {
+        sql(account, "ALTER TABLE mail_chats DROP COLUMN started_at;");
+    }
+    sql(f.bob, "UPDATE item SET received_at=2000;");
+    sql(carol, "DELETE FROM membership; DELETE FROM item;");
+    let before = datetime::Utc::now().timestamp_millis();
+    f.store.upgrade_chats().unwrap();
+    f.store.upgrade_chats().unwrap();
+    assert_eq!(got(f.bob).await["startedAt"], "1970-01-01T00:00:02.000Z");
+    let row = got(f.alice).await;
+    assert_eq!(row["startedAt"], row["newestAt"]);
+    let started: i64 = f
+        .store
+        .mds()
+        .with_set_read(&account_id_to_setid(carol), |db| {
+            db.query_row("SELECT started_at FROM mail_chats", [], |r| r.get(0))
+                .map_err(|err| mds::Error::Other(err.to_string()))
+        })
+        .unwrap();
+    assert!(started >= before);
+}
+
+#[tokio::test]
 async fn mixed_list_uses_projections_without_loading_message_payloads() {
     let f = Fixture::new().await;
     f.mailbox(f.alice, "Inbox", Some("\\Inbox"));

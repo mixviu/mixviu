@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     archived_seq INTEGER NOT NULL DEFAULT 0,
     newest_seq INTEGER NOT NULL DEFAULT 0,
     unread INTEGER NOT NULL DEFAULT 0,
-    starred INTEGER NOT NULL DEFAULT 0
+    starred INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
     ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
@@ -343,6 +344,15 @@ fn has_schema(db: &rusqlite::Connection) -> mds::Result<bool> {
     .map_err(sql)
 }
 
+fn has_start_date(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='started_at')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 fn mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
     let id: Option<String> = tx
         .tx()
@@ -413,6 +423,52 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 }
 
 impl SqliteMailStore {
+    /// Run once before serving. A store filed by a maild without
+    /// `started_at` gets the column, and each chat without a date gets that
+    /// of its first line.
+    pub(crate) fn upgrade_chats(&self) -> Result<()> {
+        for set in self.mds.list_sets()? {
+            let current = self.mds.with_set_read(&set, |db| {
+                if !has_schema(db)? {
+                    return Ok(Some(true));
+                }
+                if !has_start_date(db)? {
+                    return Ok(None);
+                }
+                db.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map(Some)
+                .map_err(sql)
+            })?;
+            if current == Some(true) {
+                continue;
+            }
+            self.mds.with_set_tx(&set, |tx| {
+                if !has_start_date(tx.tx())? {
+                    tx.tx()
+                        .execute(
+                            "ALTER TABLE mail_chats ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
+                            [],
+                        )
+                        .map_err(sql)?;
+                }
+                tx.tx()
+                    .execute(
+                        "UPDATE mail_chats SET started_at=COALESCE((
+                             SELECT i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
+                             WHERE l.chat_id=mail_chats.chat_id ORDER BY l.seq LIMIT 1
+                         ),?1) WHERE started_at=0",
+                        [datetime::Utc::now().timestamp_millis()],
+                    )
+                    .map_err(sql)
+            })?;
+        }
+        Ok(())
+    }
+
     fn read_chat<T: Default>(
         &self,
         account: AccountId,
@@ -621,8 +677,8 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic) VALUES (?1,?2,?3)",
-                    params![chat.id, chat.peer_key, chat.topic],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at) VALUES (?1,?2,?3,?4)",
+                    params![chat.id, chat.peer_key, chat.topic, message.received_at],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
