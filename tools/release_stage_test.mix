@@ -340,6 +340,7 @@ try
   -- does the same upgrade.
   $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'"
   $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:30})
+  if $r.exit_code == nil then raise("TEST","the installer gave no answer: " .. $r.stdout .. $r.stderr) end
   if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. "\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
     raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
   end
@@ -365,6 +366,7 @@ try
   $opted_in = read_link($prefix)
   remove($prefix .. "/bin/indexd")
   $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:30})
+  if $r.exit_code == nil then raise("TEST","the installer gave no answer: " .. $r.stdout .. $r.stderr) end
   if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. " --skip-deps\n") or contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
     raise("TEST","installer ignored the indexd receipt")
   end
