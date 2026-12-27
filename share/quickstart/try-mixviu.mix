@@ -373,7 +373,7 @@ fn resume_command($u,$flags,$source)
 end
 fn upgrade_plan($p,$s,$version,$running,$free,$retry,$flags,$source=nil)
   $cmd = $trial_command .. $flags
-  $fresh = re_replace($retry," upgrade$"," start")
+  $fresh = re_replace($retry,"( --dry-run)? upgrade$"," start")
   if not owned($p) then refuse("STATE","No trial. Run " .. $fresh) end
   $u = $s.upgrade
   if $u != nil then
@@ -1742,6 +1742,13 @@ fn test_upgrade_resume($dir,$new,$cli)
     raise("TEST","Accepted invalid version")
   catch $msg
     if not contains($msg,$opts .. " upgrade") then raise("TEST",$msg) end
+  end
+  -- A dry run may still name the start that replaces a removed trial: that one has to be real.
+  try
+    upgrade_plan($p,$s,"0.0.1",false,6291456,re_replace($retry," upgrade$"," --dry-run upgrade")," --headless-host",$src)
+    raise("TEST","Accepted a downgrade")
+  catch $msg
+    if not contains($msg,"Cannot downgrade") or not ends_with($msg,$opts .. " start") then raise("TEST","Wrong start command: " .. $msg) end
   end
   $scale = run_argv(concat($cli,["upgrade","--scale","2","--dry-run","--test-root",$dir]),{timeout:5})
   if $scale.exit_code != 1 or not contains($scale.stderr,"Upgrade keeps the saved scale") or not ends_with(trim($scale.stderr)," --dry-run upgrade") then raise("TEST","Wrong refusal of upgrade --scale: " .. $scale.stderr) end
