@@ -1322,8 +1322,8 @@ fn alt_chord_button_sends_the_client_one_leave_and_enter() {
     assert_eq!(h.client.state.buttons, [], "viud took the button");
 }
 
-/// The leave ends the client's selection offers; new ones come right before
-/// the enter, as the protocol has it, so a paste after the chord still works.
+/// The leave ends the client's selection offers; new ones follow the enter, as
+/// after a real focus change, so a paste after the chord still works.
 #[test]
 fn alt_chord_offers_the_selections_again() {
     use testkit::client::KeyboardEvent::{Clipboard, Enter, Key, Leave, Modifiers, Primary};
@@ -1344,10 +1344,10 @@ fn alt_chord_offers_the_selections_again() {
             Modifiers(MOD_ALT),
             Key(EV_ALT, true),
             Leave,
-            Clipboard(true),
-            Primary(true),
             Enter(vec![EV_ALT]),
             Modifiers(MOD_ALT),
+            Clipboard(true),
+            Primary(true),
         ]
     );
     assert_ne!(h.client.state.clipboard.selections[&0], offer);

@@ -316,7 +316,9 @@ impl Dispatch {
     /// clear its password field on the leave: under a session lock it gets none.
     ///
     /// On the wire only. The keyboard focus does not move, so nothing here
-    /// calls `focus_changed`: no focus event, no Bus traffic.
+    /// calls `focus_changed`: no focus event, no Bus traffic. Like any key the
+    /// client gets, the modifiers count as the person's input to that surface
+    /// (`surface_input`).
     pub fn press_taken(&mut self, before: Option<&WlSurface>) {
         use smithay::input::keyboard::{KeyboardTarget, keysyms};
         use smithay::reexports::wayland_server::Resource as _;
@@ -367,23 +369,24 @@ impl Dispatch {
                 return false;
             }
             KeyboardTarget::leave(&surface, &seat, self, serial);
-            // The leave ends the client's selection offers, and Smithay sends
-            // new ones only when the focused client changes. Without these a
-            // toolkit that drops them could not paste until the next copy. The
-            // protocol puts them immediately before the enter.
-            let display = self.output.display_handle.clone();
-            let client = display.get_client(surface.id()).ok();
-            set_data_device_focus(&display, &seat, None);
-            set_primary_focus(&display, &seat, None);
-            set_data_device_focus(&display, &seat, client.clone());
-            set_primary_focus(&display, &seat, client);
             KeyboardTarget::enter(&surface, &seat, self, held, serial);
             true
         });
-        if told {
-            KeyboardTarget::modifiers(&surface, &seat, self, modifiers, serial);
-            self.seat.alt_chord_told = true;
+        if !told {
+            return;
         }
+        KeyboardTarget::modifiers(&surface, &seat, self, modifiers, serial);
+        self.seat.alt_chord_told = true;
+        // The leave ended the client's selection offers, and Smithay sends new
+        // ones only when the focused client changes. Without these a toolkit
+        // that drops them could not paste until the next copy. The order on
+        // the wire is that of a real focus change (`focus_changed`).
+        let display = self.output.display_handle.clone();
+        let client = display.get_client(surface.id()).ok();
+        set_data_device_focus(&display, &seat, None);
+        set_primary_focus(&display, &seat, None);
+        set_data_device_focus(&display, &seat, client.clone());
+        set_primary_focus(&display, &seat, client);
     }
 
     /// All future focus-moving paths must use this hook, including activation.
