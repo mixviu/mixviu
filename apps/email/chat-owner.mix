@@ -1,16 +1,18 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: globals active mode wire_sessions wire_data ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
+-- lint: globals active mode wire_entry wire_sessions wire_data ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
 -- lint: globals push wire_pending wire_list_targets wire_chat_counts gold_rows compact_date box rows revision mail_emails total
 -- lint: globals mail_selection mail_focus mail_everything mode surface_list_show selection_cancel
 $owned_chat=require("chat.mix")
 $owned_chat_scene=require("chat-scene.mix")
 $owned_chat_view=require("chat-view.mix")
 $owned_chat_live=require("chat-live.mix")
+$owned_chat_files=require("chat-files.mix")
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true
 $chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil,refresh:false}
 $chat_shown=false
+$chat_moves={waiting:[],running:{}}
 
 fn chat_owner_visible()
   $slot=$chat_state.active ?? ""
@@ -27,6 +29,10 @@ fn chat_owner_shown()
 end
 -- The session is new or was read again: say what it allows to the open chat.
 fn chat_owner_session($account)
+  if $account==$active then
+    $files=$owned_chat_files.support($wire_sessions[$account])!=nil
+    if $files!=$chat_state.files_enabled then chat_owner_update({kind:"files_enabled",enabled:$files}) end
+  end
   $pane=$chat_state.panes[$chat_state.active ?? ""]
   if $pane==nil or $pane.account!=$account then return end
   $support=$owned_chat_view.availability($wire_sessions[$account])
@@ -34,7 +40,7 @@ fn chat_owner_session($account)
 end
 
 fn chat_owner_update($event)
-  global $chat_state,$status,$wire_data
+  global $chat_state,$status,$wire_data,$chat_moves
   $out=$owned_chat.update_pane($chat_state,$event,floor(time()*1000))
   $chat_state=$out.state
   if $event.kind=="answer" and $event.slot!=nil then
@@ -55,6 +61,10 @@ fn chat_owner_update($event)
     elif $effect.kind=="copy" then
       send "viu-local" "native.copy" body={text:$effect.text}
       if $rc!=0 then $status="Couldn’t copy the line." end
+    elif contains(["attach","file_open","file_save"],$effect.kind) then
+      $chat_moves.waiting=push($chat_moves.waiting,$effect)
+      chat_moves_pump()
+    elif $effect.kind=="cancel-file" then chat_moves_cancel($effect)
     elif $effect.kind=="request" then
       $op=$effect.op
       if $op=="refresh-list" then
@@ -71,6 +81,75 @@ fn chat_owner_update($event)
         if $result.rc!=0 then chat_owner_answer($effect,$result) end
       end
     end
+  end
+end
+
+-- A 2 GB file may take hours, so files have their own places and never hold up mail.
+fn chat_moves_id($effect)
+  return "email-chat-file-"..to_string($effect.ticket)
+end
+-- "started", "busy" when viu has no free place, or "refused".
+fn chat_moves_start($id,$args)
+  $path=path_join(dirname(script_path()),"wire-job.mix")
+  try
+    send "viu-local" "jobs.start" id=$id owner={chat_file:$id} path=$path source=read_file($path) command="job.run" timeout_seconds=86400 args=$args
+    if $rc==0 then return "started" end
+    return if $reply.error_code=="BUSY" then "busy" else "refused" end
+  catch $failure
+    return "refused"
+  end
+end
+fn chat_moves_stop($id)
+  global $status
+  send "viu-local" "jobs.cancel" body={id:$id}
+  if $rc!=0 then $status="Couldn’t stop the file." end
+end
+fn chat_moves_pump()
+  global $chat_moves
+  while len(keys($chat_moves.running))<2 and len($chat_moves.waiting)>0
+    $effect=$chat_moves.waiting[0]
+    $id=chat_moves_id($effect)
+    $entry=wire_entry($effect.account)
+    $session=$wire_sessions[$effect.account]
+    $state="refused"
+    if $entry!=nil and $session!=nil then
+      $command=if $effect.kind=="attach" then "chat.file.add" elif $effect.kind=="file_open" then "chat.file.open" else "chat.file.save" end
+      $state=chat_moves_start($id,{entry:$entry,command:$command,args:{path:$effect.path,file:$effect.file,dir:$effect.dir},session:$session})
+      -- The next finished job calls again.
+      if $state=="busy" then return end
+    end
+    $chat_moves.waiting=slice($chat_moves.waiting,1)
+    if $state=="started" then $chat_moves.running[$id]=$effect
+    else chat_moves_answer($effect,{rc:10,body:{error_code:"NOT_CONNECTED",message:"Not connected. Try again."}}) end
+  end
+end
+fn chat_moves_answer($effect,$result)
+  if $effect.kind=="attach" then chat_owner_update({kind:"attached",slot:$effect.slot,id:$effect.id,ticket:$effect.ticket,result:$result})
+  else chat_owner_update({kind:"transferred",slot:$effect.slot,key:$effect.key,ticket:$effect.ticket,result:$result}) end
+end
+fn chat_moves_completed($done)
+  global $chat_moves
+  $id=$done.tag.owner.chat_file
+  $effect=$chat_moves.running[$id]
+  $chat_moves.running=delete($chat_moves.running,$id)
+  if $effect!=nil then
+    chat_moves_answer($effect,if $done.rc==0 then $done.body else {rc:10,body:{error_code:"SERVER"}} end)
+  end
+  chat_moves_pump()
+end
+fn chat_moves_cancel($effect)
+  global $chat_moves
+  $chat_moves.waiting=filter($chat_moves.waiting,fn($item)=$item.ticket!=$effect.ticket)
+  $id=chat_moves_id($effect)
+  if $chat_moves.running[$id]!=nil then
+    chat_moves_stop($id)
+    $chat_moves.running=delete($chat_moves.running,$id)
+  end
+  chat_moves_pump()
+end
+fn chat_moves_forget($account)
+  for $effect in concat($chat_moves.waiting,values($chat_moves.running))
+    if $effect.account==$account then chat_moves_cancel($effect) end
   end
 end
 
@@ -175,6 +254,7 @@ fn chat_owner_close()
 end
 fn chat_owner_forget($account)
   global $chat_state
+  chat_moves_forget($account)
   if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account or ($chat_state.form ?? {}).account==$account) then
     chat_owner_close()
   end
@@ -220,16 +300,21 @@ end
 fn chat_owner_info()
   $pane=chat_owner_pane()
   if $pane==nil then return nil end
-  return {id:$pane.id,state:if not $pane.loaded then "loading" elif not $pane.available or not $pane.capable then "unavailable" else "open" end,
+  $info={id:$pane.id,state:if not $pane.loaded then "loading" elif not $pane.available or not $pane.capable then "unavailable" else "open" end,
     lines:len($pane.lines),at_end:$pane.bottom and not $pane.detached,new_lines:len(keys($pane.arrivals)),
     unsent:($pane.pending ?? {}).state}
+  if $chat_state.files_enabled then
+    $info.files=map($pane.files,fn($file)=$file.state)
+    $info.transfers=map(values($pane.transfers ?? {}),fn($transfer)=$transfer.state)
+  end
+  return $info
 end
 fn chat_owner_actions()
   $support=$owned_chat_view.availability($wire_sessions[$active])
   $p=chat_owner_pane()
   $ready=$p!=nil and $p.mutation==nil and $owned_chat.ready($p.pending)
   return {read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
-    retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+    files:$p!=nil and $chat_state.files_enabled,retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
 end
 fn chat_owner_new($args)
   global $mode,$mail_selection,$mail_focus,$mail_everything
@@ -244,6 +329,7 @@ fn chat_owner_new($args)
   $mail_selection=[];$mail_focus=nil;$mail_everything=false
   selection_cancel($active)
   chat_owner_update({kind:"new",account:$active})
+  chat_owner_session($active)
   if $to!="" or $topic!="" then chat_owner_update({kind:"new_input",to:$to,topic:$topic}) end
   if trim($to)!="" then chat_owner_update({kind:"new_submit"}) end
   return {rc:0,body:{accepted:true}}
@@ -271,10 +357,31 @@ fn chat_owner_command($command,$args)
   if $pane==nil then return wire_refuse("DISABLED","Open a chat first.") end
   if $command=="email.chat.send" then
     $text=$args.text
-    if type($text)!="string" or trim($text)=="" then return wire_refuse("INVALID_ARGUMENT","Write a line to send.") end
-    $why=$owned_chat.blocked($pane,false,$text)
+    $files=$chat_state.files_enabled and len($pane.files)>0
+    if type($text)!="string" or (trim($text)=="" and not $files) then return wire_refuse("INVALID_ARGUMENT","Write a line to send.") end
+    $why=$owned_chat.blocked($pane,$chat_state.files_enabled,$text)
     if $why!="" then return wire_refuse("DISABLED",$why) end
     chat_owner_update({kind:"submit",text:$text,lineId:uuid()})
+  elif contains(["email.chat.attach","email.chat.detach","email.chat.file.open","email.chat.file.save"],$command) then
+    if not $chat_state.files_enabled then return wire_refuse("DISABLED","This account can’t use files in chats.") end
+    if $command=="email.chat.attach" then
+      if type($args.paths)!="list" or len($args.paths)==0 or any($args.paths,fn($path)=type($path)!="string" or not starts_with($path,"/")) then
+        return wire_refuse("INVALID_ARGUMENT","Supply paths, a list of absolute paths.")
+      end
+      if len($args.paths)+len($pane.files)>10 then return wire_refuse("INVALID_ARGUMENT","A line can have up to 10 files.") end
+      chat_owner_update({kind:"add_files",paths:$args.paths})
+    elif $command=="email.chat.detach" then
+      $file=if type($args.index)=="number" then $pane.files[$args.index] else nil end
+      if $file==nil then return wire_refuse("INVALID_ARGUMENT","Supply index, counted from 0 in the unsent files.") end
+      chat_owner_update({kind:"remove_file",id:$file.id})
+    else
+      $line=filter($pane.lines,fn($line)=$line.seq==$args.seq)[0]
+      if $line==nil or type($args.index)!="number" or ($line.files ?? [])[$args.index]==nil then
+        return wire_refuse("INVALID_ARGUMENT","Supply seq, a line in the open chat, and index, counted from 0 in its files.")
+      end
+      if $args.dir!=nil and (type($args.dir)!="string" or not starts_with($args.dir,"/")) then return wire_refuse("INVALID_ARGUMENT","dir must be an absolute path.") end
+      chat_owner_update({kind:if $command=="email.chat.file.open" then "file_open" else "file_save" end,lineId:$line.lineId,mine:$line.mine,index:$args.index,dir:$args.dir})
+    end
   elif contains(["email.chat.retry","email.chat.discard"],$command) then
     if not $owned_chat.ready($pane.pending) or $pane.mutation!=nil then return wire_refuse("DISABLED","There’s no line ready for this action.") end
     if $command=="email.chat.retry" and not $pane.available then return wire_refuse("DISABLED","You can’t reach this person by chat.") end

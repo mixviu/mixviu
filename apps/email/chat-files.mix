@@ -1,0 +1,152 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- Files in a chat, as a background job. The bytes go straight between disk and
+-- the mail server; this side holds names, sizes and answers only.
+$protocol=require("protocol.mix")
+$shape=require("chat-shape.mix")
+$attachments=require("attachments.mix")
+
+fn capability()
+  return "https://mixviu.ai/jmap/files"
+end
+fn support($session)
+  $raw=($session ?? {}).raw ?? {}
+  $member=($raw.accounts ?? {})[($session ?? {}).account ?? ""] ?? {}
+  $cap=($member.accountCapabilities ?? {})[capability()]
+  if type($cap)!="map" or type($cap.uploadUrl)!="string" or type($cap.downloadUrl)!="string" then return nil end
+  return $cap
+end
+fn needed($session)
+  $cap=support($session)
+  if $cap==nil then raise("DISABLED","This account can’t use files in chats.") end
+  return $cap
+end
+
+-- The person's own words for a refusal, or ours. Never the server's URL or a trace.
+fn trouble($answer,$words)
+  $said=""
+  if $answer.status>=400 then
+    try $said=json_parse($answer.body).description ?? "" catch $unreadable $said="" end
+  end
+  if type($said)!="string" then $said="" end
+  $said=trim(re_replace($said,"[\\p{Cc}\\p{Bidi_Control}]"," "))
+  if $said!="" and len($said)<=300 then return $said end
+  if $answer.status==404 then return "This file is no longer available." end
+  if $answer.status==413 then return "There’s no room for this file." end
+  if $answer.status==503 then return "Files are unavailable just now." end
+  if $answer.error_code=="HTTP_HASH_MISMATCH" then return "The file arrived damaged. Try again." end
+  return $words
+end
+
+-- One child for each transfer. Its request holds the sign-in, so it lives in a
+-- private folder in memory, and the child removes it before it starts.
+fn move($request)
+  $runtime=env("XDG_RUNTIME_DIR") ?? ""
+  if $runtime=="" then raise("UNAVAILABLE","No runtime directory for the file") end
+  $dir=path_join($runtime,"email-transfer")
+  viu_private_directory($dir)
+  $id=uuid()
+  $ask=path_join($dir,$id..".ask")
+  $told=path_join($dir,$id..".told")
+  $mix=path_join(dirname(viu_context().executable),"mix")
+  if not is_file($mix) then $mix=which("mix") end
+  if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
+  try
+    write_file($ask,json_encode($request))
+    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$ask,$told],{die_with_parent:true})
+    while process_alive($pid) sleep(0.1) end
+    if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end
+    return json_parse(read_file($told))
+  finally
+    for $path in [$ask,$told,$told..".part"]
+      if exists($path) then remove($path) end
+    end
+  end
+end
+fn request($e,$s,$url,$fields)
+  $r=$protocol.request($e,$url,"GET","",$s.token)
+  $headers=$r.headers
+  if $r.basic!=nil then $headers.Authorization="Basic "..base64_encode($r.basic.username..":"..$r.basic.password) end
+  return merge({url:$r.url,headers:$headers,ca_pem:$r.ca_pem},$fields)
+end
+
+fn add($e,$s,$path)
+  $cap=needed($s)
+  if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","The path must be absolute.") end
+  try $stat=viu_files("stat",{path:$path}) catch $gone raise("NOT_FOUND","This file is no longer there.") end
+  if not $stat.is_file then raise("REFUSED","Only files can be added, not folders.") end
+  try $seen=viu_files("inspect",{path:$path}) catch $closed raise("REFUSED","This file can’t be read.") end
+  $name=$attachments.cap(re_replace(basename($path),"[\\p{Cc}/]",""),255)
+  if $name=="" then $name="File" end
+  $url=$protocol.expand_url($cap.uploadUrl,{accountId:$s.account,name:$name})
+  -- After the last byte the server still has to store the file.
+  $r=request($e,$s,$url,{kind:"put",path:$path,idle_timeout:60+ceil($seen.size/50000000)})
+  $r.headers["Content-Type"]=$seen.type ?? "application/octet-stream"
+  $answer=move($r)
+  if $answer.status!=201 and $answer.status!=200 then raise("UNAVAILABLE",trouble($answer,"Couldn’t add this file.")) end
+  try $file=json_parse($answer.body) catch $unreadable $file=nil end
+  if not $shape.file_ok($file) or $file.size!=$seen.size then raise("CHAT_REPLY","Couldn’t add this file.") end
+  return merge($shape.file_fields($file),{name:$name})
+end
+
+-- A stopped download leaves its folder behind: drop those whose Email is gone.
+fn sweep($dir)
+  for $name in ls($dir)
+    if re_match($name,"^\\.email-file-[0-9]+-") then
+      $owner=to_number(split($name,"-")[2])
+      if $owner!=pid() and not process_alive($owner) then viu_files("remove-dir",{path:path_join($dir,$name)}) end
+    end
+  end
+end
+fn fetch($e,$s,$file,$dir,$name)
+  $cap=needed($s)
+  $hash=lower(slice($file.blob,3))
+  sweep($dir)
+  $own=path_join($dir,".email-file-"..to_string(pid()).."-"..uuid())
+  $part=path_join($own,"data")
+  viu_private_directory($own)
+  try
+    $url=$protocol.expand_url($cap.downloadUrl,{accountId:$s.account,blob:$file.blob,name:$name})
+    $answer=move(request($e,$s,$url,{kind:"get",path:$part,size:$file.size,blake3:$hash,idle_timeout:60}))
+    if $answer.status!=200 or not is_file($part) then raise("UNAVAILABLE",trouble($answer,"Couldn’t get this file.")) end
+    return $attachments.place($part,$dir,$name)
+  finally
+    if exists($own) then viu_files("remove-dir",{path:$own}) end
+  end
+end
+fn save($e,$s,$a)
+  $name=$attachments.file_name($a.file.name,1,$a.file.type)
+  return {path:fetch($e,$s,$a.file,$attachments.folder($a.dir),$name)}
+end
+-- An opened file stays in the cache for a week, and is fetched once.
+fn open($e,$s,$a)
+  $name=$attachments.file_name($a.file.name,1,$a.file.type)
+  if $attachments.refuses_open($name,$a.file.type) then
+    raise("REFUSED","Programs and scripts are never opened from a chat: save it and check it first")
+  end
+  $cache=viu_app_dirs("email").cache
+  mkdir($cache,{parents:true})
+  $root=path_join($cache,"chat-files")
+  viu_private_directory($root)
+  $hash=lower(slice($a.file.blob,3))
+  for $old in ls($root)
+    $dir=path_join($root,$old)
+    if $old!=$hash and re_match($old,"^[0-9a-f]{64}$") and time()-stat($dir).mtime>604800 then viu_files("remove-dir",{path:$dir}) end
+  end
+  $dir=path_join($root,$hash)
+  viu_private_directory($dir)
+  $path=path_join($dir,$name)
+  if not is_file($path) or hash_file($path,"blake3")!=$hash then $path=fetch($e,$s,$a.file,$dir,$name) end
+  spawn(["xdg-open",$path],{detach:true})
+  return {path:$path}
+end
+
+fn execute($e,$s,$command,$a)
+  try
+    if $command=="chat.file.add" then return {rc:0,body:add($e,$s,$a.path)} end
+    if not $shape.file_ok($a.file) then raise("INVALID_ARGUMENT","This isn’t a file from a chat.") end
+    return {rc:0,body:if $command=="chat.file.open" then open($e,$s,$a) else save($e,$s,$a) end}
+  catch $message,$error
+    return {rc:10,body:{error_code:$error.code ?? "SERVER",message:$protocol.redact($message,$e,$s)}}
+  end
+end
