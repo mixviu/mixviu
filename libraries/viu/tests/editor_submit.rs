@@ -283,14 +283,26 @@ fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
         })
         .expect("pasted text is painted");
     let on_screen = |index| {
-        let caret = drawn.0.galley.pos_from_cursor(egui::text::CCursor::new(index));
-        drawn.1.expand(1.0).contains(caret.center() + drawn.0.pos.to_vec2())
+        let caret = drawn
+            .0
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(index));
+        drawn
+            .1
+            .expand(1.0)
+            .contains(caret.center() + drawn.0.pos.to_vec2())
     };
     let line_starts = std::iter::once(0).chain(
-        text.chars().enumerate().filter_map(|(index, c)| (c == '\n').then_some(index + 1)),
+        text.chars()
+            .enumerate()
+            .filter_map(|(index, c)| (c == '\n').then_some(index + 1)),
     );
     assert_eq!(line_starts.filter(|index| on_screen(*index)).count(), 8);
-    let caret = output.platform_output.ime.expect("focused editor caret").cursor_rect;
+    let caret = output
+        .platform_output
+        .ime
+        .expect("focused editor caret")
+        .cursor_rect;
     assert!(
         drawn.1.expand(1.0).contains(caret.center()),
         "caret {caret:?} is outside text clip {:?}; text starts at {:?}, editor bounds {:?}",
