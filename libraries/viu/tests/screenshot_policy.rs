@@ -109,9 +109,10 @@ fn screenshot_command_line_starts_a_capture() {
         "screenshot"
     );
     let own = load(&["--", "comp-test", "/tmp/saved", "/tmp/raw"]);
+    assert_eq!(own.manifest.service, "screenshot-comp-test");
     assert_eq!(
-        own.launch["args"],
-        json!(["comp-test", "/tmp/saved", "/tmp/raw"])
+        own.launch["args"].as_array().unwrap()[2..],
+        ["comp-test", "/tmp/saved", "/tmp/raw"]
     );
 
     // The capture's job has no Bus here; its result is never collected.
