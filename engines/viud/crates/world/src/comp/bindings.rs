@@ -501,16 +501,7 @@ pub fn key_on(
     keysym: Option<u32>,
     modifiers: &ModifiersState,
 ) -> bool {
-    let modifiers = Modifiers {
-        ctrl: modifiers.ctrl,
-        alt: modifiers.alt,
-        shift: modifiers.shift,
-        logo: modifiers.logo,
-        iso_level3_shift: modifiers.iso_level3_shift,
-        iso_level5_shift: modifiers.iso_level5_shift,
-        caps_lock: modifiers.caps_lock,
-        num_lock: modifiers.num_lock,
-    };
+    let modifiers = policy_modifiers(modifiers);
     let modifier =
         keysym.is_some_and(|sym| smithay::input::keyboard::Keysym::new(sym).is_modifier_key());
     // Under a session lock only the VT switch stays a binding, and a key no
@@ -612,6 +603,19 @@ pub fn key_on(
     true
 }
 
+fn policy_modifiers(modifiers: &ModifiersState) -> Modifiers {
+    Modifiers {
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+        logo: modifiers.logo,
+        iso_level3_shift: modifiers.iso_level3_shift,
+        iso_level5_shift: modifiers.iso_level5_shift,
+        caps_lock: modifiers.caps_lock,
+        num_lock: modifiers.num_lock,
+    }
+}
+
 /// The key-opened menu runs before any other compositor shortcut. Keep the
 /// releases of menu input suppressed after the menu has dismissed.
 pub fn menu_key(
@@ -625,10 +629,15 @@ pub fn menu_key(
     if !was_swallowed && !super::placement_menu::keyboard_held(lp) {
         return false;
     }
-    if !was_swallowed
-        && keysym == Some(policy::bindings::keysym::SPACE)
-        && key(lp, keycode, pressed, keysym, modifiers)
-    {
+    let chord = pressed
+        && !was_swallowed
+        && lp
+            .inner
+            .comp
+            .bindings
+            .state()
+            .is_some_and(|state| state.is_window_menu(keysym, &policy_modifiers(modifiers)));
+    if chord && key(lp, keycode, pressed, keysym, modifiers) {
         return true;
     }
     let bindings = &mut lp.inner.comp.bindings;
@@ -640,6 +649,11 @@ pub fn menu_key(
     });
     if !pressed {
         bindings.menu_keys.remove(&keycode);
+        // A shortcut held since before the menu opened ends here, or its next
+        // plain press would reach the client without a release.
+        if let Some(state) = bindings.state.as_mut() {
+            state.release(keycode);
+        }
     } else if !was_swallowed {
         bindings.menu_keys.insert(keycode);
         if keysym == Some(policy::bindings::keysym::ESCAPE) {

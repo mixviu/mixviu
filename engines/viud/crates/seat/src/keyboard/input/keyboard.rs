@@ -342,11 +342,11 @@ fn input_event<I: InputBackend>(
             &binding_modifiers,
         )
     {
-        // Clear a held key carried in from the client without giving it a
-        // release while the menu owns the seat. In particular, Alt must
-        // not be listed as held on the next enter after it went up here.
+        // Clear a held key carried in from the client. While the menu owns the
+        // seat nothing has the focus, so no client gets this release. In
+        // particular, Alt must not be listed as held on the next enter after
+        // it went up here.
         if key_state == KeyState::Released
-            && !keyboard.is_focused()
             && keyboard.forwarded_pressed_keys().contains(&key_code)
         {
             keyboard.input_forward(

@@ -840,6 +840,24 @@ impl BindingState {
         self.decide(keycode, pressed, keysym, modifiers, true)
     }
 
+    /// Whether this press is the window menu's own chord.
+    pub fn is_window_menu(&self, keysym: Option<u32>, modifiers: &Modifiers) -> bool {
+        keysym
+            .and_then(|sym| self.table.find(sym, modifiers, self.enabled))
+            .is_some_and(|binding| binding.action == BindingAction::ToggleWindowMenu)
+    }
+
+    /// A key went up. True if this table took its press.
+    pub fn release(&mut self, keycode: u32) -> bool {
+        if self.menu_key_pressed == Some(keycode) {
+            self.menu_key_pressed = None;
+        }
+        if self.bus_key_pressed == Some(keycode) {
+            self.bus_key_pressed = None;
+        }
+        self.intercepted.remove(&keycode)
+    }
+
     /// The menu's synchronous admission failed. Release ownership back to the client.
     pub fn decline_menu_press(&mut self, keycode: u32) {
         self.intercepted.remove(&keycode);
@@ -854,13 +872,7 @@ impl BindingState {
         locked: bool,
     ) -> KeyDisposition {
         if !pressed {
-            if self.menu_key_pressed == Some(keycode) {
-                self.menu_key_pressed = None;
-            }
-            if self.bus_key_pressed == Some(keycode) {
-                self.bus_key_pressed = None;
-            }
-            return if self.intercepted.remove(&keycode) {
+            return if self.release(keycode) {
                 KeyDisposition::SwallowRelease
             } else {
                 KeyDisposition::Forward

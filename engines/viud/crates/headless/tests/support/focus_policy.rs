@@ -1691,6 +1691,22 @@ fn window_menu_key_respects_fullscreen_modal_and_agent_focus() {
     assert_eq!(events["events"], json!([]));
 
     f.focus("a", true);
+    let key = |f: &Fixture, key: &str, action: &str| {
+        f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"action":action}),
+        );
+    };
+    for (name, action) in [
+        ("Super_L", "press"),
+        ("Shift_L", "press"),
+        ("m", "press"),
+        ("Shift_L", "release"),
+        ("Super_L", "release"),
+    ] {
+        key(&f, name, action);
+    }
     chord(&f, "human", None);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -1706,6 +1722,14 @@ fn window_menu_key_respects_fullscreen_modal_and_agent_focus() {
         );
         f.pump_for(15);
     }
+    let letters = |p: &Pattern| p.state.key_codes.iter().filter(|code| **code == 50).count();
+    key(&f, "m", "release");
+    key(&f, "Escape", "tap");
+    f.pump_for(80);
+    assert_eq!(letters(&f.a), 0, "the shortcut's key is not the client's");
+    key(&f, "m", "tap");
+    f.pump_for(60);
+    assert_eq!(letters(&f.a), 2, "a plain key gets its press and its release");
     drop(_observer);
     drop(f);
 
