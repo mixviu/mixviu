@@ -1,2 +1,4 @@
 # Pinned release revocations; maintainer adds revoked public keys here.
-# Every key line must carry namespaces="mixviu-release"; no revocations exist yet.
+# One bare public key a line, such as "ssh-ed25519 AAAA...": no principal and no
+# namespaces= option, unlike allowed_signers. ssh-keygen refuses every signature,
+# good ones too, when it cannot read a line here. No revocations exist yet.

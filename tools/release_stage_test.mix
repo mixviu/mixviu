@@ -68,6 +68,15 @@ try
   $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
   write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n")
   write_file($tmp .. "/revoked_signers", "# no fixture revocations\n")
+  -- One line that ssh-keygen -r cannot read refuses every release, so the pinned list,
+  -- with another key revoked in it, must still accept a good signer.
+  run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/old-key"])
+  write_file($tmp .. "/list-probe","probe\n")
+  run_argv_must(["ssh-keygen","-Y","sign","-f",$tmp .. "/key","-n","mixviu-release",$tmp .. "/list-probe"])
+  $old_key = join(slice(split(trim(read_file($tmp .. "/old-key.pub"))," "),0,2)," ")
+  write_file($tmp .. "/list-pinned",trim(read_file("etc/release/revoked_signers")) .. "\n" .. $old_key .. "\n")
+  $r = run_argv(["ssh-keygen","-Y","verify","-f",$tmp .. "/allowed_signers","-r",$tmp .. "/list-pinned","-I","release@mixviu","-n","mixviu-release","-s",$tmp .. "/list-probe.sig"],{stdin:read_file($tmp .. "/list-probe"),timeout:5})
+  if not $r.ok then raise("TEST","etc/release/revoked_signers holds a line that ssh-keygen -r cannot read: " .. $r.stdout .. $r.stderr) end
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
