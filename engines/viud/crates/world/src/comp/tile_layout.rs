@@ -102,9 +102,26 @@ fn gap_share(gap: i32, size: Size<i32, Logical>, trailing: bool) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ClientLayout {
     fit: Option<ClientFit>,
+    fullscreen_buffer: Option<(SurfaceId, Size<i32, Logical>)>,
     size: Size<i32, Logical>,
     held: bool,
 }
+
+impl ClientLayout {
+    fn pending(size: Size<i32, Logical>) -> Self {
+        Self {
+            fit: None,
+            fullscreen_buffer: None,
+            size,
+            held: false,
+        }
+    }
+}
+
+// Follow new sizes immediately. A matching reply rearms the two-change budget
+// before it is exhausted. A third consecutive mismatch pins the fit until
+// the area, gap, rule, source or minimums change.
+const MAX_FIT_CHANGES: u8 = 2;
 
 /// The first buffer supplies a ratio. Once the client answers the resulting
 /// configure, keep its exact content size until the work area changes.
@@ -114,7 +131,7 @@ struct ClientFit {
     available: Size<i32, Logical>,
     inset: i32,
     committed: Size<i32, Logical>,
-    fullscreen_buffer: Option<Size<i32, Logical>>,
+    changes: u8,
     // None keeps the ordinary half split while the client cannot fit.
     extent: Option<i32>,
     exact: bool,
@@ -165,15 +182,12 @@ fn client_fit(
     side: SplitSide,
     area: Rectangle<i32, Logical>,
     (id, window): (SurfaceId, &Window),
-    previous: Option<ClientFit>,
+    layout: ClientLayout,
 ) -> Option<ClientFit> {
-    let previous = previous.filter(|fit| fit.id == id);
+    let previous = layout.fit.filter(|fit| fit.id == id);
     let current = window.geometry().size;
     if geometry::fullscreen_owns(window) {
-        return previous.map(|fit| ClientFit {
-            fullscreen_buffer: Some(current),
-            ..fit
-        });
+        return previous;
     }
     if comp.commits(id) == 0 && window.toplevel().is_some() {
         return None;
@@ -186,17 +200,31 @@ fn client_fit(
     let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
     // An exit ack can reuse the fullscreen buffer. Use the saved tiled
     // dimensions until the client commits a different size.
-    let fullscreen_buffer = previous
-        .and_then(|fit| fit.fullscreen_buffer)
-        .filter(|&size| size == current);
-    let committed = previous
-        .filter(|_| fullscreen_buffer.is_some())
-        .map_or(current, |fit| fit.committed);
+    let reusing_fullscreen = layout.fullscreen_buffer == Some((id, current));
+    let committed = if reusing_fullscreen {
+        previous?.committed
+    } else {
+        current
+    };
     if committed.w <= 0 || committed.h <= 0 {
         return None;
     }
     let (along, across) = axes(side, committed);
     let cross = axes(side, available).1;
+    let mut changes = same_area.map_or(0, |fit| fit.changes);
+    if let Some(fit) = same_area {
+        if changes > MAX_FIT_CHANGES {
+            return Some(fit);
+        }
+        if !reusing_fullscreen && slot::decided_size(window) == Some(committed) {
+            changes = 0;
+        } else if fit.committed != committed {
+            changes += 1;
+            if changes > MAX_FIT_CHANGES {
+                return Some(ClientFit { changes, ..fit });
+            }
+        }
+    }
     let exact_extent = same_area.and_then(|fit| {
         let px = fit.extent?;
         let exact = if fit.committed == committed {
@@ -223,7 +251,7 @@ fn client_fit(
         available,
         inset,
         committed,
-        fullscreen_buffer,
+        changes,
         extent,
         exact: extent.is_some() && exact_extent.is_some(),
     })
@@ -241,38 +269,54 @@ fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
 pub(super) struct TileInput {
     minimum: (i32, i32),
     source_size: Option<Size<i32, Logical>>,
+    awaiting_confirmation: bool,
 }
 
-/// Buffer events follow Window::on_commit. A repaint of the same size
-/// leaves the layout cache untouched, including its revision.
+/// Buffer events follow Window::on_commit. A repaint is quiet once the
+/// source has confirmed its fit or used up its budget.
 pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
-    let Some(input) = comp.tile_inputs.get(&id) else {
-        return;
-    };
     let Some((Placement::Tiled { output, .. }, window)) = comp.placements.get(&id) else {
         return;
     };
-    let source_size = input.source_size.map(|_| window.geometry().size);
-    let source_changed = source_size != input.source_size;
-    if let Some(size) = source_size
-        && source_changed
-        && geometry::fullscreen_owns(window)
-    {
-        // Keep this commit even if entry and exit occur between layout refreshes.
+    let input = comp.tile_inputs.get(&id);
+    let source_size = input.and_then(|input| input.source_size);
+    let current = source_size.map(|_| window.geometry().size);
+    let source_changed = source_size != current;
+    let minimum_changed = input.is_some_and(|input| input.minimum != geometry::size_hints(window).0);
+    let settling = input.is_some_and(|input| input.awaiting_confirmation)
+        && current == slot::decided_size(window);
+    if (input.is_none() || source_changed) && geometry::fullscreen_owns(window) {
         let key = (output.clone(), workspace(comp, id));
-        if let Some(fit) = comp
-            .tile_clients
-            .get_mut(&key)
-            .and_then(|layout| layout.fit.as_mut())
-            .filter(|fit| fit.id == id)
+        if let Some(spec) = comp.tile_specs.get(&key)
+            && let SplitRule::Client { slot } = spec.rule
+            && client_window(comp, &key.0, key.1, slot).is_some_and(|(source, _)| source == id)
+            && let Some(area) = comp.usable.get(output)
         {
-            fit.fullscreen_buffer = Some(size);
+            comp.tile_clients
+                .entry(key)
+                .or_insert_with(|| ClientLayout::pending(area.size))
+                .fullscreen_buffer = Some((id, window.geometry().size));
+            comp.tile_client_revision = None;
         }
     }
-    if comp.tile_client_revision.is_some()
-        && (source_changed || input.minimum != geometry::size_hints(window).0)
+    if minimum_changed
+        && let Some(fit) = comp
+            .tile_clients
+            .get_mut(&(output.clone(), workspace(comp, id)))
+            .and_then(|layout| layout.fit.as_mut())
     {
+        fit.changes = 0;
+    }
+    if source_changed || minimum_changed || settling {
         comp.tile_client_revision = None;
+    }
+}
+
+pub(super) fn reset_fit_budgets(comp: &mut CompState) {
+    for layout in comp.tile_clients.values_mut() {
+        if let Some(fit) = layout.fit.as_mut() {
+            fit.changes = 0;
+        }
     }
 }
 
@@ -293,13 +337,15 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
             continue;
         };
         let saved = comp.tile_clients.get(key).copied();
-        let old = saved.unwrap_or(ClientLayout {
-            fit: None,
-            size: area.size,
-            held: false,
-        });
+        let mut old = saved.unwrap_or_else(|| ClientLayout::pending(area.size));
         let source = client_window(comp, &key.0, key.1, slot);
-        let mut fit = source.and_then(|source| client_fit(comp, slot, area, source, old.fit));
+        old.fullscreen_buffer = old.fullscreen_buffer.filter(|&(id, size)| {
+            source.is_some_and(|(owner, window)| owner == id && window.geometry().size == size)
+        });
+        if usable_changed && let Some(fit) = old.fit.as_mut() {
+            fit.changes = 0;
+        }
+        let mut fit = source.and_then(|source| client_fit(comp, slot, area, source, old));
         if let Some(candidate) = &mut fit {
             let requested = candidate.extent;
             candidate.extent = bounded_extent(comp, space, key, area, *spec, slot, requested);
@@ -318,6 +364,7 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
                 fit,
                 size: area.size,
                 held: false,
+                ..old
             }
         } else {
             if !old.held {
@@ -335,6 +382,9 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
                     TileInput {
                         minimum: geometry::size_hints(window).0,
                         source_size: (owner == Some(id)).then(|| window.geometry().size),
+                        awaiting_confirmation: next.fit.is_some_and(|fit| {
+                            fit.id == id && (1..=MAX_FIT_CHANGES).contains(&fit.changes)
+                        }),
                     },
                 );
             }
@@ -532,25 +582,25 @@ pub(super) fn set_spec(
         return Ok(());
     }
     let key = (output.clone(), index);
-    let fit = source.and_then(|(slot, window)| {
-        let old = comp.tile_clients.get(&key).and_then(|layout| layout.fit);
-        let old = old.filter(|_| current.rule == spec.rule);
-        client_fit(comp, slot, area, window, old)
-    });
+    let mut layout = ClientLayout::pending(area.size);
+    if let Some((slot, window)) = source {
+        if let Some(old) = comp.tile_clients.get(&key) {
+            layout.fullscreen_buffer = old.fullscreen_buffer;
+            layout.fit = old.fit.filter(|_| current.rule == spec.rule);
+            if let Some(fit) = layout.fit.as_mut() {
+                fit.changes = 0;
+            }
+        }
+        layout.fit = client_fit(comp, slot, area, window, layout);
+    }
+    let fit = layout.fit;
     validate_split(comp, space, &key, area, spec.fill, resolved(spec.rule, fit))?;
     comp.tile_client_revision = None;
     if matches!(spec.rule, SplitRule::Client { .. }) {
         if fit.is_some_and(|fit| fit.extent.is_none()) {
             warn!("client tile cannot fit on {key:?}, using the fill split");
         }
-        comp.tile_clients.insert(
-            key.clone(),
-            ClientLayout {
-                fit,
-                size: area.size,
-                held: false,
-            },
-        );
+        comp.tile_clients.insert(key.clone(), layout);
     } else {
         comp.tile_clients.remove(&key);
     }

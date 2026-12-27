@@ -1200,7 +1200,11 @@ impl CompState {
     /// next usable-area refresh, which re-places every tiled window; the
     /// caller runs one at once.
     pub fn set_tile_gap(&mut self, gap: u32) -> bool {
-        std::mem::replace(&mut self.tile_gap, gap) != gap
+        let changed = std::mem::replace(&mut self.tile_gap, gap) != gap;
+        if changed {
+            tile_layout::reset_fit_budgets(self);
+        }
+        changed
     }
 
     /// Whether a layer surface named its output.

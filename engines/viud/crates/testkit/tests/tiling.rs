@@ -458,6 +458,35 @@ fn client_split_stops_chasing_alternating_sizes() {
 }
 
 #[test]
+fn client_split_follows_three_rotations_after_confirmed_fits() {
+    let (mut h, id, generation, phone, surface, _) = fixture();
+    h.client.attach(&surface, 300, 400);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &phone);
+    command(
+        &mut h,
+        &phone,
+        "comp.tiles.split",
+        json!({"spec":{"slot":"left","aspect":"client"}}),
+    );
+    let windows = [(id, phone.clone())];
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    for (w, hgt, expected) in [(400, 300, 1440), (300, 400, 810), (400, 300, 1440)] {
+        h.client.attach(&surface, w, hgt);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+        assert_eq!(view["split"]["x"], f64::from(expected) / 1920.0);
+        assert_eq!(slot::decided_size(&phone), Some((expected, 1080).into()));
+        h.roundtrip();
+        h.client.attach(&surface, expected, 1080);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+    }
+}
+
+#[test]
 fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
     use world::window::interface::draw::fullscreen::fullscreen_set_in_space;
 
@@ -906,6 +935,43 @@ fn workspace_send_into_a_held_client_split_floats_the_arrival() {
     assert_eq!(lp.inner.comp.registry.get(id).unwrap().workspace(), Some(2));
     assert_eq!(lp.inner.comp.placement(id), Placement::Floating);
     assert_eq!(reply["reason"], "tile_layout_held");
+}
+
+#[test]
+fn moving_a_tile_to_a_held_output_places_it_there_floating() {
+    let (mut h, id, generation, window, _, _) = fixture_on(Harness::two_outputs());
+    tile_left(&mut h, id, generation, &window);
+    let (target, other_generation, phone, surface, top) = additional_toplevel(&mut h);
+    command(
+        &mut h,
+        &phone,
+        "comp.window.place_as",
+        json!({"id":target.0,"generation":other_generation,"placement":"tiled","slot":"left","output":"testkit-1"}),
+    );
+    command(
+        &mut h,
+        &phone,
+        "comp.tiles.split",
+        json!({"output":"testkit-1","spec":{"slot":"left","aspect":"client"}}),
+    );
+    let windows = [(id, window.clone()), (target, phone)];
+    refresh_tiles(&mut h, &windows);
+    top.set_min_size(2000, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    refresh_tiles(&mut h, &windows);
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.window.place_as",
+        json!({"id":id.0,"generation":generation,"placement":"tiled","slot":"right","output":"testkit-1"}),
+    );
+    assert_eq!(reply["reason"], "tile_layout_held");
+    assert_eq!(reply["output"], "o_testkit_1");
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    let location = h.wire.inner.space.state.element_location(&window).unwrap();
+    assert!(location.x >= 1920);
 }
 
 #[test]

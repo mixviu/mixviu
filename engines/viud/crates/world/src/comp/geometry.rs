@@ -90,6 +90,27 @@ pub fn place_as(
         }
     };
     if before != next && tile_layout::holds_placement(comp, sid, &next) {
+        if let Placement::Tiled { output: from, .. } = &before
+            && let Some(to) = next.output()
+            && from != to
+            && let Some((_, area)) = target_on(comp, space, sid, window, Some(to))
+        {
+            let floating = comp.float_geometry(sid).map_or_else(
+                || decor::window::content_area(window, default_float(area)),
+                |saved| {
+                    let old = comp.usable.get(&saved.output).copied().unwrap_or(area);
+                    Rectangle::new(remap_float(&saved, old, area), saved.size)
+                },
+            );
+            finish_interactive(comp, sid);
+            comp.set_placement(sid, window, Placement::Floating);
+            let floating = restore_floating_area(comp, space, window, floating);
+            apply(space, window, floating, false);
+            let mut reply = placement_reply(comp, sid, generation, true).wire_json();
+            reply["output"] = json!(comp_model::snapshot::output_key(to));
+            reply["reason"] = json!("tile_layout_held");
+            return ControlReply::Body(reply);
+        }
         return ControlReply::refused(
             "tile_layout_held",
             json!({"id": id, "hint": "Use comp.window.place_as with placement floating while the tile minimums conflict. Float an existing tile to make room before retrying."}),
@@ -100,6 +121,23 @@ pub fn place_as(
     finish_interactive(comp, sid);
     set_placement(comp, space, sid, window, next);
     placement_reply(comp, sid, generation, before != comp.placement(sid))
+}
+
+/// A workspace move relabelled the record before geometry reconciliation.
+pub fn float_held_arrival(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+) {
+    if tile_layout::holds_placement(comp, id, &comp.placement(id)) {
+        finish_interactive(comp, id);
+        set_placement(comp, space, id, window, Placement::Floating);
+    }
+}
+
+pub fn tiled_in_held_layout(comp: &CompState, id: SurfaceId) -> bool {
+    tile_layout::holds_placement(comp, id, &comp.placement(id))
 }
 
 fn placement_reply(
@@ -1118,7 +1156,7 @@ fn apply_grab_step(
     // Before the move, so a tile zone can suppress snapping. The zone depends
     // on the pointer and the outputs, never on where the window is.
     let candidate = sample
-        .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift))
+        .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift, (&drag.placement, start)))
         .flatten();
     let changed = move_window(comp, space, window, grab, candidate.as_ref());
     let before = drag.preview_rectangle;
@@ -1134,9 +1172,16 @@ fn apply_grab_step(
     drag.tick(now);
     let preview_changed = drag.preview_rectangle != before;
     if grab.ended {
-        if let Some(armed) = drag.armed
-            && !tile_layout::holds_placement(comp, grab.id, &armed.placement)
-        {
+        if let Some(armed) = drag.armed {
+            if tile_layout::holds_placement(comp, grab.id, &armed.placement) {
+                if armed.placement == drag.placement {
+                    comp.set_placement(grab.id, window, drag.placement);
+                    apply(space, window, start, false);
+                    restore_saved(comp, grab.id, drag.float_geometry);
+                    return true;
+                }
+                return changed || before.is_some();
+            }
             let saved = if drag.placement == Placement::Floating {
                 drag.start_output.map(|output| FloatGeometry {
                     location: start.loc,
