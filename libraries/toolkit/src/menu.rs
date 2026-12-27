@@ -1736,9 +1736,9 @@ fn render_picked(
     let chrome = Chrome::of(&ctx);
     let model = menus.to_vec();
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
-    let frame = ctx.cumulative_frame_nr();
+    let frame_nr = ctx.cumulative_frame_nr();
     let (focused, held_alt, over) =
-        ui.input(|i| (i.focused, i.modifiers.alt, st.alt_gate.follow(frame, i)));
+        ui.input(|i| (i.focused, i.modifiers.alt, st.alt_gate.follow(frame_nr, i)));
     if over {
         st.alt_down = false;
         st.alt_used = false;
