@@ -1737,7 +1737,7 @@ pub async fn set(
                         created_map.insert(client_id.clone(), line);
                     }
                     Err(error) => {
-                        not_created.insert(client_id.clone(), error);
+                        not_created.insert(client_id.clone(), serde_json::to_value(error)?);
                     }
                 }
                 continue;
