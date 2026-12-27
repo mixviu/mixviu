@@ -40,7 +40,9 @@ remain available until the deadline.
 This checks how viu classified the input. A program running as the same
 user could report a press that never happened. Input on the agent seat, the
 default for `comp.input.*`, counts as `bus`. Input sent through `comp.input.*`
-on the human seat still looks physical to viu. Proving a
+on the human seat still looks physical to viu. The seats also share keyboard
+focus: a button an agent focused with `Tab` takes the person's Enter as theirs.
+Proving a
 person pressed this button requires a viud proof bound to the request.
 `outcome.press.viud_proof` is reserved for that proof and is currently null.
 

@@ -4,7 +4,7 @@
 //! compositor gives agents a seat of their own, and one egui context merges
 //! the events of every seat.
 
-/// The seat of the person at the desk, as viud names it.
+/// The seat of the person at the desk: `PRIMARY_SEAT` in viud's dispatcher.
 pub(super) const HUMAN_SEAT: &str = "seat0";
 
 /// One surface's record of it, from queued events to finished passes.
@@ -18,6 +18,12 @@ impl Origin {
     /// An event was queued for the next pass, from the seat of this name.
     pub(super) fn queued(&mut self, seat: Option<&str>) {
         self.pending |= seat != Some(HUMAN_SEAT);
+    }
+
+    /// The queued events were thrown away, as a hidden surface does. A press
+    /// egui has already seen stays marked.
+    pub(super) fn dropped(&mut self) {
+        self.pending = false;
     }
 
     /// Just before a pass.
@@ -109,6 +115,19 @@ mod tests {
             // With every button up, the person's next press is their own.
             assert!(!pass(&ctx, &mut origin, vec![(human, button(true))]));
         }
+    }
+
+    #[test]
+    fn hiding_forgets_dropped_events_but_not_a_press() {
+        let ctx = egui::Context::default();
+        let mut origin = Origin::default();
+        origin.queued(Some("agent"));
+        origin.dropped();
+        assert!(!pass(&ctx, &mut origin, vec![]));
+        assert!(pass(&ctx, &mut origin, vec![(Some("agent"), button(true))]));
+        origin.dropped();
+        let release = vec![(Some(HUMAN_SEAT), button(false))];
+        assert!(pass(&ctx, &mut origin, release));
     }
 
     #[test]

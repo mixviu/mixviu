@@ -808,13 +808,12 @@ enum Outgoing {
 
 // Classify at the event's egui pass, before the Bus task drains the channel.
 fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
-    let input = if toolkit::drive::input_request(ctx).is_some()
-        || toolkit::layer::other_seat_input(ctx)
-    {
-        "bus"
-    } else {
-        "physical"
-    };
+    let input =
+        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+            "bus"
+        } else {
+            "physical"
+        };
     Outgoing::SceneInput(to.into(), command.into(), body, input)
 }
 

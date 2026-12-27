@@ -485,6 +485,7 @@ impl<P: LayerProgram + 'static> State<P> {
                         &mut surface.repaint_at,
                         &mut surface.dirty,
                     );
+                    surface.origin.dropped();
                     visibility::inferred(
                         &mut self.program,
                         &surface.ctx,
