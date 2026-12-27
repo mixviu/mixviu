@@ -2,7 +2,7 @@
 -- Moves one file between disk and the mail server, in a process of its own:
 --   mix transfer.mix REQUEST ANSWER
 -- viu joins a job's thread when it stops one, and a blocking transfer would hold
--- the window until it ended. The kernel stops this process with that thread.
+-- the window until it ended. This process is stopped with the job instead.
 $a=args()
 $ask=json_parse(read_file($a[0]))
 remove($a[0])

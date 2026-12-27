@@ -38,7 +38,7 @@ fn trouble($answer,$words)
   return $words
 end
 
--- One child for each transfer. Its request holds the sign-in, so it lives in a
+-- One child for each transfer; it ends with its job. Its request holds the sign-in, so it lives in a
 -- private folder in memory, and the child removes it before it starts.
 fn move($request)
   $runtime=env("XDG_RUNTIME_DIR") ?? ""
@@ -53,8 +53,8 @@ fn move($request)
   if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
   try
     write_file($ask,json_encode($request))
-    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$ask,$told],{die_with_parent:true})
-    while process_alive($pid) sleep(0.1) end
+    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$ask,$told],{exit_event:true})
+    while process_alive($pid) and not is_file($told) sleep(0.1) end
     if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end
     return json_parse(read_file($told))
   finally
@@ -147,6 +147,11 @@ fn execute($e,$s,$command,$a)
     if not $shape.file_ok($a.file) then raise("INVALID_ARGUMENT","This isn’t a file from a chat.") end
     return {rc:0,body:if $command=="chat.file.open" then open($e,$s,$a) else save($e,$s,$a) end}
   catch $message,$error
-    return {rc:10,body:{error_code:$error.code ?? "SERVER",message:$protocol.redact($message,$e,$s)}}
+    -- Only our own words reach the person; anything else is a fault of ours.
+    if contains(["DISABLED","INVALID_ARGUMENT","NOT_FOUND","REFUSED","UNAVAILABLE","CHAT_REPLY"],$error.code) then
+      return {rc:10,body:{error_code:$error.code,message:$protocol.redact($message,$e,$s)}}
+    end
+    return {rc:10,body:{error_code:"SERVER",message:if $command=="chat.file.add" then "Couldn’t add this file." else "Couldn’t get this file." end,
+      detail:$protocol.redact($message,$e,$s)}}
   end
 end

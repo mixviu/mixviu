@@ -100,7 +100,7 @@ compose:{widget:"control",definition:{id:"compose",kind:"editor",label:"Draft bo
 "chat-foot":{"children":["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-chooser","chat-editor"],"gap":4,"widget":"column"},
 "chat-head":{"children":["chat-title","chat-tools"],"widget":"sides","wrap":true},
 "chat-title":{"children":["chat-route","chat-topic"],"gap":4,"widget":"column"},
-"chat-tools":{"children":["chat-add","chat-send"],"gap":6,"widget":"row"},
+"chat-tools":{"align":"end","children":["chat-add","chat-send"],"gap":6,"widget":"row"},
 "chat-pane":{"children":["chat-head","chat-foot","chat-lines"],"hidden":"= !$model.chat.pane","placements":{"chat-foot":{"edge":"bottom","max_fraction":0.6,"measure":true,"separator":false,"size":"content"},"chat-head":{"edge":"top","native_spacing":true,"size":"content"},"chat-lines":{"edge":"fill"}},"widget":"dock"},
 "chat-retry":{"definition":"= $model.chat.retry","hidden":"= !$model.chat.trouble_actions","on_intent":"chat.intent","widget":"control"},
 "chat-route":{"definition":"= $model.chat.route","widget":"control"},

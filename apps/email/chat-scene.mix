@@ -231,7 +231,7 @@ fn nodes()
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
     "chat-head":{widget:"sides",wrap:true,children:["chat-title","chat-tools"]},
     "chat-title":{widget:"column",gap:4,children:["chat-route","chat-topic"]},
-    "chat-tools":{widget:"row",gap:6,children:["chat-add","chat-send"]},
+    "chat-tools":{widget:"row",align:"end",gap:6,children:["chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:4,children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-chooser","chat-editor"]},
     "chat-new":{widget:"column",gap:4,hidden:"= !$model.chat.form",
       children:["chat-address","chat-new-topic","chat-start","chat-new-note","chat-new-email"]},
