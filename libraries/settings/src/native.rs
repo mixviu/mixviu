@@ -3,7 +3,7 @@
 //! Optional native executor over the host's EXISTING supervised connection.
 //! It never connects, takes the incoming receiver, spawns a task or polls.
 use crate::{
-    consumer::{Consumer, Work, WorkKind},
+    consumer::{Consumer, LIFECYCLE_TOPIC, ScopedFollower, ScopedRead, ScopedWork, Work, WorkKind},
     *,
 };
 use Client as SupervisedClient;
@@ -30,6 +30,105 @@ pub fn live_generation(client: &Client) -> Option<u64> {
     let lifecycle = client.subscribe_state();
     let state = lifecycle.borrow();
     (*state == bus::native_client::ConnState::Connected).then(|| client.connection_generation())
+}
+
+/// Execute the scoped work on the host's existing supervised connection.
+/// The work owns the request so the host can feed the follower deltas
+/// while this future runs. Use the same deadline for subscribe and read.
+pub async fn execute_scoped_until(
+    client: &Client,
+    work: &ScopedWork,
+    deadline: tokio::time::Instant,
+) -> Result<Option<ScopedRead>, Diagnostic> {
+    let fault = |message: String| Diagnostic::new("scoped_settings_io", "settingsd", message);
+    let live = || live_generation(client) == Some(work.generation);
+    if !live() {
+        return Err(fault("Settings work belongs to another connection".into()));
+    }
+    let result = tokio::time::timeout_at(deadline, async {
+        match work.kind() {
+            WorkKind::Subscribe => {
+                client
+                    .subscribe_topic(LIFECYCLE_TOPIC)
+                    .await
+                    .map_err(|error| fault(error.to_string()))?;
+                client
+                    .subscribe_topic(&work.delta_topic())
+                    .await
+                    .map_err(|error| fault(error.to_string()))?;
+                Ok(None)
+            }
+            WorkKind::Read => {
+                let body = serde_json::to_value(work.request())
+                    .map_err(|error| fault(error.to_string()))?;
+                match client
+                    .call_typed("settingsd", "settings.get", body)
+                    .await
+                    .map_err(|error| fault(error.to_string()))?
+                {
+                    bus::PortReply::Ok { value, .. } => serde_json::from_value(value)
+                        .map(Some)
+                        .map_err(|error| fault(error.to_string())),
+                    bus::PortReply::AppError { message, .. } => Err(fault(message)),
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| fault("Settings work exceeded its deadline".into()))?;
+    if !live() {
+        return Err(fault("Connection changed during settings work".into()));
+    }
+    result
+}
+
+impl ScopedFollower {
+    /// Feed broker lifecycle deliveries as well as scoped deltas.
+    pub fn native_registration(&mut self, command: &IncomingCommand) -> Option<ScopedWork> {
+        if command.topic() != Some(LIFECYCLE_TOPIC)
+            || command.header(BROKER_SERVICE_HEADER) != Some("noded")
+            || command.header("broker_origin") != Some("local")
+        {
+            return None;
+        }
+        // A gap may hide a registration, whatever its body holds.
+        if command.header(GAP_HEADER) == Some("true") {
+            return self.registered(command.generation);
+        }
+        let body: serde_json::Value = serde_json::from_str(&command.body).ok()?;
+        let includes_settingsd = |field: &str| {
+            body[field]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == "settingsd"))
+        };
+        if body["path"] == "services.registered"
+            && includes_settingsd("new")
+            && !includes_settingsd("old")
+        {
+            return self.registered(command.generation);
+        }
+        None
+    }
+
+    /// The host keeps its incoming receiver and multiplexes deliveries with
+    /// scoped work. Filter the broker's owner stamp before decoding.
+    pub fn native_delta(&mut self, command: &IncomingCommand) -> Option<ScopedWork> {
+        let profile = command
+            .topic()
+            .and_then(|topic| topic.strip_prefix(topics::DELTA_TOPIC_PREFIX))?;
+        if profile != self.binding().profile
+            || command.header(BROKER_SERVICE_HEADER) != Some("settingsd")
+        {
+            return None;
+        }
+        if command.header(GAP_HEADER) == Some("true") {
+            return self.lost(command.generation);
+        }
+        match serde_json::from_str(&command.body) {
+            Ok(delta) => self.delta(command.generation, delta),
+            Err(_) => self.lost(command.generation),
+        }
+    }
 }
 
 /// Execute one fenced RECOVERY action, bounded to one second. Hosts multiplex
@@ -361,6 +460,27 @@ mod tests {
             Admission::Admitted(_)
         ));
         assert!(Decoded::from_command(&binding(), &frame).is_some());
+    }
+
+    /// A lost lifecycle event may have been a registration, so it starts one
+    /// scoped read, as in the Mix follower, even when its body is not JSON.
+    #[test]
+    fn a_lifecycle_gap_is_a_registration_whatever_its_body_holds() {
+        for body in ["", "gap", "{}"] {
+            let mut follower = ScopedFollower::new(binding(), vec!["window.gaps".into()]).unwrap();
+            let subscribe = follower.connected(1).unwrap();
+            let read = follower.subscribed(&subscribe, true).unwrap();
+            assert!(follower.answered(&read, None).is_none());
+            let mut frame = delivery(&[
+                ("topic", LIFECYCLE_TOPIC),
+                (BROKER_SERVICE_HEADER, "noded"),
+                ("broker_origin", "local"),
+            ]);
+            frame.body = body.into();
+            assert!(follower.native_registration(&frame).is_none(), "{body:?}");
+            frame.headers.insert(GAP_HEADER.into(), "true".into());
+            assert!(follower.native_registration(&frame).is_some(), "{body:?}");
+        }
     }
 
     /// The owner stamp is judged first, so only a stamped frame can be a gap.

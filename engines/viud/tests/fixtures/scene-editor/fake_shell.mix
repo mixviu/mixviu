@@ -41,8 +41,12 @@ fn snapshot()
   return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog == nil ? {occupied:false} : merge($st.dialog,{occupied:true}), panels:$panels}
 end
 
+fn view()
+  return json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+end
+
 fn changed()
-  $view = json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+  $view = view()
   if $view == $st.published then return end
   $st.published = $view
   $st.revision = $st.revision + 1
@@ -266,6 +270,24 @@ on shell.panel.mode
   changed()
 end
 
+-- The loader sends its saved edge modes before it mounts anything.
+on shell.panel.modes.adopt
+  note("shell.panel.modes.adopt")
+  $modes = req().modes
+  if type($modes) != "map" then refuse("INVALID_ARGS", "a modes map is required"); return end
+  $owners = {}
+  for each $edge in $EDGES
+    $owners[$edge] = "scenes"
+    if has_key($modes, $edge) then
+      $st.panels[$edge].mode = $modes[$edge]
+      $st.panels[$edge].visible = $modes[$edge] != "hidden"
+      $st.panels[$edge].pinned = $modes[$edge] == "pinned"
+    end
+  end
+  reply(0, json_encode({generation:$st.generation, applied:keys($modes), owners:$owners}))
+  changed()
+end
+
 on shell.panel.resize
   note("shell.panel.resize")
   $a = req()
@@ -330,4 +352,4 @@ on fake.validation
   reply(0, json_encode({refuse_writes:$st.refuse_writes}))
 end
 
-$st.published = json_encode({dialog:$st.dialog, panels:$st.panels})
+$st.published = view()

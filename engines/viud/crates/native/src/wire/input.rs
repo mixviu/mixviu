@@ -403,7 +403,8 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::pointer::input::tablet::revoke::flush(state, 0);
     if let Some(pointer) = state.state.seat.seat.get_pointer() {
         for button in pointer.current_pressed() {
-            pointer.button(
+            world::seat::send_button(
+                &pointer,
                 &mut state.state,
                 &smithay::input::pointer::ButtonEvent {
                     serial: smithay::utils::SERIAL_COUNTER.next_serial(),
@@ -417,6 +418,9 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
     }
     seat::modifier::clear::clear_held_modifiers(state);
 }
+
+#[cfg(test)]
+mod button_tests;
 
 #[cfg(test)]
 mod pad_blank_tests {

@@ -21,10 +21,11 @@ not the current account authority: settingsd's live account snapshot replaces
 it. Use Email Settings or the commands above for persistent configuration.
 When settingsd is unavailable, cached accounts are shown read-only.
 
-Select an account, mailbox and message. Reads and sends use authenticated
-JMAP HTTPS; sending uploads MIME, creates the email, submits it and files it
-in Sent. No `submit_service` setting is needed. Server replies distinguish
-sent, filed and uncertain outcomes; acceptance does not confirm delivery.
+Select an account to open its inbox. Its folders, calendars and address books stay
+folded until you open them, and the app remembers which you opened. Reads and
+sends use authenticated JMAP HTTPS; sending uploads MIME, creates the email,
+submits it and files it in Sent. No `submit_service` setting is needed.
+Server replies distinguish sent, filed and uncertain outcomes; acceptance does not confirm delivery.
 
 Paged lists and reader modes are implemented. The current acceptance inventory
 in [the port record](../../docs/ports/email.md#round-6-acceptance-record-2026-11-07-accepted)

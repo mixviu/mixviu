@@ -4,6 +4,9 @@
 -- The readiness subscription exists only until all required ports register.
 $startup = require("lib/startup.mix")
 $apps = require("lib/apps.mix")
+$source_settings = realpath(path_join(dirname(script_path()), "../../../libraries/settings/mix/scoped.mix"))
+$settings_session = require($source_settings ?? "../../mixviu/libraries/settings/mix/scoped.mix")
+$settings_binding = $settings_session.binding()
 $runtime = env("XDG_RUNTIME_DIR")
 if $runtime == "" then raise("STARTUP", "XDG_RUNTIME_DIR is required") end
 $marker = $runtime .. "/apps-startup.done"
@@ -36,7 +39,7 @@ on noded
     eprint("apps-startup: MIME migration: " .. $why)
   end
   try
-    $read = rpc("settingsd", "settings.get", {binding: {instance: hostname(), profile: "default"}, view: "values", prefix: "apps_startup"})
+    $read = rpc("settingsd", "settings.get", {binding: $settings_binding, view: "values", prefix: "apps_startup"})
   if $read.rc != 0 then eprint("apps-startup: settings unavailable");exit(1) end
   -- viud clears its desktop runtime directory on each new session. Keep the
   -- marker on apps service restarts and scene reloads; never replay a batch.
