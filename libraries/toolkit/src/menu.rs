@@ -623,7 +623,7 @@ struct State {
     popup_right: bool,
     alt_down: bool,
     alt_used: bool,
-    alt_block: AltBlock,
+    alt_gate: AltGate,
     search_active: bool,
     context: Option<(Id, Pos2, u64)>,
     context_rows: Vec<(Cow<'static, str>, Rect)>,
@@ -634,7 +634,55 @@ enum AltBlock {
     #[default]
     None,
     UntilRelease,
+    /// The window has the focus, but not yet the modifiers held at that point.
     UntilFocusModifiers,
+}
+
+/// Whether Alt may start the bare-Alt gesture: not if it went down before the
+/// window had the focus.
+#[derive(Clone, Copy, Default)]
+struct AltGate {
+    block: AltBlock,
+    /// The frame already followed: every bar of the window shares the gate.
+    frame: Option<u64>,
+}
+
+impl AltGate {
+    /// Follow a frame's focus and modifier events, in order. Returns whether
+    /// a gesture begun before them is over.
+    fn follow(&mut self, frame: u64, input: &egui::InputState) -> bool {
+        if self.frame.replace(frame) == Some(frame) {
+            return false;
+        }
+        let mut over = !input.focused;
+        for event in &input.events {
+            match event {
+                egui::Event::WindowFocused(focused) => {
+                    over = true;
+                    self.block = if *focused {
+                        AltBlock::UntilFocusModifiers
+                    } else {
+                        AltBlock::UntilRelease
+                    };
+                }
+                egui::Event::ModifiersChanged(modifiers) if !modifiers.alt => {
+                    self.block = AltBlock::None;
+                }
+                egui::Event::ModifiersChanged(_)
+                    if self.block == AltBlock::UntilFocusModifiers =>
+                {
+                    self.block = AltBlock::UntilRelease;
+                }
+                _ => {}
+            }
+        }
+        // The modifiers can come before the focus, or frames after it. Until
+        // then, Alt not being held is no evidence that it is up.
+        if !input.focused || (self.block == AltBlock::UntilFocusModifiers && input.modifiers.alt) {
+            self.block = AltBlock::UntilRelease;
+        }
+        over
+    }
 }
 
 fn state_id(ctx: &Context) -> Id {
@@ -781,7 +829,7 @@ pub(crate) fn cancel_alt_gesture(ctx: &Context) {
         let mut state: State = d.get_temp(key).unwrap_or_default();
         state.alt_down = false;
         state.alt_used = true;
-        state.alt_block = AltBlock::UntilRelease;
+        state.alt_gate.block = AltBlock::UntilRelease;
         d.insert_temp(key, state);
     });
 }
@@ -1689,43 +1737,13 @@ fn render_picked(
     let state_key = state_id(&ctx);
     let chrome = Chrome::of(&ctx);
     let model = menus.to_vec();
-    let (focused, held_alt, lost_focus, gained_focus, first_modifier_alt) = ui.input(|i| {
-        let events = i
-            .events
-            .rsplit(|event| *event == egui::Event::WindowFocused(false))
-            .next()
-            .unwrap_or_default();
-        (
-            i.focused,
-            i.modifiers.alt,
-            events.len() != i.events.len(),
-            events.contains(&egui::Event::WindowFocused(true)),
-            events.iter().find_map(|event| match event {
-                egui::Event::ModifiersChanged(modifiers) => Some(modifiers.alt),
-                _ => None,
-            }),
-        )
-    });
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
-    if lost_focus || gained_focus || !focused {
+    let frame = ctx.cumulative_frame_nr();
+    let (focused, held_alt, over) =
+        ui.input(|i| (i.focused, i.modifiers.alt, st.alt_gate.follow(frame, i)));
+    if over {
         st.alt_down = false;
         st.alt_used = false;
-        st.alt_block = if gained_focus && focused {
-            AltBlock::UntilFocusModifiers
-        } else {
-            AltBlock::UntilRelease
-        };
-    }
-    // The focus modifier snapshot can arrive in a later frame. A blank
-    // frame while waiting for it gives us no evidence that Alt is up.
-    if st.alt_block == AltBlock::UntilFocusModifiers
-        && let Some(alt) = first_modifier_alt.or(held_alt.then_some(true))
-    {
-        st.alt_block = if alt {
-            AltBlock::UntilRelease
-        } else {
-            AltBlock::None
-        };
     }
     // A covered bar still draws, but cannot replace the menu/drive state
     // belonging to the dialog above it.
@@ -1740,7 +1758,7 @@ fn render_picked(
             st = State {
                 layer: st.layer,
                 menus: st.menus,
-                alt_block: st.alt_block,
+                alt_gate: st.alt_gate,
                 ..Default::default()
             };
         }
@@ -1771,7 +1789,7 @@ fn render_picked(
         || (standalone.is_none() && st.context.is_some())
     {
         st = State {
-            alt_block: st.alt_block,
+            alt_gate: st.alt_gate,
             ..State::default()
         };
     }
@@ -1831,10 +1849,10 @@ fn render_picked(
     let search_level = usize::from(vertical);
     st.nav.vertical_root = vertical;
     let before = st.nav.clone();
-    if focused && !held_alt && st.alt_block == AltBlock::UntilRelease {
-        st.alt_block = AltBlock::None;
+    if focused && !held_alt && st.alt_gate.block == AltBlock::UntilRelease {
+        st.alt_gate.block = AltBlock::None;
     }
-    let alt = focused && st.alt_block == AltBlock::None && held_alt;
+    let alt = focused && st.alt_gate.block == AltBlock::None && held_alt;
     if alt && !st.alt_down {
         st.alt_used = false;
     }
@@ -2416,12 +2434,12 @@ fn render_picked(
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
     if standalone.is_some()
-        && (lost_focus
-            || ui.input(|i| {
-                i.pointer.any_pressed()
+        && ui.input(|i| {
+            i.events.contains(&egui::Event::WindowFocused(false))
+                || (i.pointer.any_pressed()
                     && !i.pointer.secondary_clicked()
-                    && !i.pointer.interact_pos().is_some_and(inside)
-            }))
+                    && !i.pointer.interact_pos().is_some_and(inside))
+        })
     {
         st.nav.close();
     }
