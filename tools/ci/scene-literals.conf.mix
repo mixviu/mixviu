@@ -542,5 +542,6 @@
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"height\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":30},
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"padding\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":6},
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"radius\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":6},
-{"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3_t\"],\"size\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":12}
+{"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3_t\"],\"size\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_edit_col\"],\"min_width\",\"length\",0]","reason":"Network panel at large text sizes: Lets the column shrink so its texts wrap or shorten; 0 is no size, so no token fits.","value":0}
 ]}
