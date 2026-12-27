@@ -114,13 +114,15 @@ fn screenshot_command_line_starts_a_capture() {
         json!(["comp-test", "/tmp/saved", "/tmp/raw"])
     );
 
+    // The capture's job has no Bus here; its result is never collected.
+    let jobs = viu::jobs::Jobs::new(1, Arc::new(|| {}));
     let (tx, rx) = mpsc::channel();
     let mut runtime = Runtime::new(
         9,
         Arc::new(move || {
             let _ = tx.send(());
         }),
-        None,
+        Some(jobs.backend(None)),
     );
     runtime.load(print.program).unwrap();
     let loaded = next(&runtime, &rx);
