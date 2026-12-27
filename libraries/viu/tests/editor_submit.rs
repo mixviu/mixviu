@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use egui::{Context, Event, FullOutput, ImeEvent, Key, Modifiers, RawInput, Rect, pos2, vec2};
+use egui::{Context, Event, FullOutput, ImeEvent, Modifiers, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
 use viu::view::SceneView;
 use viu::widgets::{Intent, Widget, Widgets};
@@ -266,17 +266,14 @@ fn lines(count: usize) -> String {
 #[test]
 fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
     let properties = json!({"rows":2,"max_rows":8,"plain":true});
-    let reference = Editor::new("", json!({"rows":8,"plain":true}), 0);
-    let eight_rows = reference.widgets.geometry["draft"].height();
     let mut editor = Editor::new("", properties, 0);
     let two_rows = editor.widgets.geometry["draft"].height();
     let text = lines(30);
     let intents = editor.tick(vec![Event::Paste(text.clone())]);
     assert_eq!(values(&intents, "set"), [json!(text)]);
-    assert!((editor.widgets.geometry["draft"].height() - eight_rows).abs() <= 1.0);
-    assert!(eight_rows > two_rows + 40.0);
     assert_eq!(editor.caret(), text.chars().count());
     let (_, output) = editor.show(vec![]);
+    assert!(editor.widgets.geometry["draft"].height() > two_rows + 40.0);
     let drawn = output
         .shapes
         .iter()
@@ -285,16 +282,15 @@ fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
             _ => None,
         })
         .expect("pasted text is painted");
-    let end = drawn
-        .0
-        .galley
-        .pos_from_cursor(egui::text::CCursor::new(editor.caret()));
-    assert!(
-        drawn
-            .1
-            .expand(1.0)
-            .contains(end.center() + drawn.0.pos.to_vec2())
+    let on_screen = |index| {
+        let caret = drawn.0.galley.pos_from_cursor(egui::text::CCursor::new(index));
+        drawn.1.expand(1.0).contains(caret.center() + drawn.0.pos.to_vec2())
+    };
+    let line_starts = std::iter::once(0).chain(
+        text.chars().enumerate().filter_map(|(index, c)| (c == '\n').then_some(index + 1)),
     );
+    assert_eq!(line_starts.filter(|index| on_screen(*index)).count(), 8);
+    assert!(on_screen(editor.caret()), "the caret after the paste must be visible");
     assert!(
         drawn.0.pos.y < drawn.1.top(),
         "the first lines must scroll out of view"
