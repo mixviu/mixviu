@@ -408,7 +408,9 @@ mod tests {
         input.changes = (0..registry::MAX_BATCH)
             .map(|i| (format!("{i:02}{}", "$".repeat(272)), json!(true)))
             .collect();
-        let error = authority.import_with_groups(input, TEST_GROUPS).unwrap_err();
+        let error = authority
+            .import_with_groups(input, TEST_GROUPS)
+            .unwrap_err();
         assert_eq!(error["status"], "validation_failed");
         assert!(!authority.accepted.values.contains_key(KEY));
 
