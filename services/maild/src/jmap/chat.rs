@@ -23,6 +23,9 @@ use crate::{
     props::domains,
 };
 
+mod methods;
+pub(super) use methods::call;
+
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const REFUSAL_FLOOR: Duration = Duration::from_millis(20);
@@ -62,12 +65,15 @@ struct Member {
     key: String,
     quota: u64,
     allowed: Option<String>,
+    name: Option<String>,
+    locked: bool,
 }
 
 fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Option<Member>> {
     // The column comes from the caller's fixed set of indexed account keys.
     let query = format!(
-        "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients FROM accounts WHERE {lookup}=?1"
+        "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
+                substr(password,1,1)='!' FROM accounts WHERE {lookup}=?1"
     );
     Ok(db
         .query_row(&query, [key], |row| {
@@ -78,6 +84,8 @@ fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Op
                 key: row.get(2)?,
                 quota: quota.max(0) as u64,
                 allowed: row.get(4)?,
+                name: row.get(5)?,
+                locked: row.get(6)?,
             })
         })
         .optional()?)
@@ -95,6 +103,30 @@ async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
         Err(::props::store::StoreError::NotFound) => Ok(domain),
         Err(err) => Err(err.into()),
     }
+}
+
+async fn admitted(
+    runtime: &::props::Runtime,
+    sender: &Member,
+    address: &str,
+    peer: Option<&Member>,
+) -> Result<bool> {
+    let (own_group, peer_group) = tokio::join!(
+        group(runtime, domain(&sender.address)),
+        group(runtime, domain(address)),
+    );
+    let own_group = own_group?;
+    let peer_group = peer_group?;
+    let allowed = crate::submission_guard::recipients_allowed(
+        sender.allowed.as_deref(), &[address.to_owned()],
+    )?;
+    Ok(!sender.locked && !own_group.is_empty() && own_group == peer_group && allowed
+        && peer.is_some_and(|peer| sender.account != peer.account && !peer.locked))
+}
+
+fn send_lane(account: i32) -> Result<std::sync::MutexGuard<'static, ()>> {
+    SEND_LANES[account as usize % SEND_LANES.len()]
+        .lock().map_err(|_| anyhow!("chat send lock poisoned"))
 }
 
 fn invalid(description: &str) -> SetError {
@@ -202,26 +234,15 @@ async fn send(
             .as_ref()
             .map_or_else(String::new, |p| p.address.clone()),
     };
-    let (own_group, peer_group) = tokio::join!(
-        group(domains, domain(&sender.address)),
-        group(domains, domain(&address)),
-    );
-    let own_group = own_group?;
-    let peer_group = peer_group?;
-    let allowed =
-        crate::submission_guard::recipients_allowed(sender.allowed.as_deref(), &[address])?;
-    let peer = peer.ok_or(Refusal::Recipient)?;
-    if sender.account == peer.account || own_group.is_empty() || own_group != peer_group || !allowed
-    {
+    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
         return Err(Refusal::Recipient.into());
     }
+    let peer = peer.ok_or(Refusal::Recipient)?;
 
     let conn = db.conn.clone();
     let store = store.clone();
     tokio::task::spawn_blocking(move || {
-        let _lane = SEND_LANES[account as usize % SEND_LANES.len()]
-            .lock()
-            .map_err(|_| anyhow!("chat send lock poisoned"))?;
+        let _lane = send_lane(account)?;
         let (chat, text) = match request {
             Request::Existing(args) => (existing.ok_or(Refusal::Recipient)?, args.text),
             Request::Start(args) => {

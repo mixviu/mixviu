@@ -341,6 +341,7 @@ pub async fn api(
         .using
         .iter()
         .any(|cap| cap == CAPABILITY_MIME_LIMITS);
+    let using_chat = request.using.iter().any(|cap| cap == chat::PROPERTY);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
@@ -362,8 +363,10 @@ pub async fn api(
             continue;
         }
 
-        let result =
-            mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await;
+        let result = match chat_capability(method, &resolved_args, using_chat) {
+            Ok(()) => mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await,
+            Err(err) => Err(err.into()),
+        };
 
         match result {
             Ok((mut value, extra)) => {
@@ -385,7 +388,7 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
+                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -459,6 +462,26 @@ pub async fn api(
     Json(resp).into_response()
 }
 
+fn chat_capability(method: &str, args: &serde_json::Value, enabled: bool) -> Result<(), JmapMethodError> {
+    if enabled {
+        return Ok(());
+    }
+    if method.starts_with("Chat/") {
+        return Err(JmapMethodError { error_type: "unknownMethod".into(), description: None });
+    }
+    let argument = args.get(chat::PROPERTY).is_some()
+        || (method == "Email/set" && args["create"].as_object().is_some_and(|entries|
+            entries.values().any(|entry| entry.get(chat::PROPERTY).is_some())
+        ));
+    if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
+        return Err(JmapMethodError {
+            error_type: "invalidArguments".into(),
+            description: Some("Include the chat capability in using.".into()),
+        });
+    }
+    Ok(())
+}
+
 /// Dispatch a JMAP method call.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch(
@@ -474,6 +497,9 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
 
+        method if method.starts_with("Chat/") => {
+            chat::call(db, mailstore, domains_runtime, account_id, method, args).await
+        }
         "Mailbox/get" => mailbox::get(db, mailstore, account_id, args).await,
         "Mailbox/query" => mailbox::query(db, mailstore, account_id, args).await,
         "Mailbox/set" => mailbox::set(db, mailstore, account_id, args).await,

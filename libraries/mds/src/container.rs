@@ -628,7 +628,7 @@ pub fn store_flags(
             change_seq: new_change_seq,
         },
     );
-    events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
+    sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
         set_id: *set,
         item_id: *item_id,
         container_id: *container_id,

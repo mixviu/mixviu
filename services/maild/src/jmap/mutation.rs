@@ -24,6 +24,9 @@ pub(super) async fn call(
         }
         .into());
     }
+    if method == "Chat/set" {
+        return Ok((invoke(state, account, method, args).await?, None));
+    }
     if !method.ends_with("/set") {
         references::resolve_mail_creation_references(method, &mut args, ids);
         if method == "ContactCard/copy" {

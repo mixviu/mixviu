@@ -5,6 +5,9 @@
 use super::*;
 use serde::Serialize;
 
+mod view;
+pub(crate) use view::{ChatPatch, ChatRow, LineWindow, PatchError};
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
     chat_id TEXT PRIMARY KEY,
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS mail_chat_box (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     container_id TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS mail_chat_stuck ON mail_chat_lines(chat_id,seq DESC)
+    WHERE mine=1 AND state IN ('waiting','failed') AND item_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS mail_chat_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     revision INTEGER NOT NULL

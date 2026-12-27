@@ -214,6 +214,106 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+impl Fixture {
+    async fn chat_call(&self, account: i32, method: &str, args: Value) -> Result<Value> {
+        call(&self.db,&self.store,&self.domains,account,method,args).await
+    }
+}
+
+#[tokio::test]
+async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
+    let f = Fixture::new().await;
+    let a = f.send(f.alice,start(BOB,"one")).await;
+    let b = f.send(f.alice,start(BOB,"two")).await;
+    f.send(f.alice,start(BOB,"three")).await;
+    f.store.delete_email(f.alice,item(&b["id"])).unwrap();
+    for (window, expected) in [
+        (json!({"after":1}),json!([3])),
+        (json!({"before":3}),json!([1])),
+        (json!({"around":2}),json!([1,3])),
+        (json!({}),json!([1,3])),
+    ] {
+        let mut args = window;
+        args["chatId"] = a["chatId"].clone();
+        let result = f.chat_call(f.alice,"Chat/lines",args).await.unwrap();
+        assert_eq!(result["lastSeq"],3);
+        let seqs: Vec<_> = result["lines"].as_array().unwrap().iter().map(|l| l["seq"].clone()).collect();
+        assert_eq!(json!(seqs),expected);
+    }
+
+    let (_line, chat, mut message) = f.waiting();
+    let text = "\"".repeat(64 * 1024);
+    let raw = compose(&f.account(f.alice),&f.account(f.bob),"",&text).unwrap();
+    message.blob = f.store.put_blob(&raw).unwrap();
+    for _ in 0..200 {
+        f.store.file_chat_copy(f.alice,0,&chat,&Uuid::new_v4().to_string(),&message,false).unwrap();
+    }
+    let page = f.chat_call(f.alice, "Chat/lines", json!({"chatId":chat.id,"limit":200})).await.unwrap();
+    assert_eq!(page["more"],true);
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 1024 * 1024);
+    let lines = page["lines"].as_array().unwrap();
+    assert_eq!(lines.last().unwrap()["seq"],204);
+    assert_eq!(lines.len(),7);
+    assert_eq!(lines[0]["text"], text);
+}
+
+#[tokio::test]
+async fn chat_lookup_hides_refusals_and_has_its_own_limit() {
+    let f = Fixture::new().await;
+    let locked = create_account(&f.db,"locked@example.com");
+    f.db.conn.lock().unwrap().execute("UPDATE accounts SET password='!unused' WHERE id=?1",[locked]).unwrap();
+    let expected = json!({"available":false,"chatId":null});
+    for address in [ALICE,"missing@example.com","locked@example.com","invalid"] {
+        assert_eq!(f.chat_call(f.alice,"Chat/lookup",json!({"to":address})).await.unwrap(),expected);
+    }
+    f.set_group("example.com","").await.unwrap();
+    assert_eq!(f.chat_call(f.alice,"Chat/lookup",json!({"to":BOB})).await.unwrap(),expected);
+    f.set_group("example.com","example").await.unwrap();
+    let request = json!({"to":BOB});
+    assert_eq!(f.chat_call(f.alice,"Chat/lookup",request.clone()).await.unwrap(),json!({"available":true,"chatId":null}));
+    let line = f.send(f.alice,start(BOB,"hello")).await;
+    for _ in 6..30 {
+        assert_eq!(f.chat_call(f.alice,"Chat/lookup",request.clone()).await.unwrap(),
+            json!({"available":true,"chatId":line["chatId"]}));
+    }
+    let error = f.chat_call(f.alice,"Chat/lookup",request).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap().error_type,"rateLimit");
+    assert_eq!(f.chat_call(f.bob,"Chat/lookup",json!({"to":ALICE})).await.unwrap(),
+        json!({"available":true,"chatId":line["chatId"]}));
+}
+
+#[tokio::test]
+async fn chat_updates_stop_at_the_displayed_sequence_and_hide_foreign_ids() {
+    let f = Fixture::new().await;
+    let outsider = create_account(&f.db,"outsider@example.com");
+    let one = f.send(f.bob,start(ALICE,"one")).await;
+    let id = one["chatId"].as_str().unwrap();
+    let two = f.send(f.bob,start(ALICE,"two")).await;
+    assert_eq!(two["seq"],2);
+
+    let get = |account, id| f.chat_call(account,"Chat/get",json!({"ids":[id]}));
+    let foreign = get(outsider,id).await.unwrap();
+    assert_eq!(foreign["list"],json!([]));
+    assert_eq!(foreign["notFound"],json!([id]));
+    assert!(f.chat_call(outsider,"Chat/lines",json!({"chatId":id})).await.is_err());
+    let set = |account, patch| f.chat_call(account,"Chat/set",json!({"update":{(id):patch}}));
+    let foreign = set(outsider,json!({"readTo":1,"archivedTo":1,"trashTo":1})).await.unwrap();
+    assert_eq!(foreign["notUpdated"][id]["type"],"notFound");
+    for property in ["readTo","archivedTo","trashTo"] {
+        let response = set(f.alice,json!({(property):3})).await.unwrap();
+        assert_eq!(response["notUpdated"][id]["type"],"invalidProperties");
+    }
+    let response = set(f.alice,json!({"readTo":1,"archivedTo":1})).await.unwrap();
+    assert_eq!(response["updated"][id]["unread"],1);
+    assert_eq!(response["updated"][id]["archived"],false);
+    let response = set(f.alice,json!({"trashTo":1})).await.unwrap();
+    assert_eq!(response["updated"][id]["lines"],1);
+    let lines = f.chat_call(f.alice,"Chat/lines",json!({"chatId":id})).await.unwrap();
+    assert_eq!(lines["lines"][0]["seq"],2);
+    assert_eq!(lines["lines"][0]["text"],"two");
+    assert_eq!(get(f.alice,id).await.unwrap()["list"][0]["unread"],1);
+}
+
 #[tokio::test]
 async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
     let f = Fixture::new().await;
