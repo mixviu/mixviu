@@ -31,8 +31,7 @@ pub(super) struct Drain {
     pub time: Duration,
 }
 
-/// Someone who may not upload here, or had their time: enough for a small
-/// file's reason.
+/// Someone who may not upload here: enough for a small file's reason.
 const STRANGER: Drain = Drain {
     bytes: 64 * 1024 * 1024,
     time: Duration::from_secs(60),
@@ -363,6 +362,8 @@ async fn upload(
         }
         Err(err) => {
             let rest = match err {
+                // On purpose also for a known account: it had all the time that
+                // an upload may take, and gets no hour more to read why.
                 FileError::Slow => STRANGER,
                 _ => KNOWN,
             };

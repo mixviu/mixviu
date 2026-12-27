@@ -866,6 +866,78 @@ async fn a_lane_that_comes_up_during_an_upload_ends_it() {
 
 /// This runtime has one thread, which is this one.
 #[tokio::test]
+async fn a_staging_file_is_never_removed_on_an_async_thread() {
+    let b = Bench::new();
+    let gone = |uploads: usize| {
+        let mut slow = b.files.testing.slow.lock().unwrap().clone();
+        slow.retain(|(name, _)| *name == "remove_file");
+        assert_eq!(slow.len(), uploads);
+        let here = std::thread::current().id();
+        assert!(slow.iter().all(|(_, thread)| *thread != here));
+        assert_eq!(std::fs::read_dir(&b.files.stage).unwrap().count(), 0);
+        assert_eq!(b.files.coming(), (0, 0));
+    };
+    b.send(1000, chunks(&[1000])).await.unwrap();
+    gone(1);
+    let short = b.send(1000, chunks(&[500])).await;
+    assert!(matches!(short, Err(FileError::Incomplete)));
+    gone(2);
+    let long = b.send(1000, chunks(&[500, 600])).await;
+    assert!(matches!(long, Err(FileError::Incomplete)));
+    gone(3);
+    let broken = tokio_stream::iter([Ok(vec![7; 500]), Err("broken".to_owned())]);
+    let broken = b.send(1000, broken).await;
+    assert!(matches!(broken, Err(FileError::Incomplete)));
+    gone(4);
+    *b.files.testing.full_after.lock().unwrap() = Some(600);
+    let full = b.send(1000, chunks(&[500, 500])).await;
+    assert!(matches!(full, Err(FileError::Space)));
+    gone(5);
+    tokio::time::pause();
+    let late = async_stream::stream! {
+        loop {
+            yield Ok(Vec::new());
+            tokio::time::sleep(Duration::from_secs(50)).await;
+        }
+    };
+    let late = b.send(1000, late).await;
+    assert!(matches!(late, Err(FileError::Slow)));
+    gone(6);
+}
+
+/// The client goes away while the one thread for slow work has other work.
+#[test]
+fn a_cancelled_upload_keeps_its_space_until_its_file_is_gone() {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build();
+    runtime.unwrap().block_on(async {
+        let b = Bench::new();
+        let staged = || std::fs::read_dir(&b.files.stage).unwrap().count();
+        let (send, half) = tokio::sync::oneshot::channel();
+        let body = async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            let _ = send.send(());
+            std::future::pending::<()>().await;
+        };
+        let mut upload = Box::pin(b.send(1000, body));
+        tokio::select! {
+            _ = &mut upload => panic!("it has only half its bytes"),
+            half = half => half.unwrap(),
+        }
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || is_done.recv());
+        drop(upload);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((staged(), b.files.coming()), (1, (1, 1500)));
+        done.send(()).unwrap();
+        busy.await.unwrap().unwrap();
+        within_ten_seconds(|| b.files.coming() == (0, 0)).await;
+        assert_eq!(staged(), 0);
+    });
+}
+
+/// This runtime has one thread, which is this one.
+#[tokio::test]
 async fn nothing_slow_runs_on_the_async_threads() {
     let mut b = Bench::new();
     let worker = b.worker.take().unwrap().spawn();
