@@ -9,7 +9,10 @@ use crate::mailstore::account_id_to_setid;
 use axum::{
     Json, Router,
     body::{Body, BodyDataStream},
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{PathRejection, QueryRejection},
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -94,6 +97,14 @@ fn refuse(status: StatusCode, kind: &str, description: &str) -> Response {
 /// The one answer for a file that isn't there and for one that isn't yours.
 fn not_found() -> Response {
     FileError::Gone.into_response()
+}
+
+fn bad_name() -> Response {
+    refuse(
+        StatusCode::BAD_REQUEST,
+        "invalidArguments",
+        "Give the file a name of 1 to 255 bytes, without a slash or control characters.",
+    )
 }
 
 impl IntoResponse for FileError {
@@ -222,13 +233,18 @@ fn range(headers: &HeaderMap, etag: &str, size: u64) -> Result<Option<(u64, u64)
 
 async fn download(
     State(state): State<Arc<AppState>>,
-    Path((account, blob)): Path<(String, String)>,
-    Query(Named { name }): Query<Named>,
+    path: Result<Path<(String, String)>, PathRejection>,
+    query: Result<Query<Named>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
+    // A path that can't be read names no account, and so no file.
+    let (account, blob) = path.map(|Path(path)| path).unwrap_or_default();
     let account = match caller(&state, &headers, &account).await {
         Ok((account, _)) => account,
         Err(answer) => return answer,
+    };
+    let Ok(Query(Named { name })) = query else {
+        return bad_name();
     };
     let Some(files) = state.mailstore.files() else {
         return FileError::Unavailable.into_response();
@@ -285,12 +301,16 @@ async fn download(
 
 async fn upload(
     State(state): State<Arc<AppState>>,
-    Path(account): Path<String>,
-    Query(Named { name }): Query<Named>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<Named>, QueryRejection>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     let mut body = body.into_data_stream();
+    // A path that can't be read names no account. A query like that has no
+    // name, which is refused below.
+    let account = path.map(|Path(path)| path).unwrap_or_default();
+    let name = query.map(|Query(named)| named.name).unwrap_or_default();
     let (account, owner) = match caller(&state, &headers, &account).await {
         Ok(caller) => caller,
         Err(answer) => return refuse_upload(answer, body, STRANGER),
@@ -308,12 +328,7 @@ async fn upload(
         return refuse_upload(answer, body, KNOWN);
     };
     if !name_ok(&name) {
-        let answer = refuse(
-            StatusCode::BAD_REQUEST,
-            "invalidArguments",
-            "Give the file a name of 1 to 255 bytes, without a slash or control characters.",
-        );
-        return refuse_upload(answer, body, KNOWN);
+        return refuse_upload(bad_name(), body, KNOWN);
     }
     let Some(files) = state.mailstore.files() else {
         return refuse_upload(FileError::Unavailable.into_response(), body, KNOWN);
