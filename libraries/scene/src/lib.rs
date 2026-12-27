@@ -494,7 +494,7 @@ fn check_responsive_layout(doc: &SceneDocument, out: &mut Vec<Diagnostic>) {
                         error(
                             "optional-scroll",
                             format!(
-                                "{id}: {parent} can scroll, so its children need not fit its height. Remove scroll from {parent} or optional from {id}"
+                                "{id}: {parent} may scroll, so its children need not fit its height. Remove scroll from {parent} or optional from {id}"
                             ),
                         );
                     }
