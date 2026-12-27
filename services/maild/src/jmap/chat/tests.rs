@@ -2377,6 +2377,17 @@ fn old_accounts_get_unique_v4_keys_and_reopening_preserves_them() {
     );
     crate::db::account::migrate_chat_keys(&mut db).unwrap();
     assert_eq!(keys(&db), original);
+
+    // Only a deleted row counts as removed.
+    db.execute("DELETE FROM accounts WHERE id=2", []).unwrap();
+    let removed: Vec<String> = db
+        .prepare("SELECT chat_key FROM removed_chat_keys")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(removed, original[1..2]);
 }
 
 std::thread_local! {

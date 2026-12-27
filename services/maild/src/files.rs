@@ -153,6 +153,15 @@ enum Look {
     All,
 }
 
+/// What the accounts database says about the owner of some pins.
+enum Standing {
+    Here,
+    /// Recorded when the account was deleted.
+    Removed,
+    /// Neither, so this may be a new, old or wrong database.
+    Missing,
+}
+
 pub(crate) struct Files {
     mds: Arc<SqliteCasMds>,
     db: Arc<Mutex<Connection>>,
@@ -337,11 +346,7 @@ impl Files {
     ) -> (bool, Option<i64>) {
         let later = |wait| Some(self.now() + millis(wait));
         let check = self
-            .blocking(move |files| {
-                Ok(table::check(&files.mds, &set, files.now(), |owner| {
-                    files.gone(owner)
-                })?)
-            })
+            .blocking(move |files| files.check(set))
             .await;
         let check = match check {
             Ok(check) => check,
@@ -372,18 +377,42 @@ impl Files {
         (dropped, next)
     }
 
-    /// The account behind this owner was removed.
-    fn gone(&self, owner: &str) -> bool {
-        let Some(key) = owner.strip_prefix(OWNER_PREFIX) else {
-            return false;
-        };
-        let Ok(db) = self.db.lock() else { return false };
-        db.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM accounts WHERE chat_key=?1)",
+    /// What this account's pins are still for. Everything stays as it is when
+    /// the accounts database doesn't know one of their owners.
+    fn check(&self, set: SetId) -> anyhow::Result<table::Check> {
+        let mut removed = true;
+        for owner in table::owners(&self.mds, &set)? {
+            match self.standing(&owner)? {
+                Standing::Here => removed = false,
+                Standing::Removed => {}
+                Standing::Missing => {
+                    tracing::warn!(
+                        set = %set.0,
+                        "an account with files is not in the accounts database, and was not \
+                         removed from it; its files stay. Is this the right database?"
+                    );
+                    return Ok(table::Check::default());
+                }
+            }
+        }
+        Ok(table::check(&self.mds, &set, self.now(), removed)?)
+    }
+
+    fn standing(&self, owner: &str) -> anyhow::Result<Standing> {
+        let key = owner.strip_prefix(OWNER_PREFIX).unwrap_or(owner);
+        let db = self.db.lock();
+        let db = db.map_err(|_| anyhow::anyhow!("the account database lock is poisoned"))?;
+        let (here, removed) = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE chat_key=?1),
+                    EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1)",
             [key],
-            |row| row.get(0),
-        )
-        .unwrap_or(false)
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(match (here, removed) {
+            (true, _) => Standing::Here,
+            (false, true) => Standing::Removed,
+            (false, false) => Standing::Missing,
+        })
     }
 
     /// Have blobd delete what nobody pins. Returns whether it is worth

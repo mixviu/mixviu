@@ -305,6 +305,47 @@ async fn one_person_deletes_what_two_people_have() {
     assert_eq!(std::fs::read(path).unwrap(), b"same bytes");
 }
 
+/// maild starts with files on, the real mail stores, and an accounts database
+/// that is new, or older than these accounts.
+#[tokio::test]
+async fn a_wrong_accounts_database_costs_nobody_a_file() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let file = s.upload(f.alice, "a", b"bytes").await;
+    f.send(f.alice, with_files(BOB, "", &[&file])).await;
+    let upload = s.upload(f.bob, "b", b"only uploaded").await;
+    for others in [0, 3] {
+        let place = tempfile::tempdir().unwrap();
+        let path = |name| place.path().join(name).to_str().unwrap().to_owned();
+        let wrong = Db::connect(&path("mail.db"), &path("blobs")).await.unwrap();
+        wrong.migrate().await.unwrap();
+        for n in 0..others {
+            create_account(&wrong, &format!("other{n}@example.com"));
+        }
+        let (files, _) = Files::new(
+            f.store.mds().clone(),
+            wrong.conn.clone(),
+            s.stand.clone(),
+            f.root.path().join("stage"),
+        );
+        files.tidy().await;
+        s.assert_pins(f.alice, &[&file]);
+        s.assert_pins(f.bob, &[&file, &upload]);
+        // Not even what has run out by now.
+        files.testing.pass(Duration::from_secs(48 * 3600));
+        files.tidy().await;
+        s.assert_pins(f.alice, &[&file]);
+        s.assert_pins(f.bob, &[&file, &upload]);
+        assert_eq!(s.stand.stored().len(), 2);
+    }
+    // With the right one all goes on, and a real removal counts.
+    remove_account(&f.db.conn, f.bob);
+    s.files.tidy().await;
+    s.assert_pins(f.alice, &[&file]);
+    assert_eq!(s.stand.stored().len(), 1);
+    assert!(s.needed(f.bob).is_empty());
+}
+
 /// xorshift64*, so that a printed seed repeats a run.
 struct Random(u64);
 

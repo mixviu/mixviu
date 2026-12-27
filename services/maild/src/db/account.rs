@@ -30,6 +30,13 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
          CREATE TRIGGER IF NOT EXISTS accounts_new_chat_key AFTER INSERT ON accounts
          WHEN NEW.chat_key IS NULL BEGIN
              UPDATE accounts SET chat_key = {uuid} WHERE id = NEW.id;
+         END;
+         -- What a removed account kept elsewhere is given back only on this
+         -- record. A key that is just not there may mean a wrong database.
+         CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
+         CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
+         WHEN OLD.chat_key IS NOT NULL BEGIN
+             INSERT OR IGNORE INTO removed_chat_keys(chat_key) VALUES (OLD.chat_key);
          END;"
     ))?;
     tx.commit()?;

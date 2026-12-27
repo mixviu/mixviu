@@ -264,11 +264,13 @@ impl Bench {
         let mds = Arc::new(SqliteCasMds::open(root.path().join("mds")).unwrap());
         let set = SetId(uuid::Uuid::new_v4());
         mds.create_set(&set).unwrap();
-        let db = Connection::open_in_memory().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE accounts(chat_key TEXT); INSERT INTO accounts VALUES('key');",
+            "CREATE TABLE accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_key TEXT);
+             INSERT INTO accounts(chat_key) VALUES('key');",
         )
         .unwrap();
+        crate::db::account::migrate_chat_keys(&mut db).unwrap();
         let stand = Stand::new();
         let stage = root.path().join("stage");
         let (files, worker) = Files::new(mds, Arc::new(Mutex::new(db)), stand.clone(), stage);
