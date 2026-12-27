@@ -25,6 +25,54 @@ if not $c.settings_empty($none) then raise("EMPTY","Unset wallpaper settings mus
 if $c.settings_empty($d) then raise("NOT_EMPTY","A chosen image is not empty") end
 print("backdrop: RGB, gradient, six refusals, per-output, slideshow and empty settings projection pass")
 
+-- A read can finish on either side of the registration announcement.
+$arrival={path:"services.registered",old:["apps"],new:["apps","settingsd"]}
+$missing={rc:10,message:"settingsd unavailable"}
+$other={instance:"other",profile:"default"}
+$wrong={rc:10,body:{status:"wrong_target",binding:$other}}
+$same={rc:0,body:{values:{"wallpaper.color":"#123456"}}}
+$first=$c.settings_request($c.settings_state("desktop")).state
+$failed=$c.settings_reply($first,$missing)
+if $failed.busy or $failed.error==nil or $failed.again then raise("SETTINGS","Failure alone must not retry") end
+for $change in [
+  {path:"services.registered",old:[],new:["apps"]},
+  {path:"services.registered",old:["settingsd"],new:["apps","settingsd"]},
+  {path:"services.settingsd",old:[],new:["settingsd"]}
+]
+  for $st in [$first,$failed]
+    $ignored=$c.settings_request($st,$change)
+    if $ignored.start or not deep_eq($ignored.state,$st) then raise("SETTINGS","Unrelated change requested a read") end
+  end
+end
+$late=$c.settings_request($failed,$arrival)
+if not $late.start or $late.state.serial!=2 or $late.state.again then raise("SETTINGS","Reply first needs exactly one more read") end
+
+$queued=$c.settings_request($first,$arrival)
+if $queued.start or not $queued.state.again then raise("SETTINGS","Arrival during the first read must queue one read") end
+for $reply in [$missing,nil]
+  $done=$c.settings_reply($queued.state,$reply)
+  if not $done.again or $done.busy then raise("SETTINGS","Failure must preserve the queued read") end
+  $next=$c.settings_request($done)
+  if not $next.start or $next.state.serial!=2 or $next.state.again then raise("SETTINGS","Consume the queued read once") end
+end
+print("backdrop: settings reply first, arrival first and worker failure pass")
+
+$redirect=$c.settings_reply($late.state,$wrong)
+if not $redirect.again or not deep_eq($redirect.binding,$other) then raise("SETTINGS","Use the binding named by the late reply") end
+$retry=$c.settings_request($redirect)
+if not $retry.start or $retry.state.serial!=3 or $retry.state.again then raise("SETTINGS","Read the served binding once") end
+$refused=$c.settings_reply($retry.state,$wrong)
+if $refused.again or $refused.error==nil then raise("SETTINGS","Only retarget once") end
+
+-- A successful read counts even when the document already matches startup.
+$ok=$c.settings_reply($late.state,$same)
+if $ok.error!=nil or $ok.again or $ok.busy or $c.settings_request($ok,$arrival).start then raise("SETTINGS","Success must clear the error and stop arrival reads") end
+$hint=$c.settings_request($ok)
+if not $hint.start then raise("SETTINGS","Wallpaper hints must still read after success") end
+$lost=$c.settings_reply($hint.state,$missing)
+if $lost.error==nil or $c.settings_request($lost,$arrival).start then raise("SETTINGS","A later failed hint must not undo a successful read") end
+print("backdrop: late retarget, unchanged success and later hints pass")
+
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
 $engine=require("engine.mix")
 $project=require("projection.mix")

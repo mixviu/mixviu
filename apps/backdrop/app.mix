@@ -25,16 +25,17 @@ try
   $snapshot=$train.fresh();$reader=$reader_module.fresh();$train_busy=nil;$train_generation=0
   -- Follow prefs (settingsd wallpaper.* keys). 12a4b307a dropped the old
   -- tick-polled follower, so choices made in prefs never reached the desktop.
-  -- Now event-driven: read on bus.connected and on each wallpaper hint, in a
-  -- worker job; one read in flight, a hint during it reads once more after.
+  -- Read on connection, late settingsd registration and wallpaper hints.
+  -- One read in flight, a hint during it reads once more after.
   $core=require("core.mix")
-  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,retargeted:false,serial:0,applied:nil,error:nil}
-  fn settings_read($st)
-    if $st.busy then $st.again=true;return $st end
-    $st.serial=$st.serial+1
+  $settings=$core.settings_state(env("MIX_INSTANCE","desktop"))
+  fn settings_read($st,$change=nil)
+    $plan=$core.settings_request($st,$change)
+    if not $plan.start then return $plan.state end
+    $st=$plan.state
     $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
     send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values",prefix:"wallpaper"}}]}
-    if $rc==0 then $st.busy=true;$st.again=false else $st.error="settings read could not start" end
+    if $rc!=0 then $st.busy=false;$st.error="settings read could not start" end
     return $st
   end
   fn visible()
@@ -265,20 +266,14 @@ try
   on viu.job.completed
     $d=$event.args
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
-      $settings.busy=false
       $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
-      $wrong=$got!=nil and $got.rc!=0 and type($got.body)=="map" and $got.body.status=="wrong_target"
-      if $wrong and not $settings.retargeted and type($got.body.binding)=="map" and ($got.body.binding.profile ?? "")=="default" and type($got.body.binding.instance)=="string" then
-        -- settingsd names the binding it serves (as prefs and session.mix do,
-        -- retarget once): backdrop@N has no MIX_INSTANCE, so it asks "desktop".
-        $settings.binding=$got.body.binding;$settings.retargeted=true;$settings.again=true;$settings.error=nil
-      elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
-      else
+      $settings=$core.settings_reply($settings,$got)
+      if $got!=nil and $got.rc==0 then
         try
           $doc=$core.follow_settings($got.body.values ?? {},$startup_document)
           if not deep_eq($doc,$settings.applied) and not deep_eq($doc,$s.config) then
             $wire.check($doc)
-            $settings.applied=$doc;$settings.error=nil
+            $settings.applied=$doc
             $s=stage($s,$doc,{op:"settings",token:nil});$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
           end
         catch $message
@@ -367,6 +362,7 @@ try
   end
   on props.changed
     if starts_with($event.args.path ?? "","services.") then
+      $settings=settings_read($settings,$event.args)
       $s=refresh_views($s)
       $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy
     end

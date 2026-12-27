@@ -2,6 +2,7 @@
 -- version: 0.1.0
 $document=require("document.mix")
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
+$runtime=require("../../share/scenes/lib/runtime.mix")
 fn rgb($text)
   if starts_with($text,"gradient:") then $text=split(substr($text,9),",")[0] end
   if not re_match($text,"^#[0-9a-fA-F]{6}$") then raise("COLOUR","Expected #RRGGBB") end
@@ -42,6 +43,38 @@ fn document_model($doc)
   if len($images)>4 then raise("IMAGES","At most four distinct images") end
   return $model
 end
+
+fn settings_state($instance)
+  return {binding:{instance:$instance,profile:"default"},busy:false,again:false,
+    retargeted:false,succeeded:false,serial:0,applied:nil,error:nil}
+end
+
+fn settings_request($st,$change=nil)
+  -- Only registration depends on the first success. Wallpaper hints always count.
+  if $change!=nil and ($st.succeeded or not $runtime.arrived($change,"settingsd")) then
+    return {start:false,state:$st}
+  end
+  if $st.busy then $st.again=true;return {start:false,state:$st} end
+  $st.busy=true;$st.again=false;$st.serial=$st.serial+1
+  return {start:true,state:$st}
+end
+
+fn settings_reply($st,$got)
+  $st.busy=false
+  $wrong=$got!=nil and $got.rc!=0 and type($got.body)=="map" and $got.body.status=="wrong_target"
+  if $wrong and not $st.retargeted and type($got.body.binding)=="map" and ($got.body.binding.profile ?? "")=="default" and type($got.body.binding.instance)=="string" then
+    -- Without MIX_INSTANCE we ask for desktop. Follow the served binding once.
+    $st.binding=$got.body.binding;$st.retargeted=true;$st.again=true;$st.error=nil
+  elif $got==nil then
+    $st.error="settingsd: settings.get failed"
+  elif $got.rc!=0 then
+    $st.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
+  else
+    $st.succeeded=true;$st.error=nil
+  end
+  return $st
+end
+
 -- settingsd's wallpaper.* values (prefs writes them) as a backdrop document.
 fn settings_document($v,$root=$media.system_folder())
   $fill={}
