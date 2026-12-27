@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -174,6 +175,8 @@ enum Standing {
 }
 
 pub(crate) struct Files {
+    /// While off, pins from before are still given back.
+    on: AtomicBool,
     mds: Arc<SqliteCasMds>,
     db: Arc<Mutex<Connection>>,
     blobd: Arc<dyn Blobd>,
@@ -223,6 +226,7 @@ impl Files {
     ) -> (Arc<Self>, Worker) {
         let (sender, looks) = mpsc::unbounded_channel();
         let files = Arc::new(Self {
+            on: AtomicBool::new(true),
             mds,
             db,
             blobd,
@@ -238,6 +242,32 @@ impl Files {
             looks,
         };
         (files, worker)
+    }
+
+    pub(crate) fn switch_off(&self) {
+        self.on.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Whether any account still has a pin, from before files were turned off.
+    pub(crate) async fn any_pins(self: &Arc<Self>) -> bool {
+        let found = self.blocking(|files| {
+            for set in files.mds.list_sets()? {
+                match table::owners(&files.mds, &set) {
+                    Ok(owners) if owners.is_empty() => {}
+                    Ok(_) => return Ok(true),
+                    Err(err) => tracing::error!(%err, set = %set.0, "file pins could not be read"),
+                }
+            }
+            Ok(false)
+        });
+        found.await.unwrap_or_else(|err| {
+            tracing::error!(%err, "file pins could not be listed");
+            false
+        })
     }
 
     pub(crate) fn now(&self) -> i64 {

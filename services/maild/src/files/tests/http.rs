@@ -23,10 +23,11 @@ impl Server {
         Self::at(tempfile::tempdir().unwrap(), Stand::new()).await
     }
 
-    async fn at(root: tempfile::TempDir, stand: Arc<Stand>) -> Self {
-        let path = |name| root.path().join(name).to_str().unwrap().to_owned();
+    /// maild as its settings make it, without a Bus.
+    async fn build(root: &std::path::Path, files: bool) -> BuiltMaild {
+        let path = |name| root.join(name).to_str().unwrap().to_owned();
         let config = crate::config::Config {
-            files: true,
+            files,
             database_path: path("db"),
             blob_dir: path("blobs"),
             mds_dir: path("mds"),
@@ -40,7 +41,11 @@ impl Server {
             disable_outbound_delivery: true,
             ..Default::default()
         };
-        let built = build_runtime(&config, opts).await.unwrap();
+        build_runtime(&config, opts).await.unwrap()
+    }
+
+    async fn at(root: tempfile::TempDir, stand: Arc<Stand>) -> Self {
+        let built = Self::build(root.path(), true).await;
         let state = &built.app_state;
         // The setting did this much. There is no Bus here, so the stand-in
         // takes over.
@@ -765,6 +770,40 @@ async fn the_session_offers_files_only_while_they_work() {
     s.built.app_state.mailstore.set_files(None);
     assert_eq!(session().await, (rest, None));
     assert_eq!(page().await, mail);
+}
+
+/// Files were on once, and are off since a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn pins_are_given_back_also_when_files_are_off() {
+    let never = tempfile::tempdir().unwrap();
+    let store = Server::build(never.path(), false).await.app_state.mailstore.clone();
+    assert!(store.files().is_none() && store.file_pins().is_none());
+
+    let s = Server::new().await;
+    let (alice, bob) = (s.account(ALICE), s.account(BOB));
+    let file: Value = s
+        .upload(alice, ALICE, "a", b"bytes")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let line = s.send(alice, ALICE, BOB, blob).await;
+    // The setting did that much, and the stand-in takes over again.
+    let store = Server::build(s.root.path(), false).await.app_state.mailstore.clone();
+    assert!(store.files().is_none() && store.file_pins().is_some());
+    s.files.switch_off();
+    assert_eq!(s.upload(alice, ALICE, "a", b"a").await.status(), 503);
+    assert_eq!(s.download(alice, ALICE, blob).await.status(), 503);
+    let session = s.request(Method::GET, ALICE, "/.well-known/jmap").send();
+    let session = session.await.unwrap().text().await.unwrap();
+    assert!(!session.contains("jmap/files"), "{session}");
+
+    s.files.testing.pass(DAY);
+    let hers = json!({"destroy": [line["id"]]});
+    s.call(alice, ALICE, "Email/set", hers).await;
+    within_ten_seconds(|| s.stand.pins(&s.owner(alice)).is_empty()).await;
+    assert_eq!(s.stand.pins(&s.owner(bob)).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

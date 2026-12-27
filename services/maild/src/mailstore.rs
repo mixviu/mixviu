@@ -1740,6 +1740,11 @@ impl SqliteMailStore {
 
     /// Absent while files are off.
     pub(crate) fn files(&self) -> Option<Arc<crate::files::Files>> {
+        self.file_pins().filter(|files| files.on())
+    }
+
+    /// For giving pins back, which goes on while files are off.
+    pub(crate) fn file_pins(&self) -> Option<Arc<crate::files::Files>> {
         self.files.load_full()
     }
 
@@ -1842,7 +1847,7 @@ impl SqliteMailStore {
             Ok((result, before, after, chat))
         })?;
         if chat.released
-            && let Some(files) = self.files()
+            && let Some(files) = self.file_pins()
         {
             files.look(*set);
         }
