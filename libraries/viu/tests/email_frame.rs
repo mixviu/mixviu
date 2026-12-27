@@ -506,6 +506,16 @@ end
 on test.draft
   reply(0,json_encode({draft:exists(path_join(viu_app_dirs("email").state,"drafts/"..$composers[$test_key].draft_id..".json")),error:$composers[$test_key].error}))
 end
+fn test_draft($key)=exists(composer_draft_path($composers[$key]))
+on test.attachment
+  $path=$event.args.path;$key=composer_open({}).body.window;$out=[]
+  for $how in ["remove","clear"]
+    $rc=composer_attachments("email.compose.attachment.add",{window:$key,paths:[$path]}).rc;$out=concat($out,[$rc,test_draft($key)])
+    $rc=if $how=="remove" then composer_attachments("email.compose.attachment.remove",{window:$key,path:$path}).rc else composer_command($key,"compose.attachments.clear").rc end
+    $out=concat($out,[$rc,test_draft($key)])
+  end
+  reply(0,json_encode({out:$out}))
+end
 "#);
     let (_root, mut runtime, rx) = isolated_runtime();
     runtime.load(program).unwrap();
@@ -533,6 +543,15 @@ end
         let state = complete(&runtime, &rx).reply.unwrap().body;
         assert_eq!(state["draft"], kept, "{body:?}, sending: {sending}: {state}");
     }
+    // The only attachment removed, by its own button and by the menu.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    runtime
+        .event("test.attachment".into(), json!({"path":path}))
+        .unwrap();
+    assert_eq!(
+        complete(&runtime, &rx).reply.unwrap().body["out"],
+        json!([0, true, 0, false, 0, true, 0, false])
+    );
 }
 
 #[test]
