@@ -307,13 +307,15 @@ fn show_text_item(
             return egui::Rect::NOTHING;
         }
         let needed_height = ink.height() + 2. * PADDING;
-        bounds.max.y = bounds.top() + bounds.height().max(needed_height).min(max_height);
+        let original_height = bounds.height();
+        let height = original_height.max(needed_height.min(max_height));
+        if height > original_height {
+            bounds.max.y = bounds.top() + height;
+        }
         content = bounds.shrink(PADDING).intersect(bounds);
-        let overflow = needed_height > max_height;
+        let overflow = needed_height > height;
         let dy = if overflow {
             content.top() - ink.top()
-        } else if view.model()["kind"] == "caption" {
-            content.center().y - ink.center().y
         } else {
             (content.bottom() - ink.bottom())
                 .min(0.)
