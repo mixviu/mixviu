@@ -391,9 +391,9 @@ fn removal_then_retarget(rc: u8, answer: Value) -> Option<Value> {
     );
     // Preferences writes the removal itself. It may also ask for the accounts;
     // that question stays open here.
-    let write = app
-        .jobs
-        .try_iter()
+    let jobs: Vec<_> = app.jobs.try_iter().collect();
+    let write = jobs
+        .into_iter()
         .find(|job| job["id"] == "prefs-work")
         .unwrap();
     assert_eq!(write["args"]["request"]["changes"]["email.accounts"], json!([]));
