@@ -16,3 +16,94 @@ for $name in ["alpha","beta","gamma"]
   print(json_encode($f.ready($n,"noded","noded.ping").meta))
   if $name=="alpha" then grant($n,"beta") else grant($n,"alpha") end
 end
+
+$book={"a@example.test":"alpha","b@example.test":"beta","c@example.test":"gamma","d@example.test":"alpha","missing@example.test":"beta"}
+$password=uuid()
+$maild=$root .. "/maild"
+symlink(env("CHAT_LAB_MIXD"),$maild)
+fn boot($n)
+  $n.pid=$f.launch([$maild,"--config",$n.cfg,"serve"],$n.env,$n.dir .. "/maild.log")
+  $deadline=monotonic()+12
+  loop
+    $response=http_request("GET",$n.base .. "/.well-known/jmap",nil,{}, {timeout:1,max_redirects:0,ca_file:$n.cert})
+    if $response.status==401 then break end
+    $f.require_ok(monotonic()<$deadline,"maild startup " .. read_file($n.dir .. "/maild.log.err"))
+    sleep(0.05)
+  end
+  $f.ready($n,"maild","HELP")
+  return $n
+end
+fn cli($n,$args,$input="")
+  return run_argv_must(concat([$maild,"--config",$n.cfg],$args),{env:$n.env,clear_env:true,stdin:$input,timeout:12})
+end
+fn socket_at($ip)
+  return $ip .. ":" .. $f.tcp_port($ip)
+end
+fn make_node($name,$letter)
+  $n=$nodes[$name]
+  $n.user=$letter .. "@example.test"
+  $n.env.LAB_BOOK=json_encode($book)
+  $n.env.LAB_ACCOUNT=$who
+  $n.env.LAB_ROOT=$n.dir
+  $http=socket_at("127.0.0.1")
+  $n.base="https://" .. $http
+  $n.cert=$n.dir .. "/cert.pem"
+  $key=$n.dir .. "/key.pem"
+  run_argv_must(["openssl","req","-x509","-newkey","ed25519","-keyout",$key,"-out",$n.cert,"-days","1","-nodes",
+    "-subj","/CN=example.test","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:FALSE"])
+  chmod($key,0o600)
+  $n.cfg=$n.dir .. "/etc/maild.conf.mix"
+  $n.imap=$f.tcp_port("127.0.0.4")
+  write_new($n.cfg,data_encode({listen:$http,base_url:$n.base,hostname:"example.test",
+    database_path:$n.dir .. "/mail.db",blob_dir:$n.dir .. "/blobs",mds_dir:$n.dir .. "/mds",
+    smtp_inbound:socket_at("127.0.0.2"),smtp_smtps:socket_at("127.0.0.3"),imap_imaps:"127.0.0.4:" .. $n.imap,
+    tls_cert:$n.cert,tls_key:$key,remote_delivery:false,spam_enabled:false}),0o600)
+  $n=boot($n)
+  cli($n,["domain","add","example.test"])
+  cli($n,["account","add",$n.user,"--stdin"],$password .. "\n")
+  $n.client=$j.session($n.base,$n.user,$password,$n.cert)
+  $n.inbox=$j.mailbox_id($n.client,"Inbox")
+  $n.drafts=$j.mailbox_id($n.client,"Drafts")
+  print(json_encode({user:$n.user,inbox:$n.inbox,drafts:$n.drafts}))
+  return $n
+end
+fn line($n,$to,$label,$from=nil,$text="hello")
+  $raw="From: " .. ($from ?? $n.user) .. "\r\nTo: " .. $to .. "\r\nMessage-ID: <" .. $label .. "@example.test>\r\nSubject: Lab\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" .. $text .. "\r\n"
+  return $j.submit($n.client,$n.drafts,$raw)
+end
+fn status_of($n,$id)
+  return $j.method($n.client,"EmailSubmission/get",{ids:[$id]}).list[0]
+end
+fn settled($n,$id,$addr,$expected="yes")
+  $deadline=monotonic()+10
+  loop
+    $row=status_of($n,$id)
+    $s=$row.deliveryStatus[$addr]
+    if $s.delivered==$expected then
+      print(json_encode($row))
+      return $row
+    end
+    $f.require_ok(monotonic()<$deadline and ($s.delivered=="queued"),json_encode($row))
+    sleep(0.1)
+  end
+end
+fn dump_log($n)
+  print(run_argv_must(["tail","-25",$n.dir .. "/maild.log.err"]))
+end
+$a=make_node("alpha","a")
+$b=make_node("beta","b")
+try
+  for $pair in [[$a,$b],[$b,$a]]
+    $src=$pair[0]
+    $dst=$pair[1]
+    $id=line($src,$dst.user,"first")
+    settled($src,$id,$dst.user)
+    $found=$j.messages($dst.client,$dst.inbox)
+    print(json_encode($found))
+    $f.require_ok(len($found)==1,"filing")
+  end
+catch $err
+  dump_log($a)
+  dump_log($b)
+  raise("LAB",$err)
+end
