@@ -229,8 +229,9 @@ fn notes_geometry(
         length("nh", "max_height")?,
         length("root", "gap")?,
     );
-    let snap =
-        State::fresh_panel(&state.preferences, "right", state.output_geometry(output)).snapshot();
+    let snap = state
+        .fresh_panel("right", state.output_geometry(output))
+        .snapshot();
     let mut margin = state
         .panel_layout_for(output, edges::Edge::Right, &snap, true, true)
         .margin;
