@@ -90,7 +90,7 @@ fn settled($n,$id,$addr,$expected="yes")
   end
 end
 fn dump_log($n)
-  print(run_argv_must(["tail","-25",$n.dir .. "/maild.log.err"]))
+  print(run_argv_must(["tail","-100",$n.dir .. "/maild.log.err"]))
 end
 
 fn total_in($n)
@@ -103,7 +103,7 @@ end
 fn probe_call($src,$dst,$mode,$expected)
   $initial=total_in($dst)
   write_file($src.dir .. "/probe",$mode)
-  $id=line($src,$dst.user,$mode)
+  $id=line($src,$dst.user,$mode .. "-" .. uuid())
   $deadline=monotonic()+15
   $file=$src.dir .. "/answer"
   while not exists($file)
@@ -172,7 +172,13 @@ fn recovery($a,$b)
     catch $lost
       print("client reply lost " .. $lost)
     end
-    wait_down($n)
+    $end=monotonic()+8
+    while not exists($n.dir .. "/paused")
+      $f.require_ok(monotonic()<$end,"missed stop " .. $point)
+      sleep(0.01)
+    end
+    halt($n)
+    run_argv_must(["rm",$n.dir .. "/paused"])
     if $point=="before-status" then
       $a=boot($a)
       $db=sqlopen($a.dir .. "/mail.db")
@@ -190,7 +196,7 @@ fn recovery($a,$b)
   $again=$j.method($a.client,"EmailSubmission/set",{create:{same:{emailId:$row.emailId}}})
   settled($a,$again.created.same.id,$b.user)
   $f.require_ok(total_in($b)==$initial,"same draft repeated")
-  $fresh=line($a,$b.user,"retry")
+  $fresh=line($a,$b.user,"retry-new-draft")
   settled($a,$fresh,$b.user)
   $f.require_ok(total_in($b)==$initial+1,"fresh draft")
   $c=make_node("gamma","c")
@@ -212,6 +218,9 @@ fn recovery($a,$b)
   $order=map($messages,fn($m)=$m.messageId[0])
   print(json_encode($order))
   $f.require_ok(len($messages)==$initial+26,"backlog count")
+  for $i=1 to 25
+    $f.require_ok($order[25-$i]=="q" .. $i .. "@example.test","out of order")
+  end
   halt($a)
   $a=boot($a)
   for $id in $ids
@@ -251,13 +260,17 @@ fn routes($a,$b)
   $id=line($a,$b.user,"mapped")
   settled($a,$id,$b.user)
   $f.require_ok(total_in($b)==$before+1 and total_in($a)==$initial,"catch-all")
-  settled($a,line($a,"missing@example.test","missing"),"missing@example.test","no")
   print("split exact delta A=" .. (total_in($a)-$initial) .. " B=" .. (total_in($b)-$before))
+  $batch=line($a,"b@example.test, missing@example.test","batch")
+  settled($a,$batch,"missing@example.test","no")
+  settled($a,$batch,$b.user)
+  dump_log($a)
+  $before=total_in($b)
   halt($a)
   $a.env.LAB_BOOK=json_encode({"a@example.test":"alpha","c@example.test":"gamma"})
   $a=boot($a)
   settled($a,line($a,$b.user,"stale"),$b.user)
-  print("stale omission delta A=" .. (total_in($a)-$initial) .. " B=" .. (total_in($b)-$before-1))
+  print("stale omission delta A=" .. (total_in($a)-$initial) .. " B=" .. (total_in($b)-$before))
   print(json_encode(map($j.messages($a.client,$a.inbox),fn($m)=$m.messageId)))
 end
 fn mixed($a,$b)

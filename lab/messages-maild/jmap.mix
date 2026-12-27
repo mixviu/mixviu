@@ -47,6 +47,7 @@ fn submit($client,$box,$raw)
   $boxes={}
   $boxes[$box]=true
   $import=method($client,"Email/import",{emails:{lab:{blobId:$blob.blobId,mailboxIds:$boxes,keywords:{"$draft":true}}}})
+  if $import.created==nil then raise("LAB_JMAP","Email/import: " .. json_encode($import)) end
   $id=$import.created.lab.id
   if $id==nil then raise("LAB_JMAP","Email/import: " .. json_encode($import)) end
   $identity=filter(method($client,"Identity/get").list,fn($row)=$row.email==$client.user)[0].id
