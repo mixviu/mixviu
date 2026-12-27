@@ -20,24 +20,29 @@ while not exists($path)
   $f.check(process_alive($comp) and monotonic()<$deadline,"Weston startup: "..read_file($n.root.."/weston.log.err"))
   sleep(0.02)
 end
+$n.env.WAYLAND_DEBUG="client"
 $pids=$f.windows($bin,$app,$n,$path,{trace:true})
-fn ready($n,$service,$pid)
+fn mapped($n,$name,$pid)
   $deadline=monotonic()+15
+  $log=$n.root.."/"..$name..".log.err"
   loop
-    $r=$f.rpc($n,$service,"viu.state")
-    if $r.rc==0 and $r.body.ready==true and $r.body.geometry.composer!=nil then return $r.body end
-    $log=$n.root.."/"..split($service,"chat-")[1]..".log.err"
-    if not process_alive($pid) or monotonic()>=$deadline then
-      print("CHAT_NATIVE_STATE "..json_encode({service:$service,alive:process_alive($pid),
-        rc:$r.rc,ready:$r.body.ready,geometry:keys($r.body.geometry ?? {}),error:$r.body.error,
-        stats:$r.body.stats}))
-      $f.check(false,$service.." did not draw: "..read_file($log))
-    end
+    $wire=read_file($log)
+    if contains($wire,".attach(wl_buffer") then return end
+    $f.check(process_alive($pid) and monotonic()<$deadline,$name.." did not commit a Wayland buffer: "..$wire)
     sleep(0.03)
   end
 end
-ready($n,"chat-alex",$pids[0])
-ready($n,"chat-sam",$pids[1])
+mapped($n,"alex",$pids[0])
+mapped($n,"sam",$pids[1])
+$deadline=monotonic()+6
+for $service in ["chat-alex","chat-sam"]
+  loop
+    $r=$f.rpc($n,$service,"viu.state")
+    if $r.rc==0 and type($r.body)=="map" and $r.body.geometry.composer!=nil then break end
+    $f.check(monotonic()<$deadline,$service.." state: "..json_encode($r))
+    sleep(0.02)
+  end
+end
 for $step in [
   {command:"viu.ui.click",data:{id:"composer"}},
   {command:"viu.ui.text",data:{text:"Sent between two Wayland windows"}},
@@ -49,7 +54,7 @@ end
 $deadline=monotonic()+5
 loop
   $r=$f.rpc($n,"chat-sam","viu.state")
-  if $r.body.model.probe.latest.text=="Sent between two Wayland windows" then break end
+  if $r.rc==0 and type($r.body)=="map" and $r.body.model.probe.latest.text=="Sent between two Wayland windows" then break end
   $f.check(monotonic()<$deadline,"Sam did not receive the native-window line: "..json_encode($r))
   sleep(0.02)
 end
