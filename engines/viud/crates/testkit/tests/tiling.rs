@@ -616,7 +616,6 @@ fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
             ..Default::default()
         },
     );
-    refresh_tiles(&mut h, &windows);
     for enabled in [true, false] {
         let host = &mut h.wire.inner;
         assert!(fullscreen_set_in_space(
