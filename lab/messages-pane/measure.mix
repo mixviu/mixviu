@@ -11,9 +11,11 @@ $app=$repo.."/apps/email/chat-lab"
 $n=$f.start($bin)
 print("CHAT_ROOT "..$n.root)
 print("CHAT_HOST "..trim(run_argv_must(["uname","-nrm"])))
-print(run_argv_must(["lscpu"],{max_output:2200}))
+for $line in lines(run_argv_must(["lscpu"]))
+  if re_match($line,"^(CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):") then print($line) end
+end
 print(run_argv_must(["uptime"]))
-print(run_argv_must(["ps","-eo","pid,comm,pcpu","--sort=-pcpu"],{max_output:1800}))
+print(join(slice(lines(run_argv_must(["ps","-eo","pid,comm,pcpu","--sort=-pcpu"])),0,16),"\n"))
 $chat=$f.jmap_call($n.alex,"Chat/lines").id
 if $group!="cold" and $size>0 then
   $started=monotonic()
