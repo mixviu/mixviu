@@ -262,3 +262,20 @@ for $input in $intents
 end
 print("email scene: every control resolves in each chat and mail state")
 print("email scene: chat and form intents require the current context")
+
+-- Times and days follow this desk’s clock, whatever zone the server writes.
+$noon=date_parse(date_format(time(),"%Y-%m-%dT12:00:00%:z"))
+$old=date_parse("2024-03-05T12:05:00Z")
+fn stamped($id,$at,$mine=false)
+  return {seq:1,id:"e",lineId:$id,mine:$mine,state:"delivered",text:$id,at:date_format($at,"%Y-%m-%dT%H:%M:%SZ",{utc:true})}
+end
+$rows=$chat_scene.line_rows([stamped("old",$old),stamped("eve",$noon-86400),stamped("early",$noon-86340),
+  stamped("now",$noon),{lineId:"mine",mine:true,state:"waiting",text:"Hi",at_ms:($noon+60)*1000},{lineId:"odd",mine:false,state:"delivered",text:"?",at:"soon"}],
+  "Sam",false,nil,{},$noon)
+$days=filter($rows,fn($row)=starts_with($row.id,"day:"))
+check(deep_eq(map($days,fn($row)=$row.text),[date_format($old,"%A %-d %B 2024"),"Yesterday","Today"]),"each day is named once: "..json_encode($days))
+$times=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside)
+check(deep_eq($times,[date_format($old,"%H:%M"),"12:00","12:01","12:00","12:01",""]),"each line has its time: "..json_encode($times))
+$ids=map($rows,fn($row)=$row.id)
+check(len(unique($ids))==len($ids),"row IDs are unique")
+print("chat scene: times and days pass")
