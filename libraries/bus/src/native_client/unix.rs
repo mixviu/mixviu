@@ -483,6 +483,7 @@ pub struct VerifiedCommand {
     context: CallerContext,
     delivery: Delivery,
     refusal: Option<Refusal>,
+    arrival: std::time::Instant,
 }
 
 impl VerifiedCommand {
@@ -495,7 +496,11 @@ impl VerifiedCommand {
             context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
             refusal: None,
+            arrival: std::time::Instant::now(),
         }
+    }
+    pub fn queued_for(&self) -> std::time::Duration {
+        self.arrival.elapsed()
     }
     pub(crate) fn with_delivery_identity(
         mut self,

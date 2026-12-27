@@ -1139,6 +1139,10 @@ impl NodedClient {
         // removes the parked oneshot on the early-return so it doesn't
         // accumulate until disconnect cleanup.
         self.send_raw(&msg).await?;
+        let measure = command == "maild.mesh.deliver" && std::env::var_os("LAB_TIMING").is_some();
+        if measure {
+            eprintln!("METRIC call_frame bytes={}", msg.to_wire().len());
+        }
 
         // Timeout is a safety net — the broker returns instant errors for
         // unknown services/nodes. The 30s mesh peer timeout covers remote
@@ -1154,6 +1158,9 @@ impl NodedClient {
         // entry as part of resolving the oneshot. Disarm to avoid a
         // pointless lock + no-op remove in Drop.
         guard.disarm();
+        if measure {
+            eprintln!("METRIC reply_frame bytes={}", response.to_wire().len());
+        }
 
         // A peer `rc >= 10` is an APPLICATION error (a real status), NOT a
         // transport failure — surface it as `Ok(AppError)` so the caller keeps

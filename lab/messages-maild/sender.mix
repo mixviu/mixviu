@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$timing=require("timing.mix")
+$cfg=json_parse(read_file(args()[0]))
+$sent=[]
+for $draft in $cfg.drafts
+  push($sent,$timing.send_one($cfg.source,$draft.id,$draft.label))
+end
+print(json_encode($sent))

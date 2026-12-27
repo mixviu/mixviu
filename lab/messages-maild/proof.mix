@@ -422,8 +422,18 @@ print("GROUP " .. $group)
 $a=make_node("alpha","a")
 if $timing then
   $bench=require("timing.mix")
-  $b=$group=="time-peer" or $group=="time-dead" or starts_with($group,"channel-") ? make_node("beta","b") : nil
-  $bench.measure($group,$a,$b,$f,$j,$password,$maild)
+  $b=$group=="time-peer" or $group=="time-dead" or $group=="time-slow" or starts_with($group,"channel-") ? make_node("beta","b") : nil
+  try
+    $bench.measure($group,$a,$b,$f,$j,$password,$maild)
+  catch $err
+    dump_log($a)
+    if $b!=nil then dump_log($b) end
+    for $path in glob($root .. "/*/reader*.log.err")
+      $lines=trim(read_file($path))
+      if $lines!="" then print($path .. "\n" .. slice($lines,max(0,len($lines)-4000))) end
+    end
+    raise("LAB",to_string($err))
+  end
   exit(0)
 end
 $b=make_node("beta","b")

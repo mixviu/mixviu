@@ -876,8 +876,17 @@ async fn dispatch_loop(
                 Err(e) => (10, serde_json::json!({"error":e.to_string()}).to_string()),
             }
         } else if cmd.command == "maild.mesh.deliver" {
+            if std::env::var_os("LAB_TIMING").is_some() {
+                eprintln!("METRIC dispatch_wait us={}", delivery.queued_for().as_micros());
+            }
+            let began = Instant::now();
             match mesh_lab::receive(&db, &mailstore, cmd, caller).await {
-                Ok(value) => (0, value.to_string()),
+                Ok(value) => {
+                    if std::env::var_os("LAB_TIMING").is_some() {
+                        eprintln!("METRIC dispatch_work us={}", began.elapsed().as_micros());
+                    }
+                    (0, value.to_string())
+                }
                 Err(e) => (10, serde_json::json!({"error":e.to_string()}).to_string()),
             }
         } else if cmd.command.starts_with("maild.sieve.") {

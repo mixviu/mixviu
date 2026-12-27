@@ -52,7 +52,14 @@ fn pct($series)
   return {n:$n,p50:$rows[ceil(0.50*$n)-1],p95:$rows[ceil(0.95*$n)-1],p99:$rows[ceil(0.99*$n)-1],max:$rows[$n-1]}
 end
 fn summary($dst,$sent,$reader,$label)
-  $rows=received($reader,len($sent),75)
+  $wanted=map($sent,fn($r)=$r.label)
+  $deadline=monotonic()+75
+  loop
+    $rows=filter(samples($reader.path),fn($r)=$r.line!=nil and contains($wanted,$r.line))
+    if len($rows)>=len($sent) then break end
+    $f.require_ok(monotonic()<$deadline,"live samples " .. len($rows) .. "/" .. len($sent))
+    sleep(0.1)
+  end
   $by_id={}
   for $row in $rows
     $by_id[$row.line]=$row
@@ -90,6 +97,7 @@ fn stage_summary($node,$offset)
   $series={}
   $event_bytes=0
   $peer_bytes=0
+  $frame_bytes={}
   for $row in $rows
     if starts_with($row,"METRIC ") or starts_with($row,"LAB receive ") or starts_with($row,"LAB call ") then
       $fields=split($row," ")
@@ -106,6 +114,7 @@ fn stage_summary($node,$offset)
         elif starts_with($field,"bytes=") then
           $size=to_number(split($field,"=")[1])
           if $key=="event" then $event_bytes=$event_bytes+$size end
+          if ends_with($key,"_frame") then $frame_bytes[$key]=($frame_bytes[$key] ?? 0)+$size end
           if $key=="call" then $peer_bytes=$peer_bytes+$size end
         end
       end
@@ -115,9 +124,9 @@ fn stage_summary($node,$offset)
   for $key in keys($series)
     $stats[$key]=pct($series[$key])
   end
-  print(json_encode({node:$node.name,counts:$counts,us:$stats,event_bytes:$event_bytes,peer_payload_bytes:$peer_bytes}))
+  print(json_encode({node:$node.name,counts:$counts,us:$stats,event_bytes:$event_bytes,peer_payload_bytes:$peer_bytes,endpoint_frame_bytes:$frame_bytes}))
 end
-fn line_count($n)
+fn mail_log_offset($n)
   $log=read_file($n.dir .. "/maild.log.err")
   if trim($log)=="" then return 0 end
   return len(split(trim($log),"\n"))
@@ -193,8 +202,8 @@ fn channel($group,$a,$b,$pw,$exe)
   for $i=$half to $size-1
     checked($f.rpc($readers[$i].host,$readers[$i].name,"reader.stop"))
   end
-  $a_base=line_count($a)
-  $b_base=line_count($b)
+  $a_base=mail_log_offset($a)
+  $b_base=mail_log_offset($b)
   $sent=[]
   for $chunk=0 to 2
     $drafts=[]
@@ -293,7 +302,58 @@ fn channel($group,$a,$b,$pw,$exe)
   $f.require_ok($blocked.status==0 or $blocked.status==nil,"home live")
   print(json_encode({case:$group,join_before:$before,join_after:$after,removed_events:0,home_down_readable:$readable,home_down_post_endpoint:$blocked.status,archive_posts:31}))
 end
+
+fn concurrent_dm($a,$b)
+  $da=$a
+  $db=$b
+  $da.chat=$j.create_box($da.client,"Chat")
+  $db.chat=$j.create_box($db.client,"Chat")
+  for $host in [$da,$db]
+    write_new($host.dir .. "/readers.json","{}",0o600)
+  end
+  $r1=register_reader($da,"reader")
+  $r2=register_reader($db,"reader")
+  $jobs=[]
+  $base=dirname(realpath(script_path()))
+  $a_base=mail_log_offset($a)
+  $b_base=mail_log_offset($b)
+  for $index=0 to 1
+    $src=$index==0 ? $a : $b
+    $dst=$index==0 ? $b : $a
+    $src.client=token_for($src.client,"simultaneous-writer")
+    $src.client.identity=$j.method($src.client,"Identity/get").list[0].id
+    $drafts=[]
+    for $i=0 to 19
+      $label=$src.name .. "-dm-" .. $i
+      push($drafts,{id:draft_line($src,$dst.user,$label,"chat-0"),label:$label})
+    end
+    $cfg=$src.dir .. "/sender.json"
+    write_new($cfg,json_encode({source:$src,drafts:$drafts}),0o600)
+    push($jobs,[env("CHAT_LAB_MIX"),$base .. "/sender.mix",$cfg])
+  end
+  write_file($b.dir .. "/slow","150")
+  $results=run_parallel($jobs,{max:2,timeout:45})
+  for $i=0 to 1
+    $run=$results[$i]
+    $f.require_ok($run.ok,$run.stderr)
+    $sent=json_parse(trim($run.stdout))
+    $dst=$i==0 ? $b : $a
+    $reader=$i==0 ? $r2 : $r1
+    summary($dst,$sent,$reader,"slow-" .. $dst.name)
+    $lines=received($reader,20,30)
+    for $n=0 to 19
+      $src=$i==0 ? "alpha" : "beta"
+      $f.require_ok($lines[$n].line==$src .. "-dm-" .. $n .. "@example.test","lane swapped order")
+    end
+  end
+  stage_summary($a,$a_base)
+  stage_summary($b,$b_base)
+end
 fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
+  if $group=="time-slow" then
+    concurrent_dm($a,$b)
+    return
+  end
   if starts_with($group,"channel-") then
     channel($group,$a,$b,$pw,$exe)
     return
@@ -320,15 +380,15 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
   end
   memory($a)
   if $dst.name!=$a.name then memory($dst) end
-  $a_base=line_count($a)
-  $d_base=line_count($dst)
+  $a_base=mail_log_offset($a)
+  $d_base=mail_log_offset($dst)
   $sent=[]
   $dead_id=""
   if $group=="time-dead" then
     $f.require_ok(kill($b.pid,9),"dead peer")
     $dead_id=$j.submit_draft($a.client,draft_line($a,$b.user,"dead","chat-0"))
   end
-  $count=$group=="time-idle" ? 1 : ($group=="time-dead" ? 30 : 1000)
+  $count=$group=="time-idle" ? 1 : ($group=="time-dead" ? 30 : ($group=="time-smoke" ? 10 : 1000))
   for $chunk=0 to ceil($count/10)-1
     $drafts=[]
     for $offset=0 to min(9,$count-1-10*$chunk)
