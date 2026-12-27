@@ -1472,7 +1472,13 @@ mod tests {
         // Nor can a lane client make a file private under a reserved name.
         let other = b"open to all";
         let other_path = format!("/blob/{}", blob::hex(&blob::hash_bytes(other)));
-        let (status, _, _) = request(addr, "PUT", &other_path, &[("x-mix-owner", "file:x")], other);
+        let (status, _, _) = request(
+            addr,
+            "PUT",
+            &other_path,
+            &[("x-mix-owner", "file:x")],
+            other,
+        );
         assert_eq!(status, 201);
         let (status, _, body) = request(addr, "GET", &other_path, &[], b"");
         assert_eq!((status, body.as_slice()), (200, other.as_slice()));

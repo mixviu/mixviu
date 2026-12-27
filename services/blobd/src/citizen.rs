@@ -1582,10 +1582,19 @@ mod tests {
         };
         let many = json!({"blobs": [id]});
         let one = json!({"blob": id});
-        assert_eq!(ask("blob.has", many.clone(), &CallerId::Local).1["present"], json!([id]));
+        assert_eq!(
+            ask("blob.has", many.clone(), &CallerId::Local).1["present"],
+            json!([id])
+        );
         assert_eq!(ask("blob.has", many, &away).1["missing"], json!([id]));
-        assert_eq!(ask("blob.lane.get", one.clone(), &away).1["error"], "not_held");
-        assert_eq!(ask("blob.url", one.clone(), &CallerId::Local).1["error"], "private");
+        assert_eq!(
+            ask("blob.lane.get", one.clone(), &away).1["error"],
+            "not_held"
+        );
+        assert_eq!(
+            ask("blob.url", one.clone(), &CallerId::Local).1["error"],
+            "private"
+        );
 
         let never = json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"never stored"))});
         let absent = ask("blob.pin", never, &away);
