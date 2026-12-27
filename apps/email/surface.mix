@@ -311,6 +311,7 @@ fn surface_intent($a)
       if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
         if chat_switch_visible() then $wire_data[$active].select_state=(($wire_data[$active] ?? {}).mixed ?? {}).queryState end
         $mail_selection=selection_rows($active,$rows);$mail_everything=true
+        selection_notice(len($rows)-len($mail_selection))
       end
     elif $kind=="cancel" then selection_cancel($active,true)
     elif $kind=="sort" then
