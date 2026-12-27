@@ -275,6 +275,7 @@ fn show_text_item(
     ui: &mut egui::Ui,
     view: &mut SceneView,
     mut bounds: egui::Rect,
+    max_height: f32,
     backing: Option<egui::Color32>,
     fill_box: bool,
 ) -> egui::Rect {
@@ -305,11 +306,13 @@ fn show_text_item(
         if !ink.is_positive() {
             return egui::Rect::NOTHING;
         }
-        bounds.max.y = bounds
-            .bottom()
-            .max(bounds.top() + ink.height() + 2. * PADDING);
+        let needed_height = ink.height() + 2. * PADDING;
+        bounds.max.y = bounds.top() + bounds.height().max(needed_height).min(max_height);
         content = bounds.shrink(PADDING).intersect(bounds);
-        let dy = if view.model()["kind"] == "caption" {
+        let overflow = needed_height > max_height;
+        let dy = if overflow {
+            content.top() - ink.top()
+        } else if view.model()["kind"] == "caption" {
             content.center().y - ink.center().y
         } else {
             (content.bottom() - ink.bottom())
@@ -317,10 +320,14 @@ fn show_text_item(
                 .max(content.top() - ink.top())
         };
         let shift = egui::vec2(0., dy);
-        let clip = egui::Rect::from_min_max(
-            egui::pos2(content.left(), bounds.top()),
-            egui::pos2(content.right(), bounds.bottom()),
-        );
+        let clip = if overflow {
+            content
+        } else {
+            egui::Rect::from_min_max(
+                egui::pos2(content.left(), bounds.top()),
+                egui::pos2(content.right(), bounds.bottom()),
+            )
+        };
         for i in start..list.next_idx().0 {
             list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
                 paint.shape.translate(shift);
@@ -329,22 +336,50 @@ fn show_text_item(
         }
         ink.translate(shift).intersect(clip)
     });
-    // A sized card fills both axes. Other backings hug the ink on unsized axes.
-    let mut rect = if text_rect.is_positive() && !fill_box {
-        text_rect.expand(PADDING)
+    // Sized cards fill their box. The other backings hug the visible ink.
+    let rect = if text_rect.is_positive() && !fill_box {
+        text_rect.expand(PADDING).intersect(bounds)
     } else {
         bounds
     };
-    if view.model()["fill_height"] == true {
-        rect.min.y = bounds.top();
-        rect.max.y = bounds.bottom();
-    }
     if let Some(fill) = backing {
-        ui.set_clip_rect(bounds);
-        ui.painter()
-            .set(index, egui::Shape::rect_filled(rect, 8., fill));
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(bounds);
+        painter.set(index, egui::Shape::rect_filled(rect, 8., fill));
     }
     rect
+}
+
+fn plate_alignment(item: &Value) -> egui::Align2 {
+    use egui::Align2;
+    match item["anchor"]["edge"].as_str() {
+        Some("top") => Align2::CENTER_TOP,
+        Some("top-right") => Align2::RIGHT_TOP,
+        Some("left") => Align2::LEFT_CENTER,
+        Some("center") => Align2::CENTER_CENTER,
+        Some("right") => Align2::RIGHT_CENTER,
+        Some("bottom-left") => Align2::LEFT_BOTTOM,
+        Some("bottom") => Align2::CENTER_BOTTOM,
+        Some("bottom-right") => Align2::RIGHT_BOTTOM,
+        // Top-left and window offsets both place the plate's origin.
+        _ => Align2::LEFT_TOP,
+    }
+}
+
+fn text_height_limit(item: &Value, rect: egui::Rect, output_height: f32) -> f32 {
+    let anchor = &item["anchor"];
+    let margin = |side| anchor["margin"][side].as_f64().unwrap_or(0.) as f32;
+    let (top, bottom) = if anchor["edge"] == "center" {
+        (0., output_height)
+    } else {
+        (margin("top"), output_height - margin("bottom"))
+    };
+    let height = match plate_alignment(item).y() {
+        egui::Align::Min => bottom - rect.top(),
+        egui::Align::Center => 2. * (rect.center().y - top).min(bottom - rect.center().y),
+        egui::Align::Max => rect.bottom() - top,
+    };
+    height.max(0.)
 }
 
 /// Align the plate to the same edge of the box that geometry anchored.
@@ -355,25 +390,15 @@ fn moved(
     plate: egui::Rect,
     values: &motion::Values,
 ) -> egui::emath::TSTransform {
-    use egui::Align2;
     let offset = if plate == rect
         || (item["anchor"]["window"].is_object() && item["scene"]["kind"] == "title")
     {
         egui::Vec2::ZERO
     } else {
-        let align = match item["anchor"]["edge"].as_str() {
-            Some("top") => Align2::CENTER_TOP,
-            Some("top-right") => Align2::RIGHT_TOP,
-            Some("left") => Align2::LEFT_CENTER,
-            Some("center") => Align2::CENTER_CENTER,
-            Some("right") => Align2::RIGHT_CENTER,
-            Some("bottom-left") => Align2::LEFT_BOTTOM,
-            Some("bottom") => Align2::CENTER_BOTTOM,
-            Some("bottom-right") => Align2::RIGHT_BOTTOM,
-            // Top-left and window offsets both place the plate's origin.
-            _ => Align2::LEFT_TOP,
-        };
-        align.align_size_within_rect(plate.size(), rect).min - plate.min
+        plate_alignment(item)
+            .align_size_within_rect(plate.size(), rect)
+            .min
+            - plate.min
     };
     let scaling = values.get(motion::Property::Scale) as f32;
     egui::emath::TSTransform {
@@ -702,6 +727,7 @@ impl LayerProgram for Program {
                     &mut child,
                     &mut entry.view,
                     draw_rect,
+                    text_height_limit(&snapshot, rect, info.height as f32),
                     backing,
                     fill_box,
                 ));
@@ -1303,8 +1329,16 @@ mod tests {
             let single_ink = [583.6, 758.4, 369.2, 21.6];
             let mut failures = Vec::new();
             for (scene, backing, ink) in [
-                (json!({"kind":"caption","text":single_line}), single_backing, single_ink),
-                (json!({"kind":"caption","text":single_line,"height":80}), single_backing, single_ink),
+                (
+                    json!({"kind":"caption","text":single_line}),
+                    single_backing,
+                    single_ink,
+                ),
+                (
+                    json!({"kind":"caption","text":single_line,"height":80}),
+                    single_backing,
+                    single_ink,
+                ),
                 (
                     json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160}),
                     [639.6, 719.2, 256.4, 72.8],
@@ -1349,7 +1383,7 @@ mod tests {
             let info = Frame::surface();
             let top_margin = 36.;
             let bottom_margin = 70.;
-            let words = vec!["Keep every word"; 20].join("\n");
+            let words = ["Keep every word"; 20].join("\n");
             let mut failures = Vec::new();
             for edge in ["top", "bottom"] {
                 let scene = json!({"kind":"caption","text":words,"height":80});
@@ -1363,19 +1397,20 @@ mod tests {
                 let (item, shapes) = frame.draw_with_shapes();
                 let plate = bounds(&item["drawn_bounds"]);
                 let ink = bounds(&item["text_rect"]);
-                let top = top_margin;
                 let bottom = info.height as f32 - bottom_margin;
                 let text_is_clipped = shapes.iter().any(|paint| {
                     matches!(&paint.shape, egui::Shape::Text(shape) if shape.galley.rows.len() == 20)
                         && !paint.clip_rect.contains_rect(paint.shape.visual_bounding_rect())
                 });
-                if (plate.top() - top).abs() > 0.001
+                if (plate.top() - top_margin).abs() > 0.001
                     || (plate.bottom() - bottom).abs() > 0.001
                     || !plate.contains_rect(ink)
                     || ink.height() < plate.height() - 48.
                     || !text_is_clipped
                 {
-                    failures.push(format!("{edge}: backing {plate:?}, text {ink:?}, clipped {text_is_clipped}"));
+                    failures.push(format!(
+                        "{edge}: backing {plate:?}, text {ink:?}, clipped {text_is_clipped}"
+                    ));
                 }
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -1383,7 +1418,8 @@ mod tests {
 
         #[test]
         fn transparent_caption_growth_stays_inside_reported_rect() {
-            let scene = json!({"kind":"caption","text":"Notifications grow\nKeep every line","height":80});
+            let scene =
+                json!({"kind":"caption","text":"Notifications grow\nKeep every line","height":80});
             let margin = 72;
             let mut frame = Frame::at_text_scale(scene, "bottom", margin, 2.);
             let backed = frame.draw();
@@ -1414,17 +1450,19 @@ mod tests {
                 "Notifications grow, too",
                 "Notifications grow\nKeep every line",
             ] {
-                for height in [None, Some(80), Some(160)] {
+                for height in [None, Some(24), Some(80), Some(160)] {
                     let mut scene = json!({"kind":"caption","text":words});
                     if let Some(height) = height {
                         scene["height"] = json!(height);
                     }
                     for scale in [1., 1.5, 2.] {
-                        let mut fresh = Frame::at_text_scale(scene.clone(), "bottom", 62, scale);
+                        let margin = 62;
+                        let bottom = (Frame::surface().height - margin) as f32;
+                        let mut fresh = Frame::at_text_scale(scene.clone(), "bottom", margin, scale);
                         let mut live = Frame::at_text_scale(
                             scene.clone(),
                             "bottom",
-                            62,
+                            margin,
                             if scale == 1. { 2. } else { 1. },
                         );
                         live.draw_with_shapes();
@@ -1460,7 +1498,7 @@ mod tests {
                             });
                             if item["text_rect"].is_null()
                                 || !fits
-                                || (plate.bottom() - 802.).abs() > 0.5
+                                || (plate.bottom() - bottom).abs() > 0.5
                             {
                                 let clip = text.map(|(_, paint)| paint.clip_rect);
                                 let actual_rows = text.map(|(shape, _)| shape.galley.rows.len());
@@ -1468,19 +1506,10 @@ mod tests {
                                     "{case}: ink {ink:?}, clip {clip:?}, rows {actual_rows:?}, layout {item}"
                                 ));
                             }
-                            if let Some(height) = height
-                                && (plate.height() < height as f32 - 0.5
-                                    || ink.is_some_and(|ink| {
-                                        (plate.height() - (height as f32).max(ink.height() + 24.))
-                                            .abs()
-                                            > 0.5
-                                    }))
-                            {
+                            if ink.is_some_and(|ink| {
+                                (plate.height() - (ink.height() + 24.)).abs() > 0.5
+                            }) {
                                 failures.push(format!("{case}: backing {plate:?}"));
-                            }
-                            if scale == 1. && words == "Notifications grow, too" && mode == "fresh"
-                            {
-                                eprintln!("{case}: ink {ink:?}, backing {plate:?}");
                             }
                             measurements.push((ink, item["text_rect"].clone()));
                         }
@@ -1644,7 +1673,14 @@ mod tests {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             child.set_clip_rect(bounds);
             let fill_box = scene["fill"] == true;
-            show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
+            show_text_item(
+                &mut child,
+                &mut view,
+                bounds,
+                f32::INFINITY,
+                Some(fill),
+                fill_box,
+            );
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();

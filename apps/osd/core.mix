@@ -64,7 +64,6 @@ fn scene($value)
   end
   -- A card given a size covers its whole box; a bare card hugs its text.
   $value.fill=$value.kind=="card" and ($value.width!=nil or $value.height!=nil)
-  $value.fill_height=$value.height!=nil
   $large=$value.size=="large"
   $value.width=scene_number($value.width ?? if $value.kind=="step" then 64 elif $large then 960 else 480 end,"scene.width",32,2048)
   $default_height=if $value.kind=="card" then 160 else 80 end
