@@ -2369,7 +2369,8 @@ pub(crate) mod tests {
         owner.block_on(actor.connect());
         let connection = actor.connection.clone().unwrap();
         // Keep the owner's single-threaded reader parked. Order three requests
-        // ahead of the revoke response: one delivery, one refusal, one loss.
+        // ahead of the revoke response. At most one delivery and one refusal
+        // fit, possibly fewer if a lifecycle notice already occupies the lane.
         runtime().block_on(async {
             let UnixConnectOutcome::VerifiedUnix(caller) =
                 NodedClient::connect_unix("", &broker.url, &broker.options(), None)
@@ -2393,7 +2394,7 @@ pub(crate) mod tests {
         });
         owner.block_on(actor.shutdown());
         let counts = connection.lost_requests();
-        assert_eq!(counts.queue_full, 1);
+        assert!(counts.queue_full > 0);
         assert_eq!(actor.lost.flush(counts), None, "still owed a log line");
     }
 
