@@ -683,6 +683,20 @@ for $case=1 to $cases
   equal(len(unique(map(current().lines,fn($line)=$line.lineId))),len(current().lines))
   equal(all(values($s.panes),fn($pane)=$pane.running==nil),true)
 end
+-- A match that couldn't be loaded doesn't leave the pane cut off.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:1})
+answer_ok({list:[row("c",2,2)]})
+equal(running().args,{chatId:"c",around:1,limit:100})
+answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
+notice(2,"lines")
+answer_ok({list:[row("c",2,2)]})
+answer_ok(page("c",[line(1),line(2)],2))
+equal([map(current().lines,fn($line)=$line.seq),current().detached],[[1,2],false])
+go({kind:"scroll",at_bottom:true,at_top:false})
+go({kind:"focus",focused:true})
+equal(running().args.patch,{readTo:2})
+
 -- A read mark that failed goes again once many lines changed.
 start()
 open_chat([line(1)],1)
