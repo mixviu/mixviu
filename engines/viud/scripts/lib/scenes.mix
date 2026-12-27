@@ -2290,7 +2290,7 @@ fn accept_panel_snapshot($s, $snapshot)
     $s.holds = {}
     for $name in keys($s.scenes) $s.scenes[$name].pending = false end
   end
-  if $s.panel_generation != nil and $s.panel_generation != $snapshot.generation then $s.sync_needed = true end
+  $restarted = $s.panel_generation != nil and $s.panel_generation != $snapshot.generation
   $s.panels = $snapshot.panels
   $s.dialog = $snapshot.dialog
   $s.panel_generation = $snapshot.generation
@@ -2298,6 +2298,15 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
+  if $restarted then
+    $s.sync_needed = true
+    -- A services event may already have adopted this host. If we missed
+    -- the registration gap, the panel recovery timer only remounts scenes.
+    if $s.mode_generation != $snapshot.generation then
+      $s.mode_generation = nil
+      $s = retry_edge_modes($s)
+    end
+  end
   return $s
 end
 

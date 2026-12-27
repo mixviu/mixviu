@@ -528,15 +528,36 @@ title: "Locally edited bar"
   end
   $m = $l.edge_mode_intent($m, $sender, merge($intent,{mode:"pinned",seq:42}))
   check($m.response.stored and $m.mode_seq.top == 42, "old generation sets a high-water mark")
-  $host_state.generation = $host_state.generation + 1
-  $m = $l.adopt_edge_modes($m, true)
+  -- The loader missed the registration gap. Take the restarted fake shell's
+  -- opening snapshot before its event loop, keeping RPCs in the local log.
+  $m = $l.accept_panel_snapshot($m, fixture_snapshot())
+  $m.sync_needed = false
+  $old_generation = $host_state.generation
+  $fake = dirname(script_path()) .. "/fixtures/scene-editor/fake_shell.mix"
+  $fresh = json_parse(run_argv_must([read_link("/proc/self/exe"), "-c",
+    'source ' .. json_encode($fake) .. '; print(json_encode(snapshot())); exit(0)'], {timeout:5}))
+  $host_state.generation = $fresh.generation
+  $mark = log_mark()
+  $m = $l.accept_panel_snapshot($m, $fresh)
+  $adopts = since($mark, "shell.panel.modes.adopt")
+  check(len($adopts) == 1 and $adopts[0].body.modes.top == "pinned", "host-only restart re-adopts the saved top mode once")
+  check($m.sync_needed and $m.mode_generation == $fresh.generation, "snapshot establishes the new host receipt")
+  $mark = log_mark()
+  $m = $l.accept_panel_snapshot($m, merge($fresh, {revision:$fresh.revision + 1}))
+  check(len(since($mark, "shell.panel.modes.adopt")) == 0, "same generation snapshot does not re-adopt")
   $m = $l.edge_mode_intent($m, $sender, $intent)
   check($m.response.error_code == "STALE_HOST", "prior generation is still refused after adoption")
-  $m = $l.edge_mode_intent($m, $sender, merge($intent,{generation:$m.mode_generation,mode:"docked",seq:1}))
+  $m = $l.edge_mode_intent($m, $sender, merge($intent,{generation:$fresh.generation,mode:"docked",seq:1}))
   $bad = $l.edge_mode_intent($m, $sender, ["left"])
   check($bad.rc == 10 and $bad.response.error_code == "SCENES_ARGUMENT", "an intent that is not a map is refused")
   $before = read_file($mode_path)
   check($m.response.stored and not $m.response.ignored and data_parse($before).modes.top == "docked", "seq one persists for the new generation of the same loader")
+  -- Normal service recovery adopts before reading the new snapshot.
+  $host_state.generation = $old_generation + 1
+  $mark = log_mark()
+  $m = $l.adopt_edge_modes($m, true)
+  $m = $l.accept_panel_snapshot($m, fixture_snapshot())
+  check(len(since($mark, "shell.panel.modes.adopt")) == 1 and $m.mode_generation == $m.panel_generation, "snapshot keeps an adoption already received for the new host")
   $saved_host = $host_state
   $m.scenes.topbar = {mounted:true, edge:"top", page:"scene-topbar", generation:0}
   $host_state.apply = true
