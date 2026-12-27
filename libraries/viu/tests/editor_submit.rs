@@ -414,3 +414,41 @@ fn editor_refuses_invalid_chords_and_row_limits() {
         assert!(widget.validate(&json!("")).unwrap_err().contains(message));
     }
 }
+
+/// The foot is drawn twice, first to measure it. The requester in it must give
+/// its answer to the pass that is heard.
+#[test]
+fn a_file_requester_in_a_measured_foot_answers() {
+    let source = r#"---
+scene: 1
+name: measured-requester
+citizen: test
+---
+```mix
+{root:{widget:"dock",children:["foot","body"],placements:{
+    foot:{edge:"bottom",size:"content",measure:true,separator:false},
+    body:{edge:"fill"}}},
+ foot:{widget:"control",definition:"= $model.form",on_intent:"answered"},
+ body:{widget:"text",text:"Body"}}
+```
+"#;
+    let form = json!({"id":"foot","kind":"header-form","label":"Files","properties":{},"initial":{
+        "enabled":true,"chooser_only":true,"identity":"files","fields":[],"attachments":[],
+        "attachment_label":"Files","attach_label":"Add","remove_label":"Remove",
+        "chooser":{"open":true,"title":"Add files","confirm":"Add","directory":"/","instance":1}}});
+    let ctx = Context::default();
+    let mut view = SceneView::with_model(source, json!({"form":form})).unwrap();
+    let mut answers = Vec::new();
+    for frame in 1..8 {
+        let events = if frame == 5 {
+            tap("Escape", Modifiers::NONE)
+        } else {
+            vec![]
+        };
+        ctx.run_ui(input(events, frame), |ui| {
+            answers.extend(view.show(ui).into_iter().map(|e| e.body["action"].clone()));
+        })
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(answers, ["cancel"]);
+}

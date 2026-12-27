@@ -558,7 +558,10 @@ fn wrapping_sides_never_overlap() {
         json!({
             "root":{"widget":"column","children":["head","after"]},
             "head":{"widget":"sides","wrap":true,"children":["title","tools"]},
-            "title":{"widget":"text","text":"A long title that needs more than one line beside the tools"},
+            "title":{"widget":"column","children":["name"]},
+            "name":{"widget":"control","definition":{"id":"name","kind":"label","label":"",
+                "initial":"A long title that needs more than one line beside the tools",
+                "properties":{"wrap":true}}},
             "tools":{"widget":"row","gap":6,"align":"end","children":["one","two"]},
             "one":{"widget":"button","label":"One"},
             "two":{"widget":"button","label":"Two"},
@@ -573,13 +576,14 @@ fn wrapping_sides_never_overlap() {
             draw(&mut view, &ctx, width, 300.);
         }
         let (title, one, two) = (
-            view.geometry["title"],
+            view.geometry["name"],
             view.geometry["one"],
             view.geometry["two"],
         );
         assert!(title.right() <= one.left(), "{width}: {title:?} {one:?}");
         assert!(one.right() <= two.left(), "{width}: {one:?} {two:?}");
         assert!(two.right() <= width, "{width}: {two:?}");
+        assert!(title.top() >= 0., "{width}: {title:?}");
         assert!(view.geometry["after"].top() >= title.bottom());
         heights.push(title.height());
     }
