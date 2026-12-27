@@ -13,7 +13,7 @@ nh: {"align":"center","children":["nh_t","nh_fill","nh_count"],"gap":8,"widget":
 nh_t: {"bold":true,"color":"panel.foreground","elide":true,"size":18,"text":"= $model.title","widget":"text"}
 nh_fill: {"widget":"spacer"}
 nh_count: {"color":"panel.muted","elide":true,"size":12,"text":"= $model.count","widget":"text"}
-n_summary: {"color":"panel.muted","size":13,"text":"= $model.summary","widget":"text","wrap":true}
+n_summary: {"color":"panel.muted","elide":true,"size":13,"text":"= $model.summary","widget":"text"}
 n_values: {"children":["n_value_labels","n_value_text"],"gap":8,"hidden":"= not ($model.has_gateway or $model.has_dns)","widget":"row"}
 n_value_labels: {"children":["n_route_l","n_dns_l"],"gap":"design.panel_section_gap","min_width":96,"shrink":0,"widget":"column"}
 n_value_text: {"children":["n_route_v","n_dns_v"],"fill":true,"gap":"design.panel_section_gap","min_width":0,"widget":"column"}

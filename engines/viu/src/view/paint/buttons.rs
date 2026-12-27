@@ -283,7 +283,7 @@ fn network_panel_text_fits() {
             scene.update(SceneMessage::Replace(content.clone()));
             // Leave room to inspect every row's ink in one pass. The shipped
             // scene's scroll behaviour is covered separately.
-            let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 2600.));
+            let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 4000.));
             let input = egui::RawInput {
                 screen_rect: Some(panel),
                 ..Default::default()
@@ -314,6 +314,7 @@ fn network_panel_text_fits() {
             let mut address_lines = Vec::new();
             let mut capped_lines = 0;
             let mut checked = vec![false; output.shapes.len()];
+            let mut ink_rects = Vec::new();
             for (i, item) in placed.iter().enumerate() {
                 for sibling in &placed[..i] {
                     if item.parent == sibling.parent
@@ -340,6 +341,10 @@ fn network_panel_text_fits() {
                     let egui::Shape::Text(text) = &shape.shape else {
                         continue;
                     };
+                    let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    if !ink.is_positive() || *checked {
+                        continue;
+                    }
                     let painted = text.galley.job.text.as_str();
                     let prefix = painted.strip_suffix('…').unwrap_or(painted);
                     let matches = painted == label
@@ -350,8 +355,10 @@ fn network_panel_text_fits() {
                     }
                     *checked = true;
                     found = true;
-                    let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
-                    if !item.rect.contains_rect(ink)
+                    // Taffy rounds boxes to whole pixels. Check the ink
+                    // strictly at painted rows, click cells and the clip.
+                    let rounding = vec2(0., 1.);
+                    if !item.rect.expand2(rounding).contains_rect(ink)
                         || !shape.clip_rect.contains_rect(ink)
                         || !panel.contains_rect(ink)
                     {
@@ -363,7 +370,14 @@ fn network_panel_text_fits() {
                     let mut parent = item.parent.as_ref();
                     while let Some(key) = parent {
                         let ancestor = placed.iter().find(|ancestor| &ancestor.key == key).unwrap();
-                        if !ancestor.rect.contains_rect(ink) {
+                        let painted_box = node_of(&scene, ancestor)
+                            .is_some_and(|node| !port_text(node, "background").is_empty());
+                        let bounds = if ancestor.cell || painted_box {
+                            ancestor.rect
+                        } else {
+                            ancestor.rect.expand2(rounding)
+                        };
+                        if !bounds.contains_rect(ink) {
                             failures.push(format!(
                                 "{case}: {} ink {ink:?} outside {}",
                                 item.key, ancestor.key
@@ -371,6 +385,12 @@ fn network_panel_text_fits() {
                         }
                         parent = ancestor.parent.as_ref();
                     }
+                    for (other, rect) in &ink_rects {
+                        if ink.intersect(*rect).is_positive() {
+                            failures.push(format!("{case}: {} ink overlaps {other}", item.key));
+                        }
+                    }
+                    ink_rects.push((&item.key, ink));
                     if item.key.contains("#two/") && (label.starts_with(IPV4) || label == IPV6) {
                         address_lines.push(painted);
                     }
@@ -384,6 +404,7 @@ fn network_panel_text_fits() {
             }
             for (shape, checked) in output.shapes.iter().zip(checked) {
                 if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.mesh_bounds.is_positive()
                     && !checked
                 {
                     failures.push(format!(
