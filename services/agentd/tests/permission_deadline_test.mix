@@ -66,13 +66,21 @@ try
   $case.wait_event({session: $early}, "stop")
   $second = ask($early, "REUSE PERMISSION")
   check($first.request == $second.request, "later turn reuses the ACP id")
+  $slowest = 0
   for $i = 1 to 80
-    if time() >= $old.expires_at and len(answers($legacy)) > 0 and len(answers($absent)) > 0 then break end
+    $asked = monotonic()
+    $settled = time() >= $old.expires_at and len(answers($legacy)) > 0 and len(answers($absent)) > 0
+    $slowest = max($slowest, monotonic() - $asked)
+    if $settled then break end
     sleep(0.05)
   end
+  $asked = monotonic()
+  view($legacy)
+  $slowest = max($slowest, monotonic() - $asked)
+  check($slowest < 1.5, "a slow notifyd does not hold up agentd at the deadline")
   check(timed_out($absent, $missing), "absent notifyd expires at agentd's deadline")
   check(timed_out($legacy, $old), "legacy answer expires at agentd's deadline")
-  send notify fixture.closed
+  send notify fixture.closed timeout=10
   check($rc == 0 and deep_eq($result, [1]), "deadline withdraws only the linked notification")
   $a = answers($early)
   check(len($a) == 1 and $a[0].option == "allow" and $a[0].at < $first.expires_at, "just-in-time answer wins once")

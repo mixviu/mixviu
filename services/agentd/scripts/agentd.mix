@@ -180,7 +180,7 @@ end
 fn fail($code, $message)
   $rc = 10
   if $code == "UNKNOWN_SESSION" then $rc = 14
-  elif contains(["AGENT_RUNNING", "AGENT_NOT_READY", "COMMAND_INTERRUPTED", "AGENT_NOT_RESUMABLE"], $code) then $rc = 15
+  elif contains(["AGENT_RUNNING", "AGENT_NOT_READY", "COMMAND_INTERRUPTED", "AGENT_NOT_RESUMABLE", "EXPIRED"], $code) then $rc = 15
   elif contains(["AGENT_LIMIT", "AGENT_DEPTH"], $code) then $rc = 16
   elif $code == "AGENT_SELF" then $rc = 17
   end
@@ -829,6 +829,24 @@ fn answer_permission($id, $key, $option)
   emit_event($id, {kind: "permission_answered", request: $key, option: $option})
 end
 
+-- One-way: a notifyd that hangs must not hold up every session. Its own
+-- timeout closes the card if this message is lost.
+fn withdraw_card($notify)
+  if $notify == nil then return end
+  try
+    emit notify notify.close body=json_encode({id: $notify})
+  catch $m
+    eprint("agentd: notification " .. to_string($notify) .. " not withdrawn: " .. $m)
+  end
+end
+
+-- Out of time: the usual rejection, whatever notifyd is doing.
+fn expire_permission($id, $key)
+  $p = $S.sessions[$id].perms[$key]
+  answer_permission($id, $key, $a.timeout_answer({options: $p.options}))
+  withdraw_card($p.notify)
+end
+
 fn arm_permission($id, $key, $expires)
   $token = uuid()
   $timer = timer_once(max(0.001, $expires - time()), $token)
@@ -853,9 +871,7 @@ on timer.tick
     $S.permission_timers = delete($S.permission_timers, $tick.id)
     arm_permission($id, $key, $p.card.expires_at)
   else
-    -- The ACP answer does not depend on notifyd being up or responding.
-    answer_permission($id, $key, $a.timeout_answer({options: $p.options}))
-    if $p.notify != nil then send notify notify.close body=json_encode({id: $p.notify}) timeout=5 end
+    expire_permission($id, $key)
   end
 end
 
@@ -868,16 +884,20 @@ on agent.permission.respond desc "answer a permission request {session, request,
     if $p == nil then
       fail("UNKNOWN_SESSION", "no open permission request " .. $key .. " on " .. $id)
     elif body().cancelled == true then
-      if $p.notify != nil then send notify notify.close body=json_encode({id: $p.notify}) timeout=5 end
       answer_permission($id, $key, nil)
+      withdraw_card($p.notify)
       answer(0, json_encode({session: $id, request: $key, cancelled: true}))
+    elif time() >= $p.card.expires_at then
+      -- The timer can still be waiting its turn, or be behind a clock change.
+      expire_permission($id, $key)
+      fail("EXPIRED", "This permission request has expired")
     elif not contains(map($p.options, fn($o) = $o.optionId), body().option) then
       fail("USAGE", "option must be one the agent offered")
     elif filter($p.options, fn($o) = $o.optionId == body().option)[0].kind == "allow_always" then
       fail("USAGE", "allow_always is never answered through agentd")
     else
-      if $p.notify != nil then send notify notify.close body=json_encode({id: $p.notify}) timeout=5 end
       answer_permission($id, $key, body().option)
+      withdraw_card($p.notify)
       answer(0, json_encode({session: $id, request: $key, option: body().option}))
     end
   end

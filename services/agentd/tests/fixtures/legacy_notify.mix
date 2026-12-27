@@ -18,7 +18,9 @@ on notify.action
   publish("notify.changed", json_encode($note), {command: "notification.answered"})
   reply(0, json_encode($note))
 end
+-- Slow on purpose: agentd must not wait for it at a deadline.
 on notify.close
+  sleep(3)
   push($closed, $event.args.id)
   reply(15, "{}")
 end
