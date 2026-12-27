@@ -1,11 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active mode wire_sessions wire_data ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
+-- lint: globals push wire_pending wire_list_targets wire_chat_counts gold_rows compact_date box rows revision mail_emails total
 $owned_chat=require("chat.mix")
 $owned_chat_scene=require("chat-scene.mix")
 $owned_chat_view=require("chat-view.mix")
+$owned_chat_live=require("chat-live.mix")
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true
+$chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil}
 
 fn chat_owner_visible()
   $slot=$chat_state.active ?? ""
@@ -37,8 +40,10 @@ fn chat_owner_update($event)
       if $rc!=0 then $status="Couldn’t copy the line." end
     elif $effect.kind=="request" then
       $op=$effect.op
-      if $op=="refresh-list" then wire_refresh_list($effect.account)
-      elif $op=="refresh-counts" then wire_refresh_boxes($effect.account)
+      if $op=="refresh-list" then
+        if not $event.pane_only then wire_refresh_list($effect.account) end
+      elif $op=="refresh-counts" then
+        if not $event.pane_only then wire_refresh_boxes($effect.account) end
       elif $op=="refresh-session" then wire_start("email.account.connect",{id:$effect.account},nil,"connect")
       elif $op=="write-email" then
         $compose=composer_open({account:$effect.account,to:[$effect.to],subject:$effect.topic,body:$effect.text})
@@ -50,6 +55,89 @@ fn chat_owner_update($event)
       end
     end
   end
+end
+
+fn chat_live_scope($account,$epoch)
+  global $chat_live
+  if $chat_live.account!=$account or $chat_live.epoch!=$epoch then
+    $chat_live={account:$account,epoch:$epoch,queued:{},armed:false,running:nil}
+  end
+end
+fn push_chat_reconnected($account,$epoch)
+  chat_live_scope($account,$epoch)
+  if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account and chat_owner_visible()) then
+    chat_owner_update({kind:"reconnect",account:$account,pane_only:true})
+  end
+end
+fn push_chat_event($account,$epoch,$event)
+  global $chat_live
+  if $account!=$active then return end
+  chat_live_scope($account,$epoch)
+  $pane=$chat_state.panes[$chat_state.active ?? ""] ?? {}
+  if $pane.id==$event.chatId and $pane.account==$account and $chat_state.form==nil and chat_owner_visible() then
+    chat_owner_update(merge($event,{kind:"event",account:$account}))
+  end
+  $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,$event)
+  chat_live_ready()
+end
+fn chat_live_ready()
+  global $chat_live
+  if ($chat_live.account!=$active or $chat_live.epoch!=$push.epoch or $chat_live.armed or $chat_live.running!=nil or
+      len(keys($chat_live.queued))==0) then return end
+  if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil then return end
+  $chat_live.armed=true
+  viu_timer("email-chat-events",35,{kind:"chat-events",account:$active,epoch:$chat_live.epoch})
+end
+fn chat_live_timer($event)
+  global $chat_live
+  if $event.account!=$active or $event.epoch!=$push.epoch or $event.epoch!=$chat_live.epoch or not $chat_live.armed then return end
+  $chat_live.armed=false
+  if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil or $chat_live.running!=nil then return end
+  $session=$wire_sessions[$active]
+  if not $owned_chat_view.availability($session).read then return end
+  $core=(($session.raw ?? {}).capabilities ?? {})["urn:ietf:params:jmap:core"] ?? {}
+  $limit=min(100,max(1,$core.maxObjectsInGet ?? 100))
+  $ids=slice(keys($chat_live.queued),0,$limit)
+  if len($ids)==0 then return end
+  $batch={}
+  for $id in $ids
+    $batch[$id]=$chat_live.queued[$id]
+    $chat_live.queued=delete($chat_live.queued,$id)
+  end
+  $args={ids:$ids,inbox:$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+  $request={account:$active,epoch:$chat_live.epoch,batch:$batch,list_ticket:$wire_list_targets[$active],args:$args}
+  $chat_live.running=$request
+  $r=wire_start("chat.live",$request,nil,"chat-live")
+  if $r.rc!=0 then chat_live_finished($request,nil,0) end
+end
+fn chat_live_finished($request,$answer,$sequence)
+  global $chat_live,$wire_data,$rows,$revision,$total
+  if not deep_eq($request,$chat_live.running) then return end
+  $chat_live.running=nil
+  if $request.account!=$active or $request.epoch!=$push.epoch then return end
+  if ($answer ?? {}).rc==0 then
+    if $answer.body.mailbox!=nil then wire_chat_counts($active,$answer.body.mailbox,$sequence) end
+    if $request.list_ticket!=$wire_list_targets[$active] or $wire_pending[$wire_list_targets[$active] ?? ""]!=nil then
+      for $id in keys($request.batch)
+        $newer=$chat_live.queued[$id] ?? {}
+        $chat_live.queued[$id]={line:$newer.line==true or $request.batch[$id].line}
+      end
+    else
+      $data=$wire_data[$active]
+      $next=$owned_chat_live.reconcile($data.mixed,$data.list_args ?? {},$mail_emails,$answer.body.meta.list,$request.batch)
+      if $next.changed then
+        $wire_data[$active].mixed=$next.page
+        $rows=$owned_chat_view.rows($active,$next.page,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
+        $total=$next.page.total
+        $wire_data[$active].total=$total
+        $revision=$revision+1
+      end
+      if $next.refresh then wire_refresh_list($active) end
+    end
+  elif ($answer ?? {}).body!=nil and $answer.body.error_code=="CAPABILITY_CHANGED" then
+    wire_start("email.account.connect",{id:$active},nil,"connect")
+  end
+  chat_live_ready()
 end
 fn chat_owner_answer($request,$result)
   chat_owner_update({kind:"answer",slot:$request.slot,ticket:$request.ticket,result:$result})

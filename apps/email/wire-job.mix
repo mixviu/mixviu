@@ -18,7 +18,13 @@ on job.run
     if $e.password_file==nil and $accounts.password($e.id)=="" then raise("NO_PASSWORD","No password is saved for "..$e.user) end
     $s=$a.session ?? $protocol.connect($e)
     $command=$a.command;$p=$a.args
-    if $command=="chat.pane" then
+    if $command=="chat.live" then
+      $r=$chat_wire.execute($e,$s,"live",$p.args)
+      if $r.rc==0 and $r.body.mailbox!=nil then
+        $r.body.mailbox=$chat_view.mailboxes([$r.body.mailbox],$s)[0]
+      end
+      reply(0,json_encode(merge($r,{session:$protocol.session($s)})));return
+    elif $command=="chat.pane" then
       if $p.focus_guard!=nil then
         send $p.focus_guard.comp "comp.windows.list" body={} timeout=1
         $windows=($reply ?? {}).windows ?? []

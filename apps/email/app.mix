@@ -22,8 +22,11 @@ fn entry()
   for $e in $entries if $e.id==$active then return $e end end
   raise("ACCOUNT","No configured account selected")
 end
+fn push_eligible()
+  return not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil
+end
 fn publish_email()
-  push_sync(if $fixture then nil else $active end,not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil,time())
+  push_sync(if $fixture then nil else $active end,push_eligible(),time())
   $app_mode.save("email",$chrome.theme_choice.mode)
   composer_launch()
   if not $fixture then previews_sync() end
@@ -358,6 +361,7 @@ on viu.timer
   $a=$event.args.value
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
   if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
+  if $a.kind=="chat-events" then chat_live_timer($a);return end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return

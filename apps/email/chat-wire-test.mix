@@ -115,4 +115,17 @@ $r=$wire.execute({},$session,"events",{chatId:"chat",metadata:true,seqs:[3,4]},$
 equal($r.body,{chatId:"chat",pages:[$page,$page],meta:$get})
 equal(map($calls,fn($batch)=len($batch)),[2,1])
 equal([$calls[0][1][1].after,$calls[1][0][1].after],[2,3])
+$mailbox={id:"inbox",role:"inbox",unreadEmails:0}
+$mailbox[$cap]={unreadChats:1}
+$mailbox_reply={accountId:"a",list:[$mailbox]}
+$calls=[]
+$live_transport=fn($request)
+  global $calls
+  push($calls,$request.methodCalls)
+  return {status:200,body:json_encode({methodResponses:[["Chat/get",$get,"chat-0"],["Mailbox/get",$mailbox_reply,"chat-1"]]})}
+end
+equal($wire.execute({},$session,"live",{ids:["chat"],inbox:"inbox"},$live_transport).body,{meta:$get,mailbox:$mailbox})
+equal(len($calls),1)
+equal(map($calls[0],fn($call)=$call[0]),["Chat/get","Mailbox/get"])
+equal($calls[0][1][1][$cap],{})
 print("chat wire: calls, limits, refusal, wrong chat and lost send reply pass")

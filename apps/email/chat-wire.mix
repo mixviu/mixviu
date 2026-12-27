@@ -161,6 +161,22 @@ fn dispatch($entry,$session,$op,$args,$transport)
   $support=support($session)
   if not $support.read then raise("CAPABILITY_CHANGED","Chat is unavailable.") end
   if $op=="events" then return events($entry,$session,$args,$transport) end
+  if $op=="live" then
+    $calls=[["Chat/get",{ids:$args.ids}]]
+    if $args.inbox!=nil then
+      $boxes={ids:[$args.inbox]}
+      $boxes[capability()]={}
+      push($calls,["Mailbox/get",$boxes])
+    end
+    $parts=exchange($entry,$session,$calls,false,2097152,$transport)
+    $mailbox=nil
+    if $args.inbox!=nil then
+      $list=$parts[1].list
+      $shape.need(type($list)=="list" and len($list)==1 and $list[0].id==$args.inbox and $list[0].role=="inbox")
+      $mailbox=$list[0]
+    end
+    return {meta:get_answer($parts[0],$args.ids),mailbox:$mailbox}
+  end
   $write=contains(["set","send"],$op)
   $cap=capability()
   $params=$args
