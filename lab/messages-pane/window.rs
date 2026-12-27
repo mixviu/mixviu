@@ -314,7 +314,7 @@ fn messages_pane() {
     let count = match group.as_str() {
         "warm" | "direct" => 220,
         "full" | "append" | "bounded" => 12,
-        "smoke" => 3,
+        "smoke" | "direct-smoke" => 3,
         other => panic!("unknown group {other}"),
     };
     if matches!(group.as_str(), "warm" | "direct") {

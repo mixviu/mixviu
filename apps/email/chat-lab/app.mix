@@ -189,7 +189,8 @@ on viu.model.refused
   publish_chat()
 end
 on viu.job.completed
-  completed($event.args.tag.owner,if $event.args.rc==0 then $event.args.body else {error:"The request job failed"} end)
+  $done=$event.args
+  completed($done.tag.owner,if $done.rc==0 then $done.body else {error:$done.body.message ?? "The request job failed"} end)
 end
 on chat.intent
   $a=$event.args
