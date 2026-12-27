@@ -5,7 +5,7 @@
 use super::*;
 use crate::files::{Files, blob_id, owner, tests::Stand};
 use crate::mailstore::files as table;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Shared {
     f: Fixture,
@@ -40,9 +40,7 @@ impl Shared {
     fn restart(&mut self) {
         let later = self.files.testing.later();
         self.files = Self::start(&self.f, &self.stand);
-        self.files
-            .testing
-            .pass(Duration::from_millis(later as u64));
+        self.files.testing.pass(Duration::from_millis(later as u64));
     }
 
     fn owner(&self, account: i32) -> String {
@@ -263,7 +261,10 @@ async fn blobd_stops_during_a_send() {
     assert_eq!(f.copies(f.bob).len(), 1);
     s.stand.state.lock().unwrap().down = false;
     let again = f.send(f.alice, args).await;
-    assert_eq!((&again["id"], &again["state"]), (&line["id"], &json!("delivered")));
+    assert_eq!(
+        (&again["id"], &again["state"]),
+        (&line["id"], &json!("delivered"))
+    );
     s.files.testing.pass(Duration::from_secs(200));
     s.files.tidy().await;
     s.assert_pins(f.alice, &[&file]);
@@ -346,11 +347,9 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         .iter()
         .map(|bytes| blake3::hash(bytes).to_hex().to_string())
         .collect();
-    let stops = [
-        "held", "pinned", "sender filed", "peer filed", "put", "uploaded", "unpinned",
-    ];
-    let mut seen = [0usize; 8];
-    for step in 0..400 {
+    let mut reached = BTreeMap::new();
+    let mut seen = [0usize; 7];
+    for step in 0..800 {
         s.f.db
             .conn
             .lock()
@@ -359,12 +358,17 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
             .unwrap();
         let who = random.below(3);
         let account = people[who];
-        let stop = (random.below(3) == 0).then(|| *random.of(&stops).unwrap());
+        let kind = random.below(12);
+        let stops: &[_] = match kind {
+            0..=2 => &["held", "put", "uploaded"],
+            3..=7 => &["held", "pinned", "sender filed", "peer filed"],
+            _ => &["unpinned"],
+        };
+        let stop = (random.below(2) == 0).then(|| *random.of(stops).unwrap());
         s.files.testing.stop_at(stop);
         if random.below(10) == 0 {
             s.stand.state.lock().unwrap().calls_left = Some(random.below(5));
         }
-        let kind = random.below(12);
         match kind {
             0..=2 => {
                 let set = s.f.store.account_set(account).unwrap();
@@ -372,7 +376,11 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
                 let size = bytes.len() as u64;
                 let body = tokio_stream::iter([Ok::<_, String>(bytes)]);
                 let (name, kind) = ("a".into(), "text/plain".into());
-                let done = until_stop(s.files.upload(set, s.owner(account), name, kind, size, body));
+                let done =
+                    until_stop(
+                        s.files
+                            .upload(set, s.owner(account), name, kind, size, body),
+                    );
                 seen[0] += usize::from(matches!(done, Some(Ok(_))));
             }
             3..=7 => {
@@ -397,8 +405,13 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
                 args["files"] = json!(files);
                 let quiet = stop.is_none() && s.stand.state.lock().unwrap().calls_left.is_none();
                 let answer = until_stop(s.f.request(account, json!({(PROPERTY): args.clone()})));
-                let created = answer.as_ref().is_some_and(|a| a["created"]["line"].is_object());
-                assert!(theirs || !created, "step {step}: sent a file they don't have");
+                let created = answer
+                    .as_ref()
+                    .is_some_and(|a| a["created"]["line"].is_object());
+                assert!(
+                    theirs || !created,
+                    "step {step}: sent a file they don't have"
+                );
                 assert!(!quiet || created == theirs, "step {step}: {answer:?}");
                 seen[1] += usize::from(created);
                 seen[2] += usize::from(!theirs);
@@ -429,17 +442,18 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
                 }
             }
         }
-        if until_stop(s.files.tidy()).is_none() {
-            seen[6] += 1;
-        }
+        until_stop(s.files.tidy());
         s.files.testing.stop_at(None);
+        for point in s.files.testing.stopped.lock().unwrap().drain(..) {
+            *reached.entry(point).or_insert(0) += 1;
+        }
         let cut = {
             let mut state = s.stand.state.lock().unwrap();
             state.calls_left = None;
             std::mem::replace(&mut state.down, false)
         };
         if stop.is_some() || cut {
-            seen[7] += 1;
+            seen[6] += 1;
             s.restart();
             // The longest that a call from before could still run in blobd.
             s.files.testing.pass(Duration::from_secs(300));
@@ -448,7 +462,11 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
 
         let mut all = BTreeSet::new();
         for (id, owner) in &owners {
-            let needed = if people.contains(id) { s.needed(*id) } else { Vec::new() };
+            let needed = if people.contains(id) {
+                s.needed(*id)
+            } else {
+                Vec::new()
+            };
             assert_eq!(
                 s.stand.pins(owner),
                 needed,
@@ -456,9 +474,16 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
             );
             all.extend(needed);
         }
-        assert_eq!(s.stand.stored(), all.into_iter().collect::<Vec<_>>(), "step {step}");
+        assert_eq!(
+            s.stand.stored(),
+            all.into_iter().collect::<Vec<_>>(),
+            "step {step}"
+        );
     }
-    println!("uploads, sends, refused, deletes, half days, removals, stops in a release, restarts: {seen:?}");
-    // Each kind of step did happen.
-    assert!(seen[..6].iter().all(|count| *count > 0), "{seen:?}");
+    println!(
+        "uploads, sends, refused, deletes, half days, removals, restarts: {seen:?}; stops: {reached:?}"
+    );
+    // Each kind of step did happen, and a stop at each point.
+    assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+    assert_eq!(reached.len(), 7, "{reached:?}");
 }

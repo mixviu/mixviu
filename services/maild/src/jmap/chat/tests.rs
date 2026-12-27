@@ -222,9 +222,15 @@ impl Fixture {
     fn store_items(&self, account: i32) -> Vec<ItemId> {
         let set = self.store.account_set(account).unwrap();
         let read = self.store.mds().with_set_read(&set, |db| {
-            let mut statement = db.prepare("SELECT id FROM item ORDER BY received_at,id").unwrap();
-            let rows = statement.query_map([], |row| row.get::<_, String>(0)).unwrap();
-            Ok(rows.map(|id| ItemId(id.unwrap().parse().unwrap())).collect())
+            let mut statement = db
+                .prepare("SELECT id FROM item ORDER BY received_at,id")
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap();
+            Ok(rows
+                .map(|id| ItemId(id.unwrap().parse().unwrap()))
+                .collect())
         });
         read.unwrap()
     }
@@ -887,9 +893,7 @@ async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
     assert_eq!(row(&page, 0)["id"], id);
     assert_eq!(row(&page, 0)["startedAt"], "1970-01-01T00:00:01.000Z");
     assert_ne!(row(&page, 0)["newestAt"], "1970-01-01T00:00:01.000Z");
-    f.store
-        .delete_email(f.alice, item(&first["id"]))
-        .unwrap();
+    f.store.delete_email(f.alice, item(&first["id"])).unwrap();
     let got = |account| {
         let f = &f;
         async move {
@@ -1566,7 +1570,14 @@ async fn discard_and_retry_serialize_in_both_orders() {
                 let sender = f.account(f.alice);
                 let peer = f.account(f.bob);
                 let (mut line, message) = store_sender(
-                    &f.db.conn, &f.store, &sender, &peer, &chat, &line_id, "waiting", &[],
+                    &f.db.conn,
+                    &f.store,
+                    &sender,
+                    &peer,
+                    &chat,
+                    &line_id,
+                    "waiting",
+                    &[],
                 )
                 .unwrap();
                 deliver(

@@ -329,7 +329,10 @@ async fn attach(
     named: Vec<files::Named>,
 ) -> Result<Attached> {
     if let Some(stored) = &stored {
-        if !same_files(&stored.files, named.iter().map(|file| (&file.hash, &file.name))) {
+        if !same_files(
+            &stored.files,
+            named.iter().map(|file| (&file.hash, &file.name)),
+        ) {
             return Err(Refusal::DifferentFiles.into());
         }
         if stored.line.state == LineState::Delivered {
@@ -349,10 +352,7 @@ async fn attach(
     let owner = files::owner(&sender.key);
     let (mine, files) = match stored {
         // The caller's own line is their right to its files.
-        Some(stored) => (
-            service.take(set, owner, &stored.files).await?,
-            stored.files,
-        ),
+        Some(stored) => (service.take(set, owner, &stored.files).await?, stored.files),
         None => service
             .claim(set, owner, named)
             .await?
@@ -519,7 +519,9 @@ impl Outgoing {
             service.filed("sender filed");
         }
         if let Some(message) = message {
-            deliver(conn, store, sender, peer, chat, &mut line, message, attached)?;
+            deliver(
+                conn, store, sender, peer, chat, &mut line, message, attached,
+            )?;
         }
         Ok(line)
     }
@@ -578,7 +580,10 @@ fn store_sender(
         if original != text {
             return Err(Refusal::DifferentText.into());
         }
-        if !same_files(&stored.files, files.iter().map(|file| (&file.hash, &file.name))) {
+        if !same_files(
+            &stored.files,
+            files.iter().map(|file| (&file.hash, &file.name)),
+        ) {
             return Err(Refusal::DifferentFiles.into());
         }
         if stored.line.state == LineState::Delivered {

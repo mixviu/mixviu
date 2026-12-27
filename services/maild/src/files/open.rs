@@ -21,9 +21,8 @@ impl Files {
         set: SetId,
         hash: String,
     ) -> Result<Option<(String, u64)>, FileError> {
-        let row = self.blocking(move |files| {
-            Ok(table::readable(&files.mds, &set, &hash, files.now())?)
-        });
+        let row =
+            self.blocking(move |files| Ok(table::readable(&files.mds, &set, &hash, files.now())?));
         Ok(row.await?)
     }
 

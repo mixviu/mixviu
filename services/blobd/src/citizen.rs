@@ -2370,7 +2370,10 @@ mod tests {
         let id = reference::blob_id(&hash);
         let put = json!({"path": staged, "mode": "reflink", "owner": owner});
         let (rc, answer) = ask("blob.put", put);
-        assert_eq!((rc, &answer["blob"], &answer["size"]), (0, &json!(id), &json!(6)));
+        assert_eq!(
+            (rc, &answer["blob"], &answer["size"]),
+            (0, &json!(id), &json!(6))
+        );
         let after = quota();
         for of in [&after["owners"][owner], &after["total"]] {
             assert_eq!((&of["used"], &of["reserved"]), (&json!(6), &json!(0)));
@@ -2379,13 +2382,19 @@ mod tests {
         let named = json!({"blob": id, "owner": owner});
         let blob = json!({"blob": id});
         let stat = ask("blob.stat", blob.clone()).1;
-        assert_eq!((&stat["present"], &stat["pins"]), (&json!(true), &json!([owner])));
+        assert_eq!(
+            (&stat["present"], &stat["pins"]),
+            (&json!(true), &json!([owner]))
+        );
         let path = ask("blob.path", blob.clone()).1["path"].clone();
         let path = std::path::Path::new(path.as_str().unwrap()).to_owned();
         assert_eq!(path.file_name().unwrap().to_str(), Some(&id[3..]));
         assert_eq!(std::fs::read(&path).unwrap(), b"a file");
 
-        assert_eq!(ask("blob.pin", named.clone()), (0, json!({"blob": id, "owner": owner, "pinned": false})));
+        assert_eq!(
+            ask("blob.pin", named.clone()),
+            (0, json!({"blob": id, "owner": owner, "pinned": false}))
+        );
         assert_eq!(ask("blob.unpin", named.clone()).1["pinned"], true);
         assert_eq!(ask("blob.unpin", named).1["pinned"], false);
         assert_eq!(ask("blob.gc", json!({})).1["skipped"]["young"], 1);

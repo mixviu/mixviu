@@ -77,7 +77,8 @@ pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String>
     if !is_record {
         return Vec::new();
     }
-    let entries: Vec<serde_json::Value> = serde_json::from_slice(part.contents()).unwrap_or_default();
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(part.contents()).unwrap_or_default();
     let names = entries.iter().filter_map(|entry| entry["name"].as_str());
     names.map(str::to_owned).collect()
 }

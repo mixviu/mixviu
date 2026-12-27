@@ -14,6 +14,8 @@ mod http;
 pub(crate) struct Testing {
     later: AtomicI64,
     stop: Mutex<Option<String>>,
+    /// The stops that were made.
+    pub stopped: Mutex<Vec<String>>,
     /// Pretend that the disk has this much free space.
     pub free: Mutex<Option<u64>>,
     /// Pretend that the disk is full after this many bytes of an upload.
@@ -37,7 +39,7 @@ impl Testing {
     pub fn point(&self, name: &str) {
         let mut stop = self.stop.lock().unwrap();
         if stop.as_deref() == Some(name) {
-            stop.take();
+            self.stopped.lock().unwrap().extend(stop.take());
             drop(stop);
             panic!("stopped at {name}");
         }
@@ -105,11 +107,16 @@ impl Stand {
     }
 
     fn size(&self, hash: &str) -> Option<u64> {
-        std::fs::metadata(self.path(hash)).ok().map(|file| file.len())
+        std::fs::metadata(self.path(hash))
+            .ok()
+            .map(|file| file.len())
     }
 
     fn used(&self, state: &State, owner: Option<&str>) -> u64 {
-        let counted = state.pins.iter().filter(|(name, _)| owner.is_none_or(|o| o == name));
+        let counted = state
+            .pins
+            .iter()
+            .filter(|(name, _)| owner.is_none_or(|o| o == name));
         counted.map(|(_, hash)| self.size(hash).unwrap_or(0)).sum()
     }
 
@@ -276,7 +283,13 @@ impl Bench {
     async fn hold(&self, hash: &str) -> Result<Taken, FileError> {
         let lane = self.files.lane(&self.set).read_owned().await;
         self.files
-            .hold(lane, self.set, self.owner.clone(), vec![hash.into()], CALL_WAIT)
+            .hold(
+                lane,
+                self.set,
+                self.owner.clone(),
+                vec![hash.into()],
+                CALL_WAIT,
+            )
             .await
     }
 
@@ -296,7 +309,11 @@ impl Bench {
     fn assert_nothing_kept(&self) {
         assert_eq!(std::fs::read_dir(&self.files.stage).unwrap().count(), 0);
         let now = self.files.now();
-        assert!(table::needed(&self.files.mds, &self.set, now).unwrap().is_empty());
+        assert!(
+            table::needed(&self.files.mds, &self.set, now)
+                .unwrap()
+                .is_empty()
+        );
         assert!(self.stand.pins(&self.owner).is_empty());
     }
 
@@ -413,7 +430,12 @@ async fn a_lost_answer_is_looked_up_and_an_unknown_one_waits() {
 }
 
 fn chunks(sizes: &[usize]) -> impl tokio_stream::Stream<Item = Result<Vec<u8>, String>> {
-    tokio_stream::iter(sizes.iter().map(|size| Ok(vec![7; *size])).collect::<Vec<_>>())
+    tokio_stream::iter(
+        sizes
+            .iter()
+            .map(|size| Ok(vec![7; *size]))
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[tokio::test]

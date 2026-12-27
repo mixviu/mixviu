@@ -140,9 +140,9 @@ fn other(err: impl std::fmt::Display) -> Response {
 /// connection instead of the reason.
 fn refuse_upload(answer: Response, mut rest: BodyDataStream) -> Response {
     tokio::spawn(async move {
-        while let Ok(Some(Ok(_))) =
-            tokio::time::timeout(Duration::from_secs(60), rest.next()).await
-        {}
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(60), rest.next()).await
+        {
+        }
     });
     answer
 }
@@ -295,7 +295,10 @@ async fn upload(
         Ok(Err(err)) => return refuse_upload(FileError::Other(err).into_response(), body),
         Err(err) => return refuse_upload(FileError::Other(err.into()).into_response(), body),
     };
-    match files.upload(set, owner, name, kind, length, &mut body).await {
+    match files
+        .upload(set, owner, name, kind, length, &mut body)
+        .await
+    {
         Ok((file, expires)) => {
             let answer = json!({
                 "blob": blob_id(&file.hash), "name": file.name, "type": file.kind,

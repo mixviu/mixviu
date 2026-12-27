@@ -164,7 +164,13 @@ impl Files {
                 return Err(FileError::Incomplete);
             }
             #[cfg(test)]
-            if self.testing.full_after.lock().unwrap().is_some_and(|full| got > full) {
+            if self
+                .testing
+                .full_after
+                .lock()
+                .unwrap()
+                .is_some_and(|full| got > full)
+            {
                 return Err(write_error(std::io::ErrorKind::StorageFull.into()));
             }
             hash.update(chunk);
