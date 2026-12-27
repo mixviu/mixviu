@@ -95,6 +95,7 @@ pub fn reserved_for(lp: &Loop, output: &smithay::output::Output) -> Reserved {
 /// maximised and tiled windows take their new area.
 pub fn refresh_usable(lp: &mut Loop) -> crate::geometry::GeometryChange {
     refresh_output_generations(lp);
+    let moved = world::comp::output_scale::finish_hotplug(lp);
     let windows: Vec<_> = lp
         .inner
         .comp
@@ -103,7 +104,8 @@ pub fn refresh_usable(lp: &mut Loop) -> crate::geometry::GeometryChange {
         .filter_map(|id| Some((id, window_of(lp, id)?)))
         .collect();
     let (comp, space) = lp.inner.comp_space_mut();
-    let change = crate::geometry::refresh_usable(comp, space, &windows);
+    let mut change = crate::geometry::refresh_usable(comp, space, &windows);
+    change.windows |= moved;
     if change.windows {
         lp.state.schedule_redraw(RedrawReason::WindowState);
         crate::input::retarget_pointer(lp);
