@@ -21,6 +21,8 @@ while not exists($path)
   sleep(0.02)
 end
 $n.env.WAYLAND_DEBUG="client"
+-- Keep the Weston smoke lane off Mesa's Vulkan Wayland commit timer.
+$n.env.WGPU_BACKEND="opengl"
 $pids=$f.windows($bin,$app,$n,$path,{trace:true})
 fn mapped($n,$name,$pid)
   $deadline=monotonic()+15
