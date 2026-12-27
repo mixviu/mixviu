@@ -22,6 +22,16 @@ use tokio_stream::StreamExt;
 const MAX_NAME: usize = 255;
 const MAX_TYPE: usize = 255;
 const ANY_TYPE: &str = "application/octet-stream";
+pub(crate) const CAPABILITY: &str = "https://mixviu.ai/jmap/files";
+
+/// What the session says about files, as URL templates.
+pub(crate) fn capability(base_url: &str) -> serde_json::Value {
+    json!({
+        "uploadUrl": format!("{base_url}/jmap/files/{{accountId}}?name={{name}}"),
+        "downloadUrl": format!("{base_url}/jmap/files/{{accountId}}/{{blob}}?name={{name}}"),
+        "maxFiles": super::MAX,
+    })
+}
 
 #[derive(serde::Deserialize)]
 struct Named {
@@ -33,7 +43,12 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::Any)
         .allow_methods(tower_http::cors::Any)
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::RANGE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::RANGE,
+            header::IF_RANGE,
+        ])
         .expose_headers([
             header::ACCEPT_RANGES,
             header::CONTENT_RANGE,

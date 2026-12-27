@@ -603,6 +603,27 @@ pub async fn build_runtime_with_sockets(
         Arc::clone(&subscribe_granter) as Arc<dyn ::props::subscribe_granter::SubscribeGranter>
     );
     let props_router = Arc::new(props_router);
+    if cfg.files {
+        let stage = match std::env::var_os("MAILD_STAGE_DIRECTORY") {
+            Some(directory) => directory.into(),
+            None => std::path::Path::new(&cfg.database_path).with_file_name("stage"),
+        };
+        let (files, worker) = crate::files::Files::new(
+            mailstore.mds().clone(),
+            database.conn.clone(),
+            Arc::new(subscribe_granter.broker_handle()),
+            stage,
+        );
+        // The rest of maild works without files.
+        match files.clear_stage() {
+            Ok(()) => {
+                worker.spawn();
+                mailstore.set_files(Some(files));
+                tracing::info!("files in chats are on");
+            }
+            Err(err) => tracing::error!(%err, "files in chats are off: no staging directory"),
+        }
+    }
     tracing::info!(
         "property substrate ready: maild.accounts + maild.account_overrides + \
          maild.engine_config + maild.tls_identities + maild.domains registered"

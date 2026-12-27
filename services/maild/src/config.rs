@@ -57,6 +57,9 @@ pub struct Config {
     pub hostname: String,
     /// Disable all outbound SMTP attempts; local delivery continues.
     pub remote_delivery: bool,
+    /// Let people send each other files in chats. This needs blobd on the same
+    /// node, without a lane.
+    pub files: bool,
 
     // SMTP settings
     /// SMTP inbound listen address(es). Defaults to 127.0.0.1:2525.
@@ -305,6 +308,7 @@ impl Default for Config {
             mds_dir: default_mds_dir(),
             hostname: "localhost".into(),
             remote_delivery: true,
+            files: false,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single("127.0.0.1:2525".into())),
             smtp_inbound_defaulted: true,
@@ -410,6 +414,7 @@ impl From<&::config::node::NodeConfig> for Config {
             mds_dir: m.mds_dir.clone(),
             hostname: m.hostname.clone(),
             remote_delivery: m.remote_delivery,
+            files: m.files,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single(nc.smtp_inbound_listen())),
             smtp_inbound_defaulted: false,
@@ -1348,5 +1353,16 @@ mod queue_config_tests {
         let node: config::node::MaildConfig = serde_json::from_value(old).unwrap();
         assert!(standalone.remote_delivery);
         assert!(node.remote_delivery);
+    }
+
+    #[test]
+    fn files_are_off_until_someone_turns_them_on() {
+        let old = serde_json::json!({"hostname":"mail.example.org"});
+        let standalone: super::Config = serde_json::from_value(old.clone()).unwrap();
+        let node: config::node::MaildConfig = serde_json::from_value(old).unwrap();
+        assert!(!standalone.files && !node.files);
+        let on = serde_json::json!({"maild":{"files":true}});
+        let node: config::node::NodeConfig = serde_json::from_value(on).unwrap();
+        assert!(super::Config::from(&node).files);
     }
 }

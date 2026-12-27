@@ -227,13 +227,18 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
-    Json(session_document(
-        account_id,
-        account.email,
-        session_base_url(&state, &headers),
-        may_send_chat,
-    ))
-    .into_response()
+    let base_url = session_base_url(&state, &headers);
+    let mut session = session_document(account_id, account.email, base_url, may_send_chat);
+    // Live advice like the sending policy, so not in the state token either.
+    if let Some(files) = state.mailstore.files()
+        && files.offered().await
+        && let Some(own) = session.accounts.get_mut(&account_id.to_string())
+    {
+        let files = crate::files::http::capability(base_url);
+        own.account_capabilities
+            .insert(crate::files::http::CAPABILITY.into(), files);
+    }
+    Json(session).into_response()
 }
 
 async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {

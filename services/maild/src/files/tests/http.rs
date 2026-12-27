@@ -26,6 +26,7 @@ impl Server {
     async fn at(root: tempfile::TempDir, stand: Arc<Stand>) -> Self {
         let path = |name| root.path().join(name).to_str().unwrap().to_owned();
         let config = crate::config::Config {
+            files: true,
             database_path: path("db"),
             blob_dir: path("blobs"),
             mds_dir: path("mds"),
@@ -41,6 +42,9 @@ impl Server {
         };
         let built = build_runtime(&config, opts).await.unwrap();
         let state = &built.app_state;
+        // The setting did this much. There is no Bus here, so the stand-in
+        // takes over.
+        assert!(state.mailstore.files().is_some());
         let (files, worker) = Files::new(
             state.mailstore.mds().clone(),
             state.db.conn.clone(),
@@ -521,6 +525,46 @@ async fn five_gibibytes_go_up_and_come_down_in_little_memory() {
         more / 1_000_000
     );
     assert!(more < 100_000_000, "{more} bytes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_offers_files_only_while_they_work() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let session = || async {
+        let sent = s.request(Method::GET, ALICE, "/.well-known/jmap").send();
+        let mut session: Value = sent.await.unwrap().json().await.unwrap();
+        let caps = &mut session["accounts"][alice.to_string()]["accountCapabilities"];
+        let files = caps.as_object_mut().unwrap().remove("https://mixviu.ai/jmap/files");
+        (session, files)
+    };
+    let (rest, files) = session().await;
+    let base = &s.built.app_state.base_url;
+    let expected = json!({
+        "uploadUrl": format!("{base}/jmap/files/{{accountId}}?name={{name}}"),
+        "downloadUrl": format!("{base}/jmap/files/{{accountId}}/{{blob}}?name={{name}}"),
+        "maxFiles": 10,
+    });
+    assert_eq!(files, Some(expected));
+
+    let page = || s.call(alice, ALICE, "Mailbox/get", json!({}));
+    let mail = page().await;
+    // blobd is away.
+    s.stand.state.lock().unwrap().down = true;
+    assert_eq!(session().await, (rest.clone(), None));
+    assert_eq!(page().await, mail);
+    s.stand.state.lock().unwrap().down = false;
+    // blobd serves other nodes.
+    s.stand.state.lock().unwrap().lane = "192.0.2.1:8450".into();
+    assert_eq!(session().await, (rest.clone(), None));
+    let (status, _, _) = refusal(s.upload(alice, ALICE, "a", b"a").await).await;
+    assert_eq!(status, 503);
+    s.stand.state.lock().unwrap().lane = String::new();
+    assert!(session().await.1.is_some());
+    // The setting is off.
+    s.built.app_state.mailstore.set_files(None);
+    assert_eq!(session().await, (rest, None));
+    assert_eq!(page().await, mail);
 }
 
 #[tokio::test(flavor = "multi_thread")]
