@@ -128,6 +128,8 @@ pub struct ClientState {
     pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
+    /// Focus transitions and frame boundaries by seat, in wire order.
+    pub pointer_events: Vec<(usize, &'static str)>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -1008,7 +1010,12 @@ impl Dispatch<WlPointer, usize> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = Some(serial),
+            wl_pointer::Event::Enter { serial, .. } => {
+                state.enter_serial = Some(serial);
+                state.pointer_events.push((*seat, "enter"));
+            }
+            wl_pointer::Event::Leave { .. } => state.pointer_events.push((*seat, "leave")),
+            wl_pointer::Event::Frame => state.pointer_events.push((*seat, "frame")),
             wl_pointer::Event::Button {
                 serial,
                 button,

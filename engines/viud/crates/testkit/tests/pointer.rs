@@ -267,7 +267,10 @@ fn stationary_right_press_after_left_target_dies() {
     route(&mut h, |lp| button(lp, BTN_RIGHT, true, 3));
     h.roundtrip_client(b);
     let events = &h.extra_clients[b].state.buttons;
-    assert!(matches!(events.as_slice(), [(_, BTN_RIGHT, true, _)]), "{events:?}");
+    assert!(
+        matches!(events.as_slice(), [(_, BTN_RIGHT, true, _)]),
+        "{events:?}"
+    );
     route(&mut h, |lp| {
         let pointer = lp.state.seat.seat.get_pointer().unwrap();
         let serial = pointer.with_grab(|serial, _| serial).unwrap();
@@ -301,4 +304,177 @@ fn lock_keeps_a_held_release_off_the_window() {
         h.client.state.buttons.as_slice(),
         [(_, BTN_LEFT, true, _)]
     ));
+}
+
+fn next_click(h: &mut Harness, seat: SeatKind) {
+    route(h, |lp| {
+        button_on(lp, seat, BTN_LEFT, true, 6);
+        button_on(lp, seat, BTN_LEFT, false, 7);
+    });
+}
+
+fn assert_click(events: &[(u32, u32, bool, usize)]) {
+    assert!(
+        matches!(events, [(_, BTN_LEFT, true, _), (_, BTN_LEFT, false, _)]),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn desktop_press_then_window_maps_under_the_pointer() {
+    let mut h = Harness::new();
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    pointer.set_location((160.0, 120.0).into());
+    route(&mut h, |lp| button(lp, BTN_LEFT, true, 1));
+    assert_eq!(pointer.current_pressed(), [BTN_LEFT]);
+    assert!(pointer.current_focus().is_none());
+    let _window = h.mapped_toplevel(320, 240);
+    route(&mut h, |lp| {
+        seat::pointer::input::retarget_stationary(lp);
+        button(lp, BTN_LEFT, false, 2);
+    });
+    assert!(pointer.current_pressed().is_empty());
+    assert_eq!(h.client.state.buttons, []);
+    next_click(&mut h, Human);
+    assert_click(&h.client.state.buttons);
+}
+
+fn lock_cycle(press_before_lock: bool, release_before_unlock: bool) {
+    let mut h = Harness::new();
+    let _window = h.mapped_toplevel(320, 240);
+    over_window(&mut h, Human, |lp| {
+        if press_before_lock {
+            button(lp, BTN_LEFT, true, 1);
+        }
+    });
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    h.client.state.pointer_events.clear();
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    assert!(pointer.current_focus().is_none());
+    // wl_pointer.leave without a same-frame enter resets client button state.
+    assert!(h.client.state.pointer_events.starts_with(&[(0, "leave"), (0, "frame")]));
+    if !press_before_lock {
+        // Between acceptance and policy entry there is no lock surface.
+        route(&mut h, |lp| button(lp, BTN_LEFT, true, 2));
+    }
+    assert_eq!(pointer.current_pressed(), [BTN_LEFT]);
+    let output = h.wire.inner.output.name();
+    h.wire.state.session_lock.mark_built(&output);
+    h.wire.state.session_lock.mark_presented(&output);
+    route(&mut h, world::comp::session_lock::service);
+    if release_before_unlock {
+        route(&mut h, |lp| button(lp, BTN_LEFT, false, 3));
+    }
+    lock.unlock_and_destroy();
+    h.roundtrip();
+    assert!(!h.wire.state.session_lock.phase().active());
+    route(&mut h, world::comp::session_lock::service);
+    over_window(&mut h, Human, |lp| {
+        assert!(pointer.current_focus().is_some());
+        if !release_before_unlock {
+            button(lp, BTN_LEFT, false, 4);
+        }
+    });
+    assert!(pointer.current_pressed().is_empty());
+    assert_eq!(h.client.state.buttons.len(), usize::from(press_before_lock));
+    next_click(&mut h, Human);
+    assert_click(&h.client.state.buttons[usize::from(press_before_lock)..]);
+}
+
+#[test]
+fn lock_screen_press_without_focus_does_not_escape_on_unlock() {
+    lock_cycle(false, false);
+}
+
+#[test]
+fn lock_resets_a_client_press_and_the_next_click_works() {
+    lock_cycle(true, true);
+}
+
+#[test]
+fn held_across_unlock_does_not_release_a_reset_press() {
+    lock_cycle(true, false);
+}
+
+#[test]
+fn blank_owns_the_physical_release_even_if_the_seat_release_was_consumed() {
+    use world::comp::blank::Edge;
+
+    for move_first in [false, true] {
+        let mut h = close_while_pressed(Human, &[BTN_LEFT]);
+        let b = map_other_client(&mut h);
+        if move_first {
+            over_window(&mut h, Human, |_| {});
+        }
+        h.blank(true);
+        h.blank(false);
+        let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+        assert!(pointer.current_pressed().is_empty());
+        let blank = &mut h.wire.inner.comp.blank;
+        assert!(blank.consume_edge(Edge::from_button(BTN_LEFT, false)));
+        assert!(!blank.consume_edge(Edge::from_button(BTN_LEFT, true)));
+        next_click(&mut h, Human);
+        h.roundtrip_client(b);
+        assert_click(&h.extra_clients[b].state.buttons);
+    }
+}
+
+#[test]
+fn agent_pointer_off_after_destruction_allows_a_fresh_click() {
+    let mut h = close_while_pressed(Agent, &[BTN_LEFT]);
+    let b = map_other_client(&mut h);
+    route(&mut h, policy_host::input::pointer_off);
+    let agent = h.wire.state.seat.agent.as_ref().unwrap().get_pointer().unwrap();
+    assert!(agent.current_focus().is_none());
+    assert!(agent.current_pressed().is_empty());
+    over_window(&mut h, Agent, |_| {});
+    next_click(&mut h, Agent);
+    h.roundtrip_client(b);
+    assert_click(&h.extra_clients[b].state.buttons);
+}
+
+#[test]
+fn destroying_a_move_resize_or_drag_origin_does_not_target_the_next_window() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+
+    for kind in ["move", "resize", "dnd"] {
+        let mut h = Harness::new();
+        h.client.bind_data_devices();
+        let (a, xdg, top) = h.mapped_toplevel(320, 240);
+        over_window(&mut h, Human, |lp| button(lp, BTN_LEFT, true, 2));
+        let (serial, _, _, seat) = h.client.state.buttons[0];
+        match kind {
+            "move" => top._move(h.client.seat(seat), serial),
+            "resize" => top.resize(h.client.seat(seat), serial, ResizeEdge::BottomRight),
+            _ => {
+                h.client.start_drag(seat, &a, serial, b"payload");
+            }
+        }
+        h.roundtrip();
+        let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+        assert!(pointer.is_grabbed());
+        if kind == "dnd" {
+            assert!(h.wire.state.dnd.for_seat(Human).active);
+        } else {
+            assert!(h.comp().interactive.is_some());
+        }
+        top.destroy();
+        xdg.destroy();
+        a.destroy();
+        h.roundtrip();
+        let b = map_other_client(&mut h);
+        h.extra_clients[b].bind_data_devices();
+        h.roundtrip_client(b);
+        route(&mut h, |lp| button(lp, BTN_LEFT, false, 3));
+        h.roundtrip_client(b);
+        assert!(pointer.current_pressed().is_empty(), "{kind}");
+        assert!(!pointer.is_grabbed(), "{kind}");
+        assert!(!h.wire.state.dnd.for_seat(Human).active);
+        assert!(h.comp().interactive.is_none_or(|grab| grab.ended));
+        assert_eq!(h.extra_clients[b].state.clipboard.drag_events, 0);
+        assert_eq!(h.extra_clients[b].state.buttons, []);
+        next_click(&mut h, Human);
+        assert_click(&h.extra_clients[b].state.buttons);
+    }
 }

@@ -110,6 +110,46 @@ fn release_after_resume() {
 }
 
 #[test]
+fn pause_releases_a_destroyed_target_before_the_next_click() {
+    let mut h = Harness::new();
+    let (a, xdg, top) = h.mapped_toplevel(320, 240);
+    let mut lp = h.policy_loop();
+    let space = &h.wire.inner.space.state;
+    let origin = space
+        .element_location(space.elements().next().unwrap())
+        .unwrap();
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    pointer.set_location((f64::from(origin.x) + 160.0, f64::from(origin.y) + 120.0).into());
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    button(&mut lp, LEFT, Pressed, 1);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    h.roundtrip();
+    assert_eq!(pointer.current_pressed(), [LEFT]);
+    top.destroy();
+    xdg.destroy();
+    a.destroy();
+    h.roundtrip();
+    let _next = h.mapped_toplevel(320, 240);
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    pause(&mut lp);
+    resume(&mut lp);
+    button(&mut lp, LEFT, Released, 2);
+    button(&mut lp, LEFT, Pressed, 3);
+    button(&mut lp, LEFT, Released, 4);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    h.roundtrip();
+    assert!(matches!(
+        h.client.state.buttons.as_slice(),
+        [(_, LEFT, true, _), .., (_, LEFT, true, _), (_, LEFT, false, _)]
+    ));
+}
+
+#[test]
 fn release_before_resume() {
     check_clicks(|lp| {
         pause(lp);
