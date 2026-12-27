@@ -136,7 +136,8 @@ pub fn input_received<I: InputBackend>(
     if !grabbed && let Some(surface) = pointer.current_focus() {
         _loop.state.note_window_menu_press(surface, serial, button);
     }
-    pointer.button(
+    let sent = world::seat::send_button(
+        pointer,
         &mut _loop.state,
         &ButtonEvent {
             button,
@@ -145,7 +146,7 @@ pub fn input_received<I: InputBackend>(
             time: event.time_msec(),
         },
     );
-    if let Some(surface) = pointer.current_focus() {
+    if sent && let Some(surface) = pointer.current_focus() {
         // The event serial predates apply_focus's focus change above. Equal
         // serials cannot authorise a request, so a focus-moving press alone
         // does not grant one-shot keyboard authority.

@@ -142,7 +142,8 @@ pub fn button_on<I: InputBackend>(
             let before = keyboard
                 .as_ref()
                 .and_then(|keyboard| keyboard.current_focus());
-            pointer.button(
+            world::seat::send_button(
+                &pointer,
                 &mut _loop.state,
                 &ButtonEvent {
                     button: event.button_code(),
@@ -339,7 +340,8 @@ fn agent_button<I: InputBackend>(
             Some(pointer.current_location()),
         );
     }
-    pointer.button(
+    world::seat::send_button(
+        &pointer,
         &mut lp.state,
         &ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),

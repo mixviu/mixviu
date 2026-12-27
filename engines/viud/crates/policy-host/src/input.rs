@@ -772,7 +772,8 @@ fn targeted_button(
     }
     note_hold(lp, seat, Hold::Button(button), pressed);
     injected(lp, seat);
-    pointer.button(
+    world::seat::send_button(
+        &pointer,
         &mut lp.state,
         &ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
