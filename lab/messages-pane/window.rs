@@ -300,10 +300,15 @@ fn messages_pane() {
     }
     let count = match group.as_str() {
         "warm" | "direct" => 220,
-        "full" | "append" => 12,
+        "full" | "append" | "bounded" => 12,
         "smoke" => 3,
         other => panic!("unknown group {other}"),
     };
+    if matches!(group.as_str(), "warm" | "direct") {
+        for n in 0..5 {
+            pair.sample(&format!("warm-up line {n:04}"));
+        }
+    }
     for n in 0..count {
         println!("CHAT_SAMPLE {}", pair.sample(&format!("{group} line {n:04}")));
     }

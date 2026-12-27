@@ -10,9 +10,24 @@ if (args()[0] ?? "")!="reuse" then
   checked(["cargo","build","--locked","-p","mix"])
   checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
 end
-if contains(args(),"windows") then
+if any(args(),fn($arg)=contains(["windows","native","bundle"],$arg)) then
   checked(["cargo","build","--locked","-p","viu","--bin","viu"])
 end
+if contains(args(),"bundle") then
+  $target=realpath(env("CARGO_TARGET_DIR","target"))
+  $out=trim(run_argv_must(["mktemp","-d","/tmp/messages-binaries.XXXXXXXX"]))
+  for $name in ["mix","noded","mixd","viu"]
+    run_argv_must(["cp","--reflink=auto",$target.."/debug/"..$name,$out.."/"..$name])
+    run_argv_must(["strip","--strip-debug",$out.."/"..$name])
+  end
+  run_argv_must(["tar","--zstd","-cf",$out.."/messages-binaries.tar.zst","-C",$out,"mix","noded","mixd","viu"])
+  print("CHAT_BINARIES "..$out.."/messages-binaries.tar.zst")
+end
+if contains(args(),"native") then
+  $target=realpath(env("CARGO_TARGET_DIR","target"))
+  checked([$target.."/debug/mix","lab/messages-pane/native.mix"])
+end
+if all(args(),fn($arg)=contains(["windows","native","bundle","reuse"],$arg)) then exit(0) end
 if deep_eq(args(),["crash"]) then
   $target=realpath(env("CARGO_TARGET_DIR","target"))
   checked([$target.."/debug/mix","lab/messages-pane/crash.mix"])
@@ -35,7 +50,7 @@ if $test=="" then raise("MESSAGES_TEST","lib-viu test binary missing") end
 export CHAT_TEST_EXE=$test
 $target=realpath(env("CARGO_TARGET_DIR","target"))
 for $arg in args()
-  if contains(["reuse","windows"],$arg) then continue end
+  if contains(["reuse","windows","native","bundle"],$arg) then continue end
   if $arg=="crash" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix"]);continue end
   $pair=split($arg,":")
   checked(concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],$pair))

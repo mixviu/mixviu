@@ -78,7 +78,7 @@ if len($samples)>0 then
     fetch_draw:summary($samples,fn($v)=$v.drawn-$v.fetched),total:summary($samples,fn($v)=$v.drawn),
     key_intent:summary($samples,fn($v)=$v.intent),filed_bus_send:summary($samples,fn($v)=$v.sent-$v.filed),
     event_fetch_request:summary($samples,fn($v)=$v.fetch_request-$v.event),
-    frame_cpu_path:summary($samples,fn($v)=$v.draw_ms),
+    receiver_pump_and_frame:summary($samples,fn($v)=$v.draw_ms),
     own_delivered:summary($samples,fn($v)=$v.delivered),own_ack:summary($samples,fn($v)=$v.ack)
   }
   $waiting=filter($samples,fn($v)=$v.waiting!=nil)

@@ -18,10 +18,8 @@ $samples=[
 for $i=0 to 27
   $f.line(if $i%2==0 then $n.alex else $n.sam end,$chat,$samples[$i%4])
 end
-$e=merge($n.env,{WAYLAND_DISPLAY:$wayland})
-$a=$f.launch([$bin.."/viu","run",$app,"--service","chat-alex","--title","Messages · Alex",$f.profile($n,$n.alex)],$e,$n.root.."/alex.log")
-$b=$f.launch([$bin.."/viu","run",$app,"--service","chat-sam","--title","Messages · Sam",$f.profile($n,$n.sam)],$e,$n.root.."/sam.log")
+$pids=$f.windows($bin,$app,$n,$wayland)
 print("Fixture windows and logs: "..$n.root)
-while process_alive($a) or process_alive($b)
+while any($pids,fn($pid)=process_alive($pid))
   sleep(0.25)
 end

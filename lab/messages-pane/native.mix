@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$f=require("fixture.mix")
+$weston=which("weston")
+$f.check($weston!=nil,"Weston is unavailable on this worker")
+$bin=realpath(env("CARGO_TARGET_DIR","target")).."/debug"
+$app=realpath(path_join(dirname(script_path()),"../../apps/email/chat-lab"))
+$n=$f.start($bin)
+print("CHAT_ROOT "..$n.root)
+$help=run_argv_must([$weston,"--help"])
+$renderer=if contains($help,"--renderer") then "--renderer=pixman" else "--use-pixman" end
+$comp=$f.launch([$weston,"--backend=headless-backend.so",$renderer,"--socket=messages-wayland",
+  "--width=1440","--height=900","--idle-time=0"],$n.env,$n.root.."/weston.log")
+$path=$n.root.."/run/messages-wayland"
+$deadline=monotonic()+8
+while not exists($path)
+  $f.check(process_alive($comp) and monotonic()<$deadline,"Weston startup: "..read_file($n.root.."/weston.log.err"))
+  sleep(0.02)
+end
+$pids=$f.windows($bin,$app,$n,$path,{trace:true})
+fn ready($n,$service,$pid)
+  $deadline=monotonic()+15
+  loop
+    $r=$f.rpc($n,$service,"viu.state")
+    if $r.rc==0 and $r.body.ready==true and $r.body.geometry.composer!=nil then return $r.body end
+    $log=$n.root.."/"..split($service,"chat-")[1]..".log.err"
+    $f.check(process_alive($pid) and monotonic()<$deadline,$service.." did not draw: "..read_file($log))
+    sleep(0.03)
+  end
+end
+ready($n,"chat-alex",$pids[0])
+ready($n,"chat-sam",$pids[1])
+for $step in [
+  {command:"viu.ui.click",data:{id:"composer"}},
+  {command:"viu.ui.text",data:{text:"Sent between two Wayland windows"}},
+  {command:"viu.ui.key",data:{key:"Enter"}}
+]
+  $r=$f.rpc($n,"chat-alex",$step.command,$step.data)
+  $f.check($r.rc==0,json_encode($r))
+end
+$deadline=monotonic()+5
+loop
+  $r=$f.rpc($n,"chat-sam","viu.state")
+  if $r.body.model.probe.latest.text=="Sent between two Wayland windows" then break end
+  $f.check(monotonic()<$deadline,"Sam did not receive the native-window line: "..json_encode($r))
+  sleep(0.02)
+end
+for $name in ["alex","sam"]
+  $r=$f.rpc($n,"chat-"..$name,"viu.capture",{name:$name..".png"})
+  $f.check($r.rc==0,json_encode($r))
+  print("CHAT_NATIVE_CAPTURE "..json_encode($r.body))
+end
+print("CHAT_NATIVE "..json_encode({windows:2,received:true,pids:$pids}))
