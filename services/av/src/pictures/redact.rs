@@ -295,7 +295,10 @@ pub fn run(raw: &[OsString]) -> Result<u8> {
         );
     }
     let mut image = picture.image;
-    // Drop EXIF, XMP and text chunks, then flatten colours to sRGB with no profile.
+    // Bake EXIF orientation first, so regions are placed on the picture as it
+    // displays; then drop EXIF, XMP and text chunks. The ICC profile lives in
+    // `image.icc`, not `image.meta`, so `srgb` below still converts it.
+    image.upright(true);
     image.meta = Default::default();
     still::srgb(&mut image)?;
     let (width, height) = (image.width(), image.height());

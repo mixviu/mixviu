@@ -355,3 +355,31 @@ fn a_4k_frame_covers_in_under_two_seconds() {
     println!("av redact 3840x2160 full-frame cover: {elapsed:?}");
     assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
 }
+
+#[test]
+fn regions_apply_to_the_upright_picture() {
+    // A 2x1 WebP tagged EXIF orientation 6 displays as 1x2. Regions are in
+    // displayed coordinates, so (0,1) is inside it; before the fix the
+    // stored 2x1 frame refused it as out of range.
+    let root = tempfile::tempdir().unwrap();
+    let file = fs::File::create(root.path().join("oriented.webp")).unwrap();
+    let mut webp = image_webp::WebPEncoder::new(file);
+    webp.set_exif_metadata(
+        b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+    );
+    webp.encode(&[255, 0, 0, 0, 0, 255], 2, 1, image_webp::ColorType::Rgb8)
+        .unwrap();
+    regions(
+        &root,
+        "upright.json",
+        json!([rect("cover", [0, 1, 1, 1]), rect("keep", [0, 1, 1, 1])]),
+    );
+    ok(
+        &root,
+        &["redact", "oriented.webp", "upright.png", "--regions", "upright.json"],
+    );
+    assert_eq!(
+        png_rgba(&fs::read(root.path().join("upright.png")).unwrap()),
+        [255, 0, 0, 255, 0, 0, 255, 255]
+    );
+}
