@@ -71,6 +71,30 @@ async fn next(db:&Db,conn:&VerifiedConnection,node:&str)->Result<bool>{
     let batch:Batch=serde_json::from_str(&payload)?;
     let before=Instant::now();
     let destination=format!("maild.{node}");
+    if let Ok(root)=std::env::var("LAB_ROOT"){
+        let path=format!("{root}/probe");
+        if let Ok(mode)=std::fs::read_to_string(&path){
+            let mut arg=serde_json::to_value(&batch)?;
+            let cmd=if mode=="submit" {"maild.submit"}else{"maild.mesh.deliver"};
+            match mode.as_str(){
+                "owner"=>arg["from"]=json!("unowned@example.test"),
+                "From"=>arg["data"]=json!(STANDARD.encode(b"From: other@example.test\r\n\r\nhello")),
+                "nonlocal"=>arg["to"]=json!(["absent@example.test"]),
+                "size"=>arg["data"]=json!(STANDARD.encode(vec![b'x';262145])),
+                _=>{}
+            }
+            let answer=conn.client().call(&destination,cmd,arg.clone()).await;
+            let mut trace=format!("{mode} {answer:?}");
+            if mode=="retry" {
+                let (one,two)=tokio::join!(conn.client().call(&destination,cmd,arg.clone()),conn.client().call(&destination,cmd,arg.clone()));
+                arg["data"]=json!(STANDARD.encode([STANDARD.decode(&batch.data)?,b"changed".to_vec()].concat()));
+                let changed=conn.client().call(&destination,cmd,arg).await;
+                trace.push_str(&format!(" {one:?} {two:?} {changed:?}"));
+            }
+            std::fs::write(format!("{root}/answer"),trace)?;
+            while std::path::Path::new(&path).exists(){tokio::time::sleep(Duration::from_millis(10)).await;}
+        }
+    }
     let reply=conn.client().call(&destination,"maild.mesh.deliver",serde_json::to_value(&batch)?).await?;
     eprintln!("LAB call {node} seq={seq} us={} bytes={} result={reply}",before.elapsed().as_micros(),payload.len());
     stop("before-status");

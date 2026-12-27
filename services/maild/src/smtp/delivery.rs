@@ -934,6 +934,13 @@ async fn deliver_to_domain(
     domain: &str,
     data: &[u8],
 ) -> Result<SmtpAcceptance> {
+    if let Ok(root)=std::env::var("LAB_ROOT") {
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().create(true).append(true).open(format!("{root}/smtp"))?,"{domain} {recipients:?}")?;
+        anyhow::ensure!(domain=="example.net","lab destination refused");
+        let port:u16=std::env::var("LAB_SINK")?.parse()?;
+        return try_deliver_addr(([127,0,0,1],port).into(),domain,helo_host,from,recipients,data).await
+    }
     outbound_policy(&state.domains_runtime, state.config.remote_delivery, domain).await?;
     // RFC 5321 section 5.1: a literal is the destination host, not an MX
     // lookup name. Bare IPs also let rustls verify IP subjectAltNames.

@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+on helper.try
+  $a=json_parse($event.body)
+  send $a.dst "maild.mesh.deliver" body=json_encode($a.data) timeout=3
+  reply(0,json_encode({rc:$rc,value:$result}))
+end

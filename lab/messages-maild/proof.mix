@@ -11,10 +11,11 @@ fn grant($node,$source,$seconds=600,$account=$who)
   $f.require_ok($g.rc==0,"grant")
   return $g.body.id
 end
+$grants={}
 for $name in ["alpha","beta","gamma"]
   $n=$nodes[$name]
   print(json_encode($f.ready($n,"noded","noded.ping").meta))
-  if $name=="alpha" then grant($n,"beta") else grant($n,"alpha") end
+  $grants[$name]=grant($n,$name=="alpha" ? "beta" : "alpha")
 end
 
 $book={"a@example.test":"alpha","b@example.test":"beta","c@example.test":"gamma","d@example.test":"alpha","missing@example.test":"beta"}
@@ -41,6 +42,7 @@ fn socket_at($ip)
 end
 fn make_node($name,$letter)
   $n=$nodes[$name]
+  $n.name=$name
   $n.user=$letter .. "@example.test"
   $n.env.LAB_BOOK=json_encode($book)
   $n.env.LAB_ACCOUNT=$who
@@ -90,6 +92,134 @@ end
 fn dump_log($n)
   print(run_argv_must(["tail","-25",$n.dir .. "/maild.log.err"]))
 end
+
+fn total_in($n)
+  return len($j.method($n.client,"Email/query",{filter:{inMailbox:$n.inbox},limit:100}).ids)
+end
+fn revoke($dst,$id)
+  $r=$f.rpc($dst,"noded","noded.allow.revoke",{id:$id})
+  $f.require_ok($r.rc==0,json_encode($r))
+end
+fn probe_call($src,$dst,$mode,$expected)
+  $initial=total_in($dst)
+  write_file($src.dir .. "/probe",$mode)
+  $id=line($src,$dst.user,$mode)
+  $deadline=monotonic()+15
+  $file=$src.dir .. "/answer"
+  while not exists($file)
+    $f.require_ok(monotonic()<$deadline,"probe " .. $mode)
+    sleep(0.02)
+  end
+  $answer=read_file($file)
+  $diff=total_in($dst)-$initial
+  print($src.name .. " " .. $answer .. " new=" .. $diff)
+  $f.require_ok(contains($answer,$expected) and $diff==($mode=="retry" ? 1 : 0),$answer)
+  run_argv_must(["rm",$file])
+  return $id
+end
+fn release_call($src,$dst,$id)
+  run_argv_must(["rm",$src.dir .. "/probe"])
+  return settled($src,$id,$dst.user)
+end
+fn identity_checks($src,$dst)
+  $target="maild." .. $dst.name .. ".bus"
+  $data={from:$src.user,to:[$dst.user],email:uuid(),account:1,data:base64_encode("From: " .. $src.user .. "\r\n\r\nhello")}
+  $initial=total_in($dst)
+  $f.citizen($src,"other.mix","helper")
+  $f.ready($src,"helper","INFO")
+  $other=$f.rpc($src,"helper","helper.try",{dst:$target,data:$data})
+  $anon=$f.rpc($src,$target,"maild.mesh.deliver",$data)
+  print(json_encode({other:$other,unnamed:$anon,new:total_in($dst)-$initial}))
+  $f.require_ok($other.rc==0 and $other.body.rc!=0 and $anon.rc!=0 and total_in($dst)==$initial,"service")
+  for $case in [["owner","550 owner"],["From","550 From"],["nonlocal","550 not local"],["size","552 size"],["submit","Err"]]
+    $id=probe_call($src,$dst,$case[0],$case[1])
+    release_call($src,$dst,$id)
+  end
+  $grantid=$grants[$dst.name]
+  for $mode in ["revoked","wrong-account","wrong-node","expired"]
+    revoke($dst,$grantid)
+    if $mode=="wrong-account" then $bad=grant($dst,$src.name,600,"nobody") end
+    if $mode=="wrong-node" then $bad=grant($dst,"gamma") end
+    if $mode=="expired" then
+      $bad=grant($dst,$src.name,1)
+      sleep(1.3)
+    end
+    $id=probe_call($src,$dst,$mode,"Err")
+    if starts_with($mode,"wrong") then revoke($dst,$bad) end
+    $grantid=grant($dst,$src.name)
+    release_call($src,$dst,$id)
+  end
+end
+fn wait_down($n)
+  $end=monotonic()+10
+  while process_alive($n.pid)
+    $f.require_ok(monotonic()<$end,"still live " .. $n.name)
+    sleep(0.03)
+  end
+  dump_log($n)
+end
+fn halt($n)
+  $f.require_ok(kill($n.pid,9),"kill")
+  wait_down($n)
+end
+fn recovery($a,$b)
+  for $point in ["before-file","after-file","before-status"]
+    $initial=total_in($b)
+    $n=$point=="before-status" ? $a : $b
+    write_file($n.dir .. "/" .. $point,"1")
+    try
+      $id=line($a,$b.user,$point)
+    catch $lost
+      print("client reply lost " .. $lost)
+    end
+    wait_down($n)
+    if $point=="before-status" then
+      $a=boot($a)
+      $db=sqlopen($a.dir .. "/mail.db")
+      $id=sqlexec($db,"SELECT id FROM email_submissions ORDER BY rowid DESC LIMIT 1",[])[0].id
+    else
+      $b=boot($b)
+    end
+    settled($a,$id,$b.user)
+    print($point .. " new=" .. (total_in($b)-$initial))
+    $f.require_ok(total_in($b)==$initial+1,"duplicate " .. $point)
+  end
+  $id=probe_call($a,$b,"retry","550 content differs")
+  $row=release_call($a,$b,$id)
+  $initial=total_in($b)
+  $again=$j.method($a.client,"EmailSubmission/set",{create:{same:{emailId:$row.emailId}}})
+  settled($a,$again.created.same.id,$b.user)
+  $f.require_ok(total_in($b)==$initial,"same draft repeated")
+  $fresh=line($a,$b.user,"retry")
+  settled($a,$fresh,$b.user)
+  $f.require_ok(total_in($b)==$initial+1,"fresh draft")
+  $c=make_node("gamma","c")
+  halt($b)
+  $ids=[]
+  for $i=1 to 20
+    push($ids,line($a,$b.user,"q" .. $i))
+  end
+  settled($a,$ids[0],$b.user,"queued")
+  $t=monotonic()
+  settled($a,line($a,$c.user,"independent"),$c.user)
+  print("healthy while beta down ms=" .. (1000*(monotonic()-$t)))
+  $b=boot($b)
+  for $i=21 to 25
+    push($ids,line($a,$b.user,"q" .. $i))
+  end
+  settled($a,$ids[24],$b.user)
+  $messages=$j.messages($b.client,$b.inbox)
+  $order=map($messages,fn($m)=$m.messageId[0])
+  print(json_encode($order))
+  $f.require_ok(len($messages)==$initial+26,"backlog count")
+  halt($a)
+  $a=boot($a)
+  for $id in $ids
+    $f.require_ok(status_of($a,$id).deliveryStatus[$b.user].delivered=="yes","restart status")
+  end
+end
+$group=args()[0]
+print("GROUP " .. $group)
 $a=make_node("alpha","a")
 $b=make_node("beta","b")
 try
@@ -101,6 +231,17 @@ try
     $found=$j.messages($dst.client,$dst.inbox)
     print(json_encode($found))
     $f.require_ok(len($found)==1,"filing")
+  end
+  if $group=="identity" then
+    identity_checks($a,$b)
+    identity_checks($b,$a)
+  elif $group=="delivery" then
+    recovery($a,$b)
+  end
+  for $n in [$a,$b]
+    $f.require_ok(not exists($n.dir .. "/smtp"),"unexpected SMTP")
+    print($n.user .. " SMTP domain attempts=0")
+    dump_log($n)
   end
 catch $err
   dump_log($a)
