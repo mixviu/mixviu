@@ -353,7 +353,7 @@ async fn an_upload_keeps_its_pin_until_it_expires() {
     // The check cannot run between the pin and the row that needs it.
     let (dropped, next) = b.files.release(b.set).await;
     assert!(!dropped && next.is_some());
-    assert_eq!(b.stand.pins(&b.owner), [hash.clone()]);
+    assert_eq!(b.stand.pins(&b.owner), std::slice::from_ref(&hash));
     b.upload(&hash, b.files.now() + millis(DAY));
     taken.finish().await;
 
@@ -566,7 +566,7 @@ async fn the_worker_gives_back_the_pins_of_a_removed_account() {
     taken.finish().await;
     let worker = b.worker.take().unwrap().spawn();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(b.stand.pins(&b.owner), [hash.clone()]);
+    assert_eq!(b.stand.pins(&b.owner), std::slice::from_ref(&hash));
     // Nothing is due, so it says nothing to blobd.
     let calls = b.stand.state.lock().unwrap().calls.len();
     tokio::time::sleep(Duration::from_millis(200)).await;

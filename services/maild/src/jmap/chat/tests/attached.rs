@@ -339,7 +339,7 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
     let mut random = Random(seed | 1);
     let mut s = Shared::new().await;
     let addresses = [ALICE, BOB, CAROL];
-    let mut people = vec![s.f.alice, s.f.bob, create_account(&s.f.db, CAROL)];
+    let mut people = [s.f.alice, s.f.bob, create_account(&s.f.db, CAROL)];
     // Everyone there ever was, with their owner in blobd.
     let mut owners: Vec<_> = people.iter().map(|id| (*id, s.owner(*id))).collect();
     let contents: Vec<Vec<u8>> = (0..6).map(|n| vec![n as u8; 100 + n]).collect();
@@ -349,7 +349,11 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         .collect();
     let mut reached = BTreeMap::new();
     let mut seen = [0usize; 7];
-    for step in 0..800 {
+    for step in 0..8_000 {
+        // Go on until chance has stopped it at every point.
+        if step >= 800 && reached.len() == 7 {
+            break;
+        }
         s.f.db
             .conn
             .lock()
