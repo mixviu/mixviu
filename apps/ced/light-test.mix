@@ -55,7 +55,7 @@ try
       $offer=$s.queue[0].payload.request
       check($offer.group=="ced_light" and $offer.source=="ced.session" and deep_eq($offer.binding,$default),"registered source and binding")
       check(deep_eq($offer.changes,if $legacy==nil then {} else {"ced.editor.light":$legacy} end) and deep_eq($offer.seed_ambiguous,keys($offer.changes)),"offer both booleans regardless of claim")
-      check(deep_eq($session.session_value($s),$saved),"keep the source until a confirmed outcome")
+      check(deep_eq($session.session_value($s),merge({text_light:nil},$saved)),"keep the source until a confirmed outcome")
       -- Simulate the authority's committed result, including a marker-only delta.
       $expected=$claim=="choice" or ($claim=="empty" and $legacy==true)
       $changes={"state.imported.ced_light":$done}

@@ -20,7 +20,8 @@ fn session_value($s)
     if $m!=nil then $row.mail={disk:$m.disk,headers:$m.headers} end
     push($tabs,$row)
   end
-  return merge({version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20)},$s.rollback ?? {})
+  -- Keep the v1 null field so even a fresh, empty session gets written.
+  return merge({version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20),text_light:nil},$s.rollback ?? {})
 end
 fn session_changed($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then return $s end
