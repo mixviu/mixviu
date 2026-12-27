@@ -245,6 +245,7 @@ fn initial($root, $templates, $host, $me, $io)
   $s = {root:$root, root_handle:dir_open($root), templates:$templates, host:$host, me:$me, io:$io,
     desired:{schema_version:1, enabled:[], origins:{}, recovery:{}}, state_digest:"",
     state_ok:true, state_error:nil,
+    mode_attempted:nil, -- nil outside a refresh or read, false when available, true once spent
     mode_generation:nil, mode_seq:{}, adopted_modes:{}, mode_diagnostic:nil, mode_fallback_outputs:{}, mode_retry_needed:false,
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
@@ -2298,14 +2299,14 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
-  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" then
-    -- Registration has no incarnation token. Its first authoritative read
-    -- identifies the host that refused adoption before the remount.
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and $s.mode_diagnostic.generation != $snapshot.generation then
+    -- A refusal before remount may belong to a different host. Allow one
+    -- confirmation now that we have a generation, even on the first read.
     if $s.mode_diagnostic.generation == nil then
-      $s.mode_diagnostic.generation = $snapshot.generation
-    elif $s.mode_diagnostic.generation != $snapshot.generation then
-      $s.mode_diagnostic = nil
+      if $s.mode_attempted != nil then $s.mode_attempted = false end
+      $s.mode_retry_needed = $s.host_live
     end
+    $s.mode_diagnostic = nil
   end
   if $restarted then
     if $s.panel_retry_exhausted then $s = panel_retry_quiet($s) end
@@ -2378,6 +2379,20 @@ fn panel_retry_begin($s)
   return $s
 end
 
+fn panel_retry_read($s, $refresh)
+  try
+    if $s.sync_needed then
+      $s = $refresh($s, true, false)
+    else
+      $s = panel_snapshot($s)
+    end
+  catch $message, $error
+    $s.panel_retry_needed = panel_transient($error)
+    $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+  return $s
+end
+
 fn panel_snapshot($s)
   -- Popup commands may accept further snapshots during the same read.
   $standalone = $s.mode_attempted == nil
@@ -2423,7 +2438,7 @@ end
 
 fn adopt_edge_modes($s, $returning = false)
   if not $s.state_ok or not $s.host_live or $s.mode_attempted then return $s end
-  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and $s.mode_diagnostic.generation == $s.panel_generation then return $s end
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and ($s.mode_diagnostic.generation == nil or $s.mode_diagnostic.generation == $s.panel_generation) then return $s end
   $modes = edge_mode_table($s)
   if not $returning and $s.mode_generation != nil and $s.mode_diagnostic == nil and deep_eq($modes, $s.adopted_modes) then return $s end
   if $s.mode_attempted != nil then $s.mode_attempted = true end
@@ -2525,8 +2540,12 @@ fn edge_mode_intent($s, $headers, $args)
     $s.response = {error_code:"FORBIDDEN", hint:"send panel choices from the local scene host"}
     return $s
   end
-  if type($args) != "map" then
-    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send a map with an edge, mode, output, page, seat and sequence"}
+  if (type($args) != "map" or type($args.generation) != "string" or $args.generation == "" or
+      not contains($EDGES, $args.edge) or not valid_mode($args.mode) or
+      type($args.seq) != "number" or $args.seq < 1 or $args.seq > 9007199254740991 or floor($args.seq) != $args.seq or
+      type($args.output) != "string" or $args.output == "" or type($args.page) != "string" or $args.page == "" or
+      not contains(["human", "agent", "bus"], $args.seat)) then
+    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send a generation, edge, mode, output, seated page, seat and positive sequence"}
     return $s
   end
   -- The new host can send a choice before the next recovery tick if only
@@ -2536,10 +2555,6 @@ fn edge_mode_intent($s, $headers, $args)
   end
   if $s.mode_generation == nil or $args.generation != $s.mode_generation then
     $s.response = {error_code:"STALE_HOST", hint:"the host restarted; it will send its current choice again"}
-    return $s
-  end
-  if not contains($EDGES, $args.edge) or not valid_mode($args.mode) or type($args.seq) != "number" or $args.seq < 1 or $args.seq > 9007199254740991 or floor($args.seq) != $args.seq or type($args.output) != "string" or $args.output == "" or type($args.page) != "string" or $args.page == "" or not contains(["human", "agent", "bus"], $args.seat) then
-    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send an edge, mode, output, seated page, seat and positive sequence"}
     return $s
   end
   $edge = $args.edge
@@ -2598,8 +2613,8 @@ fn scene_notice($s, $notice)
 end
 
 fn services($s, $names, $reconnect, $mode_event = true)
-  -- A remount takes several snapshots. They share one adoption attempt
-  -- with registration, including when a panel-read tick drives the refresh.
+  -- A remount's reads share one attempt with registration. Only an
+  -- unbound refusal needs a second attempt to confirm the generation.
   $s.mode_attempted = false
   $s = reconcile_services($s, $names, $reconnect, $mode_event)
   $s.mode_attempted = nil

@@ -49,6 +49,11 @@ fn fixture_snapshot($output = "o_test_1")
 end
 fn rpc($host, $command, $body)
   record($command, $body)
+  if $command == "shell.scenes.list" and $host_state.upgrade_on_remount != nil then
+    $host_state.generation = $host_state.upgrade_on_remount
+    $host_state.upgrade_on_remount = nil
+    $host_state.old_mode_host = false
+  end
   if $command == "shell.props.get" and $body.output == "o_missing" then
     raise("SCENES_UPSTREAM", "output refused", {rc:10, upstream:{error_code:"OUTPUT_NOT_READY"}})
   end
@@ -483,11 +488,7 @@ fn panel_deadline($s)
   $s = $l.panel_retry_plan($s)
   if not $s.panel_retry_armed then return $s end
   $s = $l.panel_retry_begin($s)
-  if $s.sync_needed then
-    $s = $l.services($s, ["test-shell"], true, false)
-  else
-    $s = $l.panel_snapshot($s)
-  end
+  $s = $l.panel_retry_read($s, fn($state,$reconnect,$mode_event) = $l.services($state,["test-shell"],$reconnect,$mode_event))
   return $l.panel_retry_plan($s)
 end
 
@@ -565,7 +566,7 @@ title: "Locally edited bar"
   check($retry.mode_generation == nil and $retry.mode_diagnostic.error_code == "SCENES_TRANSPORT" and len(since($mark,"shell.panel.modes.adopt")) == 1, "restart tries adoption once before recovery")
   $host_state.fail_mode_adopt = false
   -- The panel-read timer refreshes services with mode events disabled.
-  $retry = $l.services($retry, ["test-shell"], true, false)
+  $retry = panel_deadline($retry)
   check($retry.mode_generation == $fresh.generation and len(since($mark,"shell.panel.modes.adopt")) == 2, "recovery tick retries a failed restart adoption")
   $retry = $l.panel_snapshot($retry)
   check(not $l.panel_pending($retry) and len(since($mark,"shell.panel.modes.adopt")) == 2, "recovery stops after the receipt")
@@ -579,14 +580,25 @@ title: "Locally edited bar"
   check(not $returned.sync_needed and $returned.mode_generation == nil and $l.panel_pending($returned), "failed registration adoption leaves recovery pending")
   check(len(since($mark,"shell.panel.modes.adopt")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "registration reads do not repeat a failed adoption or restore over a choice")
   $host_state.fail_mode_adopt = false
+  $choice = merge($intent, {generation:$fresh.generation, seq:1, mode:"hidden"})
+  $idle = log_mark()
+  for $invalid in [{edge:"centre"}, {edge:1}, {mode:"invalid"}, {mode:true}, {seq:"1"}, {seq:0}, {seq:1.5},
+                   {output:""}, {page:nil}, {seat:"unknown"}, {generation:nil}, {generation:""}, {generation:1}]
+    $bad = $l.edge_mode_intent($returned, $sender, merge($choice, $invalid))
+    check(log_mark() == $idle, "malformed intent sends no RPC during recovery")
+    check($bad.response.error_code == "SCENES_ARGUMENT" and $bad.mode_retry_needed, "malformed intent leaves recovery pending")
+  end
   $returned = panel_deadline($returned)
   check($returned.mode_generation == $fresh.generation and not $l.panel_pending($returned) and len(since($mark,"shell.panel.modes.adopt")) == 2, "next read recovers the registration receipt once")
-  $choice = merge($intent, {generation:$fresh.generation, seq:1, mode:"hidden"})
   $returned = $l.edge_mode_intent($returned, $sender, $choice)
   check($returned.response.stored and data_parse(read_file($mode_path)).modes.top == "hidden", "new host choice persists after registration retry")
   $returned = $l.edge_mode_intent($returned, $sender, merge($choice,{seq:2,mode:"pinned"}))
   $early = panel_deadline($lost)
   check($early.host_live and $early.mode_generation == $fresh.generation, "a recovery tick can see host return before the registration notice")
+  $host_state.refuse_command = "shell.props.get"
+  $invalid_read = panel_deadline(merge($early, {panel_retry_needed:true}))
+  $host_state.refuse_command = nil
+  check($invalid_read.diagnostic.error_code == "SCENES_SNAPSHOT" and not $invalid_read.panel_retry_armed, "timer stops on an invalid panel snapshot")
 
   -- One initial attempt, then at most one per tick even during remount.
   $host_state.fail_mode_adopt = true
@@ -609,9 +621,28 @@ title: "Locally edited bar"
   $stuck = $l.edge_mode_intent($stuck, $sender, merge($choice,{mode:"pinned"}))
   check($stuck.response.stored and $stuck.mode_generation == $fresh.generation and len(since($idle,"shell.panel.modes.adopt")) == 1, "new intent retries adoption once after exhaustion")
 
+  -- The old host refuses before remount. Only its replacement supplies a snapshot.
+  $host_state.generation = $old_generation
   $host_state.old_mode_host = true
-  $legacy = $l.services($l.services($m, [], false), ["test-shell"], false)
-  check(($legacy.mode_diagnostic ?? {}).generation == $fresh.generation, "pre-remount refusal binds to the returning host")
+  $host_state.upgrade_on_remount = $fresh.generation
+  $mark = log_mark()
+  $initial = $l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io)
+  $boot = $l.services($initial, ["test-shell"], false)
+  check($boot.mode_generation == $fresh.generation and $boot.mode_diagnostic == nil and len(since($mark,"shell.panel.modes.adopt")) == 2, "first snapshot adopts once on the capable replacement")
+  $boot = $l.edge_mode_intent($boot, $sender, $choice)
+  check($boot.response.stored and data_parse(read_file($mode_path)).modes.top == "hidden", "replacement host can persist its first choice")
+  $boot = $l.edge_mode_intent($boot, $sender, merge($choice,{seq:2,mode:"pinned"}))
+
+  -- The last snapshot may be absent, stale, or already from this host.
+  $host_state.old_mode_host = true
+  for $prior in [$initial, $l.services($m, [], false), $lost]
+    $mark = log_mark()
+    $legacy = $l.services($prior, ["test-shell"], false)
+    check(len(since($mark,"shell.panel.modes.adopt")) == 2, "first snapshot confirms a pre-remount refusal once")
+    check($legacy.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and $legacy.mode_diagnostic.generation == $fresh.generation and not $l.panel_pending($legacy), "confirmed refusal binds to the returning host")
+    $legacy = $l.services($legacy, ["test-shell"], true)
+    check(len(since($mark,"shell.panel.modes.adopt")) == 2, "reconnecting to the confirmed old host makes no further attempt")
+  end
   $mark = log_mark()
   $old = $l.accept_panel_snapshot($m, $fresh)
   $old = $l.services($old, ["test-shell"], false)

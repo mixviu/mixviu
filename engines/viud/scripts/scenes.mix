@@ -63,16 +63,7 @@ on timer.tick
   $state.panel_retry_timer = nil
   if not $loader.panel_pending($state) then $state = panel_progress($state); return end
   $state = $loader.panel_retry_begin($state)
-  try
-    if $state.sync_needed then
-      $state = refresh_services($state, true, false)
-    else
-      $state = $loader.panel_snapshot($state)
-    end
-  catch $message, $error
-    $state.panel_retry_needed = $loader.panel_transient($error)
-    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
-  end
+  $state = $loader.panel_retry_read($state, fn($s,$reconnect,$mode_event) = refresh_services($s,$reconnect,$mode_event))
   $state = panel_progress($state)
 end
 
