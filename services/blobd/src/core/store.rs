@@ -1664,11 +1664,6 @@ fn bump_owner_used(tx: &rusqlite::Transaction<'_>, owner: &str, delta: u64) -> R
     Ok(())
 }
 
-/// Insert one pin row when the caps allow it (F6: every pin path pays
-/// the size — a present-hash pin still costs its owner the bytes),
-/// recording the size on the row so a later unpin releases exactly
-/// what was paid. `Ok(false)` = the owner already pinned (idempotent
-/// no-op); `Err(QuotaOwner|QuotaTotal)` = refused, nothing written.
 /// Record what an uploader says about its bytes, and return the type, name and
 /// origin for its reference: what the table holds, as the first uploader's
 /// words stay. A private owner's words are not recorded, and while one holds
@@ -1714,6 +1709,11 @@ fn settle_attrs(
     Ok(kept.unwrap_or_else(|| ("application/octet-stream".into(), None, origin.into())))
 }
 
+/// Insert one pin row when the caps allow it (F6: every pin path pays
+/// the size — a present-hash pin still costs its owner the bytes),
+/// recording the size on the row so a later unpin releases exactly
+/// what was paid. `Ok(false)` = the owner already pinned (idempotent
+/// no-op); `Err(QuotaOwner|QuotaTotal)` = refused, nothing written.
 fn pin_with_cap(
     tx: &rusqlite::Transaction<'_>,
     hash_hex: &str,
