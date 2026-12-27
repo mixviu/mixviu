@@ -45,6 +45,8 @@ fn shortcuts($s)
   $out=[]
   for $a in registry($s)
     $binding=$s.bindings[$a.id] ?? {}; $keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
+    -- The star shows no tick here: a held key flips it once.
+    if $a.id=="mail.flag" then $a.repeat=false end
     for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
   end
   return $out
