@@ -86,6 +86,59 @@ date: {widget: "text", text: "x", optional: true}"#,
     );
 }
 
+const SCROLLING_COLUMN: &str = r#"root: {widget: "column", height: 90, scroll: true, children: ["a", "b", "hint"]}
+a: {widget: "text", height: 50, shrink: 0, size: 11, text: "A"}
+b: {widget: "text", height: 50, shrink: 0, size: 11, text: "B"}
+hint: {widget: "text", optional: true, shrink: 0, size: 11, text: "Hint"}"#;
+
+#[test]
+fn optional_rejects_a_scrolling_column() {
+    responsive_error(
+        SCROLLING_COLUMN,
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
+fn optional_rejects_bound_scroll() {
+    responsive_error(
+        &SCROLLING_COLUMN.replace("scroll: true", r#"scroll: "= $model.scroll""#),
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
+fn scroll_and_optional_work_separately() {
+    for body in [
+        SCROLLING_COLUMN.replace("scroll: true, ", ""),
+        SCROLLING_COLUMN.replace("optional: true, ", ""),
+        SCROLLING_COLUMN.replace("scroll: true", "scroll: false"),
+    ] {
+        resolve(&document(&body)).unwrap();
+    }
+}
+
+#[test]
+fn an_optional_child_can_itself_scroll() {
+    let doc = document(
+        r#"root: {widget: "column", height: 90, children: ["pane"]}
+pane: {widget: "column", optional: true, scroll: true, children: ["a"]}
+a: {widget: "text", text: "A"}"#,
+    );
+    resolve(&doc).unwrap();
+}
+
+#[test]
+fn scroll_on_a_row_does_not_scroll_its_main_axis() {
+    let doc = document(
+        r#"root: {widget: "row", min_width: 90, max_width: 90, scroll: true, children: ["hint"]}
+hint: {widget: "text", optional: true, text: "Hint"}"#,
+    );
+    resolve(&doc).unwrap();
+}
+
 #[test]
 fn optional_parent_needs_a_definite_main_axis() {
     responsive_error(
