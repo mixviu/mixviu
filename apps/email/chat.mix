@@ -157,9 +157,17 @@ fn send_args($p)
   if len($line.files)>0 then $args.files=map($line.files,fn($f)=$shape.file_fields($f)) end
   return merge($args,$line.target ?? {id:$p.id})
 end
+fn drop_arrivals($p,$to)
+  for $seq in keys($p.arrivals)
+    if to_number($seq)<=$to then $p.arrivals=delete($p.arrivals,$seq) end
+  end
+  return $p
+end
 fn newest($p)
   $p.hold_history=false
   if $p.detached then
+    -- Lines still on their way are for the place we leave.
+    if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
     $p.detached=false
     $p.upper=nil
     $p.loaded=false
@@ -167,6 +175,7 @@ fn newest($p)
     $p.match=nil
     $p.window=window($p.id,"tail")
   else
+    if not $p.loaded and ($p.running ?? {}).op!="lines" then $p.reload=true end
     $p.jump=$p.jump+1
     $p.arrivals={}
   end
@@ -274,8 +283,6 @@ end
 fn apply_page($p,$r,$q)
   $shape.page($r,$q.args)
   if $q.purpose=="sync" then
-    -- The pane went elsewhere meanwhile.
-    if $p.scan==nil then return $p end
     $scan=$p.scan
     $upper=$scan.upper
     $rows=if $upper==nil then $r.lines else filter($r.lines,fn($line)=$line.seq<=$upper) end
@@ -291,7 +298,8 @@ fn apply_page($p,$r,$q)
         not any($scan.lines,fn($line)=$line.seq==$p.pending.seq)) then
       $p=replace_pending($p,$p.pending.seq)
     end
-    $p.arrivals={}
+    -- Newer lines than this part shows are still new.
+    if $p.detached then $p=drop_arrivals($p,$upper ?? 0) else $p.arrivals={} end
     if not $p.bottom and not $p.detached then
       for $line in $scan.lines
         if $line.seq>$p.new_edge then $p.arrivals[to_string($line.seq)]=true end
@@ -302,7 +310,7 @@ fn apply_page($p,$r,$q)
     end
     $p.scan=nil
     $p.loaded=true
-    if $p.bottom and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
+    if $p.bottom and not $p.detached and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
     return $p
   end
   if $q.purpose=="tail" or $q.purpose=="around" then
@@ -319,9 +327,7 @@ fn apply_page($p,$r,$q)
       $p.more=$p.more or first($p)<$pivot
       $p.lower=$pivot-1
       $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
-      for $seq in keys($p.arrivals)
-        if to_number($seq)<=$p.new_edge then $p.arrivals=delete($p.arrivals,$seq) end
-      end
+      $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
       $p.detached=false
       $p.jump=$p.jump+1

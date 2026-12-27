@@ -733,6 +733,33 @@ equal(running().args,{chatId:"c",around:500,limit:100})
 answer_ok(page("c",[line(500),line(501)],1000,true))
 equal([map(current().lines,fn($line)=$line.seq),current().detached,current().scan,running()],[[500,501],true,nil,nil])
 
+-- A refresh beside a match keeps the pane there, and newer lines stay new.
+go({kind:"scroll",at_bottom:true,at_top:false})
+notice(1002)
+answer_ok({chatId:"c",pages:[page("c",[line(1002)],1002)]})
+equal(keys(current().arrivals),["1002"])
+notice(1002,"lines")
+answer_ok({list:[row("c",1002,1002)]})
+answer_ok(page("c",[line(500),line(501),line(502)],1002,true))
+equal([map(current().lines,fn($line)=$line.seq),keys(current().arrivals),current().detached,running()],[[500,501],["1002"],true,nil])
+-- What was on its way when the pane went to the end is dropped, good or bad.
+for $bad in [false,true]
+  go({kind:"open",account:"a",chatId:"c",matchSeq:700})
+  equal(running().args.around,700)
+  $before=current().lines
+  $late=running()
+  go({kind:"newer"})
+  answer_to($late,if $bad then {rc:10,body:{error_code:"CAPABILITY_CHANGED"}} else ok(page("c",[line(700)],1002,true)) end)
+  equal([current().lines,current().loaded,current().capable,current().note],[$before,false,true,""])
+  equal(running().args,{chatId:"c",limit:100})
+  fail()
+  equal([current().note,running()],["Couldn’t load the chat.",nil])
+  -- The button asks again for a chat that didn't load.
+  go({kind:"newer"})
+  equal(running().args,{chatId:"c",limit:100})
+  answer_ok(page("c",[line(1001),line(1002)],1002,false))
+  equal([map(current().lines,fn($line)=$line.seq),current().upper,current().detached,current().note],[[1001,1002],nil,false,""])
+end
 -- A read mark that failed goes again once many lines changed.
 start()
 open_chat([line(1)],1)
