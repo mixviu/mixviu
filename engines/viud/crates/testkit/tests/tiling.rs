@@ -764,6 +764,7 @@ fn expect_client(h: &mut Harness, slot: &'static str) {
         placement: Some(PlacementKind::Tiled { slot }),
         output: None,
         ttl_ms: 15000,
+        title_bar: None,
     });
 }
 
