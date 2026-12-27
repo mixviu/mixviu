@@ -95,9 +95,7 @@ pub fn reserved_for(lp: &Loop, output: &smithay::output::Output) -> Reserved {
 /// maximised and tiled windows take their new area.
 pub fn refresh_usable(lp: &mut Loop) -> crate::geometry::GeometryChange {
     refresh_output_generations(lp);
-    let Some(moved) = world::comp::output_scale::finish_hotplug(lp) else {
-        return crate::geometry::GeometryChange::default();
-    };
+    let moved = world::comp::output_scale::finish_hotplug(lp);
     let windows: Vec<_> = lp
         .inner
         .comp

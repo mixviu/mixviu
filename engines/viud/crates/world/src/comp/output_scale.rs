@@ -26,13 +26,13 @@ pub struct OutputScales {
     refused: Vec<(String, u32)>,
     /// Floating windows an output change had to move, by window.
     rescued: BTreeMap<Uuid, Rescue>,
-    /// The layout before the first removal or return in a batch.
-    before_hotplug: Option<Layout>,
+    /// Output rectangles seen before removal, including changes while dark.
+    before_hotplug: Option<Vec<OutputArea>>,
     /// The human pointer still holds a position from the old scale.
     pub pointer_pending: bool,
 }
 
-type Layout = BTreeMap<String, Rectangle<i32, Logical>>;
+type OutputArea = (String, Rectangle<i32, Logical>);
 
 /// Both places are relative to their respective outputs. Zoom keeps the
 /// destination on the same output, hotplug can put it on another.
@@ -134,15 +134,15 @@ impl OutputScales {
         &mut self,
         window: &Window,
         at: Point<i32, Logical>,
-        before: &Layout,
+        before: &[OutputArea],
     ) -> Option<&Rescue> {
         let id = window.uuid()?;
         let rescue = self.rescued.get(&id)?;
         if rescue.output == rescue.destination {
             return None;
         }
-        let origin = before.get(&rescue.destination)?.loc;
-        if shift(origin, rescue.to, Point::default()) != at {
+        let (_, area) = before.iter().find(|(name, _)| *name == rescue.destination)?;
+        if shift(area.loc, rescue.to, Point::default()) != at {
             self.forget(id);
             return None;
         }
@@ -342,20 +342,22 @@ fn relocate_outputs(lp: &mut Loop, before: &[(Output, Rectangle<i32, Logical>)])
     }
 }
 
-/// Native reconciliation can unmap several outputs, then remap a surviving
-/// monitor as primary. Keep the original coordinates until the whole set is in.
+/// Native reconciliation removes outputs through `unmap_output_everywhere`
+/// before mapping replacements. Keep the first layout for untouched windows
+/// and include later rectangles for windows moved while the display was off.
 pub(crate) fn before_hotplug(inner: &mut Orchestrator, removing: bool) {
-    if inner.output_scales.before_hotplug.is_some()
-        || (!removing && inner.output_scales.rescued.is_empty())
-    {
+    let scales = &inner.output_scales;
+    if !removing && (scales.before_hotplug.is_some() || scales.rescued.is_empty()) {
         return;
     }
-    inner.output_scales.before_hotplug = Some(
-        mapped_outputs(inner)
-            .into_iter()
-            .map(|(output, area)| (output.name(), area))
-            .collect(),
-    );
+    let outputs = mapped_outputs(inner);
+    let before = inner.output_scales.before_hotplug.get_or_insert_default();
+    for (output, area) in outputs {
+        let entry = (output.name(), area);
+        if !before.contains(&entry) {
+            before.push(entry);
+        }
+    }
 }
 
 fn floating(comp: &super::CompState, window: &Window) -> bool {
@@ -369,13 +371,12 @@ fn floating(comp: &super::CompState, window: &Window) -> bool {
 
 /// Run before constrained windows restore their own saved floats. A dark
 /// native primary stays mapped even when every monitor has gone. In either
-/// kind of outage defer placement until there is somewhere to land (`None`).
-pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
-    if lp.inner.output_scales.before_hotplug.is_none() {
-        return Some(false);
-    }
-    if *lp.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF) {
-        return None;
+/// kind of outage defer only the floating windows until a display is lit.
+pub fn finish_hotplug(lp: &mut Loop) -> bool {
+    if lp.inner.output_scales.before_hotplug.is_none()
+        || *lp.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
+    {
+        return false;
     }
     let outputs: BTreeMap<_, _> = mapped_outputs(&mut lp.inner)
         .into_iter()
@@ -392,9 +393,10 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
             (name, (area, usable))
         })
         .collect();
-    // Same destination as the saved floats in geometry::refresh_usable.
-    let (fallback, _) = outputs.first_key_value()?;
-    let before = lp.inner.output_scales.before_hotplug.take()?;
+    if outputs.is_empty() {
+        return false;
+    }
+    let before = lp.inner.output_scales.before_hotplug.take().unwrap();
     let mut moved = false;
     for placed in placed_windows(lp) {
         let window = placed.window;
@@ -404,10 +406,7 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
         let restore = window.fullscreen();
         if restore.is_some()
             && before.iter().any(|(name, old)| {
-                old.loc == placed.location
-                    && outputs
-                        .get(name)
-                        .is_none_or(|(area, _)| area.loc != old.loc)
+                old.loc == placed.location && outputs.get(name).is_none_or(|(area, _)| area != old)
             })
         {
             super::fullscreen::refit(lp, &window);
@@ -416,32 +415,37 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
             Some(r) => (r.restore_loc, r.restore_size),
             None => (placed.location, window_size(&window)),
         };
+        // A different monitor on the same connector counts as a return. Fit it anew.
         let returning = lp.inner.output_scales.returning(&window, at, &before);
         let (source, from, destination) = if let Some(r) = returning
             && let Some((name, _)) = outputs.get_key_value(&r.output)
         {
             (name, r.from, name)
         } else {
+            // A survivor moved into a departed monitor's slot still needs
+            // a rescue record, even when the coordinates happen to match.
+            if outputs.iter().any(|(key, (area, usable))| {
+                before
+                    .iter()
+                    .any(|(name, old)| name == key && old.loc == area.loc)
+                    && fit(&window, Point::default(), at, size, *usable) == at
+            }) {
+                continue;
+            }
             let frame = Rectangle::new(at, size);
+            // max_by_key takes the last tie. Prefer the original layout.
             let Some((name, old)) = before
                 .iter()
+                .rev()
                 .filter_map(|(name, area)| Some((name, area, frame.intersection(*area)?.size)))
                 .max_by_key(|(_, _, shown)| i64::from(shown.w) * i64::from(shown.h))
                 .map(|(name, area, _)| (name, area))
             else {
                 continue;
             };
-            if outputs
-                .get(name)
-                .is_some_and(|(area, _)| area.loc == old.loc)
-                || outputs.iter().any(|(key, (area, usable))| {
-                    before.get(key).is_some_and(|old| old.loc == area.loc)
-                        && fit(&window, Point::default(), at, size, *usable) == at
-                })
-            {
+            let Some((destination, _)) = super::geometry::float_destination(&outputs, name) else {
                 continue;
-            }
-            let destination = outputs.get_key_value(name).map_or(fallback, |(key, _)| key);
+            };
             (name, shift(at, Point::default(), old.loc), destination)
         };
         let (area, usable) = outputs[destination];
@@ -464,7 +468,7 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
         }
         moved |= location != at;
     }
-    Some(moved)
+    moved
 }
 
 fn window_size(window: &Window) -> Size<i32, Logical> {

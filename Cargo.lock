@@ -10519,6 +10519,7 @@ dependencies = [
  "decor",
  "design",
  "dispatcher",
+ "drivers",
  "frames",
  "image",
  "libc",

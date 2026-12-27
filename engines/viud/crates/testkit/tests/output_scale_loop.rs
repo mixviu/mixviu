@@ -245,7 +245,8 @@ impl Desk {
     }
 
     fn display_off(&mut self, off: bool) {
-        *self.lp.inner.kernel.get_mut(&drivers::lid::base::DISPLAY_OFF_MUT) = off;
+        use drivers::lid::base::DISPLAY_OFF_MUT;
+        *self.lp.inner.kernel.get_mut(&DISPLAY_OFF_MUT) = off;
     }
 }
 
@@ -525,10 +526,8 @@ fn monitor_loss_intersection_at_i32_limits() {
         .map_output_everywhere(&right, (i32::MAX - 3840, 0).into());
     let y = i32::MIN + 4000;
     let window = desk.window((i32::MAX - 20, y), (340, 200));
-    world::camera::transform::translate::slot::set_expected_size(
-        &window,
-        (i32::MAX, i32::MAX).into(),
-    );
+    let huge = (i32::MAX, i32::MAX).into();
+    world::camera::transform::translate::slot::set_expected_size(&window, huge);
     desk.unplug(&right);
     // Only 20 pixels of width show. The height still spans the entire output.
     assert_eq!(desk.at(&window), (0, y));
