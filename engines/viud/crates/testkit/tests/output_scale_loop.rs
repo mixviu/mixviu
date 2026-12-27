@@ -232,11 +232,15 @@ impl Desk {
 
 impl Desk {
     fn add_right(&mut self) -> Output {
-        let right = output("right", 100, Transform::Normal);
         let x = self.geometry(&self.output).size.w;
-        self.lp.inner.map_output_everywhere(&right, (x, 0).into());
+        self.add_at("right", x)
+    }
+
+    fn add_at(&mut self, name: &str, x: i32) -> Output {
+        let panel = output(name, 100, Transform::Normal);
+        self.lp.inner.map_output_everywhere(&panel, (x, 0).into());
         policy_host::control::refresh_usable(&mut self.lp);
-        right
+        panel
     }
 
     fn unplug(&mut self, output: &Output) {
@@ -517,6 +521,95 @@ fn monitor_loss_two_changes_while_dark_use_current_window_positions() {
     assert_eq!(desk.at(&still), (4040, 120));
     assert_eq!(desk.at(&moved), (500, 240));
     assert_eq!(desk.at(&safe), (700, 360));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_carries_a_window_only_once() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let extra = desk.add_at("extra", 7680);
+    let window = desk.window((4040, 120), (340, 200));
+    desk.display_off(true);
+    desk.unplug(&extra);
+    assert!(desk.scale(&[("left", 200)]).0);
+    assert_eq!(desk.geometry(&right).loc.x, 1920);
+    assert_eq!(desk.at(&window), (2120, 120));
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (2120, 120));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_preserves_a_trip_home_from_a_moving_output() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    // The first output by name receives the window when home goes away.
+    let aux = desk.add_at("aux", 3840);
+    let home = desk.add_at("home", 7680);
+    let extra = desk.add_at("extra", 11520);
+    let window = desk.window((7980, 120), (340, 200));
+    desk.unplug(&home);
+    assert_eq!(desk.at(&window), (4140, 120));
+    desk.display_off(true);
+    desk.unplug(&extra);
+    assert!(desk.scale(&[("left", 200)]).0);
+    assert_eq!(desk.geometry(&aux).loc.x, 1920);
+    assert_eq!(desk.at(&window), (2220, 120));
+    desk.add_at("home", 5760);
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (6060, 120));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_keeps_the_removed_output_as_home() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((4040, 120), (340, 200));
+    desk.display_off(true);
+    desk.unplug(&right);
+    assert!(!desk.scale(&[("left", 100)]).0);
+    assert_eq!(desk.at(&window), (4040, 120));
+    assert!(desk.scale(&[("left", 200)]).0);
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (200, 120));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (2120, 120));
+}
+
+#[test]
+fn monitor_loss_growing_survivor_respects_the_old_boundary() {
+    let mut desk = Desk::new(200, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((2120, 120), (340, 200));
+    let across = desk.window((1840, 240), (340, 200));
+    desk.lp.inner.unmap_output_everywhere(&right);
+    // The same pass doubles the survivor's width over both windows.
+    desk.output
+        .change_current_state(None, None, Some(Scale::Integer(1)), None);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&across), (1840, 240));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (4040, 120));
+    assert_eq!(desk.at(&across), (1840, 240));
+}
+
+#[test]
+fn monitor_loss_growing_home_clears_its_own_rescue() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    desk.unplug(&desk.output.clone());
+    let small = output("left", 200, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&small, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+    desk.unplug(&small);
+    desk.lp
+        .inner
+        .map_output_everywhere(&desk.output, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (3400, 120));
+    assert!(!desk.lp.inner.output_scales.remembers(window.uuid().unwrap()));
 }
 
 #[test]
