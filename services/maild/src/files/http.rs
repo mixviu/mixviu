@@ -252,8 +252,8 @@ async fn download(
     let Ok(hash) = crate::blob_lane::blob_hex(&blob) else {
         return not_found();
     };
-    let found = files.find(account_id_to_setid(account), hash.into()).await;
-    let (kind, size) = match found {
+    let reading = files.reading(account_id_to_setid(account), hash);
+    let (kind, size) = match reading.find().await {
         Ok(Some(found)) => found,
         Ok(None) => return not_found(),
         Err(err) => return err.into_response(),
@@ -271,13 +271,9 @@ async fn download(
         return answer;
     };
     let (start, length) = part.unwrap_or((0, size));
-    let body = match files.open(hash, size).await {
-        Ok(opened) => opened.stream(start, length).await,
+    let body = match reading.open(size).await {
+        Ok(opened) => Body::from_stream(opened.stream(start, length)),
         Err(err) => return err.into_response(),
-    };
-    let body = match body {
-        Ok(body) => Body::from_stream(body),
-        Err(err) => return other(err),
     };
     let mut answer = body.into_response();
     let headers = answer.headers_mut();

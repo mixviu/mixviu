@@ -275,6 +275,17 @@ impl Files {
         let _ = self.sweep().await;
     }
 
+    /// A download of a longer file than fits ahead of its reader.
+    pub(crate) async fn download(
+        self: &Arc<Self>,
+        set: SetId,
+        hash: &str,
+    ) -> Option<Pin<Box<impl tokio_stream::Stream<Item = std::io::Result<Vec<u8>>> + use<>>>> {
+        let reading = self.reading(set, hash);
+        let (_, size) = reading.find().await.unwrap()?;
+        Some(Box::pin(reading.open(size).await.unwrap().stream(0, size)))
+    }
+
     /// How many uploads are in progress, and what they may still write.
     fn coming(&self) -> (usize, u128) {
         let arriving = self.arriving();
@@ -1005,9 +1016,9 @@ async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
     let b = Bench::new();
     let hash = b.stand.plant(&vec![7; SIZE as usize]);
     let path = b.stand.path(&hash);
-    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    let opened = b.files.reading(b.set, &hash).open(SIZE).await.unwrap();
     tokio::time::pause();
-    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let mut body = Box::pin(opened.stream(0, SIZE));
     let mut got = body.next().await.unwrap().unwrap().len() as u64;
     tokio::time::sleep(open::time_for(SIZE) - Duration::from_secs(1)).await;
     assert_eq!(open_files(&path), 1);
@@ -1034,12 +1045,66 @@ async fn a_download_whose_reader_leaves_closes_its_file_at_once() {
     let b = Bench::new();
     let hash = b.stand.plant(&vec![7; SIZE as usize]);
     let path = b.stand.path(&hash);
-    let opened = b.files.open(&hash, SIZE).await.unwrap();
-    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let opened = b.files.reading(b.set, &hash).open(SIZE).await.unwrap();
+    let mut body = Box::pin(opened.stream(0, SIZE));
     body.next().await.unwrap().unwrap();
     assert_eq!(open_files(&path), 1);
     drop(body);
     within_ten_seconds(|| open_files(&path) == 0).await;
+}
+
+/// Otherwise its blocks would be on the disk and in nobody's share.
+#[tokio::test]
+async fn a_file_keeps_its_pin_until_its_last_download_ends() {
+    use tokio_stream::StreamExt;
+    const SIZE: usize = 4_000_000;
+    let mut b = Bench::new();
+    let hash = b.stand.plant(&[7; SIZE]);
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, SIZE as u64).await.unwrap();
+    let mut file = ChatFile {
+        hash: hash.clone(),
+        name: "a".into(),
+        kind: "text/plain".into(),
+        size: SIZE as u64,
+    };
+    let expires = b.files.now() + millis(DAY);
+    table::add_upload(&b.files.mds, &b.set, &file, expires).unwrap();
+    // Another file, which nobody reads, goes at once.
+    file.hash = b.stand.plant(b"bytes");
+    let mut other = b.hold(&file.hash).await.unwrap();
+    other.pin(&file.hash, 5).await.unwrap();
+    table::add_upload(&b.files.mds, &b.set, &file, expires).unwrap();
+    other.finish().await;
+    taken.finish().await;
+
+    let first = b.files.download(b.set, &hash).await.unwrap();
+    let mut last = b.files.download(b.set, &hash).await.unwrap();
+    last.next().await.unwrap().unwrap();
+    b.files.testing.pass(DAY);
+    let mine = std::slice::from_ref(&hash);
+    assert_eq!(b.files.release(b.set).await, (true, None));
+    assert_eq!(b.stand.pins(&b.owner), mine);
+    // The account has it no longer, so there is no way to begin another.
+    assert!(b.files.download(b.set, &hash).await.is_none());
+
+    let worker = b.worker.take().unwrap().spawn();
+    let swept = || {
+        let state = b.stand.state.lock().unwrap();
+        state.calls.iter().any(|call| call == "blob.gc")
+    };
+    within_ten_seconds(swept).await;
+    let path = b.stand.path(&hash);
+    drop(first);
+    within_ten_seconds(|| open_files(&path) == 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!((b.held(), b.stand.pins(&b.owner).as_slice()), (1, mine));
+    drop(last);
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
+    assert_eq!(b.held(), 0);
+    assert!(b.stand.pins(&b.owner).is_empty());
+    assert!(b.files.readers.lock().unwrap().is_empty());
+    worker.abort();
 }
 
 #[tokio::test]
