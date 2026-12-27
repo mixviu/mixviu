@@ -1413,7 +1413,7 @@ impl Inner {
                         "fetch pinned"
                     );
                     for owner in &pins.pinned {
-                        events.extend(pin_event(TOPIC_PINNED, &hash, owner));
+                        events.extend(pin_event(&self.store, TOPIC_PINNED, &hash, owner));
                     }
                     self.completed.fetch_add(1, Ordering::Relaxed);
                     let after = self.props_input();

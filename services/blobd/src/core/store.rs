@@ -998,6 +998,23 @@ impl Store {
         Ok(present && !private && (pinned || referenced))
     }
 
+    /// Whether any owner holds `hash` as a private file.
+    pub fn private(&self, hash: &BlobHash) -> Result<bool> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pins WHERE hash = ?1 AND substr(owner, 1, ?2) = ?3",
+                params![
+                    blob::hex(hash),
+                    PRIVATE_OWNER_PREFIX.len() as i64,
+                    PRIVATE_OWNER_PREFIX
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     // ---- Pins ----
 
     /// Pin `hash` to `owner`. Idempotent; returns whether a pin row

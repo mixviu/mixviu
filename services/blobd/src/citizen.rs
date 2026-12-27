@@ -181,10 +181,21 @@ pub struct BusEvent {
     pub(crate) message: BusMessage,
 }
 
-/// The event for a pin that came or went. A private file has none: a
-/// subscriber may be on another node, and the event names the hash and owner.
-pub(crate) fn pin_event(topic: &'static str, hash: &BlobHash, owner: &str) -> Option<BusEvent> {
-    if owner.starts_with(PRIVATE_OWNER_PREFIX) {
+/// Whether pins already read hold a private one.
+fn held_private(pins: &[String]) -> bool {
+    pins.iter().any(|pin| pin.starts_with(PRIVATE_OWNER_PREFIX))
+}
+
+/// The event for a pin that came or went. A private file has none, whichever
+/// of its owners it is about: a subscriber may be on another node, and the
+/// event names the hash and owner. When the store can't say, it stays quiet.
+pub(crate) fn pin_event(
+    store: &Store,
+    topic: &'static str,
+    hash: &BlobHash,
+    owner: &str,
+) -> Option<BusEvent> {
+    if owner.starts_with(PRIVATE_OWNER_PREFIX) || store.private(hash).unwrap_or(true) {
         return None;
     }
     Some(domain_event(
@@ -359,7 +370,7 @@ impl Citizen {
         let outcome = self.store.put(std::path::Path::new(path), &opts)?;
         let mut events = Vec::new();
         if outcome.newly_pinned {
-            events.extend(pin_event(TOPIC_PINNED, &outcome.reference.hash, &owner));
+            events.extend(pin_event(&self.store, TOPIC_PINNED, &outcome.reference.hash, &owner));
         }
         self.append_props_events(before, &mut events);
         Ok((0, outcome.reference.to_json().to_string(), events))
@@ -371,9 +382,10 @@ impl Citizen {
         caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let hash = blob_arg(args)?;
-        // Read, then ask: a file that turns private between the two is hidden.
+        // Read, then ask: a file that turns private between the two is hidden,
+        // and so is one that was private when it was read.
         let mut stat = self.store.stat(&hash)?;
-        if *caller != CallerId::Local && !self.store.offered(&hash)? {
+        if *caller != CallerId::Local && (!self.store.offered(&hash)? || held_private(&stat.pins)) {
             stat = StatInfo::default();
         }
         let body = json!({
@@ -538,7 +550,7 @@ impl Citizen {
             // producer (put, pin, fetch): {blob, owner} — the topic is
             // the type (n1).
             let topic = if pin { TOPIC_PINNED } else { TOPIC_UNPINNED };
-            events.extend(pin_event(topic, &hash, &owner));
+            events.extend(pin_event(&self.store, topic, &hash, &owner));
         }
         self.append_props_events(before, &mut events);
         Ok((
@@ -580,7 +592,8 @@ impl Citizen {
                 // Another node sees neither a private file nor its hash, so
                 // it is skipped here and is never the cursor.
                 if blobs.len() == limit
-                    || (*caller != CallerId::Local && !self.store.offered(&row.hash)?)
+                    || (*caller != CallerId::Local
+                        && (!self.store.offered(&row.hash)? || held_private(&row.pins)))
                 {
                     continue;
                 }
@@ -727,7 +740,7 @@ impl Citizen {
             let changed = self.store.pin(&hash, &owner)?;
             let mut events = Vec::new();
             if changed {
-                events.extend(pin_event(TOPIC_PINNED, &hash, &owner));
+                events.extend(pin_event(&self.store, TOPIC_PINNED, &hash, &owner));
             }
             self.append_props_events(before, &mut events);
             let body = json!({
@@ -1713,6 +1726,19 @@ mod tests {
             events.iter().filter(|e| e.topic == TOPIC_PINNED).count()
         };
         assert_eq!((put("file:person"), put("web")), (0, 1));
+        // Nor when it is an ordinary owner that comes or goes.
+        for name in ["blob.pin", "blob.unpin"] {
+            let body = json!({"blob": id, "owner": "web"});
+            let (rc, body, events) =
+                c.dispatch_from(&command(name, "tester", body), &CallerId::Local);
+            assert_eq!(rc, 0, "{body}");
+            assert!(
+                events.iter().all(|e| ![TOPIC_PINNED, TOPIC_UNPINNED].contains(&e.topic)),
+                "{name}"
+            );
+        }
+        assert!(held_private(&["web".into(), "file:person".into()]));
+        assert!(!held_private(&["web".into()]));
 
         // The owner a remote caller names is ignored, so it can neither lift a
         // private pin nor set one.
