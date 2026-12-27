@@ -620,7 +620,10 @@ pub(crate) fn typed_left(ctx: &egui::Context, key: egui::Id) {
 
 /// Show the owner's text again.
 pub(crate) fn typed_done(ctx: &egui::Context, key: egui::Id) {
-    ctx.data_mut(|data| data.remove_temp::<(String, Vec<String>)>(key));
+    ctx.data_mut(|data| {
+        data.remove_temp::<(String, Vec<String>)>(key);
+        data.remove_temp::<f64>(key.with("edited"));
+    });
 }
 
 fn record(geometry: &mut BTreeMap<String, Rect>, id: &str, suffix: &str, response: &Response) {

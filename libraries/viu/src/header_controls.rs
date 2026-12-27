@@ -634,5 +634,18 @@ mod tests {
         value["focus_instance"] = json!(4);
         frame(&value, "");
         assert_eq!(frame(&value, "o"), Some(json!("No")));
+        // A box that can't be typed in shows the owner's text at once.
+        value["fields"][0]["read_only"] = json!(true);
+        frame(&value, "");
+        value["fields"][0]["read_only"] = json!(false);
+        value["focus_instance"] = json!(5);
+        frame(&value, "");
+        assert_eq!(frame(&value, "x"), Some(json!("Nx")));
+        value["enabled"] = json!(false);
+        frame(&value, "");
+        value["enabled"] = json!(true);
+        value["focus_instance"] = json!(6);
+        frame(&value, "");
+        assert_eq!(frame(&value, "y"), Some(json!("Ny")));
     }
 }
