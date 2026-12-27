@@ -56,3 +56,20 @@ fn a_function_with_the_name_and_a_quoted_word_still_work() {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
 }
+
+#[test]
+fn an_error_inside_a_call_or_another_statement_stays_as_it_is() {
+    for (source, column) in [
+        ("elseif(1\n", 9),
+        ("elsif(1 2)\n", 9),
+        ("len $x\n", 5),
+        ("print(1) other\n", 10),
+    ] {
+        let error = parse(source).expect_err(source);
+        assert!(!error.contains("elif"), "{source}: {error}");
+        assert!(
+            error.contains(&format!("line 1:{column}")),
+            "{source}: {error}"
+        );
+    }
+}

@@ -748,10 +748,7 @@ impl Parser {
                 if let Some(error) = self.foreign_assignment_error() {
                     return Err(error);
                 }
-                let start = self.pos;
-                let expr = self
-                    .parse_statement_expression()
-                    .map_err(|error| self.foreign_elif_error(start).unwrap_or(error))?;
+                let expr = self.parse_statement_expression()?;
                 Ok(StmtKind::Expression(expr))
             }
         }?;
@@ -761,6 +758,13 @@ impl Parser {
     fn parse_statement_expression(&mut self) -> MixResult<Expr> {
         let start = self.pos;
         let expr = self.parse_expression()?;
+        if !self.at_end_of_statement()
+            && let Some(error) = self
+                .foreign_elif_error(start)
+                .or_else(|| self.foreign_elif_error(self.pos))
+        {
+            return Err(error);
+        }
         if self.bareword_at(start)
             && matches!(
                 self.peek(),
@@ -771,9 +775,6 @@ impl Parser {
                     | Token::Comma
             )
         {
-            if let Some(error) = self.foreign_elif_error(self.pos) {
-                return Err(error);
-            }
             let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case")
             {
                 "bash `case`? Write `select $x when \"a\" then print(\"one\") \
@@ -797,7 +798,8 @@ impl Parser {
 
     /// `elseif` and `elsif`, as PHP, Lua, Perl and Ruby spell `elif`. Mix
     /// reads either as a bare word, so the error named the condition after it.
-    /// Ask only once the statement has failed: a function may have the name.
+    /// Ask only where a statement should have ended: a function may have the
+    /// name, and an error inside its call is not about the spelling.
     fn foreign_elif_error(&self, index: usize) -> Option<MixError> {
         let found = self.tokens.get(index)?;
         let Token::String(word) = &found.token else {
