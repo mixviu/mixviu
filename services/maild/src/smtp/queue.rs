@@ -398,13 +398,35 @@ pub async fn recipient_result(
     status: &str,
     reply: &str,
 ) -> Result<()> {
+    set_recipient_result(conn, id, recipient, status, reply, None).await
+}
+
+pub(crate) async fn recipient_accepted(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    recipient: &str,
+    data_reply: &str,
+    rcpt_reply: &str,
+) -> Result<()> {
+    set_recipient_result(conn, id, recipient, "delivered", data_reply, Some(rcpt_reply)).await
+}
+
+async fn set_recipient_result(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    recipient: &str,
+    status: &str,
+    reply: &str,
+    rcpt_reply: Option<&str>,
+) -> Result<()> {
     let conn = conn.clone();
     let recipient = recipient.to_string();
     let status = status.to_string();
     let reply = reply.to_string();
+    let rcpt_reply = rcpt_reply.map(str::to_string);
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        conn.execute("UPDATE smtp_delivery SET status=?3,last_reply=?4,updated_at=datetime('now') WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')", params![id, recipient, status, reply])?;
+        conn.execute("UPDATE smtp_delivery SET status=?3,last_reply=?4,rcpt_reply=?5,updated_at=datetime('now') WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')", params![id, recipient, status, reply, rcpt_reply])?;
         Ok(())
     }).await?
 }

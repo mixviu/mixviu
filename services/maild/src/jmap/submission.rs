@@ -454,7 +454,7 @@ fn delivery_status(
     // For an alias, expose failure first, then a pending target, then an
     // unconfirmed delivery. All targets must be confirmed to report yes.
     let mut stmt = conn.prepare_cached(
-        "SELECT recipient, last_reply, CASE
+        "SELECT recipient, COALESCE(rcpt_reply, last_reply), CASE
              WHEN status='bounced' THEN 'no'
              WHEN status IN ('queued','deferred') THEN 'queued'
              WHEN status='delivered' AND target<>'' AND last_reply IS NOT ?2 THEN 'yes'

@@ -749,12 +749,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             .await
             {
                 Ok(reply) => {
-                    queue::recipient_result(
+                    queue::recipient_accepted(
                         &state.db.conn,
                         entry.id,
                         recipient,
-                        "delivered",
-                        &reply,
+                        &reply.data,
+                        &reply.rcpt,
                     )
                     .await?;
                     tracing::info!(
@@ -933,7 +933,7 @@ async fn deliver_to_domain(
     recipients: &[&String],
     domain: &str,
     data: &[u8],
-) -> Result<String> {
+) -> Result<SmtpAcceptance> {
     outbound_policy(&state.domains_runtime, state.config.remote_delivery, domain).await?;
     // RFC 5321 section 5.1: a literal is the destination host, not an MX
     // lookup name. Bare IPs also let rustls verify IP subjectAltNames.
@@ -1073,7 +1073,7 @@ async fn try_deliver(
     recipients: &[&String],
     data: &[u8],
     outbound_bind: &[std::net::IpAddr],
-) -> Result<String> {
+) -> Result<SmtpAcceptance> {
     let stream = connect_smtp(host, port, outbound_bind).await?;
     match try_deliver_session(
         stream,
@@ -1189,7 +1189,7 @@ async fn try_deliver_addr(
     from: &str,
     recipients: &[&String],
     data: &[u8],
-) -> Result<String> {
+) -> Result<SmtpAcceptance> {
     use tokio::net::TcpStream;
 
     let stream = tokio::time::timeout(std::time::Duration::from_secs(30), TcpStream::connect(addr))
@@ -1245,7 +1245,7 @@ async fn try_deliver_session(
     recipients: &[&String],
     data: &[u8],
     tls: TlsPolicy,
-) -> Result<String> {
+) -> Result<SmtpAcceptance> {
     use tokio::io::BufReader;
 
     let (reader, mut writer) = stream.into_split();
@@ -1341,6 +1341,12 @@ async fn try_deliver_session(
     .await
 }
 
+#[derive(Debug)]
+struct SmtpAcceptance {
+    rcpt: String,
+    data: String,
+}
+
 /// Send MAIL FROM, RCPT TO, DATA on an already-greeted SMTP connection.
 async fn deliver_message<R, W>(
     reader: &mut R,
@@ -1350,7 +1356,7 @@ async fn deliver_message<R, W>(
     recipients: &[&String],
     data: &[u8],
     ehlo: &str,
-) -> Result<String>
+) -> Result<SmtpAcceptance>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -1481,7 +1487,10 @@ where
     // QUIT
     let _ = send_cmd(writer, "QUIT").await;
 
-    Ok(accepted_reply)
+    Ok(SmtpAcceptance {
+        rcpt: accepted_reply,
+        data: resp,
+    })
 }
 
 /// Send an SMTP command.

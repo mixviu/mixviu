@@ -2328,7 +2328,7 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
     });
     let tmp = tempfile::tempdir()?;
     let (built, _) = fixture(&tmp, Some(mx)).await?;
-    account(&built, "élise@example.com").await?;
+    let owner = account(&built, "élise@example.com").await?;
     let db = &built.app_state.db;
     let request = bus_cmd(
         "maild.submit",
@@ -2406,6 +2406,12 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
             .as_str()
             .unwrap()
             .contains("250 2.0.0 receiver stored")
+    );
+    let args = json!({"ids":[receipt["submission_id"]]});
+    let jmap = maild::jmap::submission::get(db, owner, args).await?;
+    assert_eq!(
+        jmap["list"][0]["deliveryStatus"]["ok@remote.example.net"],
+        json!({"smtpReply":"250 ok","delivered":"unknown","displayed":"unknown"}),
     );
     assert_eq!(
         maild::smtp::queue::pending(&db.conn, 1).await?,

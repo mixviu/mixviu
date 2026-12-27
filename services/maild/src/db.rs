@@ -307,6 +307,11 @@ impl Db {
             }
             tx.commit()?;
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
+            if let Err(error) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN rcpt_reply TEXT", [])
+                && !error.to_string().contains("duplicate column name")
+            {
+                return Err(error.into());
+            }
             // Install after the receipt table migration. A terminal outcome
             // and the owning account's change must commit together.
             conn.execute_batch(
@@ -569,6 +574,7 @@ CREATE TABLE IF NOT EXISTS smtp_delivery (
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK(status IN ('queued','delivered','deferred','bounced')),
     last_reply TEXT,
+    rcpt_reply TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(queue_id, recipient, target),
     UNIQUE(submission_id, recipient, target)
