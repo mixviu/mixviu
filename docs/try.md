@@ -107,9 +107,55 @@ deletes the trial **and its home folder**:
 sudo ./mixit try remove
 ```
 
-A trial keeps the release it was made with. A newer `mixit` cannot upgrade it in
-place yet: it prints the command that starts the trial as it is, and the ones that
-replace it with the new release.
+## Upgrade an existing trial
+
+Plain `try` and `start` keep the installed release. To keep using Solstice with
+a newer `mixit`, run `sudo ./mixit try --version 1.0.0-preview.1 start`. For
+Alpha 2, use `1.0.0-alpha.2`. Finish any incomplete installation with its
+original start command first.
+
+To move to a newer release, download and verify its `mixit` as above. Save
+your work in the trial, return to the host and run
+
+```text
+sudo ./mixit try stop
+sudo ./mixit try upgrade --dry-run
+sudo ./mixit try upgrade
+```
+
+The dry run verifies the release and shows both signing fingerprints without
+changing the trial. Check the plan before typing `yes`. Use `--yes` to skip
+the prompt, including when there is no terminal. On a console-only host add
+`--headless-host` to both upgrade commands. Upgrade refuses a running trial.
+
+Allow at least 6 GiB free on the trial filesystem and an internet connection
+for Arch. This initial allowance still needs a physical measurement. Upgrade
+updates the guest keyring, all Arch packages and the desktop dependencies,
+then clears the package cache. It keeps the account, `/home/mix`, device
+groups, installed extras, VT and scale. Only upgrade can switch release
+source or signer. It defaults to the release selected by this `mixit`. Use
+`--version V` to select another release. For a signed local candidate, use
+the [local trust options](#testing-an-unpublished-build) with `upgrade`.
+
+The script saves its next step in `progress.json` before each action. It
+copies the entire settings profile before installing the new version beside
+the old one. The checkpoint stays on the old release until the session,
+settings, app service and desktop frame pass the readiness check. Then the
+script records the new release and removes the previous and stray desktop
+versions, staged release files and temporary profile copy.
+
+If interrupted, run `sudo ./mixit try status`. If the trial is running, save
+your work and stop it. Repeat the same upgrade command. Before the release
+switch it retries the unfinished step. After the switch a failed start or
+probe restores the old release link and settings. Follow the printed
+`--version` command to start the old desk. **Arch packages stay updated.**
+An interrupted rollback resumes on the next upgrade. Once the new release
+is recorded, only cleanup remains.
+
+The same version prints `already on V` and succeeds. To go back after a
+successful upgrade, follow the stop, copy and remove instructions above,
+then start with the desired version. Removal deletes the trial and its home
+folder.
 
 ## Advanced
 
@@ -143,7 +189,7 @@ It verifies the official Arch bootstrap with GnuPG/WKD and the pinned primary
 fingerprint `3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C`, then initialises Arch's
 keyring and updates only the new machine. See [Arch's verification
 instructions](https://archlinux.org/download/). It verifies the MixViu release
-with OpenSSH and reuses the desktop installer in Arch. For a confirmed start,
+with OpenSSH and reuses the desktop installer in Arch. For a new install,
 the embedded bootstrap checks the release manifest and signature against its
 embedded key, the release's `revoked_signers` and the current revocation list
 in the MixViu GitHub repository. If its key has since been revoked, an older
