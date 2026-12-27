@@ -199,6 +199,7 @@
     {name:"settings.palette", owner:"settingsd", version:"1.0.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.validate", owner:"settingsd", version:"0.4.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.apply", owner:"settingsd", version:"0.4.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"settings.import", owner:"settingsd", version:"1.0.0", status:"accepted", class:"intent", schema:"settings::import::ImportRequest"},
     {name:"settings.reset", owner:"settingsd", version:"0.3.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"settings.status", owner:"settingsd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"settings.mirror.attach", owner:"settingsd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
