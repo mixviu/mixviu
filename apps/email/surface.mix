@@ -174,7 +174,7 @@ end
 -- on screen or kept from before stays, with its selection and open message; a
 -- search in it, shown or still on its way, gives way to the whole inbox.
 fn surface_address($id)
-  global $message,$mail_everything,$search_text,$wire_data
+  global $message,$mail_everything,$search_text,$wire_data,$wire_list_targets
   $r=surface_account($id)
   if $r.rc!=0 then return $r end
   surface_mode("mail")
@@ -183,16 +183,24 @@ fn surface_address($id)
   if $box!=$inbox.id then
     $kept=$message
     surface_mailbox($id,$inbox.id)
-    -- Nothing can replace an open message until the account connects.
-    if $wire_sessions[$id]==nil then $message=$kept;$wire_data[$id].message=$kept end
+    if $wire_sessions[$id]==nil then
+      -- Nothing can replace an open message until the account connects, and an
+      -- answer still on its way must not bring the old folder back.
+      $message=$kept;$wire_data[$id].message=$kept;$wire_list_targets=delete($wire_list_targets,$id)
+    else $search_text="" end
     return $r
   end
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
   $list=if $job!=nil then $job.args else ($wire_data[$id] ?? {}).list_args ?? {} end
-  if $list.mailbox==$inbox.id and ($list.query ?? "")!="" then
-    if wire_start("email.list",{account:$id,mailbox:$inbox.id,limit:$mail_settings.page_size},nil,"refresh-list").rc==0 then
-      -- "Everything" meant the search, never the whole inbox.
-      $search_text="";$mail_everything=false
+  $listed=$list.mailbox==$inbox.id
+  -- An answer is dropped when another address was chosen before it came, so the
+  -- inbox can be chosen without having been listed.
+  if not $listed or ($list.query ?? "")!="" then
+    $args=if $listed then delete(delete(delete($list,"query"),"offset"),"_push_epoch") else {limit:$mail_settings.page_size} end
+    if wire_start("email.list",merge($args,{account:$id,mailbox:$inbox.id}),nil,"refresh-list").rc==0 and $listed then
+      $search_text=""
+      -- Chosen in the search, "everything" never means the whole inbox.
+      if ((($wire_data[$id] ?? {}).list_args ?? {}).query ?? "")!="" then $mail_everything=false end
     end
   end
   return $r
