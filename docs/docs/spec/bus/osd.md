@@ -101,8 +101,8 @@ side. If no text is visible, the item uses the whole box.
 
 If the text needs more height, the box grows away from the anchored edge.
 Growth is limited to the output and keeps the margin on the far side.
-The growth limit preserves the caller's original height. Any text that
-still does not fit is clipped inside the box. A window title centres its
+The limit never makes a box lower than the height the caller gave. Any
+text that still does not fit is clipped inside the box. A window title centres its
 text when it fits. Titles omit the heading line, as do captions with an
 empty heading.
 

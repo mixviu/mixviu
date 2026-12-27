@@ -1742,6 +1742,31 @@ mod tests {
         }
 
         #[test]
+        fn a_line_that_fits_moves_up_into_its_box() {
+            // The card keeps its empty heading line, which at this text size
+            // starts the body below the box. The words fit, so the box stays.
+            let scene = json!({"kind":"card","text":"Hi","width":480,"height":80});
+            let mut frame = Frame::at_text_scale(scene, "top", 72, 2.);
+            let (item, shapes) = frame.draw_with_shapes();
+            let plate = bounds(&item["drawn_bounds"]);
+            assert!((plate.height() - 80.).abs() < 0.001, "{item}");
+            let (ink, clip) = shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "Hi" => {
+                        Some((paint.shape.visual_bounding_rect(), paint.clip_rect))
+                    }
+                    _ => None,
+                })
+                .expect("card text");
+            assert!(clip.contains_rect(ink), "ink {ink:?}, clip {clip:?}");
+            assert!(
+                plate.shrink(11.5).contains_rect(ink),
+                "ink {ink:?}, backing {plate:?}"
+            );
+        }
+
+        #[test]
         fn titles_and_cards_wrap_and_grow_to_fit() {
             let title = "Screen recording started";
             let card_body = "Screen recording is about to start and every word should stay visible";
