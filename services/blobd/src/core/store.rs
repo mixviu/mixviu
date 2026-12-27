@@ -1706,9 +1706,10 @@ fn shrink_owner_used(tx: &rusqlite::Transaction<'_>, owner: &str, delta: u64) ->
     Ok(())
 }
 
-/// Chgrp `dirs` to `group` and set the setgid bit (mode 2750), so
-/// members of the group traverse the roots and every directory or file
-/// created below the CAS root inherits the group (M4). Best-effort
+/// Chgrp both folders to `group`: the state root with mode 0710, so members
+/// only pass through it and blobd's databases stay its own, and the CAS root
+/// with the setgid bit (mode 2750), so every directory or file created below
+/// it inherits the group (M4). Best-effort
 /// with a log line per failure mode: an absent group (a dev host —
 /// the tree stays daemon-owned), a refused chown (the daemon is not a
 /// member; the unit's `SupplementaryGroups=blob` is what grants
@@ -1727,11 +1728,11 @@ fn apply_cas_group(state_root: &Path, blobs_root: &Path, group: &str) {
         );
         return;
     };
-    for dir in [state_root, blobs_root] {
+    for (dir, mode) in [(state_root, 0o710), (blobs_root, 0o2750)] {
         let Ok(meta) = fs::metadata(dir) else {
             continue;
         };
-        if !meta.is_dir() || (meta.gid() == gid && meta.mode() & 0o7777 == 0o2750) {
+        if !meta.is_dir() || (meta.gid() == gid && meta.mode() & 0o7777 == mode) {
             continue;
         }
         let cpath = match std::ffi::CString::new(dir.as_os_str().as_bytes()) {
@@ -1751,10 +1752,10 @@ fn apply_cas_group(state_root: &Path, blobs_root: &Path, group: &str) {
             );
             continue;
         }
-        if let Err(error) = fs::set_permissions(dir, PermissionsExt::from_mode(0o2750)) {
+        if let Err(error) = fs::set_permissions(dir, PermissionsExt::from_mode(mode)) {
             tracing::warn!(
                 target: "blobd",
-                "setgid {} (mode 2750) failed: {error}",
+                "chmod {} to {mode:o} failed: {error}",
                 dir.display()
             );
         }
@@ -2660,7 +2661,9 @@ mod tests {
                 path.display()
             );
         };
-        assert_grouped(&dir.path().join("store"));
+        let root = fs::metadata(dir.path().join("store")).unwrap();
+        assert_eq!(root.gid(), group_gid(&group).unwrap());
+        assert_eq!(root.mode() & 0o7777, 0o710);
         assert_grouped(&store.blobs_root());
         let cas = store.path(&out.reference.hash).unwrap();
         // Both shard dirs inherit the setgid bit and the group; the CAS

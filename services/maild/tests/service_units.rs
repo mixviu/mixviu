@@ -3,7 +3,7 @@
 fn uploads_reach_blobd_through_a_staging_directory() {
     let layout = include_str!("../../../share/layout/host.tmpfiles.conf");
     for row in [
-        "d @{var}/blobd 2750 blobd blob -",
+        "d @{var}/blobd 0710 blobd blob -",
         "d @{var}/blobd/blobs 2750 blobd blob -",
         "d @{var}/maild-stage 2750 maild blob -",
     ] {

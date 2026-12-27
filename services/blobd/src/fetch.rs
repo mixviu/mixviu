@@ -55,7 +55,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, warn};
 
-use crate::citizen::{BusEvent, TOPIC_PINNED, domain_event};
+use crate::citizen::{BusEvent, TOPIC_PINNED, domain_event, pin_event};
 use crate::core::reference;
 use crate::core::store::Store;
 use crate::lane::{ChannelReader, Frame};
@@ -1413,10 +1413,7 @@ impl Inner {
                         "fetch pinned"
                     );
                     for owner in &pins.pinned {
-                        events.push(domain_event(
-                            TOPIC_PINNED,
-                            json!({"blob": id, "owner": owner}),
-                        ));
+                        events.extend(pin_event(TOPIC_PINNED, &hash, owner));
                     }
                     self.completed.fetch_add(1, Ordering::Relaxed);
                     let after = self.props_input();

@@ -181,6 +181,18 @@ pub struct BusEvent {
     pub(crate) message: BusMessage,
 }
 
+/// The event for a pin that came or went. A private file has none: a
+/// subscriber may be on another node, and the event names the hash and owner.
+pub(crate) fn pin_event(topic: &'static str, hash: &BlobHash, owner: &str) -> Option<BusEvent> {
+    if owner.starts_with(PRIVATE_OWNER_PREFIX) {
+        return None;
+    }
+    Some(domain_event(
+        topic,
+        json!({"blob": reference::blob_id(hash), "owner": owner}),
+    ))
+}
+
 /// The dispatching citizen: a store plus its instance identity and
 /// the fetch machinery.
 pub struct Citizen {
@@ -268,7 +280,7 @@ impl Citizen {
             "blob.unpin" => self.command_pin(command, args.as_ref(), false, caller),
             "blob.list" => self.command_list(args.as_ref(), caller),
             "blob.quota" => self.command_quota(args.as_ref(), caller),
-            "blob.gc" => self.command_gc(args.as_ref()),
+            "blob.gc" => self.command_gc(args.as_ref(), caller),
             "blob.info" => Ok(self.command_info()),
             "blob.fetch" => self.command_fetch(command, args.as_ref(), caller),
             "blob.upload.list" => {
@@ -347,10 +359,7 @@ impl Citizen {
         let outcome = self.store.put(std::path::Path::new(path), &opts)?;
         let mut events = Vec::new();
         if outcome.newly_pinned {
-            events.push(domain_event(
-                TOPIC_PINNED,
-                json!({"blob": reference::blob_id(&outcome.reference.hash), "owner": owner}),
-            ));
+            events.extend(pin_event(TOPIC_PINNED, &outcome.reference.hash, &owner));
         }
         self.append_props_events(before, &mut events);
         Ok((0, outcome.reference.to_json().to_string(), events))
@@ -404,9 +413,11 @@ impl Citizen {
         };
         // The URL is only truthful while this node holds the bytes and
         // the lane gives them out.
-        self.refuse_private(&hash, caller)?;
         self.store.path(&hash)?;
         if !self.store.offered(&hash)? {
+            if *caller != CallerId::Local {
+                return Err(StoreError::NotPresent(blob::hex(&hash)));
+            }
             return Ok(refusal(
                 "private",
                 "This is a private file, or one that nobody pins any more, so the byte lane doesn't serve it. Ask the service that holds it for a download; on this node, blob.path gives its path.",
@@ -527,10 +538,7 @@ impl Citizen {
             // producer (put, pin, fetch): {blob, owner} — the topic is
             // the type (n1).
             let topic = if pin { TOPIC_PINNED } else { TOPIC_UNPINNED };
-            events.push(domain_event(
-                topic,
-                json!({"blob": reference::blob_id(&hash), "owner": owner}),
-            ));
+            events.extend(pin_event(topic, &hash, &owner));
         }
         self.append_props_events(before, &mut events);
         Ok((
@@ -558,9 +566,15 @@ impl Citizen {
         };
         let mut blobs = Vec::new();
         let mut next = None;
+        // Hidden rows may lie between the visible ones: read more at a time.
+        let page = if *caller == CallerId::Local {
+            limit
+        } else {
+            limit.max(256)
+        };
         loop {
-            let rows = self.store.list(owner, limit, cursor.as_ref())?;
-            let ended = rows.len() < limit;
+            let rows = self.store.list(owner, page, cursor.as_ref())?;
+            let ended = rows.len() < page;
             for row in rows {
                 cursor = Some(row.hash);
                 // Another node sees neither a private file nor its hash, so
@@ -623,7 +637,11 @@ impl Citizen {
         Ok((0, body.to_string(), Vec::new()))
     }
 
-    fn command_gc(&self, args: Option<&Value>) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
+    fn command_gc(
+        &self,
+        args: Option<&Value>,
+        caller: &CallerId,
+    ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let dry_run = args
             .and_then(|a| a.get("dry_run"))
             .and_then(Value::as_bool)
@@ -638,11 +656,13 @@ impl Citizen {
             ));
         }
         self.append_props_events(before, &mut events);
+        let swept = sweep.swept.len();
         let body = json!({
             "dry_run": dry_run,
-            "count": sweep.swept.len(),
+            "count": swept,
             "bytes_freed": sweep.bytes_freed,
-            "swept": sweep.swept,
+            // The hashes may be of private files; another node gets the count.
+            "swept": if *caller == CallerId::Local { sweep.swept } else { Vec::new() },
             "skipped": {
                 "referenced": sweep.skipped_referenced,
                 "pinned": sweep.skipped_pinned,
@@ -707,10 +727,7 @@ impl Citizen {
             let changed = self.store.pin(&hash, &owner)?;
             let mut events = Vec::new();
             if changed {
-                events.push(domain_event(
-                    TOPIC_PINNED,
-                    json!({"blob": id, "owner": owner}),
-                ));
+                events.extend(pin_event(TOPIC_PINNED, &hash, &owner));
             }
             self.append_props_events(before, &mut events);
             let body = json!({
@@ -1684,6 +1701,18 @@ mod tests {
         );
         let owners = ask("blob.quota", json!({}), &away).1["owners"].clone();
         assert!(owners.get("file:person").is_none() && owners.get("web").is_some());
+
+        // No event names a private file.
+        let put = |owner: &str| {
+            let path = _dir.path().join("said.txt");
+            std::fs::write(&path, owner).unwrap();
+            let body = json!({"path": path, "owner": owner});
+            let (rc, body, events) =
+                c.dispatch_from(&command("blob.put", "tester", body), &CallerId::Local);
+            assert_eq!(rc, 0, "{body}");
+            events.iter().filter(|e| e.topic == TOPIC_PINNED).count()
+        };
+        assert_eq!((put("file:person"), put("web")), (0, 1));
 
         // The owner a remote caller names is ignored, so it can neither lift a
         // private pin nor set one.
