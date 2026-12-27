@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the app's handlers with local job results and an unchanged wallpaper.
+$dir=dirname(script_path())
+$src=read_file(path_join($dir,"app.mix"))
+$read="fn settings_read("..before(after($src,"fn settings_read("),"\n  end\n").."\nend\n"
+$read=replace($read,"dirname(script_path())",json_encode($dir))
+$send='send "viu-local" "jobs.start" '
+$read=replace_must($read,$send..before(after($read,$send),"\n"),'
+    if $job_rc==nil then raise("SOURCE","missing job source") end
+    $rc=$job_rc')
+fn handler($name,$alias)
+  $body=before(after($src,"  on "..$name.."\n"),"\n  end\n")
+  return "fn "..$alias.."($event)\n  global $settings\n"..$body.."\nend\n"
+end
+$probe='$core=require('..json_encode(path_join($dir,"core.mix"))..')
+$startup_document={schema:1}
+$values={"wallpaper.color":"#123456"}
+$s={config:$core.follow_settings($values,$startup_document)}
+$reader={};$snapshot={};$live={};$train_busy=nil
+fn refresh_views($s) = $s
+fn train_poll($r,$snap,$live,$busy,$view,$hint=false) = {}
+'..$read..handler("props.changed","changed")..handler("viu.job.completed","completed")..
+  handler("settingsd.desktop.keys.default.wallpaper","hint")..'
+fn success($serial)
+  completed({args:{tag:{owner:{kind:"settings",serial:$serial}},rc:0,body:{results:[{rc:0,body:{values:$values}}]}}})
+end
+$arrival={args:{path:"services.registered",old:[],new:["settingsd"]}}
+$settings=$core.settings_state("desktop")
+$job_rc=0
+changed({args:{path:"services.registered",old:[],new:["apps"]}})
+if $settings.busy then raise("TEST","Unrelated service started a read") end
+changed($arrival)
+if not $settings.busy or $settings.serial!=1 then raise("TEST","props.changed missed settingsd") end
+success(1)
+changed($arrival)
+if $settings.busy or $settings.error!=nil then raise("TEST","Completion missed the successful read") end
+$job_rc=10
+hint({})
+if $settings.busy or $settings.error==nil then raise("TEST","Failed start left the reader busy or hid the error") end
+$job_rc=0
+changed($arrival)
+if not $settings.busy or $settings.serial!=3 then raise("TEST","Registration missed a failed start") end
+success(1)
+if not $settings.busy then raise("TEST","Stale completion displaced the current read") end
+hint({})
+$job_rc=nil
+success(3)
+if $settings.busy or $settings.serial!=4 then raise("TEST","Queued start exception left the reader busy") end
+$job_rc=0
+changed($arrival)
+if not $settings.busy or $settings.serial!=5 then raise("TEST","Registration missed a start exception") end
+'
+$out=run_argv([env("MIX_TEST_MIX_EXE","mix"),"-"],{stdin:$probe,timeout:3})
+if not $out.ok then raise("TEST",$out.stderr) end
+$error="backdrop: settings read could not start"
+if trim($out.stderr)!=$error.."\n"..$error..": missing job source" then raise("TEST","Expected one immediate start error per failure, got "..json_encode($out.stderr)) end
+print("backdrop: props.changed, job completion and failed starts pass")

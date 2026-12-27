@@ -33,9 +33,16 @@ try
     $plan=$core.settings_request($st,$change)
     if not $plan.start then return $plan.state end
     $st=$plan.state
-    $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
-    send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values",prefix:"wallpaper"}}]}
-    if $rc!=0 then $st.busy=false;$st.error="settings read could not start" end
+    try
+      $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
+      send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values",prefix:"wallpaper"}}]}
+      if $rc==0 then return $st end
+      $st.error="settings read could not start"
+    catch $message
+      $st.error="settings read could not start: "..$message
+    end
+    $st.busy=false;$st.succeeded=false
+    eprint("backdrop: "..$st.error)
     return $st
   end
   fn visible()
@@ -266,6 +273,7 @@ try
   on viu.job.completed
     $d=$event.args
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
+      if not $settings.busy or $d.tag.owner.serial!=$settings.serial then return end
       $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
       $settings=$core.settings_reply($settings,$got)
       if $got!=nil and $got.rc==0 then

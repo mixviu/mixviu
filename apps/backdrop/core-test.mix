@@ -48,7 +48,7 @@ $late=$c.settings_request($failed,$arrival)
 if not $late.start or $late.state.serial!=2 or $late.state.again then raise("SETTINGS","Reply first needs exactly one more read") end
 
 $queued=$c.settings_request($first,$arrival)
-if $queued.start or not $queued.state.again then raise("SETTINGS","Arrival during the first read must queue one read") end
+if $queued.start or $queued.state.serial!=1 then raise("SETTINGS","Arrival must wait for the first read") end
 for $reply in [$missing,nil]
   $done=$c.settings_reply($queued.state,$reply)
   if not $done.again or $done.busy then raise("SETTINGS","Failure must preserve the queued read") end
@@ -70,8 +70,28 @@ if $ok.error!=nil or $ok.again or $ok.busy or $c.settings_request($ok,$arrival).
 $hint=$c.settings_request($ok)
 if not $hint.start then raise("SETTINGS","Wallpaper hints must still read after success") end
 $lost=$c.settings_reply($hint.state,$missing)
-if $lost.error==nil or $c.settings_request($lost,$arrival).start then raise("SETTINGS","A later failed hint must not undo a successful read") end
-print("backdrop: late retarget, unchanged success and later hints pass")
+$restart=$c.settings_request($lost,$arrival)
+if $lost.error==nil or $lost.again or not $restart.start or $restart.state.serial!=$hint.state.serial+1 then
+  raise("SETTINGS","Registration after a failed wallpaper read must read once even after earlier success")
+end
+$restored=$c.settings_reply($restart.state,$same)
+if $restored.again or $restored.error!=nil or $c.settings_request($restored,$arrival).start then raise("SETTINGS","Recovery must stop registration reads") end
+
+-- A registration can beat the failed reply even on a restart.
+$early=$c.settings_request($hint.state,$arrival)
+if $early.start or not $c.settings_reply($early.state,nil).again then raise("SETTINGS","Keep an early restart through worker failure") end
+if $c.settings_reply($queued.state,$same).again then raise("SETTINGS","Success already covers registration") end
+-- A wallpaper hint may describe a change after the pending read took its snapshot.
+for $busy in [$hint.state,$early.state]
+  $pending=$c.settings_request($busy)
+  $answered=$c.settings_reply($pending.state,$same)
+  if $pending.start or not $answered.again then raise("SETTINGS","A hint during a successful read still needs a read") end
+  $follow=$c.settings_request($answered)
+  if not $follow.start or $follow.state.serial!=$busy.serial+1 or $c.settings_reply($follow.state,$same).again then
+    raise("SETTINGS","Read exactly once for the queued hint")
+  end
+end
+print("backdrop: late retarget, restart, unchanged success and queued hints pass")
 
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
 $engine=require("engine.mix")
