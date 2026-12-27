@@ -331,7 +331,7 @@ fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
         return Err(Refusal::Rate.into());
     }
     tx.execute(
-        "INSERT INTO mail_chat_rate VALUES (?1,?2)",
+        "INSERT INTO mail_chat_rate(account_id,reserved_at) VALUES (?1,?2)",
         params![account, now],
     )?;
     let reservation = tx.last_insert_rowid();

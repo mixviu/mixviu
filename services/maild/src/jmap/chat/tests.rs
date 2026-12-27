@@ -703,6 +703,87 @@ async fn mixed_query_state_is_shared_across_views_and_tracks_peer_changes() {
     assert_eq!(plain().await.unwrap()["queryState"], plain_state);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_list_reads_peers_with_the_mail_set_free() {
+    let f = Arc::new(Fixture::new().await);
+    f.send(f.alice, start(BOB, "one")).await;
+    create_account(&f.db, "zoe@example.com");
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let (reader, runtime) = (f.clone(), tokio::runtime::Handle::current());
+    let page = tokio::task::spawn_blocking(move || {
+        reader.store.mixed_page(
+            reader.alice,
+            crate::mailstore::chat::MixedQuery {
+                inbox: None,
+                text: None,
+                sort: Default::default(),
+                opts: Default::default(),
+                mode: crate::mailstore::chat::MixedMode::Chats,
+            },
+            |keys| {
+                let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(keys.len(), call + 1);
+                if call == 0 {
+                    // Another request writes to the set, and its peer is new.
+                    let (done, wait) = std::sync::mpsc::channel();
+                    let writer = reader.clone();
+                    runtime.spawn(async move {
+                        writer
+                            .send(writer.alice, start("zoe@example.com", "two"))
+                            .await;
+                        done.send(()).unwrap();
+                    });
+                    wait.recv_timeout(std::time::Duration::from_secs(20))
+                        .expect("the mail set is free while peers are read");
+                }
+                Ok(std::collections::HashMap::new())
+            },
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!((page.total, page.chats.len()), (2, 2));
+}
+
+#[tokio::test]
+async fn counts_left_behind_by_an_older_maild_are_mended_on_the_first_change() {
+    let mut f = Fixture::new().await;
+    let line = f.send(f.alice, start(BOB, "one")).await;
+    let id = line["chatId"].as_str().unwrap().to_owned();
+    let read = json!({"update":{(&id):{"readTo":1}}});
+    f.chat_call(f.bob, "Chat/set", read.clone()).await.unwrap();
+    assert_recount(&f, f.bob, 0);
+
+    // What is left after another maild marked the line read.
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.bob), |tx| {
+            tx.tx()
+                .execute("UPDATE mail_chats SET unread=1", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let open = |dir: &str| {
+        Arc::new(SqliteMailStore::new(
+            Arc::new(SqliteCasMds::open(f.root.path().join(dir)).unwrap()),
+            "example.com",
+        ))
+    };
+    // Close the first store before its files are opened again.
+    f.store = open("other");
+    f.store = open("mds");
+    f.store.set_push_sender(f.push.clone());
+    let mut changes = f.push.subscribe_types(f.bob, true).unwrap();
+    f.chat_call(f.bob, "Chat/set", read).await.unwrap();
+    assert_recount(&f, f.bob, 1);
+    let change = changes.try_recv().unwrap();
+    assert_eq!(change.chat.len(), 1);
+    let event = &change.chat[0];
+    assert_eq!((event.what, event.chat_id.as_str()), ("chat", id.as_str()));
+}
+
 #[tokio::test]
 async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     let f = Fixture::new().await;

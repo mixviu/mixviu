@@ -382,7 +382,7 @@ async fn lookup(
             ));
         }
         tx.execute(
-            "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
+            "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
             params![account, now],
         )?;
         let members = (member(&tx, "id", account)?, member(&tx, "email", to)?);
@@ -443,11 +443,9 @@ pub(in crate::jmap) async fn mixed_query(
                     .lock()
                     .map_err(|_| mds::Error::Other("account DB lock poisoned".into()))?;
                 let mut peers = std::collections::HashMap::new();
-                let mut seen = std::collections::HashSet::new();
                 for key in keys {
-                    if seen.insert(key)
-                        && let Some(peer) = member(&conn, "chat_key", key)
-                            .map_err(|err| mds::Error::Other(err.to_string()))?
+                    if let Some(peer) = member(&conn, "chat_key", key)
+                        .map_err(|err| mds::Error::Other(err.to_string()))?
                     {
                         peers.insert(
                             key.clone(),

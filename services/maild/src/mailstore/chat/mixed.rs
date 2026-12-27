@@ -2,7 +2,7 @@
 
 use super::{view::*, *};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 #[derive(Serialize)]
@@ -74,17 +74,49 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         query: MixedQuery,
-        peers: impl FnOnce(&[String]) -> mds::Result<HashMap<String, PeerSummary>>,
+        peers: impl Fn(&HashSet<String>) -> mds::Result<HashMap<String, PeerSummary>>,
     ) -> Result<MixedPage> {
         let set = account_id_to_setid(account);
+        let mut asked = HashSet::new();
+        let mut known = HashMap::new();
+        loop {
+            match self.mixed_page_at(&set, &query, &asked, &known) {
+                Err(mds::Error::SetNotFound(_)) if query.inbox.is_none() => {
+                    return Ok(MixedPage {
+                        ids: Vec::new(),
+                        chats: Map::new(),
+                        total: 0,
+                        state: "0:0:0:0".into(),
+                    });
+                }
+                Err(mds::Error::SetNotFound(_)) => {
+                    return Err(anyhow!(
+                        "Mixed Email/query accepts only the Inbox in inMailbox."
+                    ));
+                }
+                page => match page? {
+                    Ok(page) => return Ok(page),
+                    // The accounts DB is read with the mail set free: contact
+                    // media holds the accounts DB while it opens the set.
+                    Err(keys) => {
+                        known = peers(&keys)?;
+                        asked = keys;
+                    }
+                },
+            }
+        }
+    }
+
+    /// The page, or the peer keys to look up first when `asked` lacks one.
+    fn mixed_page_at(
+        &self,
+        set: &SetId,
+        query: &MixedQuery,
+        asked: &HashSet<String>,
+        peer_map: &HashMap<String, PeerSummary>,
+    ) -> mds::Result<std::result::Result<MixedPage, HashSet<String>>> {
         let requested = query.inbox.map(|id| id.0.to_string());
-        let empty = || MixedPage {
-            ids: Vec::new(),
-            chats: Map::new(),
-            total: 0,
-            state: "0:0:0:0".into(),
-        };
-        let page = self.mds.with_set_read(&set, |db| {
+        self.mds.with_set_read(set, |db| {
             let db = db.unchecked_transaction().map_err(sql)?;
             let inbox = lookup_special_use_container(&db,SPECIAL_USE_INBOX)?.map(|id| id.0.to_string());
             if requested.as_ref().is_some_and(|id| Some(id) != inbox.as_ref()) {
@@ -93,7 +125,6 @@ impl SqliteMailStore {
             let marked = has_schema(&db)?;
             let term = query.text.as_deref().map(mds::container::fts_match_expr);
             let mut candidates = Vec::new();
-            let mut peer_map = HashMap::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
             if marked {
                 let matches = if query.mode == MixedMode::Mail {
@@ -108,10 +139,9 @@ impl SqliteMailStore {
                 let headers = stmt.query_map([], |r| Ok((
                     r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-                let keys: Vec<_> = headers.iter().map(|(_,key,_,_)| key.clone()).collect();
-                // Lock order is mail set, then accounts DB. DB-first callers
-                // release their accounts guard before opening a mail set.
-                peer_map = peers(&keys)?;
+                if headers.iter().any(|(_,key,_,_)| !asked.contains(key)) {
+                    return Ok(Err(headers.into_iter().map(|(_,key,_,_)| key).collect()));
+                }
                 for (chat_id,peer_key,topic,newest) in headers {
                     let peer = peer_map.get(&peer_key);
                     // A folder-wide action compares the state across views.
@@ -197,15 +227,8 @@ impl SqliteMailStore {
             ).map_err(sql)?;
             let revision = if marked { chat_revision(&db)? } else { 0 };
             let state = format!("{email}:{mailbox}:{revision}:{}",peer_state.finish());
-            Ok(MixedPage { ids,chats,total,state })
-        });
-        match page {
-            Err(mds::Error::SetNotFound(_)) if requested.is_none() => Ok(empty()),
-            Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
-                "Mixed Email/query accepts only the Inbox in inMailbox."
-            )),
-            result => Ok(result?),
-        }
+            Ok(Ok(MixedPage { ids,chats,total,state }))
+        })
     }
 
     pub(crate) fn mailbox_snapshot(

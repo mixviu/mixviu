@@ -1748,7 +1748,7 @@ mod push_tests {
             assert!(check.await);
         }
         busy.join().unwrap();
-        assert!(due > tokio::time::Instant::now());
+        assert!(due >= tokio::time::Instant::now() + STREAM_AUTH_INTERVAL);
     }
 
     #[tokio::test]
