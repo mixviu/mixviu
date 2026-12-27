@@ -376,7 +376,13 @@ fn regions_apply_to_the_upright_picture() {
     );
     ok(
         &root,
-        &["redact", "oriented.webp", "upright.png", "--regions", "upright.json"],
+        &[
+            "redact",
+            "oriented.webp",
+            "upright.png",
+            "--regions",
+            "upright.json",
+        ],
     );
     assert_eq!(
         png_rgba(&fs::read(root.path().join("upright.png")).unwrap()),
