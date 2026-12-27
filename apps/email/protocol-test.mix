@@ -92,6 +92,7 @@ for $case in [[401,"SERVER"],[403,"SERVER"],[408,"UNREACHABLE"],[429,"UNREACHABL
   $answers=[{status:$case[0]}];equal(failure(fn()=connect($e)),[$case[1],"Token exchange HTTP "..to_string($case[0])])
   $answers=[{status:404},{status:$case[0]}];equal(failure(fn()=connect($e)),[$case[1],"Session HTTP "..to_string($case[0])])
   $answers=[{status:$case[0]}];equal(failure(fn()=call($e,$s,"Mailbox/get",{})),[$case[1],"JMAP HTTP "..to_string($case[0])])
+  $answers=[{status:$case[0]}];equal(failure(fn()=chained($e,$s,"Email",{})),[$case[1],"JMAP HTTP "..to_string($case[0])])
 end
 print("email protocol: unanswered requests pass")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}

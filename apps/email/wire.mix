@@ -119,7 +119,7 @@ fn wire_refresh($id)
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   return $out
 end
--- An account whose server gave no answer connects by itself: after 5 s, then at
+-- An account whose server gave no answer, or that got no worker, connects by itself: after 5 s, then at
 -- longer and longer gaps up to 5 minutes, and at once when the window gets the focus.
 -- $wire_retry holds the next gap of each account that is waiting. Every connect
 -- raises the account's generation, so a timer set before it does nothing.
@@ -132,14 +132,16 @@ fn wire_retry_later($id)
 end
 fn wire_retry($id,$generation)
   $e=wire_entry($id)
-  if $wire_retry[$id]==nil or $e==nil or $e.enabled==false or $generation!=($wire_generations[$id] ?? 0) or $wire_views[$id].state!="failed" then return end
+  if $wire_retry[$id]==nil or $e==nil or $e.enabled==false or $generation!=($wire_generations[$id] ?? 0) then return end
   $out=wire_start("email.account.connect",{id:$id},nil,"connect")
-  -- It could not even start: too many requests, or no worker.
-  if $out.rc!=0 or $wire_views[$id].state=="failed" then wire_retry_later($id) end
+  -- Refused, as too many requests are waiting.
+  if $out.rc!=0 then wire_retry_later($id) end
 end
 fn wire_retry_now()
   global $wire_retry
   for $id in keys($wire_retry)
+    -- One that is connecting now keeps its gap, or the focus could hold it at 5 s.
+    if $wire_views[$id].state!="failed" then continue end
     $wire_retry[$id]=5000
     wire_retry($id,$wire_generations[$id] ?? 0)
   end
@@ -272,7 +274,7 @@ fn wire_pump()
       $wire_pending=delete($wire_pending,$id)
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
-      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
+      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true};wire_retry_later($job.account) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end

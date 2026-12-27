@@ -13,6 +13,12 @@ $wire_sessions={local:{account:"a",raw:{}}}
 $wire_running={w1:true,w2:true,w3:true,w4:true}
 fn selection_cancel($account,$notice=false)
 end
+$timers={}
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  if $delay==nil then $timers=delete($timers,$id) else $timers[$id]={delay:$delay,value:$value} end
+end
 fn gold_rows($emails)
   return map($emails,fn($m)={key:$m.id})
 end
@@ -325,6 +331,7 @@ equal(len(asked()),2,"a new connect is started")
 $wire_pending={};$wire_waiting=[];$busy_kept=$wire_running;$wire_running={}
 $out=wire_refresh("local");$wire_running=$busy_kept
 equal([$out.rc,$out.body.message,$wire_views.local.state,asked()],[10,"Mail worker unavailable","failed",[]],"a connect that never started is reported")
+equal($timers["email-connect-local"].delay,5000,"and is tried again by itself")
 $wire_sessions=$session_kept;$active="local"
 $wire_running={};$out=wire_refresh("local");$wire_running=$busy_kept
 equal([$out.rc,$out.body.message,asked()],[10,"Mail worker unavailable",[]],"nor is a refresh of a connected account that never started")
@@ -335,12 +342,7 @@ $wire_sessions={};$out=wire_refresh("local")
 equal([$out.body.error_code,$out.body.hint!=nil,asked()],["NOT_CONNECTED",true,[]],"also when it is not connected")
 $entries[0].enabled=true
 -- A server that gave no answer is tried again, less and less often.
-$timers={}
--- lint: ignore MIX-W2313
-fn viu_timer($id,$delay,$value)
-  global $timers
-  if $delay==nil then $timers=delete($timers,$id) else $timers[$id]={delay:$delay,value:$value} end
-end
+$timers={};$wire_retry={}
 fn answer_connect($body)
   wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:0,body:{rc:10,body:$body}})
 end
@@ -361,8 +363,7 @@ for $gap in [5000,10000,20000,40000,80000,160000,300000,300000]
   wire_retry($due.account,$due.generation)
   equal(len(asked()),1,"a timer from before that connect does nothing")
   wire_retry_now()
-  equal(len(asked()),1,"nor does the window's focus while it connects")
-  $wire_retry.local=min(300000,$gap*2)
+  equal([len(asked()),$wire_retry.local],[1,min(300000,$gap*2)],"nor does the window's focus while it connects, and the gap stays")
   answer_connect($no_answer)
   wire_retry($due.account,$due.generation)
   equal(asked(),[],"nor does it after that connect failed too")
@@ -373,6 +374,10 @@ answer_connect($no_answer);equal($timers["email-connect-local"].delay,5000,"and 
 -- No worker to connect with: the next try still comes.
 $wire_waiting=[];$busy_kept=$wire_running;$wire_running={};fire();$wire_running=$busy_kept
 equal([$wire_views.local.error,$timers["email-connect-local"].delay,asked()],["Mail worker unavailable",10000,[]],"a try that never started is made again")
+-- Too many requests are waiting: the same.
+for $i=1 to 512 $wire_pending["other-"..to_string($i)]={command:"other",account:"other"} end
+fire();equal([len(asked()),$timers["email-connect-local"].delay],[512,20000],"a try that was refused is made again")
+$wire_pending={}
 fire();connected("email-wire-"..to_string($wire_sequence))
 equal([$wire_views.local.state,$wire_retry],["ready",{}],"once connected, nothing waits")
 $wire_pending={};$wire_waiting=[];$before=$wire_sequence
@@ -428,4 +433,7 @@ $wire_data=delete($wire_data,"local")
 $entries[0].enabled=true
 equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
 equal(wire_refresh("").body.message,"No account is selected","and so is having none")
+-- An account that is removed in the settings takes its tries with it.
+$wire_retry={local:5000};wire_session({state:{revision:2,values:{"email.accounts":[]}},confirmed:true})
+equal([$entries,$wire_retry],[[],{}],"nothing is left of a removed account")
 print("email refresh: start-up, mailbox change, search, sort, page, failure, deleted folder, catch-up and reconnect pass")

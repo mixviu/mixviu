@@ -145,7 +145,7 @@ fn chained($e,$s,$kind,$query)
   $get={accountId:$s.account};$get["#ids"]={resultOf:"q0",name:$kind.."/query",path:"/ids"}
   $calls=[[$kind.."/query",$query,"q0"],[$kind.."/get",$get,"g0"]]
   $r=post($e,$s,json_encode({using:$s.using,methodCalls:$calls}),true)
-  if $r.status!=200 then raise("SERVER","JMAP HTTP "..to_string($r.status)) end
+  if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
   $response=json_parse($r.body).methodResponses
   if type($response)!="list" or len($response)!=2 then raise("SERVER","Invalid JMAP response count") end
   for $i=0 to 1
