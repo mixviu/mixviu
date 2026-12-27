@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use dispatcher::state::{Dispatch, RedrawReason};
+use dispatcher::wayland::grab::paired::PopupPointerGrab;
 use dispatcher::wayland::{grab, layershell, sessionlock};
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-use smithay::desktop::{PopupKeyboardGrab, PopupPointerGrab, PopupUngrabStrategy, Window};
+use smithay::desktop::{PopupKeyboardGrab, PopupUngrabStrategy, Window};
 use smithay::output::{Output, Scale};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use uuid::Uuid;

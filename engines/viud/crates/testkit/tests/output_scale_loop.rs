@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 
 use dispatcher::state::Dispatch;
+use dispatcher::wayland::grab::paired::PopupPointerGrab;
 use dispatcher::wire::trait_::surface_event::{
     InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle,
 };
 use dispatcher::wire::trait_::wire_trait::WireTrait;
-use smithay::desktop::{PopupKeyboardGrab, PopupManager, PopupPointerGrab, Window};
+use smithay::desktop::{PopupKeyboardGrab, PopupManager, Window};
 use smithay::input::pointer::{ClickGrab, MotionEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::EventLoop;
