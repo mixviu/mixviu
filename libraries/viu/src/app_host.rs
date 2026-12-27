@@ -2451,8 +2451,7 @@ impl Host {
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
             ui.add_space(24.0);
-            ui.heading("Could not open application");
-            ui.label(&self.error);
+            open_error(ui, &self.error);
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
                 self.bus
@@ -2508,6 +2507,23 @@ impl Host {
             self.file_theme = candidate;
         }
     }
+}
+
+/// Why the application did not open, as text to select and a button that copies
+/// all of it. A long reason scrolls, so the button stays in the window.
+fn open_error(ui: &mut egui::Ui, message: &str) {
+    ui.heading("Could not open application");
+    if ui
+        .add(toolkit::button::PushButton::secondary("Copy"))
+        .clicked()
+    {
+        ui.ctx().copy_text(message.to_owned());
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(message).selectable(true).wrap());
+        });
 }
 
 /// The application's own error, on a line of its own at the foot of the window.
