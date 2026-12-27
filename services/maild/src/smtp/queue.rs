@@ -408,7 +408,15 @@ pub(crate) async fn recipient_accepted(
     data_reply: &str,
     rcpt_reply: &str,
 ) -> Result<()> {
-    set_recipient_result(conn, id, recipient, "delivered", data_reply, Some(rcpt_reply)).await
+    set_recipient_result(
+        conn,
+        id,
+        recipient,
+        "delivered",
+        data_reply,
+        Some(rcpt_reply),
+    )
+    .await
 }
 
 async fn set_recipient_result(
