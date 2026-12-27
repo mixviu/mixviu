@@ -334,6 +334,67 @@ equal([$out.rc,$out.body.error_code,$out.body.hint,asked()],[10,"NOT_CONNECTED",
 $wire_sessions={};$out=wire_refresh("local")
 equal([$out.body.error_code,$out.body.hint!=nil,asked()],["NOT_CONNECTED",true,[]],"also when it is not connected")
 $entries[0].enabled=true
+-- A server that gave no answer is tried again, less and less often.
+$timers={}
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  if $delay==nil then $timers=delete($timers,$id) else $timers[$id]={delay:$delay,value:$value} end
+end
+fn answer_connect($body)
+  wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:0,body:{rc:10,body:$body}})
+end
+fn fire()
+  $due=$timers["email-connect-local"].value
+  equal($due.kind,"connect","the app hands the timer to wire_retry")
+  wire_retry($due.account,$due.generation)
+  return $due
+end
+$no_answer={error_code:"SERVER",message:"No answer from https://example.test",retry:true}
+$wire_pending={};$wire_waiting=[];$active="other";$wire_data.local.boxes_error="no answer"
+wire_refresh("local");answer_connect($no_answer)
+for $gap in [5000,10000,20000,40000,80000,160000,300000,300000]
+  equal([$wire_views.local.state,$timers["email-connect-local"].delay,asked()],["failed",$gap,[]],"it waits before it tries again")
+  equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","nobody has to press Refresh")
+  $due=fire()
+  equal([$wire_views.local.state,asked()],["connecting",["email.account.connect"]],"then it connects")
+  wire_retry($due.account,$due.generation)
+  equal(len(asked()),1,"a timer from before that connect does nothing")
+  wire_retry_now()
+  equal(len(asked()),1,"nor does the window's focus while it connects")
+  $wire_retry.local=min(300000,$gap*2)
+  answer_connect($no_answer)
+  wire_retry($due.account,$due.generation)
+  equal(asked(),[],"nor does it after that connect failed too")
+end
+-- Someone comes back to the window.
+wire_retry_now();equal(asked(),["email.account.connect"],"the focus does not wait for the timer")
+answer_connect($no_answer);equal($timers["email-connect-local"].delay,5000,"and the gaps start again")
+-- No worker to connect with: the next try still comes.
+$wire_waiting=[];$busy_kept=$wire_running;$wire_running={};fire();$wire_running=$busy_kept
+equal([$wire_views.local.error,$timers["email-connect-local"].delay,asked()],["Mail worker unavailable",10000,[]],"a try that never started is made again")
+fire();connected("email-wire-"..to_string($wire_sequence))
+equal([$wire_views.local.state,$wire_retry],["ready",{}],"once connected, nothing waits")
+$wire_pending={};$wire_waiting=[];$before=$wire_sequence
+wire_retry("local",$wire_generations.local);wire_retry_now()
+equal($wire_sequence,$before,"and nothing connects again")
+-- An answer that says no is not asked for again: that could lock the account.
+$wire_data.local.boxes_error="no answer"
+for $refusal in [{error_code:"SERVER",message:"Token exchange HTTP 401"},{error_code:"NO_PASSWORD",message:"No password is saved"}]
+  $wire_sessions={};$timers={};$wire_retry={local:20000};wire_refresh("local");answer_connect($refusal);wire_retry_now()
+  equal([$timers,$wire_retry,asked()],[{},{},[]],"a refusal ends the tries")
+end
+equal(contains(wire_boxes_notice("local"),"Set a password"),true,"and says what is needed")
+-- The account is turned off or removed while it waits.
+for $change in ["off","removed"]
+  $kept=$entries;wire_refresh("local");answer_connect($no_answer)
+  if $change=="off" then $entries[0].enabled=false else $entries=[] end
+  $due=$timers["email-connect-local"].value;$timers={}
+  wire_retry($due.account,$due.generation);wire_retry_now()
+  equal([asked(),$timers],[[],{}],"an account that is "..$change.." is left alone, for good")
+  $entries=$kept;$wire_retry={}
+end
+$wire_sessions=$session_kept;$active="local";$wire_data.local.boxes_error=nil
 -- Settings point the account at another server: what came from the old one goes, so
 -- a refresh after a failed connect can't show a folder that only shares its id.
 fn config_migrate_start()
@@ -348,8 +409,9 @@ $mail_settings.source="settings";$box="work";$rows=[{key:"m"}];$wire_data.local=
 settings(merge($entries[0],{label:"Renamed"}))
 equal([$box,$wire_data.local.box,asked()],["work","work",[]],"a new name changes nothing on screen")
 $mailbox="Work";$selected="m";$mail_everything=true
-settings(merge($entries[0],{url:"https://other.test"}))
+$wire_retry={local:300000};settings(merge($entries[0],{url:"https://other.test"}))
 equal([$box,$rows,$wire_data.local],["",[],nil],"another server starts afresh")
+equal($wire_retry,{},"also with the tries to connect")
 equal([$mailbox,$selected,$mail_everything],["",nil,false],"with no folder named and nothing selected")
 $active="other";wire_refresh("local");$active="local";connected("email-wire-"..to_string($wire_sequence))
 equal(lists(),[["in",nil,nil]],"and its inbox opens")

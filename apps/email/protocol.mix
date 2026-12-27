@@ -79,8 +79,14 @@ fn http_read($e,$url,$method,$body,$token=nil)
   try
     return http($e,$url,$method,$body,$token)
   catch $message,$error
-    raise($error.code ?? "SERVER",read_failure($e,$message))
+    $told=read_failure($e,$message)
+    raise(if $told!=$message then "UNREACHABLE" else $error.code ?? "SERVER" end,$told)
   end
+end
+-- A server that is starting, busy or behind a gateway may answer later.
+-- Any other status is its answer.
+fn status_code($status)
+  return if contains([408,429],$status) or $status>=500 then "UNREACHABLE" else "SERVER" end
 end
 fn exchange($e)
   $base=rtrim($e.url,"/")
@@ -90,13 +96,13 @@ fn exchange($e)
     $t=json_parse($issued.body)
     if type($t.token)!="string" or $t.token=="" then raise("SERVER","The server issued an unusable token") end
     $token=$t.token
-  elif not contains([404,405],$issued.status) then raise("SERVER","Token exchange HTTP "..to_string($issued.status)) end
+  elif not contains([404,405],$issued.status) then raise(status_code($issued.status),"Token exchange HTTP "..to_string($issued.status)) end
   return $token
 end
 fn connect($e)
   $base=rtrim($e.url,"/");$token=exchange($e)
   $r=http_read($e,$base.."/.well-known/jmap","GET","",$token)
-  if $r.status!=200 then raise("SERVER","Session HTTP "..to_string($r.status)) end
+  if $r.status!=200 then raise(status_code($r.status),"Session HTTP "..to_string($r.status)) end
   $s=json_parse($r.body)
   for $key in ["apiUrl","uploadUrl","downloadUrl"]
     if type($s[$key])!="string" or $s[$key]=="" then raise("SERVER","Session has no "..$key) end
@@ -125,7 +131,7 @@ fn call($e,$s,$method,$args)
   global $email_protocol_transport
   $args.accountId=$s.account
   $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
-  if $r.status!=200 then raise("SERVER","JMAP HTTP "..to_string($r.status)) end
+  if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
   $reply=json_parse($r.body)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]

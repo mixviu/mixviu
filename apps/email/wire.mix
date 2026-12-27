@@ -5,7 +5,7 @@
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={};$wire_retry={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -118,6 +118,30 @@ fn wire_refresh($id)
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
   return $out
 end
+-- An account whose server gave no answer connects by itself: after 5 s, then at
+-- longer and longer gaps up to 5 minutes, and at once when the window gets the focus.
+-- $wire_retry holds the next gap of each account that is waiting. Every connect
+-- raises the account's generation, so a timer set before it does nothing.
+fn wire_retry_later($id)
+  global $wire_retry
+  $gap=$wire_retry[$id] ?? 5000
+  $wire_retry[$id]=min(300000,$gap*2)
+  viu_timer("email-connect-"..$id,$gap,{kind:"connect",account:$id,generation:$wire_generations[$id] ?? 0})
+end
+fn wire_retry($id,$generation)
+  $e=wire_entry($id)
+  if $wire_retry[$id]==nil or $e==nil or $e.enabled==false or $generation!=($wire_generations[$id] ?? 0) or $wire_views[$id].state!="failed" then return end
+  $out=wire_start("email.account.connect",{id:$id},nil,"connect")
+  -- It could not even start: too many requests, or no worker.
+  if $out.rc!=0 or $wire_views[$id].state=="failed" then wire_retry_later($id) end
+end
+fn wire_retry_now()
+  global $wire_retry
+  for $id in keys($wire_retry)
+    $wire_retry[$id]=5000
+    wire_retry($id,$wire_generations[$id] ?? 0)
+  end
+end
 -- Ask for the folder list. If it can't be asked for or doesn't come, the account
 -- keeps the reason and the status line shows it until a list arrives: until then
 -- the list on screen can still name a deleted folder.
@@ -158,11 +182,11 @@ fn wire_boxes_notice($id)
   $reason=($wire_data[$id] ?? {}).boxes_error
   -- One that is turned off is not going to connect.
   if $reason==nil or (wire_entry($id) ?? {}).enabled==false then return "" end
-  -- Connecting brings the list. After one that failed, only Refresh tries again,
-  -- and with no password saved that fails too.
+  -- Connecting brings the list. After one that was refused, only Refresh tries
+  -- again, and with no password saved that fails too.
   if $wire_sessions[$id]==nil then
     $state=($wire_views[$id] ?? {}).state
-    if $state=="failed" then return " — The folder list may be out of date. Refresh to connect again" end
+    if $state=="failed" and $wire_retry[$id]==nil then return " — The folder list may be out of date. Refresh to connect again" end
     if $state=="no_password" then return " — The folder list may be out of date. Set a password in Email Settings to connect" end
     return " — The folder list may be out of date until the account connects"
   end
@@ -259,7 +283,7 @@ fn wire_accounts()
   return map($entries,fn($e)=merge({id:$e.id,name:$e.label,url:$e.url,email:$e.user,ca_path:$e.ca_file,enabled:$e.enabled ?? true,signature:$e.signature ?? "",identities:$e.identities ?? [],default:$e.id==$default,has_password:false,state:if $e.enabled==false then "disabled" else "connecting" end,error:nil,session:nil,unread:0,migrating:$config_migration!=nil},$wire_views[$e.id] ?? {}))
 end
 fn wire_session($update)
-  global $entries,$active,$mail_settings,$wire_sessions,$wire_views,$wire_data,$wire_generations,$connected,$box,$boxes,$rows,$total,$offset,$message,$mail_emails,$mail_selection,$mail_focus,$status
+  global $wire_retry,$entries,$active,$mail_settings,$wire_sessions,$wire_views,$wire_data,$wire_generations,$connected,$box,$boxes,$rows,$total,$offset,$message,$mail_emails,$mail_selection,$mail_focus,$status
   if $fixture then return end
   $state=$update.state
   if $state==nil then return end
@@ -278,7 +302,7 @@ fn wire_session($update)
   for $removed in $old
     if not any($entries,fn($e)=$e.id==$removed.id) then
       $wire_generations[$removed.id]=($wire_generations[$removed.id] ?? 0)+1
-      $wire_sessions=delete($wire_sessions,$removed.id);$wire_views=delete($wire_views,$removed.id);$wire_data=delete($wire_data,$removed.id)
+      $wire_sessions=delete($wire_sessions,$removed.id);$wire_views=delete($wire_views,$removed.id);$wire_data=delete($wire_data,$removed.id);$wire_retry=delete($wire_retry,$removed.id)
     end
   end
   $mail_settings.default_account=$v["email.default_account"]
@@ -301,7 +325,7 @@ fn wire_session($update)
   for $e in $entries
     $previous=filter($old,fn($a)=$a.id==$e.id)
     if len($previous)==0 or $previous[0].url!=$e.url or $previous[0].user!=$e.user or $previous[0].ca_file!=$e.ca_file or $previous[0].enabled!=$e.enabled then
-      $wire_sessions=delete($wire_sessions,$e.id)
+      $wire_sessions=delete($wire_sessions,$e.id);$wire_retry=delete($wire_retry,$e.id)
       -- At another server or for another user, a folder id means something else.
       if len($previous)>0 and ($previous[0].url!=$e.url or $previous[0].user!=$e.user) then
         $wire_data=delete($wire_data,$e.id)
@@ -321,7 +345,7 @@ fn wire_completed($d)
   if $push_job.args._push_epoch!=nil then push_finished($push_job.args._push_epoch) end
 end
 fn wire_apply_completed($d)
-  global $wire_pending,$wire_sessions,$wire_views,$wire_data,$entries,$session,$boxes,$box,$rows,$total,$offset,$selected,$message,$reader,$account,$mailbox,$connected,$revision,$status,$mail_emails,$mail_selection,$mail_focus,$reader_markdown,$reader_detected,$reader_auto,$wire_running,$mail_form,$mail_everything
+  global $wire_retry,$wire_pending,$wire_sessions,$wire_views,$wire_data,$entries,$session,$boxes,$box,$rows,$total,$offset,$selected,$message,$reader,$account,$mailbox,$connected,$revision,$status,$mail_emails,$mail_selection,$mail_focus,$reader_markdown,$reader_detected,$reader_auto,$wire_running,$mail_form,$mail_everything
   $id=$d.tag.owner.id;$job=$wire_pending[$id]
   if $job==nil then wire_pump();return end
   $wire_pending=delete($wire_pending,$id)
@@ -401,6 +425,7 @@ fn wire_apply_completed($d)
   end
   if $job.command=="email.account.connect" then
     if $answer.rc!=0 then $wire_views[$job.account]={state:if $answer.body.error_code=="NO_PASSWORD" then "no_password" else "failed" end,error:if $answer.body.error_code=="NO_PASSWORD" then nil else $answer.body.message end,has_password:$answer.body.error_code!="NO_PASSWORD"} end
+    if $answer.rc!=0 and $answer.body.retry==true then wire_retry_later($job.account) else $wire_retry=delete($wire_retry,$job.account) end
     if $answer.rc==0 and $job.account==$active then
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes
