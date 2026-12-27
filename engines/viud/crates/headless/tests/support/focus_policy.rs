@@ -1602,21 +1602,40 @@ fn window_menu_key_holds_keyboard_and_restores_focus() {
     key(&f, "Alt_L", "release");
     assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("a")["id"]);
 
+    // Alt goes down under the menu and up after the chord closed it. The client
+    // gets neither key, but must not be left believing that Alt is held.
+    const MOD_ALT: u32 = 8;
     key(&f, "Alt_L", "press");
     key(&f, "space", "tap");
     key(&f, "Alt_L", "release");
     await_event(&mut f, 7, true);
-    f.focus("b", true);
+    f.pump_for(40);
+    let codes = f.a.state.key_codes.len();
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
     await_event(&mut f, 8, false);
-    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("b")["id"]);
+    f.pump_for(40);
+    assert_eq!(f.a.state.keyboard_mods & MOD_ALT, MOD_ALT);
+    key(&f, "Alt_L", "release");
+    f.pump_for(40);
+    assert_eq!(f.a.state.keyboard_mods & MOD_ALT, 0);
+    assert_eq!(f.a.state.key_codes.len(), codes);
 
     key(&f, "Alt_L", "press");
     key(&f, "space", "tap");
     key(&f, "Alt_L", "release");
     await_event(&mut f, 9, true);
+    f.focus("b", true);
+    await_event(&mut f, 10, false);
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("b")["id"]);
+
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    key(&f, "Alt_L", "release");
+    await_event(&mut f, 11, true);
     let closed = f.row("b")["id"].clone();
     f.b.destroy_window();
-    await_event(&mut f, 10, false);
+    await_event(&mut f, 12, false);
     assert_ne!(f.human_pointer()["keyboard_focus"]["id"], closed);
 
     f.bus.call(

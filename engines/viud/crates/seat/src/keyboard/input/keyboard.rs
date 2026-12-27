@@ -357,6 +357,11 @@ fn input_event<I: InputBackend>(
                 time,
                 mods_changed,
             );
+        } else if mods_changed {
+            // A modifier that went down under the menu was listed as held on
+            // the enter after it closed. The client gets no key for it, but
+            // must hear that it went up. Without a focus this does nothing.
+            keyboard.advertise_modifier_state(&mut _loop.state);
         }
         return;
     }
