@@ -1375,13 +1375,11 @@ fn alt_gestures_and_focus_loss_do_not_open_menus() {
                     source: egui::MouseWheelSource::Unknown,
                     modifiers: Modifiers::ALT,
                 }),
-                "tab" => h.event(Event::Key {
-                    key: Key::Tab,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::ALT,
-                }),
+                "tab" => {
+                    for pressed in [true, false] {
+                        h.event(key_event(Key::Tab, pressed, Modifiers::ALT));
+                    }
+                }
                 "focus" => h.event(Event::WindowFocused(false)),
                 _ => unreachable!(),
             }
