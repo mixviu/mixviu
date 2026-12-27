@@ -394,8 +394,23 @@ try
     contains($message,"step: probe") and contains($message,"Top bar missing"),"Failed probe did not record its step and rollback")
   expect(not any($fixture.commands,fn($argv)=$argv[1] == "rollback"),"Upgrade rolled back the guest itself")
   $fixture.steps = []
+  -- A release folder downloaded whole holds a revocation list too.
+  $inside = concat($upgrade_local,["--revoked-file",$upgrade_local[1] .. "/revoked_signers"])
+  $create = install_parse(concat(["--id","246","--yes"],$inside))
+  $stage = $base .. "/inside"
+  mkdir($stage)
+  for $call in [
+    fn()=install_execute(install_parse(concat(["--id","246","--yes","upgrade"],$inside)),"example.org",$upgrade_io),
+    fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart")
+  ]
+    $message = rejected($call,"TRUST","--revoked-file /path/to/revoked_signers")
+    expect(contains($message,"copy " .. shell_quote(realpath($inside[1]) .. "/revoked_signers")) and
+      len(split($message,$install_command)) == 2 and not contains($message,"Retry with"),"Expected one install command: " .. $message)
+  end
+  expect(len($fixture.steps) == 0,"A refused revocation list reached the guest")
   write_file($upgrade_local[1] .. "/install.mix","tampered\n")
-  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
+  expect(contains($message,"Retry with " .. $install_command),"A refusal without a command lost its retry line")
   expect(len($fixture.steps) == 0,"A tampered release reached the guest")
 finally
   remove_dir($base)
