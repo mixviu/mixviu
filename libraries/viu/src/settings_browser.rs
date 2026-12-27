@@ -598,6 +598,12 @@ pub(crate) fn typed_edit(ctx: &egui::Context, key: egui::Id, accepted: &str, edi
     });
 }
 
+/// Show the owner's text again. An owner that refuses an edit publishes nothing
+/// new, so typed text must not outlive the typing.
+pub(crate) fn typed_done(ctx: &egui::Context, key: egui::Id) {
+    ctx.data_mut(|data| data.remove_temp::<(String, Vec<String>)>(key));
+}
+
 fn record(geometry: &mut BTreeMap<String, Rect>, id: &str, suffix: &str, response: &Response) {
     geometry.insert(format!("{id}.{suffix}"), response.rect);
     let key = egui::Id::unique((id, "browser-focus"));
