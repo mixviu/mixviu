@@ -1306,6 +1306,33 @@ hint: {{widget: "text", optional: true, shrink: 0, size: 11, text: "Hint"}}
 }
 
 #[test]
+fn an_optional_line_stays_beside_a_list_that_scrolls() {
+    for (scroll, shown) in [(true, true), (false, false)] {
+        let source = format!(
+            r#"---
+scene: 1
+name: list-optional
+citizen: test
+---
+```mix
+root: {{widget: "column", min_height: 90, max_height: 90, children: ["pane", "hint"]}}
+pane: {{widget: "list", scroll: {scroll}, min_height: 0, max_height: 80, row_height: 40, row: "item", rows: [{{id: "a", cells: []}}, {{id: "b", cells: []}}, {{id: "c", cells: []}}]}}
+item: {{widget: "text", size: 11, text: "= $item.id"}}
+hint: {{widget: "text", optional: true, shrink: 0, size: 11, text: "Hint"}}
+```
+"#
+        );
+        let mut scene = SceneUi::new(content(&source, None, false));
+        clock_frame(&mut scene, 90., &mut readback::Readback::default());
+        let nodes = &scene.layout.nodes;
+        assert_eq!(nodes.contains_key("hint"), shown, "{nodes:?}");
+        if scroll {
+            assert_eq!(scene.layout.lists["pane"].content_height, 120.);
+        }
+    }
+}
+
+#[test]
 fn width_never_takes_fitted_text_below_a_fractional_floor() {
     let mut desktop = settings::Desktop::default();
     desktop.ui.text_scale = 1.25;
