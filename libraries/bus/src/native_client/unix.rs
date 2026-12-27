@@ -556,6 +556,7 @@ impl VerifiedCommand {
             context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
             refusal: None,
+            arrival: std::time::Instant::now(),
         }
     }
     /// What the receive owner owes this delivery. Check this before the command:
