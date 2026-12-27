@@ -243,7 +243,9 @@ pub(super) fn keyboard_held(lp: &mut Loop) -> bool {
 }
 
 pub(super) fn toggle_from_key(lp: &mut Loop) -> bool {
-    if keyboard_held(lp) {
+    service(lp);
+    // Any open menu, also one the mouse or the Bus opened.
+    if lp.inner.comp.window_menu.is_some() {
         close(lp);
         return true;
     }

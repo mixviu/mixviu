@@ -859,6 +859,8 @@ impl BindingState {
     }
 
     /// The menu's synchronous admission failed. Release ownership back to the client.
+    /// `menu_key_pressed` stays: it keeps a repeat of this same press from
+    /// opening a menu if the reason for the refusal goes away meanwhile.
     pub fn decline_menu_press(&mut self, keycode: u32) {
         self.intercepted.remove(&keycode);
     }

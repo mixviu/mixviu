@@ -327,6 +327,7 @@ fn input_event<I: InputBackend>(
     );
 
     // XKB's group action owns Alt+Space when the layout switch is configured.
+    // This holds for the menu below and for the binding table further down.
     let binding_sym = binding_sym.filter(|sym| {
         *sym != smithay::input::keyboard::keysyms::KEY_space
             || keysym.raw() == smithay::input::keyboard::keysyms::KEY_space

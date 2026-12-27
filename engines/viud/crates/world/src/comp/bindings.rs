@@ -640,12 +640,14 @@ pub fn menu_key(
     if chord && key(lp, keycode, pressed, keysym, modifiers) {
         return true;
     }
+    let modifier =
+        keysym.is_some_and(|sym| smithay::input::keyboard::Keysym::new(sym).is_modifier_key());
     let bindings = &mut lp.inner.comp.bindings;
     // Keep the side-specific modifier and release latches current without firing user rows.
     bindings.user.edge(keycode, pressed, true);
     bindings.last_edge = Some(KeyEdge {
         took: true,
-        modifier: false,
+        modifier,
     });
     if !pressed {
         bindings.menu_keys.remove(&keycode);

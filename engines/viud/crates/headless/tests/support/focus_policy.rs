@@ -1734,6 +1734,19 @@ fn window_menu_key_respects_fullscreen_modal_and_agent_focus() {
         2,
         "a plain key gets its press and its release"
     );
+    // The chord also closes a menu that it did not open.
+    f.bus.call(COMP, "comp.window.menu", window.clone());
+    chord(&f, "human", None);
+    f.pump_for(60);
+    let events = f.bus.call("headless-observer", "observer.menu", json!({}))["events"].clone();
+    let opens: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["body"]["open"].clone())
+        .collect();
+    assert_eq!(opens, [true, false, true, false], "{events}");
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], window["id"]);
     drop(_observer);
     drop(f);
 
