@@ -2259,6 +2259,8 @@ mod tests {
 
     #[test]
     fn the_fetch_ignores_proxy_variables() {
+        use crate::ports::Start as _;
+
         // A proxy that only counts: a fetch that honoured HTTP_PROXY would
         // send its GET here, a host the inventory never named.
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2279,7 +2281,7 @@ mod tests {
         for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
             child.env(name, &url);
         }
-        let out = child.output().unwrap();
+        let out = child.start_for_output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
