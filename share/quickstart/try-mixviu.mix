@@ -33,7 +33,7 @@ fn refuse($code,$message)
 end
 
 -- The last published release: what a source build or a nightly installs.
-$published_release = "1.0.0-preview.1"
+$published_release = "1.0.0-alpha.2"
 
 -- A release build names itself in `mix --version --json`; that is the release
 -- to install. A nightly's tag is not v<version>, so it falls back too.
