@@ -3560,6 +3560,10 @@ fn register_window_stats(
 }
 /// Headless access to the real owner for integration tests. Never opens a
 /// native window; only available with the existing test-support feature.
+#[cfg(all(test, feature = "test-support"))]
+#[path = "../../../lab/messages-pane/window.rs"]
+mod messages_pane_lab;
+
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {

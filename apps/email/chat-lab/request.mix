@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+fn call($config,$method,$args)
+  $body={using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","https://mixviu.ai/jmap/chat"],
+    methodCalls:[[$method,merge({accountId:$config.account},$args),"chat"]]}
+  $request={url:$config.base.."/jmap",method:"POST",body:json_encode($body),
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "..$config.token},
+    ca_pem:$config.ca_pem,timeout:3,max_response:16777216}
+  $started=monotonic()
+  $r=viu_http($request)
+  $fetched=monotonic()
+  if $r.status!=200 then raise("CHAT","Connection lost. Retry checks whether the line went through.") end
+  $answer=json_parse($r.body).methodResponses[0]
+  if $answer[0]!=$method then raise("CHAT",$answer[1].description ?? "Chat call refused") end
+  return {data:$answer[1],started:$started,fetched:$fetched}
+end
+
+fn run_request($a)
+  try
+    if $a.op=="send" then
+      $r=call($a.config,"Email/set",{create:{line:{"https://mixviu.ai/jmap/chat":{
+        id:$a.chat,lineId:$a.line.lineId,text:$a.line.text}}}})
+      if $r.data.created.line==nil then raise("CHAT",$r.data.notCreated.line.description ?? "Line refused") end
+      $r.data=$r.data.created.line
+    elif $a.op=="email" then
+      $r=call($a.config,"Email/get",{ids:[$a.config.email_id],properties:["subject","preview"]})
+    else
+      $r=call($a.config,"Chat/lines",$a.query)
+    end
+    return $r
+  catch $message
+    return {error:$message}
+  end
+end

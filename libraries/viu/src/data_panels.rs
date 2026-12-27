@@ -360,15 +360,42 @@ pub fn draw(
     } else {
         egui::ScrollArea::vertical()
     };
-    let rect = scroll
-        .id_salt((id, widget.properties["document"].as_str().unwrap_or("")))
+    let scroll_id = (id, widget.properties["document"].as_str().unwrap_or(""));
+    let jump_key = ui.make_persistent_id((scroll_id, "jump-bottom"));
+    let jump = widget.properties["jump_bottom"].as_u64();
+    let jump_now = jump.is_some_and(|revision| ui.data_mut(|data| {
+        let previous = data.get_temp::<u64>(jump_key);
+        data.insert_temp(jump_key, revision);
+        previous != Some(revision)
+    }));
+    let output = scroll
+        .id_salt(scroll_id)
         .auto_shrink([false, false])
         .max_height(height)
         .stick_to_bottom(widget.properties["stick_to_bottom"] == true)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             render(ui);
-        })
-        .inner_rect;
-    ui.interact(rect, ui.make_persistent_id(id), egui::Sense::hover())
+            if jump_now {
+                ui.scroll_to_rect_animation(
+                    egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO),
+                    Some(egui::Align::BOTTOM),
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+        });
+    if widget.properties["report_scroll"] == true {
+        let key = output.id.with("at-bottom");
+        let offset = output.state.offset.y;
+        let at_bottom = output.content_size.y - output.inner_rect.height() - offset <= 1.0;
+        let changed = ui.data_mut(|data| {
+            let previous = data.get_temp::<bool>(key);
+            data.insert_temp(key, at_bottom);
+            previous != Some(at_bottom)
+        });
+        if changed {
+            events.push(Intent {id:id.clone(), action:"scroll".into(), value:json!({"at_bottom":at_bottom,"offset":offset})});
+        }
+    }
+    ui.interact(output.inner_rect, ui.make_persistent_id(id), egui::Sense::hover())
 }

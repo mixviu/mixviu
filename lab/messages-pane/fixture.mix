@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+fn check($condition,$message)
+  if not $condition then raise("MESSAGES_FIXTURE",$message) end
+end
+
+fn port($ip="127.0.0.1")
+  $socket=tcp_listen($ip,0)
+  $address=tcp_local_addr($socket)
+  tcp_close($socket)
+  return $address.port
+end
+
+fn launch($argv,$environment,$log)
+  return spawn($argv,{env:$environment,clear_env:true,die_with_parent:true,exit_event:true,
+    stdout:{file:$log},stderr:{file:$log..".err"}})
+end
+
+fn boot($n)
+  $n.pid=launch([$n.maild,"--config",$n.config,"serve"],$n.env,$n.root.."/maild.log")
+  $deadline=monotonic()+12
+  loop
+    $r=http_request("GET",$n.base.."/.well-known/jmap",nil,{}, {timeout:1,max_redirects:0,ca_file:$n.cert})
+    if $r.status==401 then break end
+    check(process_alive($n.pid) and monotonic()<$deadline,"maild startup: "..read_file($n.root.."/maild.log.err"))
+    sleep(0.025)
+  end
+  return $n
+end
+
+fn http($client,$method,$path,$body=nil,$mime="application/json")
+  $auth=if $client.token!=nil then "Bearer "..$client.token else "Basic "..base64_encode($client.user..":"..$client.password) end
+  $r=http_request($method,$client.base..$path,$body,{Authorization:$auth,"Content-Type":$mime},
+    {timeout:8,max_redirects:0,ca_file:$client.ca})
+  check($r.status>=200 and $r.status<300,$method.." "..$path.." returned "..($r.status ?? 0).." "..($r.error ?? $r.body ?? ""))
+  return json_parse($r.body)
+end
+
+fn jmap_call($client,$name,$arguments={})
+  $r=http($client,"POST","/jmap",json_encode({
+    using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","https://mixviu.ai/jmap/chat"],
+    methodCalls:[[$name,merge({accountId:$client.account},$arguments),"lab"]]})).methodResponses[0]
+  check($r[0]==$name,json_encode($r))
+  return $r[1]
+end
+
+fn login_fixture($n,$user,$peer,$password)
+  $client={base:$n.base,user:$user,password:$password,ca:$n.cert}
+  $session=http($client,"GET","/.well-known/jmap")
+  $client.account=$session.primaryAccounts["urn:ietf:params:jmap:mail"]
+  $client.token=http($client,"POST","/auth/tokens/issue",json_encode({label:"messages pane fixture"})).token
+  $client=delete($client,"password")
+  $mailboxes=jmap_call($client,"Mailbox/get").list
+  $inbox=filter($mailboxes,fn($b)=$b.name=="Inbox")[0].id
+  $raw="From: "..$peer.."\r\nTo: "..$user.."\r\nSubject: Fixture email\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe workshop booking is confirmed for Thursday.\r\n"
+  $blob=http($client,"POST","/jmap/upload/"..$client.account,$raw,"message/rfc822")
+  $boxes={};$boxes[$inbox]=true
+  $email=jmap_call($client,"Email/import",{emails:{one:{blobId:$blob.blobId,mailboxIds:$boxes}}}).created.one.id
+  $client.email_id=$email
+  $client.peer=$peer
+  $client.peer_name=if starts_with($peer,"alex") then "Alex" else "Sam" end
+  $client.ca_pem=read_file($n.cert)
+  return $client
+end
+
+fn start($bin)
+  $root=trim(run_argv_must(["mktemp","-d","/tmp/messages-pane.XXXXXXXX"]))
+  chmod($root,0o711)
+  for $sub in ["etc/noded","var/noded","run","home","cache","data"]
+    mkdir($root.."/"..$sub,{parents:true})
+  end
+  $names=["maild","chat-alex","chat-sam"]
+  $owner=trim(run_argv_must(["id","-un"]))
+  $owners={}
+  for $name in $names $owners[$name]=$owner end
+  $keys=$root.."/keys.db"
+  $keycmd=[$bin.."/mix","mesh","--mesh","example.test","--secrets-db",$keys]
+  run_argv_must(concat($keycmd,["genesis"]))
+  chmod($keys,0o600)
+  $genesis=trim(run_argv_must(concat($keycmd,["pubkey"])))
+  run_argv_must(concat($keycmd,["d2-gen","fixture"]))
+  $pub=trim(run_argv_must(concat($keycmd,["d2-pubkey","fixture"])))
+  $bus_port=port("127.0.0.2")
+  $inventory=$root.."/inventory.mix"
+  write_file($inventory,data_encode({inventory:{unsigned:true,schema_version:1,mesh:"example.test",
+    subnet:"127.0.0.0/24",epoch:1,hub:["fixture"],members:[{name:"fixture",mesh_ip:"127.0.0.2",
+      bus:true,status:"active",noded_port:$bus_port,credentials:[{kind:"d2",pubkey:$pub,from_epoch:1}]}]}}))
+  run_argv_must(concat($keycmd,["sign",$inventory,"--out",$root.."/var/noded/inventory.signed"]))
+  write_file($root.."/etc/noded/genesis.pub",$genesis.."\n")
+  $key_db=sqlopen($keys)
+  $seed=sqlexec($key_db,"SELECT password FROM secrets WHERE vnode=? AND service='mesh-d2'",["fixture"])[0].password
+  write_new($root.."/etc/noded/d2.seed",$seed,0o600)
+  $socket=$root.."/run/bus.sock"
+  $node_config=$root.."/etc/node.conf.mix"
+  write_new($node_config,data_encode({node:"fixture",wg_ip:"127.0.0.2",
+    noded:{port:$bus_port,unix_socket:$socket,admission:"enforce",remote_policy:"enforce",frame_policy:"enforce",name_owners:$owners}}),0o600)
+  write_file($root.."/etc/mesh.conf.mix",data_encode({node_name:"fixture",peers:[]}))
+  $env={PATH:$bin..":/opt/mix/bin:/usr/local/bin:/usr/bin:/bin",HOME:$root.."/home",XDG_CONFIG_HOME:$root.."/etc",
+    XDG_STATE_HOME:$root.."/var",XDG_DATA_HOME:$root.."/data",XDG_CACHE_HOME:$root.."/cache",XDG_RUNTIME_DIR:$root.."/run",
+    MIX_ETC:$root.."/etc",MIX_RUN:$root.."/run",MIX_VAR:$root.."/var",MIX_NODE_CONFIG:$node_config,
+    MIX_BUS_SOCKET:$socket,MIX_NODED_URL:"",MIX_BROKER_ACCOUNT:$owner,MESSAGES_PANE_FIXTURE:$root,RUST_LOG:"warn"}
+  $node=launch([$bin.."/noded","serve","--no-monitor","--no-log"],$env,$root.."/noded.log")
+  $deadline=monotonic()+8
+  while not exists($socket)
+    check(process_alive($node) and monotonic()<$deadline,"noded startup: "..read_file($root.."/noded.log.err"))
+    sleep(0.02)
+  end
+  $addr="127.0.0.1:"..port()
+  $n={root:$root,env:$env,base:"https://"..$addr,cert:$root.."/cert.pem",config:$root.."/etc/maild.conf.mix",maild:$root.."/maild",node:$node}
+  symlink($bin.."/mixd",$n.maild)
+  $key=$root.."/key.pem"
+  run_argv_must(["openssl","req","-x509","-newkey","ed25519","-keyout",$key,"-out",$n.cert,"-days","1","-nodes",
+    "-subj","/CN=example.test","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:FALSE"])
+  chmod($key,0o600)
+  write_new($n.config,data_encode({listen:$addr,base_url:$n.base,hostname:"example.test",
+    database_path:$root.."/mail.db",blob_dir:$root.."/blobs",mds_dir:$root.."/mds",
+    smtp_inbound:"127.0.0.2:"..port("127.0.0.2"),smtp_smtps:"127.0.0.3:"..port("127.0.0.3"),imap_imaps:"127.0.0.4:"..port("127.0.0.4"),
+    tls_cert:$n.cert,tls_key:$key,remote_delivery:false,spam_enabled:false}),0o600)
+  $n=boot($n)
+  $cli=[$n.maild,"--config",$n.config]
+  run_argv_must(concat($cli,["domain","add","example.test"]),{env:$env,clear_env:true})
+  $password=uuid()
+  $addresses=["alex@example.test","sam@example.test"]
+  for $address in $addresses
+    run_argv_must(concat($cli,["account","add",$address,"--stdin"]),{env:$env,clear_env:true,stdin:$password.."\n"})
+  end
+  $n.alex=login_fixture($n,$addresses[0],$addresses[1],$password)
+  $n.sam=login_fixture($n,$addresses[1],$addresses[0],$password)
+  return $n
+end
+
+fn line($client,$chat,$text,$id=uuid())
+  $r=jmap_call($client,"Email/set",{create:{line:{"https://mixviu.ai/jmap/chat":{id:$chat,lineId:$id,text:$text}}}})
+  check($r.created.line!=nil,json_encode($r))
+  return $r.created.line
+end
+
+fn profile($node,$client,$options={})
+  $name=split($client.user,"@")[0]
+  $path=$node.root.."/"..$name..".json"
+  if exists($path) then write_file($path,json_encode(merge($client,$options)))
+  else write_new($path,json_encode(merge($client,$options)),0o600) end
+  return $path
+end

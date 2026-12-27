@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$f=require("fixture.mix")
+$bin=realpath(args()[0] ?? "/opt/mix/bin")
+$app=realpath(path_join(dirname(script_path()),"../../apps/email/chat-lab"))
+$f.check(is_file($bin.."/viu"),"Pass the directory containing the lab-built mix, mixd, noded and viu")
+$wayland=env("WAYLAND_DISPLAY","")
+$f.check($wayland!="","Run the two-window launcher on a Wayland desk")
+if not starts_with($wayland,"/") then $wayland=env("XDG_RUNTIME_DIR").."/"..$wayland end
+$n=$f.start($bin)
+$chat=$f.jmap_call($n.alex,"Chat/lines").id
+$samples=[
+  "Are we still on for the workshop Thursday?",
+  "Yes. I booked the room from 10.",
+  "I'll bring the spare monitor.",
+  "Thanks. I'll leave the cable by the door."
+]
+for $i=0 to 27
+  $f.line(if $i%2==0 then $n.alex else $n.sam end,$chat,$samples[$i%4])
+end
+$e=merge($n.env,{WAYLAND_DISPLAY:$wayland})
+$a=$f.launch([$bin.."/viu","run",$app,"--service","chat-alex","--title","Messages · Alex",$f.profile($n,$n.alex)],$e,$n.root.."/alex.log")
+$b=$f.launch([$bin.."/viu","run",$app,"--service","chat-sam","--title","Messages · Sam",$f.profile($n,$n.sam)],$e,$n.root.."/sam.log")
+print("Fixture windows and logs: "..$n.root)
+while process_alive($a) or process_alive($b)
+  sleep(0.25)
+end

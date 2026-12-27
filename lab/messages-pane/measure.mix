@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$f=require("fixture.mix")
+$opts=args()
+$group=$opts[0] ?? "smoke"
+$size=to_number($opts[1] ?? "36")
+$target=realpath(env("CARGO_TARGET_DIR","target"))
+$bin=$target.."/debug"
+$repo=realpath(path_join(dirname(script_path()),"../.."))
+$app=$repo.."/apps/email/chat-lab"
+$n=$f.start($bin)
+print("CHAT_ROOT "..$n.root)
+print("CHAT_HOST "..trim(run_argv_must(["uname","-nrm"])))
+print(run_argv_must(["lscpu"],{max_output:2200}))
+print(run_argv_must(["uptime"]))
+print(run_argv_must(["ps","-eo","pid,comm,pcpu","--sort=-pcpu"],{max_output:1800}))
+$chat=$f.jmap_call($n.alex,"Chat/lines").id
+if $group!="cold" and $size>0 then
+  $started=monotonic()
+  for $i=1 to $size
+    $f.line(if $i%2==0 then $n.alex else $n.sam end,$chat,"Fixture history "..$i)
+  end
+  print("CHAT_SEED "..json_encode({count:$size,seconds:monotonic()-$started}))
+end
+$long=contains(["full","append"],$group)
+$options={trace:true,direct:$group=="direct",unbounded:$long,hold:if $long then $size else 100 end,append:$group=="append"}
+$env=merge($n.env,{CHAT_APP:$app,CHAT_GROUP:$group,CHAT_ALEX:$f.profile($n,$n.alex,$options),CHAT_SAM:$f.profile($n,$n.sam,$options)})
+$exe=env("CHAT_TEST_EXE")
+$r=run_argv([$exe,"--ignored","--exact","app_host::messages_pane_lab::messages_pane","--nocapture","--test-threads=1"],
+  {env:$env,clear_env:true,timeout:95,max_output:2000000,stderr:"stdout"})
+$raw=$n.root.."/test.log"
+write_file($raw,$r.stdout)
+if not $r.ok then
+  print($r.stdout)
+  print(read_file($n.root.."/maild.log.err"))
+  print(read_file($n.root.."/noded.log.err"))
+  exit($r.exit_code ?? 1)
+end
+fn summary($samples,$value)
+  $values=sort(map($samples,$value))
+  $count=len($values)
+  return {n:$count,p50:$values[ceil($count*0.50)-1],p95:$values[ceil($count*0.95)-1],
+    p99:$values[ceil($count*0.99)-1],max:$values[$count-1]}
+end
+$samples=[]
+for $line in lines($r.stdout)
+  $start=index_of($line,"CHAT_SAMPLE ")
+  if $start>=0 then push($samples,json_parse(substr($line,$start+12))) end
+  if contains($line,"CHAT_IDLE") or contains($line,"CHAT_STATES") then print($line) end
+end
+if len($samples)>0 then
+  $stats={
+    count:len($samples),under_200:len(filter($samples,fn($v)=$v.drawn<200)),rows:$samples[len($samples)-1].rows,
+    key_request:summary($samples,fn($v)=$v.request),request_filed:summary($samples,fn($v)=$v.filed-$v.request),
+    filed_event:summary($samples,fn($v)=$v.event-$v.filed),event_fetch:summary($samples,fn($v)=$v.fetched-$v.event),
+    fetch_draw:summary($samples,fn($v)=$v.drawn-$v.fetched),total:summary($samples,fn($v)=$v.drawn),
+    key_intent:summary($samples,fn($v)=$v.intent),filed_bus_send:summary($samples,fn($v)=$v.sent-$v.filed),
+    event_fetch_request:summary($samples,fn($v)=$v.fetch_request-$v.event),
+    own_delivered:summary($samples,fn($v)=$v.delivered),own_ack:summary($samples,fn($v)=$v.ack)
+  }
+  $waiting=filter($samples,fn($v)=$v.waiting!=nil)
+  if len($waiting)>0 then $stats.own_waiting=summary($waiting,fn($v)=$v.waiting) end
+  print("CHAT_MEASURE "..$group.." "..json_encode($stats))
+end

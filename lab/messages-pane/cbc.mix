@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+fn checked($argv)
+  $r=run_argv($argv,{timeout:1200,stderr:"inherit",stdout:"inherit"})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+
+if (args()[0] ?? "")!="reuse" then
+  checked(["cargo","build","--locked","-p","noded"])
+  checked(["cargo","build","--locked","-p","mix"])
+  checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
+end
+if contains(args(),"windows") then
+  checked(["cargo","build","--locked","-p","viu","--bin","viu"])
+end
+$r=run_argv(["cargo","test","--locked","-p","lib-viu","--lib","--features","test-support","--no-run","--message-format=json"],
+  {timeout:1200,stderr:"inherit",max_output:20000000})
+if not $r.ok then exit($r.exit_code ?? 124) end
+$test=""
+for $line in lines($r.stdout)
+  $record=json_parse($line)
+  if $record.reason=="compiler-artifact" and $record.target.name=="viu" and $record.profile.test==true and $record.executable!=nil then
+    $test=$record.executable
+  end
+end
+if $test=="" then raise("MESSAGES_TEST","lib-viu test binary missing") end
+export CHAT_TEST_EXE=$test
+$target=realpath(env("CARGO_TARGET_DIR","target"))
+for $arg in args()
+  if contains(["reuse","windows"],$arg) then continue end
+  $pair=split($arg,":")
+  checked(concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],$pair))
+end

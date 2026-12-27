@@ -1,0 +1,218 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals app_args
+$ctx=viu_context()
+$config=json_parse(read_file($app_args[0]))
+if not re_match($config.base,"^https://127\\.0\\.0\\.1:[0-9]+$") then
+  raise("FIXTURE","The Messages lab needs its loopback fixture")
+end
+$request=require("request.mix")
+$job_path=path_join(dirname(script_path()),"job.mix")
+$job_source=read_file($job_path)
+$line_rows=[];$pending=nil;$draft="";$chat=nil;$last=0;$wanted=0;$wake=nil;$reading=false;$sending=false
+$show_email=false;$email_body="Opening email…";$error="";$at_bottom=true;$new=0;$jump=0;$more=false
+$reads=0;$events=0;$latest=nil;$last_send=nil;$revision=0;$applied=0;$projected=nil;$publish_bytes=0;$publish_ms=0
+$hold=$config.hold ?? 100
+$page=$config.page ?? $hold
+
+fn block_for($line)
+  $mark=if $line.mine then "  ·  "..$line.state else "" end
+  return {id:$line.lineId,space:3,text:(if $line.mine then "You" else $config.peer_name end)..$mark.."\n"..$line.text,
+    error:$line.state=="Failed" or $line.state=="Outcome unknown",weak:$line.state=="Waiting"}
+end
+fn button($id,$text,$enabled=true)
+  return {kind:"button",id:$id,label:$text,initial:"",properties:{text:$text,enabled:$enabled,style:"secondary"}}
+end
+fn chat_label($id,$text)
+  return {kind:"label",id:$id,label:"",initial:$text,properties:{wrap:true}}
+end
+fn publish_chat($append_hint=nil)
+  global $revision,$projected,$publish_bytes,$publish_ms
+  $started=monotonic()
+  $rows=if $append_hint!=nil and $projected!=nil and $pending==nil then concat($projected.lines.initial,[$append_hint])
+    else map($line_rows,fn($line)=block_for($line)) end
+  if $pending!=nil then push($rows,block_for($pending)) end
+  $m={
+    route:chat_label("route",$config.user.."  →  "..$config.peer.."  ·  this node"),
+    switch:button("switch",if $show_email then "Back to chat" else "Open fixture email" end),
+    email:$show_email,email_body:chat_label("email-body",$email_body),
+    error:chat_label("error",$error),has_error:$error!="",
+    older:button("older","Older lines",$more and not $reading),
+    lines:{kind:"block-list",id:"lines",label:"Chat lines",initial:$rows,
+      properties:{stick_to_bottom:true,report_scroll:true,jump_bottom:$jump,reserve_height:155}},
+    newer:button("newer",if $new>0 then "New lines ("..$new..")" else "New lines" end,not $at_bottom),
+    composer:{kind:"editor",id:"composer",label:"Message",initial:$draft,
+      properties:{rows:2,plain:true,submit_chord:"Enter",placeholder:"Message · Shift+Enter for a new line"}},
+    send:button("send","Send",$pending==nil and $chat!=nil),
+    retry:button("retry","Retry",not $sending),
+    retry_visible:$pending!=nil and not $sending,
+    probe:if $config.trace==true then {last:$last,draft:$draft,pending:$pending,latest:$latest,last_send:$last_send,
+      reads:$reads,events:$events,new:$new,at_bottom:$at_bottom,count:len($line_rows),error:$error,email:$show_email} else nil end
+  }
+  $revision=$revision+1
+  if $append_hint!=nil and $config.append==true and $applied==$revision-1 and $projected!=nil and $pending==nil then
+    $ops=[{op:"splice",path:["lines","initial"],index:len($projected.lines.initial),remove:0,items:[$append_hint]}]
+    for $key in ["newer","older","probe"] if not deep_eq($m[$key],$projected[$key]) then
+      push($ops,{op:"set",path:[$key],value:$m[$key]})
+    end end
+    $body={generation:$ctx.generation,base:$applied,revision:$revision,operations:$ops}
+    $publish_bytes=byte_length(json_encode($body))
+    send "viu-local" "scenes.model.patch" body=$body
+  else
+    $body={generation:$ctx.generation,revision:$revision,value:$m}
+    $publish_bytes=byte_length(json_encode($body))
+    send "viu-local" "scenes.model" body=$body
+  end
+  $publish_ms=(monotonic()-$started)*1000
+  $projected=$m
+end
+
+fn request_start($op,$extra={})
+  $a=merge({op:$op,config:$config,chat:$chat},$extra)
+  if $config.direct==true then
+    completed($a,$request.run_request($a))
+  else
+    send "viu-local" "jobs.start" id=uuid() owner=$a path=$job_path source=$job_source command="job.run" args=$a
+    if $rc!=0 then completed($a,{error:"The request job could not start"}) end
+  end
+end
+fn fetch($mode)
+  global $reading,$reads
+  if $reading then return end
+  $reading=true;$reads=$reads+1
+  $q={id:$chat,limit:if $mode=="tail" then $hold else $page end}
+  if $mode=="delta" then $q.after=$last end
+  if $mode=="older" then $q.before=$line_rows[0].seq end
+  request_start($mode,{query:$q,wake:$wake})
+end
+fn reopen()
+  global $error
+  send "maild" "maild.chat-lab.watch" body={token:$config.token} timeout=2
+  if $rc!=0 then $error="Live chat is unavailable. Reopen to connect again.";publish_chat();return end
+  fetch("tail")
+end
+fn completed($a,$answer)
+  global $reading,$sending,$pending,$line_rows,$last,$wanted,$error,$chat,$latest,$last_send,$new,$more,$email_body
+  if $a.op=="email" then
+    $email_body=if $answer.error!=nil then $answer.error else ($answer.data.list[0].subject ?? "Fixture email").."\n\n"..($answer.data.list[0].preview ?? "") end
+    publish_chat();return
+  end
+  if $a.op=="send" then
+    $sending=false
+    $last_send=merge($a.timing,{started:$answer.started,ack:monotonic(),line:$a.line.lineId})
+    if $answer.error!=nil then
+      $pending.state="Outcome unknown"
+      $error=$answer.error
+    elif $answer.data.state=="delivered" then
+      $line=merge($answer.data,{state:"Delivered"})
+      if not any($line_rows,fn($row)=$row.mine and $row.lineId==$line.lineId) then
+        push($line_rows,$line)
+        $line_rows=sort_by($line_rows,fn($row)=$row.seq)
+      else
+        $line_rows=map($line_rows,fn($row)=if $row.mine and $row.lineId==$line.lineId then $line else $row end)
+      end
+      if $at_bottom and not ($config.unbounded ?? false) and len($line_rows)>$hold then
+        $line_rows=slice($line_rows,-$hold);$more=true
+      end
+      $pending=nil
+      if $last==$line.seq-1 then $last=$line.seq else fetch("delta") end
+    else
+      $pending.state="Failed"
+    end
+    publish_chat();return
+  end
+  $reading=false
+  if $answer.error!=nil then $error=$answer.error;publish_chat();return end
+  $error="";$chat=$answer.data.id
+  $rows=map($answer.data.lines,fn($line)=merge($line,{state:if $line.state=="delivered" then "Delivered" elif $line.state=="failed" then "Failed" else "Waiting" end}))
+  $stuck=filter($rows,fn($line)=$line.mine and $line.state!="Delivered")
+  if len($stuck)>0 and not $sending then $pending=$stuck[len($stuck)-1] end
+  if $pending!=nil and not $sending and any($rows,fn($line)=$line.mine and $line.lineId==$pending.lineId and $line.state=="Delivered") then $pending=nil end
+  $rows=filter($rows,fn($line)=not $line.mine or $line.state=="Delivered")
+  $hint=nil
+  if $a.op=="older" then
+    $more=len($answer.data.lines)==$page
+    $line_rows=concat($rows,$line_rows)
+  elif $a.op=="tail" then
+    $line_rows=$rows
+    $more=len($answer.data.lines)==$hold
+  else
+    $added=filter($rows,fn($line)=not any($line_rows,fn($old)=$old.seq==$line.seq))
+    $keep=len($line_rows)+len($added)
+    if $at_bottom and not ($config.unbounded ?? false) then $keep=min($keep,$hold) end
+    if len($added)==1 and $keep==len($line_rows)+1 then $hint=block_for($added[0]) end
+    $line_rows=slice(concat($line_rows,$added),-$keep)
+    if not $at_bottom then $new=$new+len($added) end
+    if len($added)>0 then $latest=merge($a.wake ?? {},{fetched:$answer.fetched,request:$answer.started,text:$added[len($added)-1].text}) end
+  end
+  if $a.op!="older" and len($answer.data.lines)>0 then $last=$answer.data.lines[len($answer.data.lines)-1].seq end
+  publish_chat($hint)
+  if $wanted>$last and $a.op!="older" and len($answer.data.lines)>0 then fetch("delta") end
+end
+fn send_line($text,$retry=false)
+  global $pending,$draft,$sending,$error
+  if $sending or $chat==nil then return end
+  if $retry and $pending==nil then return end
+  if not $retry then
+    if $pending!=nil or trim($text)=="" then return end
+    $pending={lineId:uuid(),text:$text,mine:true,state:"Waiting"}
+    $draft=""
+  end
+  $pending.state="Waiting";$error="";$sending=true
+  $entered=monotonic()
+  publish_chat()
+  request_start("send",{line:$pending,timing:{intent:$entered}})
+end
+
+publish_chat()
+on bus.connected
+  reopen()
+end
+on maild.chat-lab.changed
+  if $event.headers.from!="maild" or $event.args.account!=to_number($config.account) then return end
+  $events=$events+1
+  if $event.args.gap==true then fetch("delta");return end
+  if $event.args.chat!=$chat or $event.args.seq<=$last then return end
+  $wake=merge($event.args,{event:monotonic()})
+  $wanted=max($wanted,$event.args.seq)
+  fetch("delta")
+end
+on viu.model.applied
+  $applied=$event.args.revision
+end
+on viu.model.refused
+  $projected=nil
+  publish_chat()
+end
+on viu.job.completed
+  completed($event.args.tag.owner,if $event.args.rc==0 then $event.args.body else {error:"The request job failed"} end)
+end
+on chat.intent
+  $a=$event.args
+  if $a.id=="composer" then
+    if $a.action=="set" then $draft=$a.value;publish_chat()
+    elif $a.action=="submit" then send_line($a.value) end
+  elif $a.id=="lines" and $a.action=="scroll" then
+    $at_bottom=$a.value.at_bottom
+    if $at_bottom then $new=0 end
+    publish_chat()
+  elif $a.id=="newer" then
+    $jump=$jump+1;$new=0;publish_chat()
+  elif $a.id=="older" then fetch("older")
+  elif $a.id=="send" then send_line($draft)
+  elif $a.id=="retry" then send_line("",true)
+  elif $a.id=="switch" then
+    $show_email=not $show_email
+    if $show_email then request_start("email") else reopen() end
+    publish_chat()
+  end
+end
+on chat-alex.info
+  reply(0,json_encode({chat:$chat,last:$last,draft:$draft,pending:$pending,latest:$latest,
+    last_send:$last_send,reads:$reads,events:$events,new:$new,at_bottom:$at_bottom,
+    count:len($line_rows),bytes:$publish_bytes,publish_ms:$publish_ms,error:$error,email:$show_email}))
+end
+on chat-alex.reopen
+  reopen()
+  reply(0,"{}")
+end

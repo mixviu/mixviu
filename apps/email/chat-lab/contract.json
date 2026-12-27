@@ -1,0 +1,15 @@
+{
+  "host": {
+    "service": "chat-alex",
+    "service_pattern": "^chat-(alex|sam)$",
+    "app_id": "mix.email.chat-lab",
+    "title": "Messages lab",
+    "size": [640, 580],
+    "frame": "gold",
+    "bus_metadata_v2": true,
+    "follow_settings": false,
+    "job_limit": 4,
+    "commands": ["chat-alex.info", "chat-alex.reopen"],
+    "native_ui": true
+  }
+}

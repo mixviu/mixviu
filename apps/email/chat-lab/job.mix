@@ -1,0 +1,6 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$request=require("request.mix")
+on job.run
+  reply(0,json_encode($request.run_request($event.args)))
+end
