@@ -1862,12 +1862,16 @@ mod tests {
         assert_eq!((&stat["name"], &stat["mime"]), (&Value::Null, &Value::Null));
         assert_eq!(stat["present"], true);
         let open = put(b"private", json!({"owner": "web", "name": "cat.png"}));
-        assert_eq!((&open["name"], &open["mime"]), (&json!("cat.png"), &json!("image/png")));
+        assert_eq!(
+            (&open["name"], &open["mime"]),
+            (&json!("cat.png"), &json!("image/png"))
+        );
 
         // What an owner uses leaves the private file out.
         put(b"open", json!({"owner": "web"}));
         for body in [json!({}), json!({"owner": "web"})] {
-            let used = |caller| ask("blob.quota", body.clone(), caller).0["owners"]["web"]["used"].clone();
+            let used =
+                |caller| ask("blob.quota", body.clone(), caller).0["owners"]["web"]["used"].clone();
             assert_eq!((used(&CallerId::Local), used(&away)), (json!(11), json!(4)));
         }
         let named = json!({"owner": "file:person"});
