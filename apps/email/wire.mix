@@ -272,9 +272,10 @@ fn wire_pump()
       if $job.args._push_epoch!=nil then push_started($job.args._push_epoch) end
     else
       $wire_pending=delete($wire_pending,$id)
+      if $job.command=="email.account.connect" then wire_retry_later($job.account) end
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
-      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true};wire_retry_later($job.account) end
+      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
