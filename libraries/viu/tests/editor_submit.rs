@@ -452,3 +452,41 @@ citizen: test
     }
     assert_eq!(answers, ["cancel"]);
 }
+
+#[test]
+fn suggestion_keys_in_a_measured_foot_reach_the_app() {
+    let source = r#"---
+scene: 1
+name: measured-suggestions
+citizen: test
+---
+```mix
+{root:{widget:"dock",children:["foot","body"],placements:{
+    foot:{edge:"bottom",size:"content",measure:true,separator:false},
+    body:{edge:"fill"}}},
+ foot:{widget:"control",definition:"= $model.form",on_intent:"answered"},
+ body:{widget:"text",text:"Body"}}
+```
+"#;
+    let form = json!({"id":"foot","kind":"header-form","label":"To","properties":{},"initial":{
+        "enabled":true,"identity":"to","attachments":[],
+        "fields":[{"id":"to","label":"To","value":"a","visible":true,"actions":[],
+            "suggestions":["alpha","beta"],"cursor":0}],
+        "attachment_label":"Files","attach_label":"Add","remove_label":"Remove",
+        "chooser":{"open":false,"title":"","directory":"/"}}});
+    let ctx = Context::default();
+    let mut view = SceneView::with_model(source, json!({"form":form})).unwrap();
+    let mut answers = Vec::new();
+    for frame in 1..10 {
+        let events = match frame {
+            3 => tap("Tab", Modifiers::NONE),
+            6 => tap("ArrowDown", Modifiers::NONE),
+            _ => vec![],
+        };
+        ctx.run_ui(input(events, frame), |ui| {
+            answers.extend(view.show(ui).into_iter().map(|e| e.body["action"].clone()));
+        })
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(answers, ["completion_move"]);
+}
