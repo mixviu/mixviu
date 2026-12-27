@@ -56,6 +56,9 @@ fn open_pane($s,$e)
   $s.form=nil
   return $s
 end
+fn line_key($line)
+  return $shape.line_key($line)
+end
 fn first($p)
   return (($p.lines ?? [])[0] ?? {}).seq ?? 0
 end
@@ -79,9 +82,9 @@ fn merge_lines($old,$fresh)
   $ids={}
   for $line in concat($old,$fresh)
     $key=to_string($line.seq)
-    $shape.need(($ids[$line.lineId]==nil or $ids[$line.lineId]==$key) and
-      ($rows[$key]==nil or $rows[$key].lineId==$line.lineId))
-    $ids[$line.lineId]=$key
+    $id=$shape.line_key($line)
+    $shape.need(($ids[$id]==nil or $ids[$id]==$key) and ($rows[$key]==nil or $shape.line_key($rows[$key])==$id))
+    $ids[$id]=$key
     $rows[$key]=$line
   end
   return sort_by(values($rows),fn($line)=$line.seq)
@@ -128,14 +131,14 @@ fn replace_pending($p,$seq)
 end
 fn exact($p,$seq,$line)
   if $line!=nil then
-    $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $old.lineId!=$line.lineId))
+    $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $shape.line_key($old)!=$shape.line_key($line)))
   end
   $p.lines=filter($p.lines,fn($old)=$old.seq!=$seq)
   if $line==nil then
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  $sending=$p.pending!=nil and $p.pending.lineId==$line.lineId
+  $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
   if $sending and $p.pending==nil and $p.detached and $seq>($p.upper ?? 0) then return newest($p) end
@@ -391,7 +394,7 @@ fn discarded($p,$body)
       $p.reload=true
     end
   else
-    $p.lines=filter($p.lines,fn($old)=$old.lineId!=$line.lineId)
+    $p.lines=filter($p.lines,fn($old)=not $old.mine or $old.lineId!=$line.lineId)
   end
   $p.pending=nil
   $p.mutation=nil

@@ -37,7 +37,9 @@ end
 fn day_name($at,$now)
   $day=date_format($at,"%Y-%m-%d")
   if $day==date_format($now,"%Y-%m-%d") then return "Today" end
-  if $day==date_format($now-86400,"%Y-%m-%d") then return "Yesterday" end
+  -- From noon, as a day can have 23 or 25 hours.
+  $noon=date_parse(date_format($now,"%Y-%m-%dT12:00:00%:z"))
+  if $day==date_format($noon-86400,"%Y-%m-%d") then return "Yesterday" end
   return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
 end
 -- Every line with its time at the right, and a row that names each new day.
@@ -48,7 +50,7 @@ fn line_rows($lines,$name,$enabled,$match,$now)
     $at=sent_at($line)
     $new=if $at==nil then $day else date_format($at,"%Y-%m-%d") end
     if $new!=$day then
-      push($rows,{id:"day:"..(if $line.mine then "mine:" else "theirs:" end)..$line.lineId,kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
+      push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
     $rows=concat($rows,message_rows($line,$name,$enabled,$match,if $at==nil then "" else date_format($at,"%H:%M") end))
@@ -57,8 +59,7 @@ fn line_rows($lines,$name,$enabled,$match,$now)
 end
 fn message_rows($line,$name,$enabled,$match,$time)
   $id=$line.lineId
-  -- The other person chooses their line IDs, so each row says whose and what it is.
-  $row=(if $line.mine then "mine:" else "theirs:" end)..$id
+  $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
   $title=if $line.mine then "You · "..$status[$line.state] else $name end
   $rows=[
@@ -114,8 +115,8 @@ fn model($state)
   $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
   $text=$p.draft ?? ""
   $pending=$p.pending ?? {}
-  $lines=map($p.lines ?? [],fn($line)=if $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
-  if $p.pending!=nil and not any($lines,fn($line)=$line.lineId==$pending.lineId) then push($lines,$pending) end
+  $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
+  if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
   $rows=line_rows($lines,$name,$enabled,$p.match,time())
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
