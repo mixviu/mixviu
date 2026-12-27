@@ -216,8 +216,9 @@ impl Files {
     ) -> Result<(ChatFile, i64), FileError> {
         // Two puts, each with a question after it.
         let wait = 2 * (put_wait(file.size) + CALL_WAIT);
+        let lane = self.lane(&set).read_owned().await;
         let mut taken = self
-            .hold(set, owner, vec![file.hash.clone()], wait)
+            .hold(lane, set, owner, vec![file.hash.clone()], wait)
             .await?;
         let put = taken.put(&staged.0, &file).await;
         self.point("put");

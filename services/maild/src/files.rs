@@ -24,7 +24,12 @@ use crate::bus::subscribe_granter::SharedBrokerHandle;
 use crate::mailstore::files as table;
 
 pub(crate) mod http;
+mod send;
 mod upload;
+pub(crate) use send::Named;
+
+/// The most files that one line can have.
+pub(crate) const MAX: usize = 10;
 
 /// Only this node's callers may name an owner with this prefix, and blobd
 /// gives no other node a file that such an owner pins.
@@ -247,16 +252,16 @@ impl Files {
         tokio::task::spawn_blocking(move || work(&files)).await?
     }
 
-    /// Note that `owner` is about to pin these. `wait` is the longest that
-    /// the calls to blobd will take.
-    pub(crate) async fn hold(
+    /// Note that `owner` is about to pin these. `lane` is this account's, and
+    /// `wait` is the longest that the calls to blobd will take.
+    async fn hold(
         self: &Arc<Self>,
+        lane: OwnedRwLockReadGuard<()>,
         set: SetId,
         owner: String,
         hashes: Vec<String>,
         wait: Duration,
     ) -> Result<Taken, FileError> {
-        let lane = self.lane(&set).read_owned().await;
         let taken = Taken {
             files: self.clone(),
             set,

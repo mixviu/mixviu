@@ -2,6 +2,7 @@
 
 //! Local chat sidecars. A receipt remains after its message is expunged.
 
+use super::files::ChatFile;
 use super::*;
 use serde::Serialize;
 
@@ -259,6 +260,8 @@ pub(crate) enum Refusal {
     Discarded,
     OlderLine,
     DifferentText,
+    DifferentFiles,
+    Files,
     Blocked,
     TooLarge,
     OverQuota,
@@ -273,6 +276,10 @@ impl std::fmt::Display for Refusal {
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
             Self::DifferentText => "This lineId is already used with different text.",
+            Self::DifferentFiles => "This lineId is already used with different files.",
+            // One answer for every fault, so that it says nothing about a
+            // file that somebody else has.
+            Self::Files => "Name up to 10 files that you uploaded or can see in a chat.",
             Self::Blocked => "Retry the previous line first.",
             Self::TooLarge => "Chat line is too large. Write an email instead.",
             Self::OverQuota => "Account mail quota exceeded.",
@@ -315,7 +322,7 @@ impl rusqlite::types::FromSql for LineState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Chat {
     pub id: String,
     pub peer_key: String,
@@ -335,6 +342,7 @@ pub(crate) struct Line {
 pub(crate) struct StoredLine {
     pub line: Line,
     pub blob: BlobHash,
+    pub files: Vec<ChatFile>,
 }
 
 fn sql(error: rusqlite::Error) -> mds::Error {
@@ -475,6 +483,15 @@ impl SqliteMailStore {
         Ok(())
     }
 
+    /// The account's set, also when another request makes it just now.
+    pub(crate) fn account_set(&self, account: AccountId) -> Result<SetId> {
+        self.ensure_account_set(account)
+            .or_else(|err| match err.downcast_ref::<mds::Error>() {
+                Some(mds::Error::SetAlreadyExists { set }) => Ok(*set),
+                _ => Err(err),
+            })
+    }
+
     fn read_chat<T: Default>(
         &self,
         account: AccountId,
@@ -571,9 +588,11 @@ impl SqliteMailStore {
                 },
             )
             .optional()
-            .map_err(sql)
+            .map_err(sql)?
+            .map(|row| Ok((files::of_line(db, &chat.id, row.0)?, row)))
+            .transpose()
         })?;
-        let Some((seq, id, state, hash, newest)) = row else {
+        let Some((files, (seq, id, state, hash, newest))) = row else {
             return Ok(None);
         };
         let id = id.ok_or(Refusal::Discarded)?;
@@ -593,6 +612,7 @@ impl SqliteMailStore {
                 state,
             },
             blob,
+            files,
         }))
     }
 
@@ -642,15 +662,10 @@ impl SqliteMailStore {
         chat: &Chat,
         line_id: &str,
         message: &EmailImport,
+        files: &[ChatFile],
         mine: bool,
     ) -> Result<Option<Line>> {
-        let set = match self.ensure_account_set(account) {
-            Ok(set) => set,
-            Err(err) => match err.downcast_ref::<mds::Error>() {
-                Some(mds::Error::SetAlreadyExists { set }) => *set,
-                _ => return Err(err),
-            },
-        };
+        let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
                 create_schema(tx.tx())?;
@@ -700,6 +715,7 @@ impl SqliteMailStore {
                 "INSERT INTO mail_chat_lines(chat_id,seq,line_id,item_id,mine,state) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![chat.id, seq, line_id, id, mine, state.as_str()],
             ).map_err(sql)?;
+            files::add_line_files(tx.tx(), &chat.id, seq, files)?;
             Ok(Ok(Some(Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state })))
         })?;
         Ok(result?)

@@ -2186,6 +2186,7 @@ mod push_tests {
                         tags: Tags::new(),
                         received_at: 130_000 + n as i64,
                     },
+                    &[],
                     false,
                 )
                 .unwrap();

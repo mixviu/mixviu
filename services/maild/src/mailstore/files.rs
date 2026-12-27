@@ -45,6 +45,39 @@ pub(crate) struct ChatFile {
     pub size: u64,
 }
 
+/// The part of a message that names its files.
+pub(crate) const RECORD_TYPE: &str = "application/vnd.mixviu.files+json";
+
+pub(crate) fn record(files: &[ChatFile]) -> String {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "blob": crate::files::blob_id(&file.hash), "name": file.name,
+                "type": file.kind, "size": file.size,
+            })
+        })
+        .collect();
+    serde_json::Value::from(entries).to_string()
+}
+
+/// The names in a message's record, for search. A record may come from a
+/// newer maild, so anything unknown in it is passed over.
+pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String> {
+    use mail_parser::MimeHeaders;
+    let is_record = part.content_type().is_some_and(|kind| {
+        kind.subtype().is_some_and(|subtype| {
+            RECORD_TYPE.eq_ignore_ascii_case(&format!("{}/{subtype}", kind.ctype()))
+        })
+    });
+    if !is_record {
+        return Vec::new();
+    }
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(part.contents()).unwrap_or_default();
+    let names = entries.iter().filter_map(|entry| entry["name"].as_str());
+    names.map(str::to_owned).collect()
+}
+
 fn sql(error: rusqlite::Error) -> mds::Error {
     mds::Error::Other(error.to_string())
 }
@@ -146,28 +179,24 @@ pub(crate) fn add_upload(
 }
 
 /// The type and size of a file that this account may send on or fetch: its own
-/// unexpired upload, or a file of a line it can see. `retry` also admits
-/// the files of the caller's own stored line, wherever that line is filed.
+/// unexpired upload, or a file of a line it can see.
 pub(crate) fn readable(
     mds: &SqliteCasMds,
     set: &SetId,
     hash: &str,
-    retry: Option<(&str, &str)>,
     now: i64,
 ) -> Result<Option<(String, u64)>> {
-    let (chat_id, line_id) = retry.unzip();
     read(mds, set, None, |db| {
         db.query_row(
             &format!(
                 "SELECT type,size FROM mail_file_uploads WHERE hash=?1 AND expires_at>?2
                  UNION ALL
                  SELECT f.type,f.size FROM mail_files f JOIN mail_chat_lines l USING(chat_id,seq)
-                 WHERE f.hash=?1 AND l.item_id IS NOT NULL
-                   AND ((l.mine AND l.chat_id=?3 AND l.line_id=?4) OR ({}))
+                 WHERE f.hash=?1 AND l.item_id IS NOT NULL AND {}
                  LIMIT 1",
                 chat::VISIBLE
             ),
-            params![hash, now, chat_id, line_id],
+            params![hash, now],
             |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)),
         )
         .optional()
@@ -294,6 +323,9 @@ pub(crate) fn forget_pin(mds: &SqliteCasMds, set: &SetId, hash: &str) -> Result<
 
 /// The files of one line, in the order they were sent.
 pub(super) fn of_line(db: &Connection, chat_id: &str, seq: i64) -> Result<Vec<ChatFile>> {
+    if !has_tables(db)? {
+        return Ok(Vec::new());
+    }
     db.prepare_cached(
         "SELECT hash,name,type,size FROM mail_files WHERE chat_id=?1 AND seq=?2 ORDER BY pos",
     )

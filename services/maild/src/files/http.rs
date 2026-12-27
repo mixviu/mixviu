@@ -5,7 +5,6 @@
 
 use super::{FileError, blob_id, owner};
 use crate::jmap::AppState;
-use crate::mailstore::account_id_to_setid;
 use axum::{
     Json, Router,
     body::{Body, BodyDataStream},
@@ -172,13 +171,7 @@ async fn upload(
         .unwrap_or_else(|| ANY_TYPE.into());
 
     let store = state.mailstore.clone();
-    let set = tokio::task::spawn_blocking(move || match store.ensure_account_set(account) {
-        // Another request made it a moment ago.
-        Err(err) if matches!(err.downcast_ref(), Some(mds::Error::SetAlreadyExists { .. })) => {
-            Ok(account_id_to_setid(account))
-        }
-        set => set,
-    });
+    let set = tokio::task::spawn_blocking(move || store.account_set(account));
     let set = match set.await {
         Ok(Ok(set)) => set,
         Ok(Err(err)) => return refuse_upload(FileError::Other(err).into_response(), body),

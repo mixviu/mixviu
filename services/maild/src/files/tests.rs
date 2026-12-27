@@ -29,8 +29,9 @@ impl Testing {
         self.later.fetch_add(millis(time), Ordering::Relaxed);
     }
 
-    pub fn stop_at(&self, point: &str) {
-        *self.stop.lock().unwrap() = Some(point.into());
+    /// Stop there once, or with None no more.
+    pub fn stop_at(&self, point: Option<&str>) {
+        *self.stop.lock().unwrap() = point.map(str::to_owned);
     }
 
     pub fn point(&self, name: &str) {
@@ -52,6 +53,8 @@ pub(crate) struct Stand {
 pub(crate) struct State {
     pub pins: BTreeSet<(String, String)>,
     pub down: bool,
+    /// Go down after this many more calls.
+    pub calls_left: Option<usize>,
     /// Do this command, then lose the answer.
     pub lose: Option<&'static str>,
     pub share: u64,
@@ -67,6 +70,7 @@ impl Stand {
             state: Mutex::new(State {
                 pins: BTreeSet::new(),
                 down: false,
+                calls_left: None,
                 lose: None,
                 share: 1 << 40,
                 total: 1 << 40,
@@ -124,6 +128,14 @@ impl Stand {
     fn answer(&self, command: &str, args: &Value) -> Result<Value, CallError> {
         let mut state = self.state.lock().unwrap();
         state.calls.push(command.into());
+        match &mut state.calls_left {
+            Some(0) => {
+                state.calls_left = None;
+                state.down = true;
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
         if state.down {
             return Err(CallError::Failed("blobd is down".into()));
         }
@@ -212,6 +224,16 @@ impl Blobd for Stand {
     }
 }
 
+impl Files {
+    /// All that the worker would do now.
+    pub(crate) async fn tidy(self: &Arc<Self>) {
+        for set in self.mds.list_sets().unwrap() {
+            self.release(set).await;
+        }
+        let _ = self.sweep().await;
+    }
+}
+
 /// One account's files, without the rest of maild.
 struct Bench {
     files: Arc<Files>,
@@ -248,8 +270,9 @@ impl Bench {
     }
 
     async fn hold(&self, hash: &str) -> Result<Taken, FileError> {
+        let lane = self.files.lane(&self.set).read_owned().await;
         self.files
-            .hold(self.set, self.owner.clone(), vec![hash.into()], CALL_WAIT)
+            .hold(lane, self.set, self.owner.clone(), vec![hash.into()], CALL_WAIT)
             .await
     }
 
@@ -328,12 +351,13 @@ async fn a_pin_left_by_a_stop_is_given_back() {
     for stop in ["held", "pinned", "unpinned"] {
         let b = Bench::new();
         let hash = b.stand.plant(b"bytes");
-        b.files.testing.stop_at(stop);
+        b.files.testing.stop_at(Some(stop));
         let stopped = {
             let (files, set, owner, hash) = (b.files.clone(), b.set, b.owner.clone(), hash.clone());
             tokio::spawn(async move {
+                let lane = files.lane(&set).read_owned().await;
                 let mut taken = files
-                    .hold(set, owner, vec![hash.clone()], CALL_WAIT)
+                    .hold(lane, set, owner, vec![hash.clone()], CALL_WAIT)
                     .await
                     .unwrap();
                 taken.pin(&hash, 5).await.unwrap();

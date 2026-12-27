@@ -158,6 +158,7 @@ impl Fixture {
             &chat,
             &Uuid::new_v4().to_string(),
             "waiting",
+            &[],
         )
         .unwrap();
         assert_eq!(line.state, LineState::Waiting);
@@ -214,7 +215,20 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod attached;
+
 impl Fixture {
+    /// The emails there are now, where copies() has all there ever were.
+    fn store_items(&self, account: i32) -> Vec<ItemId> {
+        let set = self.store.account_set(account).unwrap();
+        let read = self.store.mds().with_set_read(&set, |db| {
+            let mut statement = db.prepare("SELECT id FROM item ORDER BY received_at,id").unwrap();
+            let rows = statement.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            Ok(rows.map(|id| ItemId(id.unwrap().parse().unwrap())).collect())
+        });
+        read.unwrap()
+    }
+
     async fn chat_call(&self, account: i32, method: &str, args: Value) -> Result<Value> {
         call(&self.db, &self.store, &self.domains, account, method, args).await
     }
@@ -363,6 +377,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             &chat,
             &send_id,
             "in progress",
+            &[],
         )
         .unwrap();
         filed.send(chat.id.clone()).unwrap();
@@ -375,6 +390,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             chat,
             &mut line,
             message.unwrap(),
+            None,
         )
         .unwrap();
         assert_eq!(line.state, LineState::Delivered);
@@ -414,7 +430,7 @@ async fn chat_additions_mail_only_excludes_marked_inbox_lines_from_ids_and_searc
     let bob = f.account(f.bob);
     let mut ordinary = Vec::new();
     for (at, text) in ["lunch", "other", "other"].into_iter().enumerate() {
-        let raw = compose(&bob, &alice, "Ordinary", text).unwrap();
+        let raw = compose(&bob, &alice, "Ordinary", text, &[]).unwrap();
         let blob = f.store.put_blob(&raw).unwrap();
         let (id, _) = f
             .store
@@ -499,7 +515,7 @@ async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
 
     let (_line, chat, mut message) = f.waiting();
     let text = "\"".repeat(64 * 1024);
-    let raw = compose(&f.account(f.alice), &f.account(f.bob), "", &text).unwrap();
+    let raw = compose(&f.account(f.alice), &f.account(f.bob), "", &text, &[]).unwrap();
     message.blob = f.store.put_blob(&raw).unwrap();
     for _ in 0..200 {
         f.store
@@ -509,6 +525,7 @@ async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
                 &chat,
                 &Uuid::new_v4().to_string(),
                 &message,
+                &[],
                 false,
             )
             .unwrap();
@@ -708,7 +725,7 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     let f = Fixture::new().await;
     let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
     let from = f.account(create_account(&f.db, "zoe@example.com"));
-    let raw = compose(&from, &f.account(f.alice), "Zoo", "ordinary").unwrap();
+    let raw = compose(&from, &f.account(f.alice), "Zoo", "ordinary", &[]).unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
     let ordinary = f
         .store
@@ -1549,7 +1566,7 @@ async fn discard_and_retry_serialize_in_both_orders() {
                 let sender = f.account(f.alice);
                 let peer = f.account(f.bob);
                 let (mut line, message) = store_sender(
-                    &f.db.conn, &f.store, &sender, &peer, &chat, &line_id, "waiting",
+                    &f.db.conn, &f.store, &sender, &peer, &chat, &line_id, "waiting", &[],
                 )
                 .unwrap();
                 deliver(
@@ -1560,6 +1577,7 @@ async fn discard_and_retry_serialize_in_both_orders() {
                     chat,
                     &mut line,
                     message.unwrap(),
+                    None,
                 )
                 .unwrap();
                 assert_eq!(line.state, LineState::Delivered);
@@ -1747,7 +1765,7 @@ async fn late_retry_respects_receiver_tombstone() {
     chat.peer_key = f.account(f.alice).key;
     let received = f
         .store
-        .file_chat_copy(f.bob, 0, &chat, &line.line_id, &message, false)
+        .file_chat_copy(f.bob, 0, &chat, &line.line_id, &message, &[], false)
         .unwrap()
         .unwrap();
     f.store
@@ -2272,7 +2290,7 @@ async fn peer_removed_after_lookup_is_not_filed_even_if_recreated() {
         let replacement = recreate.then(|| create_account(&f.db, BOB));
 
         deliver(
-            &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+            &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message, None,
         )
         .unwrap();
         assert_eq!(line.state, LineState::Failed);
@@ -2298,7 +2316,7 @@ async fn peer_removed_after_filing_leaves_sender_failed() {
     let (mut line, chat, message) = f.waiting();
     REMOVE_PEER_AFTER_FILING.set(true);
     deliver(
-        &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+        &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message, None,
     )
     .unwrap();
 
@@ -2426,6 +2444,7 @@ async fn failing_rate_refund_preserves_the_filing_error() {
         &chat,
         &Uuid::new_v4().to_string(),
         "second",
+        &[],
     )
     .err()
     .expect("filing should fail");
