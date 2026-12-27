@@ -131,7 +131,7 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
             "read":{"incarnation":"test","revision":revision.to_string(),"values":{(row):value}}})
     };
     let mut first = read(1, &initial);
-    first["catalog"] = settings::registry::describe(Some("email"));
+    first["catalog"] = settings::registry::describe(None);
     let model = send("viu.job.completed", complete(first, &Value::Null));
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
@@ -168,7 +168,10 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
     };
     for value in expected {
         let (_, events) = frame(&ctx, &mut view, key, true);
-        let event = events.iter().find(|e| e.command == "prefs.intent").unwrap();
+        let event = events
+            .iter()
+            .find(|e| e.command == "prefs.intent")
+            .unwrap_or_else(|| panic!("no edit for {row}: {events:?}"));
         assert_eq!(event.body["value"]["row"], row);
         assert_eq!(event.body["value"]["value"], *value);
         let model = send(&event.command, event.body.clone());
