@@ -566,6 +566,8 @@ fn bind_pane($s,$slot,$p)
     $front.events=merge($front.events,$back.events)
     $front.recoveries=concat($front.recoveries ?? [],$back.recoveries ?? [])
     $front.running=$p.running ?? $other.running
+    -- Lines the other pane asked for don't fit what this one shows.
+    if ($back.running ?? {}).op=="lines" and $front.running.ticket==$back.running.ticket then $front.running.document=nil end
     $first=if $p.running!=nil then $p elif $other.running!=nil then $other else $front end
     $second=if $p.running!=nil then $other elif $other.running!=nil then $p else $back end
     if $first.pending==nil then
