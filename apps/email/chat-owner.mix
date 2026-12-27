@@ -18,11 +18,12 @@ fn chat_owner_visible()
   return $account!=nil and $account==$active and $mode=="mail" and $owned_chat_view.availability($wire_sessions[$active]).read
 end
 
--- Called before each publish. A chat that comes back into view marks its lines read.
+-- Called before each publish. A chat that comes back into view marks its lines
+-- read; one that is hidden asks for nothing.
 fn chat_owner_shown()
   global $chat_shown
-  $now=chat_owner_visible()
-  if $now and not $chat_shown and $chat_state.form==nil then chat_owner_update({kind:"focus",focused:true}) end
+  $now=chat_owner_visible() and $chat_state.form==nil
+  if $now!=$chat_shown then chat_owner_update({kind:"focus",focused:$now}) end
   $chat_shown=$now
 end
 -- The session is new or was read again: say what it allows to the open chat.
@@ -35,8 +36,13 @@ end
 
 fn chat_owner_update($event)
   global $chat_state,$status,$wire_data
+  $was=$chat_state.active
   $out=$owned_chat.update_pane($chat_state,$event,floor(time()*1000))
   $chat_state=$out.state
+  -- Another chat came forward: it may have been told what the account allows long ago.
+  if $chat_state.active!=nil and $chat_state.active!=$was then
+    chat_owner_session($chat_state.panes[$chat_state.active].account)
+  end
   if $event.kind=="answer" and $event.slot!=nil then
     $slot=$chat_state.redirects[$event.slot] ?? $event.slot
     $pane=$chat_state.panes[$slot]
@@ -52,9 +58,6 @@ fn chat_owner_update($event)
   for $effect in $out.effects
     if $effect.kind=="timer" then
       viu_timer("email-chat-"..$effect.slot,$effect.delay,merge($effect,{kind:"chat-wait"}))
-    elif $effect.kind=="copy" then
-      send "viu-local" "native.copy" body={text:$effect.text}
-      if $rc!=0 then $status="Couldn’t copy the line." end
     elif $effect.kind=="request" then
       $op=$effect.op
       if $op=="refresh-list" then

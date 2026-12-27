@@ -203,7 +203,6 @@ $intents=[
   {id:"chat-newer",action:"activate"},
   {id:"chat-add",action:"activate"},
   {id:"chat-lines",action:"scroll",value:{at_bottom:true,at_top:false}},
-  {id:"chat-lines",action:"choose",value:{choice:"copy",value:{lineId:"line"}}},
   {id:"chat-draft-files",action:"choose",value:{choice:"remove_file",value:{id:1}}}
 ]
 for $input in $intents

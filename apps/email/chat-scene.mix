@@ -181,10 +181,10 @@ fn intent($state,$input,$line_id=nil)
   elif $id=="chat-lines" and $action=="scroll" and type($value)=="map" then
     return {kind:"scroll",slot:$slot,at_bottom:$value.at_bottom,at_top:$value.at_top}
   elif $action=="choose" and type($value)=="map" and type($value.value)=="map" then
-    $choices=if $id=="chat-lines" then ["copy","file_open","file_save"]
+    $choices=if $id=="chat-lines" then ["file_open","file_save"]
       elif $id=="chat-draft-files" then ["remove_file","retry_file"]
       else [] end
-    if contains($choices,$value.choice) and ($value.choice=="copy" or $state.files_enabled) then
+    if contains($choices,$value.choice) and $state.files_enabled then
       return merge($value.value,{kind:$value.choice,slot:$slot})
     end
   elif $action=="activate" then
