@@ -19,10 +19,10 @@ fn watch($host,$reader,$name,$box,$key)
   $path=$host.dir .. "/" .. $name
   write_new($path .. ".json",json_encode($reader.client),0o600)
   write_file($path .. ".samples","")
-  $f.citizen($host,"reader.mix",$name,{CHAT_READER_CONFIG:$path .. ".json",CHAT_READER_LOG:$path .. ".samples"})
+  $watch_pid=$f.citizen($host,"reader.mix",$name,{CHAT_READER_CONFIG:$path .. ".json",CHAT_READER_LOG:$path .. ".samples"})
   $f.ready($host,$name,"INFO")
   $result=$f.rpc($host,$name,"reader.start",{box:$box,key:$key})
-  return {name:$name,path:$path .. ".samples",result:$result}
+  return {name:$name,path:$path .. ".samples",result:$result,pid:$watch_pid}
 end
 fn draft_line($src,$address,$id,$parent)
   $raw="From: " .. $src.user .. "\r\nTo: " .. $address .. "\r\nSubject: Chat fixture\r\nMessage-ID: <" .. $id .. "@example.test>\r\nIn-Reply-To: <" .. $parent .. "@example.test>\r\nReferences: <chat-0@example.test> <" .. $parent .. "@example.test>\r\nX-Lab-Chat: yes\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nline " .. $id .. "\r\n"
@@ -392,11 +392,16 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
   $seed=uuid()
   $key=uuid()
   write_new($dst.dir .. "/readers.json",json_encode({seed:$seed,reader:{key:$key,account:to_number($dst.client.account)}}),0o600)
-  if $group=="time-warm" then
+  if starts_with($group,"time-warm") then
     for $job in [["Inbox",5000],["Chat",1000]]
       $dst.rpc_wait=30
       print(json_encode(checked($f.rpc($dst,"maild","maild.lab.seed",{account:to_number($dst.client.account),key:$seed,box:$job[0],count:$job[1]}))))
     end
+  end
+  if ends_with($group,"-token") then
+    $a.client=token_for($a.client,"timing-writer")
+    $a.client.identity=$j.method($a.client,"Identity/get").list[0].id
+    $dst.client=token_for($dst.client,"timing-reader")
   end
   $reader=watch($dst,$dst,"reader",$chat,$key)
   checked($reader.result)
@@ -407,6 +412,7 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
   end
   memory($a)
   if $dst.name!=$a.name then memory($dst) end
+  memory({name:"reader",pid:$reader.pid})
   $a_base=mail_log_offset($a)
   $d_base=mail_log_offset($dst)
   $sent=[]
@@ -444,6 +450,8 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
     checked($f.rpc($dst,"reader","reader.recover"))
     $rows=received($reader,2,3)
     $f.require_ok($rows[1].reason=="recovery" and $rows[1].line=="missed@example.test","cursor recovery")
+    checked($f.rpc($dst,"reader","reader.recover"))
+    $f.require_ok(len(filter(samples($reader.path),fn($row)=$row.line!=nil))==2,"replay repeated a line")
     $before=checked($f.rpc($dst,"reader","reader.stats")).reads
     $t=monotonic()
     sleep(60)
@@ -457,4 +465,5 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
   if $dst.name!=$a.name then stage_summary($dst,$d_base) end
   memory($a)
   if $dst.name!=$a.name then memory($dst) end
+  memory({name:"reader",pid:$reader.pid})
 end

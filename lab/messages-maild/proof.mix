@@ -422,7 +422,7 @@ print("GROUP " .. $group)
 $a=make_node("alpha","a")
 if $timing then
   $bench=require("timing.mix")
-  $b=$group=="time-peer" or $group=="time-dead" or $group=="time-slow" or starts_with($group,"channel-") ? make_node("beta","b") : nil
+  $b=starts_with($group,"time-peer") or $group=="time-dead" or $group=="time-slow" or starts_with($group,"channel-") ? make_node("beta","b") : nil
   try
     $bench.measure($group,$a,$b,$f,$j,$password,$maild)
   catch $err

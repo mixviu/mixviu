@@ -12,12 +12,14 @@ fn logged($data)
 end
 
 fn recover_lines($event_at,$reason)
+  $next=$cursor
+  $reads=0
   loop
-    $delta=$j.method($client,"Email/changes",{sinceState:$cursor,maxChanges:256})
-    $read_count=$read_count+1
+    $delta=$j.method($client,"Email/changes",{sinceState:$next,maxChanges:256})
+    $reads=$reads+1
     if len($delta.created)>0 then
       $lines=$j.method($client,"Email/get",{ids:$delta.created,properties:["messageId","mailboxIds","textBody","bodyValues"],fetchTextBodyValues:true}).list
-      $read_count=$read_count+1
+      $reads=$reads+1
       $visible=monotonic()
       for $line in $lines
         if $line.mailboxIds[$box]==true then
@@ -25,9 +27,10 @@ fn recover_lines($event_at,$reason)
         end
       end
     end
-    $cursor=$delta.newState
+    $next=$delta.newState
     if not $delta.hasMoreChanges then break end
   end
+  return {cursor:$next,reads:$reads}
 end
 
 on reader.start
@@ -41,7 +44,9 @@ on reader.resume
   $a=json_parse($event.body)
   send maild "maild.lab.watch" body=json_encode({account:to_number($client.account),key:$a.key})
   if $rc==0 then
-    recover_lines(monotonic(),"recovery")
+    $replay=recover_lines(monotonic(),"recovery")
+    $cursor=$replay.cursor
+    $read_count=$read_count+$replay.reads
     reply(0,"{}")
   else
     reply($rc,json_encode($result))
@@ -55,7 +60,9 @@ on reader.miss
   reply(0,"{}")
 end
 on reader.recover
-  recover_lines(monotonic(),"recovery")
+  $replay=recover_lines(monotonic(),"recovery")
+  $cursor=$replay.cursor
+  $read_count=$read_count+$replay.reads
   reply(0,json_encode({reads:$read_count,cursor:$cursor}))
 end
 on reader.stop
@@ -73,7 +80,9 @@ on maild.lab.changed
     return
   end
   if $state.gap then
-    recover_lines($now,"gap")
+    $replay=recover_lines($now,"gap")
+    $cursor=$replay.cursor
+    $read_count=$read_count+$replay.reads
   else
     $lines=$j.method($client,"Email/get",{ids:$state.ids,properties:["messageId","mailboxIds","textBody","bodyValues"],fetchTextBodyValues:true}).list
     $read_count=$read_count+1
