@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$policy=require("chat-view.mix")
+$chat_wire=require("chat-wire.mix")
+$cap=$chat_wire.capability()
+$model={ready:true,native_table:{rows:[{key:"mail",cells:["Subject","From","Date"]}]}}
+$args={mailbox:"inbox",limit:100,sort:"receivedAt"}
+$ordinary={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+$known=$ordinary
+$known.raw.capabilities[$cap]={version:1}
+$known.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+$future=$known
+$future.raw.capabilities[$cap].version=2
+
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+for $session in [nil,$ordinary,$future]
+  equal($policy.projection($model,$session),$model)
+  equal($policy.list_args($args,$session,"inbox","all"),$args)
+end
+equal($policy.projection($model,$known).chat_available,true)
+equal($policy.list_args($args,$known,"inbox","all").chat_show,"all")
+equal($policy.list_args($args,$known,"elsewhere","all"),$args)
+equal($policy.list_args($args,$known,"inbox","mail"),$args)
+print("chat view: unsupported sessions keep the mail model and query")

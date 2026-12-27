@@ -8,6 +8,7 @@ fn capability()
 end
 
 fn support($session)
+  if $session==nil then return {read:false,send:false} end
   $cap=capability()
   $raw=$session.raw ?? {}
   $server=($raw.capabilities ?? {})[$cap] ?? {}

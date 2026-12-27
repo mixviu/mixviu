@@ -403,11 +403,12 @@ fn attach_answer($job,$answer)
 end
 
 $seed=20261227
+$cases=if contains(args(),"--full") then 2048 else 512 end
 print("chat pane random seed "..to_string($seed))
 start(true)
 open_chat([line(1)],1)
 $initial=$s
-for $case=1 to 2048
+for $case=1 to $cases
   $s=$initial
   $server={a:[line(1)],b:[]}
   $head={a:1,b:0}
@@ -487,4 +488,4 @@ for $case=1 to 2048
   equal(len(unique(map(current().lines,fn($line)=$line.lineId))),len(current().lines))
   equal(all(values($s.panes),fn($pane)=$pane.running==nil),true)
 end
-print("chat pane: 2048 random sequences converged")
+print("chat pane: "..to_string($cases).." random sequences converged")

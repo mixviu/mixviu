@@ -4,6 +4,7 @@ $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",ord
 $pane="list";$places_ratio=0.18;$list_ratio=0.58;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
 $mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
 $reader_detected=false;$reader_auto=true
+$chat_view=require("chat-view.mix")
 include "pim-surface.mix"
 fn surface_info()
   $accounts=[]
@@ -165,7 +166,7 @@ fn surface_model($m)
   for $id in ["connection-state","message-subject","message-from","message-to","pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3"]
     if $m.values[$id]!=nil then $m.values[$id]=table_cell($m.values[$id]) end
   end
-  return $m
+  return $chat_view.projection($m,$wire_sessions[$active])
 end
 fn surface_account($id)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
