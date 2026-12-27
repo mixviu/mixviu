@@ -4887,9 +4887,35 @@ end
         let reason = "unknown widget option\n".repeat(60);
         let mut refused = Refused::new(&reason);
         let at = refused.place("Copy").center();
-        assert!(at.y < 320.0, "{at:?}");
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 320.0));
+        assert!(window.contains(at), "{at:?}");
         refused.button(at, true);
         assert_eq!(refused.button(at, false).as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn a_long_reason_scrolls_to_its_end_under_the_copy_button() {
+        let reason = "unknown widget option\n".repeat(60);
+        let mut refused = Refused::new(&reason);
+        let button = refused.place("Copy");
+        assert!(refused.place("unknown widget").bottom() > 320.0);
+        refused.frame(vec![
+            egui::Event::PointerMoved(egui::pos2(240.0, 240.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        // The wheel is smoothed over several frames.
+        for _ in 0..120 {
+            refused.frame(vec![]);
+        }
+        let text = refused.place("unknown widget");
+        assert!(text.bottom() <= 320.0, "{text:?}");
+        assert_eq!(refused.place("Copy"), button);
     }
 
     #[test]
