@@ -4768,6 +4768,110 @@ end
         assert!(message.ends_with('…'));
     }
 
+    /// A window whose application did not open.
+    struct Refused {
+        host: super::Host,
+        ctx: egui::Context,
+    }
+
+    impl Refused {
+        fn new(reason: &str) -> Self {
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+            let bundle = super::Bundle::load(&app, &[]).unwrap();
+            let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+            assert!(host.framed && !host.ready);
+            host.error = reason.into();
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut refused = Self { host, ctx };
+            refused.frame(vec![]);
+            refused.frame(vec![]);
+            refused
+        }
+
+        /// One pass: the texts it painted with their places, and what it copied.
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> (Vec<(String, egui::Rect)>, Option<String>) {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 320.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
+            let output = self.ctx.run_ui(raw, |ui| self.host.frame(ui));
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let copied = output
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            (texts, copied)
+        }
+
+        fn place(&mut self, start: &str) -> egui::Rect {
+            let texts = self.frame(vec![]).0;
+            texts
+                .iter()
+                .find(|(text, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"))
+                .1
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Option<String> {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+            .1
+        }
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_can_be_selected() {
+        let mut refused = Refused::new("unknown widget option");
+        let text = refused.place("unknown widget");
+        refused.button(text.left_center() + egui::vec2(1.0, 0.0), true);
+        let end = text.right_center() - egui::vec2(1.0, 0.0);
+        refused.frame(vec![egui::Event::PointerMoved(end)]);
+        refused.button(end, false);
+        let copied = refused.frame(vec![egui::Event::Copy]).1;
+        assert_eq!(copied.as_deref(), Some("unknown widget option"));
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_has_a_copy_button() {
+        // Longer than the window, so the button must not be pushed out of it.
+        let reason = "unknown widget option\n".repeat(60);
+        let mut refused = Refused::new(&reason);
+        let at = refused.place("Copy").center();
+        assert!(at.y < 320.0, "{at:?}");
+        refused.button(at, true);
+        assert_eq!(refused.button(at, false).as_deref(), Some(reason.as_str()));
+    }
+
     #[test]
     fn a_refused_callback_does_not_replace_the_first_error() {
         let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
