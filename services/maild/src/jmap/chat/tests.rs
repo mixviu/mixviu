@@ -873,11 +873,14 @@ async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
     f.store
         .delete_email(f.alice, item(&first["id"]))
         .unwrap();
-    let got = |account| async move {
-        f.chat_call(account, "Chat/get", json!({"ids":[id]}))
-            .await
-            .unwrap()["list"][0]
-            .clone()
+    let got = |account| {
+        let f = &f;
+        async move {
+            f.chat_call(account, "Chat/get", json!({"ids":[id]}))
+                .await
+                .unwrap()["list"][0]
+                .clone()
+        }
     };
     let row = got(f.alice).await;
     assert_eq!((&row["lines"], &row["newestSeq"]), (&json!(1), &json!(2)));
