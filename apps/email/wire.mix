@@ -130,12 +130,24 @@ fn wire_retry_later($id)
   $wire_retry[$id]=min(300000,$gap*2)
   viu_timer("email-connect-"..$id,$gap,{kind:"connect",account:$id,generation:$wire_generations[$id] ?? 0})
 end
-fn wire_retry($id,$generation)
-  $e=wire_entry($id)
-  if $wire_retry[$id]==nil or $e==nil or $e.enabled==false or $generation!=($wire_generations[$id] ?? 0) then return end
+-- A connect nobody asked for. One that is refused, as too many requests are
+-- waiting, leaves no job behind, so it is recorded here and tried again.
+fn wire_connect($id)
+  global $wire_views
   $out=wire_start("email.account.connect",{id:$id},nil,"connect")
-  -- Refused, as too many requests are waiting.
-  if $out.rc!=0 then wire_retry_later($id) end
+  if $out.rc!=0 then
+    $wire_views[$id]={state:"failed",error:$out.body.message,has_password:true}
+    wire_retry_later($id)
+  end
+end
+-- Returns true when it tried, so a timer that is out of date redraws nothing.
+fn wire_retry($id,$generation)
+  global $wire_retry
+  $e=wire_entry($id)
+  if $e==nil or $e.enabled==false then $wire_retry=delete($wire_retry,$id);return false end
+  if $wire_retry[$id]==nil or $generation!=($wire_generations[$id] ?? 0) then return false end
+  wire_connect($id)
+  return true
 end
 fn wire_retry_now()
   global $wire_retry
@@ -337,7 +349,7 @@ fn wire_session($update)
         wire_stop_selecting($e.id)
         if $e.id==$active then $connected=false;$boxes=[];wire_clear_mailbox() end
       end
-      if $e.enabled!=false then wire_start("email.account.connect",{id:$e.id},nil,"connect") else $wire_views[$e.id]={state:"disabled",error:nil,has_password:false} end
+      if $e.enabled!=false then wire_connect($e.id) else $wire_views[$e.id]={state:"disabled",error:nil,has_password:false} end
     end
   end
   if $previous_page_size!=$mail_settings.page_size and $connected and $box!="" then wire_start("email.list",{mailbox:$box,limit:$mail_settings.page_size},nil,"list") end

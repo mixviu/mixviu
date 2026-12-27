@@ -349,7 +349,10 @@ on viu.timer
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
   end
-  if $a.kind=="connect" then wire_retry($a.account,$a.generation);publish_email();return end
+  if $a.kind=="connect" then
+    if wire_retry($a.account,$a.generation) then publish_email() end
+    return
+  end
   if $a.kind=="suggest" then
     -- Handler bodies share the module scope: a local named $c would replace
     -- $c=require("core.mix") and fault every later publish (2026-11-27).

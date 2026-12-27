@@ -360,8 +360,7 @@ for $gap in [5000,10000,20000,40000,80000,160000,300000,300000]
   equal(wire_boxes_notice("local")," — The folder list may be out of date until the account connects","nobody has to press Refresh")
   $due=fire()
   equal([$wire_views.local.state,asked()],["connecting",["email.account.connect"]],"then it connects")
-  wire_retry($due.account,$due.generation)
-  equal(len(asked()),1,"a timer from before that connect does nothing")
+  equal([wire_retry($due.account,$due.generation),len(asked())],[false,1],"a timer from before that connect does nothing")
   wire_retry_now()
   equal([len(asked()),$wire_retry.local],[1,min(300000,$gap*2)],"nor does the window's focus while it connects, and the gap stays")
   answer_connect($no_answer)
@@ -399,8 +398,8 @@ for $change in ["off","removed"]
   if $change=="off" then $entries[0].enabled=false else $entries=[] end
   $due=$timers["email-connect-local"].value;$timers={}
   wire_retry($due.account,$due.generation);wire_retry_now()
-  equal([asked(),$timers],[[],{}],"an account that is "..$change.." is left alone, for good")
-  $entries=$kept;$wire_retry={}
+  equal([asked(),$timers,$wire_retry],[[],{},{}],"an account that is "..$change.." is left alone, for good")
+  $entries=$kept
 end
 $wire_sessions=$session_kept;$active="local";$wire_data.local.boxes_error=nil
 -- Settings point the account at another server: what came from the old one goes, so
@@ -436,6 +435,22 @@ $wire_data=delete($wire_data,"local")
 $entries[0].enabled=true
 equal(wire_refresh("gone").body.message,"No account gone","an unknown account is named")
 equal(wire_refresh("").body.message,"No account is selected","and so is having none")
+-- An account that is new, changed or turned on while too many requests wait is
+-- refused its connect. It still gets one by itself, from the timer or the focus.
+$kept=$entries[0]
+for $case in [["new",nil,$kept],["changed",$kept,merge($kept,{url:"https://fourth.test"})],["turned on",merge($kept,{enabled:false}),$kept]]
+  for $by in ["timer","focus"]
+    $entries=if $case[1]==nil then [] else [$case[1]] end
+    $wire_views=delete($wire_views,"local");$wire_sessions={};$wire_retry={};$timers={};$wire_pending={};$wire_waiting=[]
+    for $i=1 to 512 $wire_pending["other-"..to_string($i)]={command:"other",account:"other"} end
+    settings($case[2])
+    equal([len(asked()),$wire_views.local.state,$wire_views.local.error,$timers["email-connect-local"].delay],[512,"failed","Too many requests pending",5000],"an account that is "..$case[0].." waits for its turn")
+    $wire_pending={}
+    if $by=="timer" then fire() else wire_retry_now() end
+    equal([$wire_views.local.state,asked()],["connecting",["email.account.connect"]],"and then connects, by the "..$by)
+  end
+end
+$entries=[$kept];$wire_pending={};$wire_waiting=[];$timers={}
 -- An account that is removed in the settings takes its tries with it.
 $wire_retry={local:5000};wire_session({state:{revision:2,values:{"email.accounts":[]}},confirmed:true})
 equal([$entries,$wire_retry],[[],{}],"nothing is left of a removed account")
