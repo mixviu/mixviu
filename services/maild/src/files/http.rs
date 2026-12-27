@@ -21,6 +21,8 @@ use tokio_stream::StreamExt;
 
 const MAX_NAME: usize = 255;
 const MAX_TYPE: usize = 255;
+/// What someone who may not upload here can send before the connection breaks.
+const STRANGER_BYTES: u64 = 64 * 1024 * 1024;
 const ANY_TYPE: &str = "application/octet-stream";
 pub(crate) const CAPABILITY: &str = "https://mixviu.ai/jmap/files";
 
@@ -138,10 +140,18 @@ fn other(err: impl std::fmt::Display) -> Response {
 /// Answer now, and throw away what the client still sends. Some clients read
 /// the answer only after their last byte, and would otherwise see a broken
 /// connection instead of the reason.
-fn refuse_upload(answer: Response, mut rest: BodyDataStream) -> Response {
+fn refuse_upload(answer: Response, rest: BodyDataStream) -> Response {
+    refuse_most(answer, rest, u64::MAX)
+}
+
+/// The same, but break the connection after about `most` bytes.
+fn refuse_most(answer: Response, mut rest: BodyDataStream, mut most: u64) -> Response {
     tokio::spawn(async move {
-        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(60), rest.next()).await
+        while most > 0
+            && let Ok(Some(Ok(piece))) =
+                tokio::time::timeout(Duration::from_secs(60), rest.next()).await
         {
+            most = most.saturating_sub(piece.len() as u64);
         }
     });
     answer
@@ -253,22 +263,23 @@ async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let mut body = body.into_data_stream();
     let (account, owner) = match caller(&state, &headers, &account).await {
         Ok(caller) => caller,
-        Err(answer) => return answer,
+        Err(answer) => return refuse_most(answer, body, STRANGER_BYTES),
     };
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     let Some(length) = length else {
-        return refuse(
+        let answer = refuse(
             StatusCode::LENGTH_REQUIRED,
             "lengthRequired",
             "An upload must say how long it is. Send Content-Length.",
         );
+        return refuse_upload(answer, body);
     };
-    let mut body = body.into_data_stream();
     if !name_ok(&name) {
         let answer = refuse(
             StatusCode::BAD_REQUEST,

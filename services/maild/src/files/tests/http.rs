@@ -299,16 +299,48 @@ async fn a_client_that_reads_after_its_last_byte_still_gets_the_reason() {
     s.stand.state.lock().unwrap().share = 1;
     // Far more than the socket buffers hold.
     let bytes = vec![7; 40_000_000];
+    let good = head(&s, alice, bytes.len());
+    let length = format!("Content-Length: {}", bytes.len());
+    let (chunk, last) = (format!("{:x}\r\n", bytes.len()), "\r\n0\r\n\r\n");
+    for (head, before, after, status, reason) in [
+        (good.clone(), "", "", 413, "your share"),
+        (good.replace("Basic ", "Basic x"), "", "", 401, "Sign in"),
+        (head(&s, alice + 1, bytes.len()), "", "", 404, "no longer"),
+        (good.replace("name=a", "name="), "", "", 400, "a name"),
+        (
+            good.replace(&length, "Transfer-Encoding: chunked"),
+            chunk.as_str(),
+            last,
+            411,
+            "Content-Length",
+        ),
+    ] {
+        let mut socket = TcpStream::connect(s.at).await.unwrap();
+        for part in [head.as_bytes(), before.as_bytes(), &bytes, after.as_bytes()] {
+            let sent = socket.write_all(part).await;
+            sent.unwrap_or_else(|err| panic!("{status}: {err}"));
+        }
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{answer}");
+        assert!(answer.contains(reason), "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_can_not_send_without_end() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let head = head(&s, alice, 1 << 40).replace("Basic ", "Basic x");
     let mut socket = TcpStream::connect(s.at).await.unwrap();
-    socket
-        .write_all(head(&s, alice, bytes.len()).as_bytes())
-        .await
-        .unwrap();
-    socket.write_all(&bytes).await.unwrap();
-    let mut answer = String::new();
-    socket.read_to_string(&mut answer).await.unwrap();
-    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
-    assert!(answer.contains("your share"), "{answer}");
+    socket.write_all(head.as_bytes()).await.unwrap();
+    let piece = vec![7; 1 << 20];
+    let mut sent = 0;
+    while sent < 256 && socket.write_all(&piece).await.is_ok() {
+        sent += 1;
+    }
+    // The limit is 64 MiB, and the socket buffers hold some more.
+    assert!((64..256).contains(&sent), "{sent} MiB");
 }
 
 #[tokio::test(flavor = "multi_thread")]
