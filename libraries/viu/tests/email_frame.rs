@@ -586,6 +586,67 @@ end
 }
 
 #[test]
+fn long_emails_open_and_leave_the_window_working() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+on test.long
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:"ready",unread:0};$connected=true;$mode="mail"
+  $message={id:"e1",subject:"Long",from:[{email:"sender@example.test"}]}
+  $message[$event.args.part]=repeat("Zoë wrote a line.\n",$event.args.lines)
+  $reader_markdown=$event.args.markdown
+  publish_email();reply(0,"{}")
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    // 5 kB, 90 kB and 9 MB, as plain text, as formatted text and as HTML source.
+    for (part, markdown) in [("text", false), ("text", true), ("html", false)] {
+        for lines in [300, 5_000, 500_000] {
+            runtime
+                .event(
+                    "test.long".into(),
+                    json!({"part":part,"markdown":markdown,"lines":lines}),
+                )
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let shown = model["values"]["message-body"].as_str().unwrap();
+            assert!(shown.starts_with("Zoë wrote a line.\n"));
+            assert_eq!(
+                shown.contains("too long to show in full"),
+                lines == 500_000,
+                "{part} with {lines} lines"
+            );
+            let mut view = viu::gold_frame::mount(&bundle.scene, model)
+                .unwrap_or_else(|error| panic!("{part} with {lines} lines: {error}"));
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1040.0, 680.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
 fn reader_preview_ownership_follows_installed_reads_and_retires_stale_outputs() {
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
