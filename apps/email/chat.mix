@@ -35,6 +35,7 @@ fn open_pane($s,$e)
     $p.arrivals={}
     $p.window=window($p.id,"around",$p.match)
     $p.loaded=false
+    $p.upper=nil
     $p.document=$p.document+1
   elif $s.panes[$slot]==nil then
     $p.window=window($p.id,"tail")
