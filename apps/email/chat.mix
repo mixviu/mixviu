@@ -425,7 +425,8 @@ end
 fn form_step($s,$e,$effects)
   $form=$s.form
   if $e.kind=="new" then
-    $s.form={account:$e.account,to:"",topic:"",ticket:nil,note:""}
+    $s.serial=$s.serial+1
+    $s.form={account:$e.account,instance:$s.serial,to:"",topic:"",ticket:nil,note:""}
   elif $form!=nil then
     if $e.kind=="new_input" then
       $to=$e.to ?? $form.to

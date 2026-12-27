@@ -59,6 +59,17 @@ fn draft_rows($files)
   end
   return $rows
 end
+fn pane_context($slot)
+  return hash_blake3($slot ?? "")
+end
+fn form_context($form)
+  return hash_blake3(json_encode(["new-chat",($form ?? {}).account,($form ?? {}).instance]))
+end
+fn editor_text($text)
+  if byte_length($text)<=65536 then return $text end
+  -- Leave room for a replacement character if the prefix ends inside UTF-8.
+  return bytes_to_string(slice(string_to_bytes($text),0,65533),{lossy:true})
+end
 fn model($state)
   $has_pane=$state.panes[$state.active ?? ""]!=nil
   $p=$state.panes[$state.active ?? ""] ?? {}
@@ -97,7 +108,7 @@ fn model($state)
   $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
-  $generation=hash_blake3($state.active ?? "")
+  $generation=pane_context($state.active)
   $line_count=len(split($text,"\n"))
   $reserve=112+max(2,min(8,$line_count))*18
   $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
@@ -105,23 +116,23 @@ fn model($state)
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true),reserve_height:$reserve+min(144,len($draft_blocks)*24)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
-  return {
+  $model={
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled,drop_enabled:$enabled and $has_pane and not $has_form,
     route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
-    lines:control("chat-lines-"..$generation,"block-list","Chat lines",$rows,$scroll),
+    lines:control("chat-lines","block-list","Chat lines",$rows,$scroll),
     older:button("chat-older","Older lines",($p.running ?? {}).purpose!="before"),has_older:$p.more==true and $chat.first($p)>1,
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer,
-    editor:control("chat-message-"..$generation,"editor","Message",$text,{
+    editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
-    send:button("chat-send-"..$generation,$send_text,$send),blocked:heading("chat-blocked",$why),
+    send:button("chat-send",$send_text,$send),blocked:heading("chat-blocked",$why),
     show_blocked:$why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
-    retry:button("chat-retry-"..$generation,"Retry",$p.available==true and $p.mutation==nil),
-    discard:button("chat-discard-"..$generation,"Discard",$p.mutation==nil),trouble_actions:$trouble,
+    retry:button("chat-retry","Retry",$p.available==true and $p.mutation==nil),
+    discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
     email:button("chat-email","Write an email"),show_email:$email,
-    add:button("chat-add-file","Add files",$file_count<10),has_draft_files:len($draft_blocks)>0,
+    add:button("chat-add","Add files",$file_count<10),has_draft_files:len($draft_blocks)>0,
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,{max_height:144}),
     address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
@@ -129,36 +140,56 @@ fn model($state)
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
     new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat."
   }
+  for $item in ["route","topic","lines","older","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files"]
+    $model[$item].properties.context=$generation
+  end
+  $context=form_context($f)
+  for $item in ["address","new_topic","start","new_note","new_email"]
+    $model[$item].properties.context=$context
+  end
+  return $model
 end
 
 -- The owner mints a UUID only for a Send or submit intent, and supplies the
 -- editor's current draft for the Send button through the pane state.
 fn intent($state,$input,$line_id=nil)
+  if type($input)!="map" or type($input.context)!="string" then return nil end
   $slot=$state.active
-  $p=$state.panes[$slot ?? ""] ?? {}
-  $generation=hash_blake3($slot ?? "")
   $id=$input.id
   $action=$input.action
   $value=$input.value
-  if $id=="chat-message-"..$generation then
+  if $state.form!=nil then
+    if $input.context!=form_context($state.form) then return nil end
+    if $action=="set" and type($value)=="string" then
+      if $id=="chat-address" then return {kind:"new_input",to:$value} end
+      if $id=="chat-new-topic" then return {kind:"new_input",topic:$value} end
+    elif $action=="activate" then
+      if $id=="chat-start" then return {kind:"new_submit"} end
+      if $id=="chat-new-email" then return {kind:"write_email"} end
+    end
+    return nil
+  end
+  $p=$state.panes[$slot ?? ""]
+  if $p==nil or $input.context!=pane_context($slot) then return nil end
+  if $id=="chat-editor" and type($value)=="string" then
     if $action=="set" then return {kind:"draft",slot:$slot,text:$value} end
-    if $action=="submit" then return {kind:"submit",slot:$slot,text:$value,lineId:$line_id} end
-  elif $id=="chat-lines-"..$generation and $action=="scroll" then
+    -- The editor can show only a prefix of an oversized draft.
+    if $action=="submit" and byte_length($p.draft)<=65536 then
+      return {kind:"submit",slot:$slot,text:$value,lineId:$line_id}
+    end
+  elif $id=="chat-lines" and $action=="scroll" and type($value)=="map" then
     return {kind:"scroll",slot:$slot,at_bottom:$value.at_bottom,at_top:$value.at_top}
-  elif $action=="choose" and contains(["chat-lines-"..$generation,"chat-draft-files"],$id) then
-    if type($value.value)=="map" and contains(["copy","file_open","file_save","remove_file","retry_file"],$value.choice) then
+  elif $action=="choose" and type($value)=="map" and type($value.value)=="map" then
+    $choices=if $id=="chat-lines" then ["copy","file_open","file_save"]
+      elif $id=="chat-draft-files" then ["remove_file","retry_file"]
+      else [] end
+    if contains($choices,$value.choice) and ($value.choice=="copy" or $state.files_enabled) then
       return merge($value.value,{kind:$value.choice,slot:$slot})
     end
-  elif $action=="set" and $id=="chat-address" then
-    return {kind:"new_input",to:$value}
-  elif $action=="set" and $id=="chat-new-topic" then
-    return {kind:"new_input",topic:$value}
   elif $action=="activate" then
-    if $id=="chat-send-"..$generation then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
-    if $id=="chat-retry-"..$generation then return {kind:"retry",slot:$slot} end
-    if $id=="chat-discard-"..$generation then return {kind:"discard",slot:$slot} end
+    if $id=="chat-send" then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
     $events={"chat-older":"older","chat-newer":"newer","chat-email":"write_email",
-      "chat-new-email":"write_email","chat-start":"new_submit","chat-add":"pick_files"}
+      "chat-retry":"retry","chat-discard":"discard","chat-add":"pick_files"}
     if $events[$id]!=nil and ($id!="chat-add" or $state.files_enabled) then return {kind:$events[$id],slot:$slot} end
   end
   return nil

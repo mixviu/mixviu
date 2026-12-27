@@ -31,33 +31,7 @@ fn publish_email()
   composer_launch()
   if not $fixture then previews_sync() end
   if not $fixture then config_schedule() end
-  $m=$c.model(if $fixture then $rows else [] end,if $fixture then $selected else nil end,$revision,$account,$mailbox,$reader,$draft)
-  $m.fixture=$fixture
-  $m.status=if $fixture then $m.status else $status.." · "..to_string(len($rows)).." / "..to_string($total).." messages · offset "..to_string($offset) end
-  $m.accounts={id:"accounts",kind:"combo",label:"Account",initial:if $active!="" then $active else "No account" end,properties:{choices:if len($entries)>0 then map($entries,fn($e)=$e.id) else ["No account"] end}}
-  $chosen=filter($boxes,fn($b)=$b.id==$box)
-  $m.mailboxes={id:"mailboxes",kind:"combo",label:"Mailbox",initial:if len($chosen)>0 then $chosen[0].choice ?? $chosen[0].name else "Select mailbox" end,properties:{choices:concat(["Select mailbox"],map($boxes,fn($b)=$b.choice ?? $b.name))}}
-  $m.values.view=$view;$m.mail_hidden=$view!="Mail";$m.compose_hidden=$view!="Compose"
-  $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
-  if not $fixture then $m=surface_model($m) end
-  if $fixture then $m=reader_files_model($m) end
-  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
-  $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
-  if not $fixture then
-    $current=wire_entry($active);$state=$wire_views[$active] ?? {}
-    $look.status=if $current==nil then "" else $current.name.." — "..(if $current.enabled==false then "Turned off" elif $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
-    if $status!="" then $look.status=$look.status.." — "..$status end
-    if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end
-    if $mail_settings.source=="missing" then $look.status=$look.status.." — Settings service not running: showing the saved accounts, read-only" end
-    $look.status=$look.status..wire_boxes_notice($active)
-  end
-  $m=$frame.apply($m,$look)
-  if $chrome.search==true then
-    $choices=$actions.palette(action_context())
-    push($choices,{id:"cancel",label:"Cancel",enabled:true,cancel:true})
-    $m.native_overlays=push($m.native_overlays,{command:"email.search.intent",definition:{id:"email-search",kind:"dialog-form",label:"",initial:{open:true,instance:$chrome.search_serial,title:"Search menus",body:"",choices:$choices},properties:{style:"command-search"}}})
-  end
-  if not $fixture then $m=composer_restore_model(form_model(composer_models($m))) end
+  $m=email_scene_model()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}
 end
 fn begin_mail($op,$data)
@@ -403,7 +377,9 @@ on viu.window.focused
   if $event.args.window!=nil then composer_focus($event.args.window) end
 end
 on chat.intent
-  $chat_intent_receipt=chat_owner_intent($event.args);publish_email();reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
+  $chat_intent_receipt=chat_owner_intent($event.args)
+  if $chat_intent_receipt.rc==0 then publish_email() end
+  reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
   if $event.args.window==nil and chat_owner_visible() then return end

@@ -86,7 +86,7 @@ $metadata=merge($r,{kind:"pair",topic:"Lunch",peer:{email:"sam@example.com",avai
 chat_owner_answer($get,{rc:0,body:{list:[$metadata]}})
 equal($queued[1].args.request.args,{chatId:"chat-id",around:4,limit:100})
 $editor=$owned_chat_scene.model($chat_state).editor
-equal(chat_owner_intent({id:$editor.id,action:"set",value:"half a draft"}).rc,0)
+equal(chat_owner_intent({id:$editor.id,context:$editor.properties.context,action:"set",value:"half a draft"}).rc,0)
 chat_owner_close()
 equal(chat_owner_visible(),false)
 chat_owner_answer($queued[1].args.request,{rc:0,body:{chatId:"chat-id",lastSeq:4,more:false,lines:[]}})
