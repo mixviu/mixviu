@@ -10,6 +10,15 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_stream::Stream;
 
 const READ_SIZE: u64 = 256 * 1024;
+/// Pieces that wait for a client which reads slowly.
+const AHEAD: usize = 2;
+/// The longest for a whole download: this, and its length at the slowest rate.
+const TIME: Duration = Duration::from_secs(600);
+const SLOWEST: u64 = 64 * 1024;
+
+pub(super) fn time_for(length: u64) -> Duration {
+    TIME + Duration::from_secs(length / SLOWEST)
+}
 
 /// Verified to be the file that was asked for, but not read yet.
 pub(super) struct Opened(std::fs::File);
@@ -81,7 +90,9 @@ impl Files {
 
 impl Opened {
     /// `length` bytes from `start`, a piece at a time. The open file stays
-    /// readable even if the last pin goes meanwhile.
+    /// readable even if the last pin goes meanwhile, but then its blocks count
+    /// against nobody. So a task has the file, and closes it in time also when
+    /// the client reads nothing and nobody polls this stream.
     pub(super) async fn stream(
         self,
         start: u64,
@@ -89,11 +100,29 @@ impl Opened {
     ) -> std::io::Result<impl Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static> {
         let mut file = tokio::fs::File::from_std(self.0);
         file.seek(std::io::SeekFrom::Start(start)).await?;
-        Ok(async_stream::try_stream! {
+        let (pieces, mut ready) = mpsc::channel(AHEAD);
+        tokio::spawn(tokio::time::timeout(time_for(length), async move {
             let mut left = length;
             while left > 0 {
                 let mut piece = vec![0; left.min(READ_SIZE) as usize];
-                file.read_exact(&mut piece).await?;
+                left -= piece.len() as u64;
+                let read = file.read_exact(&mut piece).await;
+                let failed = read.is_err();
+                // The other end goes away with the client.
+                if pieces.send(read.map(|_| piece)).await.is_err() || failed {
+                    return;
+                }
+            }
+        }));
+        Ok(async_stream::try_stream! {
+            let mut left = length;
+            while left > 0 {
+                // An early end must not look like a whole file.
+                let piece: std::io::Result<Vec<u8>> = ready
+                    .recv()
+                    .await
+                    .unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()));
+                let piece = piece?;
                 left -= piece.len() as u64;
                 yield piece;
             }

@@ -676,6 +676,32 @@ async fn an_account_without_a_chat_key_has_no_files() {
     assert_eq!(whole(s.upload(alice, ALICE, "a", b"a").await).await, absent);
 }
 
+/// The file is cut short while the client reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_fails_half_way_does_not_look_whole() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    // Far more than the socket buffers hold.
+    let bytes = vec![7; 40_000_000];
+    let sent = s.upload(alice, ALICE, "a", &bytes).await;
+    let file: Value = sent.json().await.unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let mut answer = s.download(alice, ALICE, blob).await;
+    assert_eq!(answer.status(), 200);
+    answer.chunk().await.unwrap().unwrap();
+    let path = s.stand.path(&blob[3..]);
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(0).unwrap();
+    let broken = loop {
+        match answer.chunk().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    assert!(broken);
+}
+
 fn memory() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));

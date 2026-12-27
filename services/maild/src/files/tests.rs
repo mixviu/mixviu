@@ -891,6 +891,61 @@ async fn a_flood_of_looks_does_not_keep_others_waiting() {
     assert!(looked < 1000, "{looked}");
 }
 
+/// How often this process has the file open.
+fn open_files(path: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter(|entry| {
+            let link = std::fs::read_link(entry.as_ref().unwrap().path());
+            link.is_ok_and(|link| link == path)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
+    use tokio_stream::StreamExt;
+    const SIZE: u64 = 4_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE as usize]);
+    let path = b.stand.path(&hash);
+    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    tokio::time::pause();
+    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let mut got = body.next().await.unwrap().unwrap().len() as u64;
+    tokio::time::sleep(open::time_for(SIZE) - Duration::from_secs(1)).await;
+    assert_eq!(open_files(&path), 1);
+    // Nobody polls the body now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(open_files(&path), 0);
+    let end = loop {
+        match body.next().await {
+            Some(Ok(piece)) => got += piece.len() as u64,
+            end => break end,
+        }
+    };
+    assert!(matches!(end, Some(Err(_))), "{end:?}");
+    // Only a few pieces had been read ahead.
+    assert!(got <= 1 << 20, "{got}");
+    // 5 GiB at 64 KiB a second, and ten minutes.
+    assert_eq!(open::time_for(5 << 30), Duration::from_secs(81_920 + 600));
+}
+
+#[tokio::test]
+async fn a_download_whose_reader_leaves_closes_its_file_at_once() {
+    use tokio_stream::StreamExt;
+    const SIZE: u64 = 4_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE as usize]);
+    let path = b.stand.path(&hash);
+    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    body.next().await.unwrap().unwrap();
+    assert_eq!(open_files(&path), 1);
+    drop(body);
+    within_ten_seconds(|| open_files(&path) == 0).await;
+}
+
 #[tokio::test]
 async fn a_start_empties_the_staging_directory() {
     let b = Bench::new();
