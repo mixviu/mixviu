@@ -109,12 +109,6 @@ fn navigation_selected()
   if $mode=="contacts" and $d.book!=nil then return $active.."/book/"..$d.book end
   return if $mode=="mail" and $box!="" then $active.."/mailbox/"..$box else $active end
 end
--- The server sets no limit on a body. A control refuses a value that is too big
--- for it, and with that every later change of the window.
-fn reader_shown($text)
-  if length($text)<=200000 then return $text end
-  return substr($text,0,200000).."\n\n[This email is too long to show in full. Print it to read all of it.]"
-end
 fn surface_model($m)
   $data=$wire_data[$active] ?? {};$state=$wire_views[$active] ?? {};$opened=$message ?? {}
   $m.panes_keyboard=$chrome.dialog==nil and $mail_form==nil and $chrome.search!=true;$m.places_ratio=$places_ratio;$m.list_ratio=$list_ratio;$m.pane=$pane;$m.ready=$state.state=="ready"
