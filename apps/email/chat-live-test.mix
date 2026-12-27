@@ -38,6 +38,8 @@ end
 fn push_now()
   return 1000
 end
+$many=$live.event(json_encode({accountId:"server",chatId:"c",seq:40,what:"lines",notify:false}),"server")
+equal([$many,$live.enqueue({},$many)],[{chatId:"c",seq:40,what:"lines"},{c:{line:true}}])
 fn push_start_catchup($epoch)
   global $catchups
   $catchups=$catchups+1

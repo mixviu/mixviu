@@ -121,6 +121,13 @@ equal(map(current().lines,fn($line)=$line.seq),[125,128])
 equal(running(),nil)
 go({kind:"idle"})
 equal($effects,[])
+-- More lines changed at once than the event names: read the pane again.
+go({kind:"event",account:"a",chatId:"c",what:"lines",seq:128})
+equal(running().op,"get")
+answer_ok({list:[row("c",128,2)]})
+equal([running().op,running().args.after],["lines",$first-1])
+answer_ok(page("c",[line(125),line(128)],128))
+equal([map(current().lines,fn($line)=$line.seq),running()],[[125,128],nil])
 
 -- Malformed pages and late answers for a different account.
 for $bad in [page("other",[line(129)],129),page("c",[merge(line(129),{text:repeat("x",65537)})],129),merge(page("c",[],129),{lines:{}})]
