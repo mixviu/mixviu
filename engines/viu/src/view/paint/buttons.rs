@@ -281,7 +281,8 @@ fn network_panel_text_fits() {
                 json!("No wireless networks were found. Scan again to refresh the list.");
             model["rows"] = json!([]);
             model["empty"] = json!(true);
-            model["empty_text"] = json!("No network interfaces are available on this system right now.");
+            model["empty_text"] =
+                json!("No network interfaces are available on this system right now.");
         }
         let source = SOURCE.replace(model_line, &format!("model: {model}"));
         cases.push((case, content(&source, None, false)));
