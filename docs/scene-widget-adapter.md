@@ -168,14 +168,40 @@ A missing host retains the client controls; probing is bounded and uses the
 same native Bus connection. No icon catalogue dependency or alternate transport
 is introduced.
 
-## Text viewers and bounded HTTP
+## Block lists
+
+A `block-list` displays rows with string `id` and `kind` fields.
+Set `properties.report_scroll: true` to receive a `scroll` intent with
+`{at_bottom: false, at_top: true}` on the first draw and whenever either edge
+changes. Both may be true when all rows fit.
+
+Set `properties.jump_bottom: 1` to show the end immediately. Change the
+number to jump again. Each list and `document` remembers its own number.
+Use `properties.anchor: true` with unique, stable row IDs to keep the first
+visible row in place when rows above it change. If that row disappears, the
+next surviving row keeps its position where the scroll bounds allow it.
+`properties.stick_to_bottom: true` follows the end when content or the
+viewport changes while the list is at the end.
+
+## Editors and bounded HTTP
 
 `editor` accepts 64 KiB UTF-8 with `rows` from 1..100 (default 24).
 `properties.read_only: true` uses an immutable native buffer with selection
 and a vertically scrollable viewport bounded by that row count. It advertises
-no edit actions and emits no edits from typing/paste. Ordinary editable
-editors and field limits are unchanged. Application code owns document
+no edit actions and emits no edits from typing/paste. Application code owns document
 selection, formatting, persistence and any larger-text paging policy.
+
+Editable text buffers can set `properties.submit_chord: "Shift+Enter"` to
+emit `submit` with the text as its value. Shift with keypad Enter also
+submits. Enter inserts a new line. Focus stays in the editor and typing
+starts the next draft while the owner processes the submit and clears its
+text value.
+
+Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
+Longer text scrolls inside the editor, keeping the caret in view as you edit.
+`max_rows` is a whole number from `rows` to 100. The default for `rows` is 24.
+A content-sized bottom dock can reserve the editor's height while a
+`block-list` fills the remaining space above it.
 
 Embedded Mix can call `viu_http({url, method, body, headers, timeout, basic,
 ca_pem})`. Only `url` is required. Optional fields are typed: GET/POST method,

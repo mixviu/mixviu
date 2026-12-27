@@ -4,7 +4,7 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
@@ -70,6 +70,56 @@ fn page_key_range(
     } else {
         CCursorRange::one(primary)
     })
+}
+
+fn bounded_editor(
+    ui: &mut egui::Ui,
+    id: Id,
+    edit: egui::TextEdit<'_>,
+    plain: bool,
+    rows: usize,
+    max_rows: u64,
+) -> egui::Response {
+    let style: egui::widget_style::TextEditStyle =
+        ui.widget_style(id, &egui::class::Classes::default());
+    let font = if plain {
+        style.atom_layout.text_style.font_id
+    } else {
+        egui::TextStyle::Monospace.resolve(ui.style())
+    };
+    let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let margin = style.atom_layout.frame.total_margin().sum().y;
+    let height = |rows: f32| (rows * line_height + margin).max(style.atom_layout.min_size.y);
+    let limit = height(max_rows as f32);
+    let output = egui::ScrollArea::vertical()
+        .id_salt((id, "editor-scroll"))
+        .content_margin(egui::Margin::ZERO)
+        .min_scrolled_height(height(rows as f32))
+        .max_height(limit)
+        .auto_shrink([false, true])
+        .animated(false)
+        .show_viewport(ui, |ui, viewport| {
+            let (output, text) = edit.show_returning_text(ui);
+            (multiline_page_keys(ui, output, text.as_str()), viewport.min.y)
+        });
+    let (mut response, painted_offset) = output.inner;
+    if !ui.is_sizing_pass() {
+        let natural_height = output.content_size.y.min(limit);
+        let previous = ui.data_mut(|data| {
+            let key = id.with("editor-height");
+            let previous = data.get_temp::<f32>(key);
+            data.insert_temp(key, natural_height);
+            previous
+        });
+        // The measured footer and caret use the editor's latest layout.
+        if previous.is_some_and(|height| (natural_height - height).abs() > 0.5)
+            || (output.state.unclamped_offset().y - painted_offset).abs() > 1.0
+        {
+            ui.ctx().request_discard("bounded editor layout");
+        }
+    }
+    response.rect = response.rect.intersect(output.inner_rect);
+    response
 }
 
 pub(crate) fn focus_key() -> Id {
@@ -564,6 +614,9 @@ impl Widget {
         if self.kind == "network-map" {
             return crate::network_map::validate(value);
         }
+        if self.kind == "block-list" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
+        }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
             return crate::data_panels::validate(&self.kind, value);
         }
@@ -702,6 +755,25 @@ impl Widget {
                 v.len() == 3 && v.iter().all(|c| whole(c).is_some_and(|c| c <= 255))
             }),
             "editor" | "markdown" => {
+                if self.kind == "editor" {
+                    let chord = &self.properties["submit_chord"];
+                    if !chord.is_null() && !matches!(chord.as_str(), Some("Shift+Enter" | "Ctrl+Enter")) {
+                        return Err("editor submit_chord must be Shift+Enter or Ctrl+Enter".into());
+                    }
+                    if (chord == "Shift+Enter" || self.properties.get("max_rows").is_some())
+                        && (self.properties["native_document"] == true
+                            || self.properties["read_only"] == true)
+                    {
+                        return Err("editor Shift+Enter and max_rows require an editable text buffer".into());
+                    }
+                    if let Some(max) = self.properties.get("max_rows")
+                        && whole(max).is_none_or(|n| {
+                            !(whole(&self.properties["rows"]).unwrap_or(24)..=100).contains(&n)
+                        })
+                    {
+                        return Err("editor max_rows requires a whole number from rows (default 24) to 100".into());
+                    }
+                }
                 let handle = self.properties["native_document"] == true
                     && value["document"]
                         .as_str()
@@ -864,7 +936,11 @@ impl Widget {
             return vec!["set", "node", "edge", "inspect"];
         }
         if self.kind == "block-list" {
-            return vec!["set", "choose"];
+            let mut actions = vec!["set", "choose"];
+            if self.properties["report_scroll"] == true && self.properties["scroll"] != false {
+                actions.push("scroll");
+            }
+            return actions;
         }
         if self.kind == "form-grid" {
             return vec!["set", "edit"];
@@ -977,6 +1053,14 @@ impl Widget {
         {
             return Err("activation requires an icon name".into());
         }
+        if self.kind == "block-list"
+            && action == "scroll"
+            && !value.as_object().is_some_and(|edges| {
+                edges.len() == 2 && value["at_bottom"].is_boolean() && value["at_top"].is_boolean()
+            })
+        {
+            return Err("block-list scroll requires at_bottom and at_top booleans".into());
+        }
         Ok(())
     }
     pub fn admit(&self, model: &Value, action: &str, value: &Value) -> Result<(), String> {
@@ -1023,6 +1107,9 @@ impl Widget {
             return crate::network_map::admit(self.value(model), action, value);
         }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
+            if self.kind == "block-list" && action == "scroll" {
+                return Ok(());
+            }
             return crate::data_panels::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "window-controls" && self.value(model)["enabled"] != true {
@@ -1155,10 +1242,111 @@ impl Intent {
     }
 }
 
+#[derive(Clone)]
+struct TextEdits {
+    owner: String,
+    pending: VecDeque<String>,
+    // The next draft starts at submit. Keep it even if the owner echoes its
+    // edits before publishing the clear for the submitted text.
+    next_draft: Option<String>,
+}
+
+impl TextEdits {
+    fn new(owner: &str) -> Self {
+        Self { owner: owner.into(), pending: VecDeque::new(), next_draft: None }
+    }
+
+    fn accept(&mut self, owner: &str) -> bool {
+        if self.owner == owner {
+            return false;
+        }
+        self.owner = owner.into();
+        if owner.is_empty() && let Some(draft) = self.next_draft.take() {
+            if draft.is_empty() {
+                self.pending.clear();
+            } else {
+                if self.pending.back() != Some(&draft) {
+                    self.push(&draft);
+                }
+                return true;
+            }
+        } else if let Some(at) = self.pending.iter().position(|text| text == owner) {
+            self.pending.drain(..=at);
+        } else {
+            self.pending.clear();
+            self.next_draft = None;
+        }
+        false
+    }
+
+    fn push(&mut self, text: &str) {
+        if let Some(draft) = &mut self.next_draft {
+            *draft = text.into();
+        }
+        self.pending.push_back(text.into());
+        if self.pending.len() > 256 {
+            self.pending.pop_front();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct EditorEnter {
+    composing: bool,
+    deferred: Vec<egui::Event>,
+}
+
+impl EditorEnter {
+    fn pressed(ui: &Ui, id: Id) -> bool {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        let state_key = id.with("editor-enter");
+        if !ui.is_enabled() || !ui.memory(|memory| memory.has_focus(id)) {
+            ui.data_mut(|data| data.remove_temp::<Self>(state_key));
+            return false;
+        }
+        let mut state = ui.data_mut(|data| data.remove_temp::<Self>(state_key)).unwrap_or_default();
+        let submit = ui.input_mut(|input| {
+            input.events.splice(0..0, state.deferred.drain(..));
+            // A backend can report the commit on either side of the Enter
+            // that accepted it, or in the next input batch.
+            let ime = state.composing || input.events.iter().any(|event| {
+                matches!(event, Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) if !text.is_empty())
+            });
+            let mut submit = false;
+            input.events.retain(|event| {
+                if submit && matches!(event, Event::Key { .. } | Event::Text(_) | Event::Ime(_)
+                    | Event::Copy | Event::Cut | Event::Paste(_))
+                {
+                    state.deferred.push(event.clone());
+                    return false;
+                }
+                #[allow(deprecated)]
+                match event {
+                    Event::Ime(ImeEvent::Preedit { text, .. }) => state.composing = !text.is_empty(),
+                    Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => state.composing = false,
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, repeat, .. }
+                        if *modifiers == Modifiers::SHIFT || (ime && *modifiers == Modifiers::NONE) => {
+                        submit = !ime && !repeat && *modifiers == Modifiers::SHIFT;
+                        return false;
+                    }
+                    _ => {}
+                }
+                true
+            });
+            submit
+        });
+        if state.composing || !state.deferred.is_empty() {
+            ui.data_mut(|data| data.insert_temp(state_key, state));
+        }
+        submit
+    }
+}
+
 #[derive(Default)]
 pub struct Widgets {
     dialogs: crate::dialog_form::Dialogs,
-    edits: BTreeMap<String, (String, std::collections::VecDeque<String>)>,
+    edits: BTreeMap<String, TextEdits>,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1959,24 +2147,26 @@ impl Widgets {
                 response
             }
             "field" | "multiline" | "editor" => {
-                let owner = value.as_str().unwrap_or_default().to_owned();
-                if let Some((base, pending)) = self.edits.get_mut(id) {
-                    if let Some(at) = pending.iter().position(|text| text == &owner) {
-                        pending.drain(..=at);
-                        *base = owner.clone();
-                    } else if *base != owner {
-                        pending.clear();
-                    }
-                    if pending.is_empty() {
+                let owner = value.as_str().unwrap_or_default();
+                let mut measurement = None;
+                let sizing = ui.is_sizing_pass();
+                let edits = if sizing {
+                    measurement = self.edits.get(id).cloned();
+                    measurement.as_mut()
+                } else {
+                    self.edits.get_mut(id)
+                };
+                let mut restore_draft = false;
+                if let Some(edits) = edits {
+                    restore_draft = edits.accept(owner);
+                    if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() {
                         self.edits.remove(id);
                     }
                 }
-                let mut text = self
-                    .edits
-                    .get(id)
-                    .and_then(|(_, pending)| pending.back())
+                let mut text = if sizing { measurement.as_ref() } else { self.edits.get(id) }
+                    .and_then(|edits| edits.next_draft.as_ref().or_else(|| edits.pending.back()))
                     .cloned()
-                    .unwrap_or_else(|| owner.clone());
+                    .unwrap_or_else(|| owner.to_owned());
                 if self.focus.as_deref() == Some(id)
                     && let Some(range) = &mut self.focus_selection
                 {
@@ -1993,6 +2183,10 @@ impl Widgets {
                     && (widget.kind == "editor" || ui.is_enabled());
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
+                let submit_chord = widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
+                let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                let submit_on_enter = submit_chord && interactive && !sizing
+                    && EditorEnter::pressed(ui, edit_id);
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
@@ -2001,14 +2195,19 @@ impl Widgets {
                         .hint_text(hint)
                         .interactive(interactive)
                         .password(password)
-                        .id_salt(id);
-                    let edit = if widget.properties["plain"] == true {
+                        .id(edit_id);
+                    let plain = widget.properties["plain"] == true;
+                    let edit = if plain {
                         edit
                     } else {
                         edit.code_editor()
                     };
-                    let output = edit.show(ui);
-                    multiline_page_keys(ui, output, &text)
+                    if let Some(max_rows) = whole(&widget.properties["max_rows"]) {
+                        bounded_editor(ui, edit_id, edit, plain, rows, max_rows)
+                    } else {
+                        let output = edit.show(ui);
+                        multiline_page_keys(ui, output, &text)
+                    }
                 } else if widget.properties["field_style"] == "legacy" {
                     // An approved legacy field keeps its plain face even if search is set.
                     let edit = egui::TextEdit::singleline(&mut text)
@@ -2087,15 +2286,10 @@ impl Widgets {
                         && ui.input(|i| {
                             i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
                         }));
-                if r.changed() {
-                    let (_, pending) = self
-                        .edits
-                        .entry(id.clone())
-                        .or_insert_with(|| (owner, Default::default()));
-                    pending.push_back(text.clone());
-                    if pending.len() > 256 {
-                        pending.pop_front();
-                    }
+                if r.changed() && !sizing {
+                    self.edits.entry(id.clone()).or_insert_with(|| TextEdits::new(owner)).push(&text);
+                }
+                if !sizing && (r.changed() || restore_draft) {
                     // Preserve native edit-before-submit/cancel ordering when
                     // a single input pass contains both text and a key.
                     events.push(Intent::set(id, json!(text)));
@@ -2110,11 +2304,22 @@ impl Widgets {
                         action: "cancel".into(),
                         value: Value::Null,
                     });
-                } else if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                } else if (submit_on_enter && r.has_focus())
+                    || (!submit_chord && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
+                    if submit_on_enter {
+                        self.edits.entry(id.clone()).or_insert_with(|| TextEdits::new(owner))
+                            .next_draft = Some(String::new());
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+                            state.clear_undoer();
+                            state.store(ui.ctx(), r.id);
+                        }
+                        ui.ctx().request_repaint();
+                    }
                     events.push(Intent {
                         id: id.clone(),
                         action: "submit".into(),
