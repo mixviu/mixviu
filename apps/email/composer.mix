@@ -163,7 +163,7 @@ fn composer_draft_remove($c)
   $path=composer_draft_path($c)
   if exists($path) then viu_files("remove",{path:$path}) end
 end
--- Nothing was written: every field is blank and the body holds at most the signature.
+-- Nothing to keep: every field is blank and the body holds at most the signature.
 fn composer_blank($c)
   if len($c.attachments)>0 or any(["to","cc","bcc","subject"],fn($f)=trim($c[$f] ?? "")!="") then return false end
   $senders=$compose_sending.senders(wire_entry($c.account) ?? {});$sender=filter($senders,fn($s)=$s.id==$c.identity)[0] ?? $senders[0]

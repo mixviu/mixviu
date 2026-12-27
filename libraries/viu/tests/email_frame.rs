@@ -20,9 +20,7 @@ fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     timed_runtime(Default::default())
 }
 
-fn timed_runtime(
-    timers: viu::timers::Timers,
-) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
+fn timed_runtime(timers: viu::timers::Timers) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let runtime = Runtime::with_services(
