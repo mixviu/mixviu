@@ -24,7 +24,7 @@ use crate::{
 };
 
 mod methods;
-pub(super) use methods::call;
+pub(super) use methods::{call, mixed_query};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;

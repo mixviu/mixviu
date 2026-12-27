@@ -2,7 +2,10 @@
 
 use super::*;
 use super::super::types::JmapMethodError;
-use crate::mailstore::chat::{ChatPatch, ChatRow, LineWindow, PatchError};
+use crate::mailstore::{
+    EmailQueryFilter, EmailSort, ListOpts,
+    chat::{ChatPatch, ChatRow, LineWindow, MixedQuery, PatchError, PeerSummary},
+};
 use serde_json::{Map, json};
 
 fn error(kind: &str, description: &str) -> anyhow::Error {
@@ -210,4 +213,49 @@ async fn lookup(
     let store = store.clone();
     let id = tokio::task::spawn_blocking(move || store.standing_chat(account,&key)).await??;
     Ok(json!({"available":true,"chatId":id}))
+}
+
+pub(in crate::jmap) async fn mixed_query(
+    db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: &Value,
+    filter: EmailQueryFilter, sort: EmailSort, opts: ListOpts,
+) -> Result<Value> {
+    let selection = args[PROPERTY].as_object()
+        .filter(|arg| arg.len() == 1)
+        .and_then(|arg| arg.get("show")).and_then(Value::as_str);
+    let only_chats = match selection {
+        Some("chats") => true,
+        Some("all") => false,
+        _ => return Err(arguments("Set the chat argument's show to all or chats.")),
+    };
+    let store = store.clone();
+    let conn = db.conn.clone();
+    let position = opts.offset;
+    let page = tokio::task::spawn_blocking(move || store.mixed_page(
+        account,
+        MixedQuery { inbox:filter.in_mailbox,text:filter.text,sort,opts,only_chats },
+        |keys| {
+            let conn = conn.lock().map_err(|_| mds::Error::Other("account DB lock poisoned".into()))?;
+            let mut peers = std::collections::HashMap::new();
+            let mut seen = std::collections::HashSet::new();
+            for key in keys {
+                if seen.insert(key)
+                    && let Some(peer) = member(&conn,"chat_key",key).map_err(|err| mds::Error::Other(err.to_string()))?
+                {
+                    peers.insert(key.clone(),PeerSummary { email:peer.address,name:peer.name });
+                }
+            }
+            Ok(peers)
+        }
+    )).await?.map_err(|err| {
+        if err.to_string().contains("accepts only the Inbox") {
+            arguments("Mixed Email/query accepts only the Inbox in inMailbox.")
+        } else {
+            err
+        }
+    })?;
+    Ok(json!({
+        "accountId":account.to_string(), "queryState":page.state,
+        "canCalculateChanges":false, "position":u64::from(position).min(page.total),
+        "ids":page.ids,"total":page.total, (PROPERTY):{"chats":page.chats}
+    }))
 }

@@ -173,7 +173,7 @@ impl SqliteMailStore {
                  FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
                  WHERE l.chat_id=?1 AND {range} AND {VISIBLE} ORDER BY {order} LIMIT ?3"
             )).map_err(sql)?;
-            let mut rows = stmt.query(params![id,boundary,limit + 1]).map_err(sql)?;
+            let mut rows = stmt.query(params![id,boundary,limit as i64 + 1]).map_err(sql)?;
             let mut lines = Vec::new();
             let mut bytes = 0;
             let mut more = false;

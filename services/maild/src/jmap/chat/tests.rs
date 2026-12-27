@@ -315,6 +315,82 @@ async fn chat_updates_stop_at_the_displayed_sequence_and_hide_foreign_ids() {
 }
 
 #[tokio::test]
+async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let from = f.account(create_account(&f.db,"zoe@example.com"));
+    let raw = compose(&from,&f.account(f.alice),"Zoo","ordinary").unwrap();
+    let blob = f.store.put_blob(&raw).unwrap();
+    let ordinary = f.store.append_emails(f.alice,inbox,vec![import(blob,&parse(&raw).unwrap(),0)]).unwrap()[0].0;
+    let ordinary = ordinary.0.to_string();
+    let first = f.send(f.alice,start(BOB,"lunch")).await;
+    let newest = f.send(f.alice,start(BOB,"tomorrow")).await;
+    let chat = first["chatId"].as_str().unwrap();
+    let args = json!({"filter":{"inMailbox":inbox.0.to_string()},"limit":1,"calculateTotal":true,(PROPERTY):{"show":"all"}});
+    let query = |args| email::query(&f.db,&f.store,f.alice,args);
+    for (property, asc_chat) in [("receivedAt",false),("subject",true),("from",true)] {
+        for ascending in [true,false] {
+            let mut args = args.clone();
+            args["sort"] = json!([{"property":property,"isAscending":ascending}]);
+            let page = query(args.clone()).await.unwrap();
+            assert_eq!(page["total"],2);
+            assert_eq!(page["position"],0);
+            let chat_first = asc_chat == ascending;
+            assert_eq!(page["ids"], if chat_first { json!([newest["id"]]) } else { json!([ordinary]) });
+            args["position"] = json!(1);
+            let page = query(args.clone()).await.unwrap();
+            assert_eq!(page["position"],1);
+            assert_eq!(page["ids"], if chat_first { json!([ordinary]) } else { json!([newest["id"]]) });
+            args["position"] = json!(50);
+            let page = query(args).await.unwrap();
+            assert_eq!(page["position"],2);
+            assert_eq!(page["ids"],json!([]));
+        }
+    }
+    f.store.move_email(f.alice,item(&newest["id"]),inbox).unwrap();
+    let page = query(args.clone()).await.unwrap();
+    assert_eq!(page["total"],2);
+    let mut search = args.clone();
+    search["filter"]["text"] = json!("lunch");
+    let found = query(search).await.unwrap();
+    assert_eq!(found["ids"],json!([newest["id"]]));
+    assert_eq!(found[PROPERTY]["chats"][newest["id"].as_str().unwrap()]["matchSeq"],1);
+    let update = |value| f.chat_call(f.alice,"Chat/set",json!({"update":{(chat):value}}));
+    update(json!({"archivedTo":2})).await.unwrap();
+    let archived = query(args.clone()).await.unwrap();
+    assert_ne!(page["queryState"],archived["queryState"]);
+    assert_eq!(archived["total"],1);
+    let third = f.send(f.bob,start(ALICE,"a new line")).await;
+    assert_eq!(third["chatId"],chat);
+    let page = query(args.clone()).await.unwrap();
+    assert_eq!(page["total"],2);
+    let marks = |args| crate::jmap::mailbox::get(&f.db,&f.store,f.alice,args);
+    let boxes = marks(json!({(PROPERTY):{}})).await.unwrap();
+    let boxes = boxes["list"].as_array().unwrap();
+    assert!(boxes.iter().any(|b| b["role"] == "inbox" && b[PROPERTY]["unreadChats"] == 1));
+    assert!(boxes.iter().any(|b| b[PROPERTY]["chatBox"] == true));
+    update(json!({"trashTo":3})).await.unwrap();
+    assert_eq!(query(args).await.unwrap()["total"],1);
+}
+
+#[tokio::test]
+async fn mixed_list_uses_projections_without_loading_message_payloads() {
+    let f = Fixture::new().await;
+    f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let first = f.send(f.alice,start(BOB,"common word")).await;
+    let second = f.send(f.alice,start(BOB,"newest")).await;
+    for line in [&first,&second] {
+        let email = f.store.get_email(f.alice,item(&line["id"])).unwrap();
+        let path = mds::blob::blob_path(&f.store.mds().blobs_root(),&email.blob_hash);
+        std::fs::remove_file(path).unwrap();
+    }
+    let response = email::query(&f.db,&f.store,f.alice,
+        json!({"filter":{"text":"common"},"limit":1,(PROPERTY):{"show":"chats"}})).await.unwrap();
+    assert_eq!(response["ids"],json!([second["id"]]));
+    assert_eq!(response[PROPERTY]["chats"][second["id"].as_str().unwrap()]["matchSeq"],1);
+}
+
+#[tokio::test]
 async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
     let f = Fixture::new().await;
     let a_box = f.mailbox(f.alice, "Chat", None);

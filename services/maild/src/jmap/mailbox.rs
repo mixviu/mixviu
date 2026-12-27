@@ -82,6 +82,16 @@ pub async fn get(
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
+    let chat_marks = if let Some(argument) = args.get(super::chat::PROPERTY) {
+        if !argument.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(JmapMethodError {
+                error_type:"invalidArguments".into(),
+                description:Some("Supply an empty chat argument to request Mailbox/get chat marks.".into()),
+            }.into());
+        }
+        let store = mailstore.clone();
+        Some(tokio::task::spawn_blocking(move || store.chat_mailbox_marks(account_id)).await??)
+    } else { None };
 
     let requested_ids: Option<Vec<String>> = args
         .get("ids")
@@ -90,7 +100,7 @@ pub async fn get(
     let ms = mailstore.clone();
     let all = tokio::task::spawn_blocking(move || ms.list_mailboxes(account_id)).await??;
 
-    let (list, not_found) = if let Some(ids) = requested_ids {
+    let (mut list, not_found) = if let Some(ids) = requested_ids {
         let by_id: std::collections::HashMap<Uuid, &MailboxRecord> =
             all.iter().map(|r| (r.id.0, r)).collect();
         let mut list = Vec::new();
@@ -109,6 +119,20 @@ pub async fn get(
         let list = all.iter().map(record_to_jmap).collect();
         (list, Vec::new())
     };
+    if let Some((chat_box,unread)) = chat_marks {
+        for mailbox in &mut list {
+            let mut marks = serde_json::Map::new();
+            if mailbox["role"] == "inbox" {
+                marks.insert("unreadChats".into(),jmap_unsigned(unread).into());
+            }
+            if chat_box.as_deref().is_some_and(|id| mailbox["id"] == id) {
+                marks.insert("chatBox".into(),true.into());
+            }
+            if !marks.is_empty() {
+                mailbox[super::chat::PROPERTY] = serde_json::Value::Object(marks);
+            }
+        }
+    }
 
     // Paired token from the MCS Phase 2 substrate (see
     // `MailStore::mailbox_state` doc). `spawn_blocking` mirrors every

@@ -6,7 +6,9 @@ use super::*;
 use serde::Serialize;
 
 mod view;
+mod mixed;
 pub(crate) use view::{ChatPatch, ChatRow, LineWindow, PatchError};
+pub(crate) use mixed::{MixedQuery, PeerSummary};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
@@ -180,7 +182,7 @@ pub(super) fn finish_mutations(
                 SELECT 1 FROM container_change_set s WHERE s.container_change_set_seq>?2
                   AND s.container_change_set_seq<=?3
                   AND (s.kind<>'CONTAINER_CREATED' OR NOT EXISTS(SELECT 1 FROM mail_chat_box b WHERE b.container_id=s.container_id))
-             )", params![email_before,lifecycle(mailbox_before),lifecycle(mailbox_after)],
+             )", params![*email_before as i64,lifecycle(mailbox_before),lifecycle(mailbox_after)],
             |row| row.get(0),
         ).map_err(sql)?
     } else {
@@ -364,7 +366,10 @@ impl SqliteMailStore {
     ) -> mds::Result<T> {
         match self.mds.with_set_read(&account_id_to_setid(account), |db| {
             if has_schema(db)? {
-                read(db)
+                let snapshot = db.unchecked_transaction().map_err(sql)?;
+                let result = read(&snapshot)?;
+                snapshot.commit().map_err(sql)?;
+                Ok(result)
             } else {
                 Ok(T::default())
             }
