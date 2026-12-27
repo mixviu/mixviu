@@ -55,15 +55,18 @@ fn message_rows($line,$name,$enabled,$match,$transfers)
     $key=to_string($i)..":"..$row
     $transfer=$transfers[$chat.transfer_key($line,$i)]
     push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)..transfer_text($transfer)})
-    if $enabled and not contains(["saving","opening"],($transfer ?? {}).state) then
-      $value={lineId:$id,mine:$line.mine,index:$i}
+    $value={lineId:$id,mine:$line.mine,index:$i}
+    if contains(["saving","opening"],($transfer ?? {}).state) then
+      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_stop","Stop",$value)]})
+    elif $enabled then
       push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
     end
     $i=$i+1
   end
   return $rows
 end
-fn draft_rows($files)
+-- An account that stops offering files keeps Remove, or the line could never go.
+fn draft_rows($files,$enabled)
   $rows=[]
   for $item in $files
     $id="chat-draft-file-"..to_string($item.id)
@@ -71,7 +74,7 @@ fn draft_rows($files)
     $suffix=if $item.state=="adding" then " · Adding file…" elif $item.state=="failed" then " · "..($item.error ?? "Couldn’t add this file.") else "" end
     push($rows,{id:$id,kind:"text",text:$title..$suffix})
     $choices=[choice("remove_file","Remove",{id:$item.id})]
-    if $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end
+    if $enabled and $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end
     push($rows,{id:$id.."-actions",kind:"choices",choices:$choices})
   end
   return $rows
@@ -125,11 +128,11 @@ fn model($state)
   $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
   $file_count=len($p.files ?? [])
   $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
-  $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
+  $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file.","This account can’t use files in chats. Remove them first."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
   $generation=pane_context($state)
-  $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
+  $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
@@ -204,10 +207,10 @@ fn intent($state,$input,$line_id=nil)
   elif $id=="chat-lines" and $action=="scroll" and type($value)=="map" then
     return {kind:"scroll",slot:$slot,at_bottom:$value.at_bottom,at_top:$value.at_top}
   elif $action=="choose" and type($value)=="map" and type($value.value)=="map" then
-    $choices=if $id=="chat-lines" then ["copy","file_open","file_save"]
+    $choices=if $id=="chat-lines" then ["file_open","file_save","file_stop"]
       elif $id=="chat-draft-files" then ["remove_file","retry_file"]
       else [] end
-    if contains($choices,$value.choice) and ($value.choice=="copy" or $state.files_enabled) then
+    if contains($choices,$value.choice) and ($state.files_enabled or contains(["remove_file","file_stop"],$value.choice)) then
       return merge($value.value,{kind:$value.choice,slot:$slot})
     end
   elif $action=="activate" then

@@ -23,7 +23,8 @@ fn open_pane($s,$e)
   $address=key($e.account,$e.chatId)
   $slot=$s.routes[$address] ?? $address
   $p=$s.panes[$slot] ?? pane($e.account,$e.chatId)
-  if $s.active!=$slot then
+  $again=$s.active!=$slot or not $p.capable
+  if $again then
     $p.capable=true
     $p.refusals=0
   end
@@ -37,14 +38,18 @@ fn open_pane($s,$e)
     $p.document=$p.document+1
   elif $s.panes[$slot]==nil then
     $p.window=window($p.id,"tail")
-  elif $s.active!=$slot then
+  elif not $p.loaded then
+    -- It failed to load before: opening it again is asking again.
+    if $p.running==nil then
+      $p.note=""
+      $p.meta_due=true
+      if $p.window==nil then
+        $p.window=if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
+      end
+    end
+  elif $again then
     $p.reload=true
     $p.meta_due=true
-  elif not $p.loaded and $p.running==nil then
-    -- It failed to load before: opening it again is asking again.
-    $p.note=""
-    $p.meta_due=true
-    if $p.window==nil then $p.window=window($p.id,"tail") end
   end
   $s.panes[$slot]=$p
   $s.active=$slot
@@ -168,6 +173,7 @@ fn blocked($p,$enabled,$text)
   if $p.sendable==false then return "This account can’t send chats." end
   if not $p.available then return "You can’t reach this person by chat." end
   if $p.pending!=nil then return "Wait for the previous line." end
+  if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
   if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
   if $enabled and any($p.files,fn($f)=$f.state=="failed") then return "Retry or remove the file." end
   if $enabled and any($p.files,fn($f)=$f.state=="adding") then return "Wait for the files to finish adding." end
@@ -380,7 +386,9 @@ fn discarded($p,$body)
     if $line.seq!=nil then
       $line.state="delivered"
       $p=exact($p,$line.seq,$line)
-    elif $p.window==nil or $p.window.purpose=="before" then
+    elif $p.detached then
+      $p=newest($p)
+    elif $p.window==nil or $p.window.purpose!="tail" then
       $p.reload=true
     end
   else
@@ -739,18 +747,23 @@ fn update_pane($s,$e,$now)
         $p.transfers[$e.key]=if $r.rc==0 then {state:if $opened then "opened" else "saved" end,path:$r.body.path}
           else {state:"failed",error:($r.body ?? {}).message ?? "Couldn’t get this file."} end
       end
-    elif $kind=="attached" or ($s.files_enabled and $slot==$s.active and contains(["add_file","retry_file","remove_file"],$kind)) then
+    elif $kind=="attached" or ($slot==$s.active and ($kind=="remove_file" or ($s.files_enabled and contains(["add_file","retry_file"],$kind)))) then
       $next=attachment($p,$e,$s.serial+1,$slot,$effects)
       $p=$next.pane
       $effects=$next.effects
       if len($effects)>0 then $s.serial=$s.serial+1 end
-    elif $slot==$s.active and contains(["copy","file_open","file_save","write_email"],$kind) then
+    elif $slot==$s.active and contains(["file_open","file_save","file_stop","write_email"],$kind) then
       if $kind=="write_email" then
         push($effects,{kind:"request",op:"write-email",account:$p.account,to:$p.to,topic:$p.topic,text:$p.draft})
       else
         $line=message($p,$e.lineId,$e.mine)
-        if $kind=="copy" and $line!=nil then
-          push($effects,{kind:"copy",text:$line.text})
+        if $kind=="file_stop" and $line!=nil then
+          $key=transfer_key($line,$e.index)
+          $transfer=($p.transfers ?? {})[$key] ?? {}
+          if contains(["saving","opening"],$transfer.state) then
+            push($effects,{kind:"cancel-file",slot:$slot,ticket:$transfer.ticket})
+            $p.transfers=delete($p.transfers,$key)
+          end
         elif $s.files_enabled and $line!=nil and $shape.seq_ok($e.index) and $e.index<len($line.files ?? []) then
           $key=transfer_key($line,$e.index)
           if not contains(["saving","opening"],(($p.transfers ?? {})[$key] ?? {}).state) then

@@ -194,8 +194,6 @@ equal(running().args.patch,{discard:"submitted"})
 answer_ok(merge(row("c",3,1),{discard:"delivered"}))
 equal(shown().notice.initial,"The line had arrived.")
 equal(current().lines[0].text,$text)
-go({kind:"copy",lineId:"submitted"})
-equal($effects,[{kind:"copy",text:$text}])
 equal(current().draft,"  Following\n\n  draft")
 notice(0,"chat")
 answer_ok({chatId:"c",pages:[],meta:{list:[row("c",3,1,false)]}})
@@ -293,6 +291,58 @@ go({kind:"open",account:"a",chatId:"c"})
 answer_ok({list:[row("c",1,1)]})
 answer_ok(page("c",[line(1)],1))
 equal([len(current().lines),current().available,current().note],[1,true,""])
+
+-- The same after a look at another chat: its newest lines, not all from the first.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",900,900)]})
+answer_to(running(),{rc:10,body:{error_code:"CHAT_TRANSPORT"}})
+$left=current()
+go({kind:"open",account:"a",chatId:"d"})
+go({kind:"open",account:"a",chatId:"c"})
+equal([$left.loaded,running().op],[false,"get"])
+answer_ok({list:[row("c",900,900)]})
+equal(running().args,{chatId:"c",limit:100})
+
+-- Discard meets a line that had arrived, from a search hit: go to it.
+start()
+go({kind:"open",account:"a",chatId:"c",matchSeq:50})
+answer_ok({list:[row("c",200,200)]})
+answer_ok(page("c",[line(49),line(50),line(51)],200,true))
+go({kind:"submit",text:"There already",lineId:"mine-there"})
+answer_to(running(),{result:nil})
+go({kind:"discard"})
+answer_ok({available:true,chatId:"c"})
+answer_ok(merge(row("c",201,201),{discard:"delivered"}))
+equal([current().detached,current().note,running().args],[false,"The line had arrived.",{chatId:"c",limit:100}])
+
+-- Discard meets a line that had arrived while older lines are still to be read.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+go({kind:"submit",text:"There already",lineId:"mine-fill"})
+answer_ok(page("c",[line(59),line(60)],60,true))
+answer_to(running(),{result:nil})
+$older=running()
+equal($older.purpose,"fill")
+answer_ok(page("c",[line(57),line(58)],60,true))
+go({kind:"discard"})
+$older=running()
+equal($older.purpose,"fill")
+answer_ok(page("c",[line(55),line(56)],60,true))
+if running().purpose=="find-discard" then answer_ok({available:true,chatId:"c"}) end
+equal([running().purpose,current().window.purpose],["discard","fill"])
+answer_ok(merge(row("c",61,61),{discard:"delivered"}))
+-- The older page goes first, then the new line is read from the end.
+equal([current().note,running().purpose,current().reload],["The line had arrived.","fill",true])
+
+-- Refused three times: opening the same chat again asks again.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+$s.panes[$s.active].capable=false
+$s.panes[$s.active].refusals=3
+go({kind:"open",account:"a",chatId:"c"})
+equal([current().capable,current().refusals],[true,0])
 
 -- A line sent from a search hit shows, at the end of the chat.
 start()
@@ -407,7 +457,7 @@ go({kind:"files_enabled",enabled:true})
 equal(shown().drop_enabled,true)
 go({kind:"file_open",lineId:"line-1",index:0})
 equal($effects[0].file,$file)
-equal(any(shown().lines.initial,fn($r)=starts_with($r.id,"actions:0:")),false)
+equal(map(filter(shown().lines.initial,fn($r)=starts_with($r.id,"actions:0:"))[0].choices,fn($c)=$c.id),["file_stop"])
 go({kind:"file_save",lineId:"line-1",index:0})
 equal($effects,[])
 $opening=current().transfers[$chat.transfer_key(current().lines[0],0)]

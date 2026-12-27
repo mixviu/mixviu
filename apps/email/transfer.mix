@@ -16,5 +16,5 @@ else
   $r=http_get_file($ask.url,$ask.path,$options)
 end
 $body=if type($r.body)=="string" and byte_length($r.body)<=65536 then $r.body else "" end
-write_file($told..".part",json_encode({status:$r.status,error_code:$r.error_code,body:$body}))
+write_file($told..".part",json_encode({status:$r.status,error_code:$r.error_code,body:$body,blake3:$r.blake3}))
 rename($told..".part",$told)
