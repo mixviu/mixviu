@@ -482,6 +482,59 @@ end
     }
 }
 
+/// The autosave removes the file of a message whose every field was cleared, so
+/// a crash after that does not offer an empty draft at the next start.
+#[test]
+fn a_cleared_message_leaves_no_autosaved_draft() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+$test_key=nil
+on test.edit
+  if $test_key==nil then
+    $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+    $test_key=composer_open({}).body.window
+  end
+  composer_intent({window:$test_key,id:"compose-body",action:"edit",value:$event.args.body})
+  if $event.args.sending then $composers[$test_key].attempt={submission:"unknown"} end
+  publish_email();reply(0,json_encode({window:$test_key}))
+end
+on test.draft
+  reply(0,json_encode({draft:exists(path_join(viu_app_dirs("email").state,"drafts/"..$composers[$test_key].draft_id..".json")),error:$composers[$test_key].error}))
+end
+"#);
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    for (body, sending, kept) in [
+        ("Hello", false, true),
+        ("", false, false),
+        ("", false, false),
+        ("Again", false, true),
+        // A send whose outcome is not known is kept, whatever the fields say.
+        ("", true, true),
+    ] {
+        runtime
+            .event("test.edit".into(), json!({"body":body,"sending":sending}))
+            .unwrap();
+        let window = complete(&runtime, &rx).reply.unwrap().body["window"].clone();
+        runtime
+            .event(
+                "viu.timer".into(),
+                json!({"timer":"draft","value":{"kind":"draft","window":window}}),
+            )
+            .unwrap();
+        complete(&runtime, &rx);
+        runtime.event("test.draft".into(), json!({})).unwrap();
+        let state = complete(&runtime, &rx).reply.unwrap().body;
+        assert_eq!(state["draft"], kept, "{body:?}, sending: {sending}: {state}");
+    }
+}
+
 #[test]
 fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     let bundle = Bundle::load(
