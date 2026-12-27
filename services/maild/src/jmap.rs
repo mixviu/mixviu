@@ -1169,8 +1169,19 @@ struct StreamCredential {
     token: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static STREAM_AUTH_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl StreamCredential {
+    fn new(token: Option<String>) -> Self {
+        Self { token }
+    }
+
     async fn valid(&self, db: &Db, account: i32) -> bool {
+        #[cfg(test)]
+        STREAM_AUTH_CHECKS.with(|checks| checks.set(checks.get() + 1));
         let conn = db.conn.clone();
         let token = self.token.clone();
         tokio::task::spawn_blocking(move || {
@@ -1494,7 +1505,7 @@ mod push_tests {
     }
 
     #[tokio::test]
-    async fn chat_session_keeps_read_access_when_sending_is_disabled() {
+    async fn chat_review_session_keeps_read_access_without_api_group_reads() {
         use ::props::{
             record::{Actor, RecordKey, Version},
             runtime::SetOpts,
@@ -1591,14 +1602,13 @@ mod push_tests {
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":false})
         );
-        assert_ne!(disabled["state"], document["state"]);
-
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
             } else {
                 vec![CAPABILITY_CORE.into()]
             };
+            chat::GROUP_READS.with(|reads| reads.set(0));
             let response = body(
                 api(
                     State(state.clone()),
@@ -1630,9 +1640,50 @@ mod push_tests {
             } else {
                 assert_eq!(calls[0][1]["type"], "unknownMethod");
                 assert_eq!(calls[1][1]["type"], "invalidArguments");
+                chat::GROUP_READS.with(|reads| assert_eq!(reads.get(), 0));
             }
             assert!(calls[2][1].get(chat::PROPERTY).is_none());
         }
+        assert_eq!(disabled["state"], document["state"]);
+    }
+
+    #[tokio::test]
+    async fn chat_review_stream_checks_once_per_second_even_during_a_burst() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "burst@example.com");
+        let hash = auth::tokens::hash_token("test-burst-token");
+        db::token::insert(&state.db.conn, account, &hash, None, 120).await.unwrap();
+        STREAM_AUTH_CHECKS.with(|checks| checks.set(0));
+        let credential = StreamCredential::new(Some(hash.clone()));
+        assert!(credential.valid(&state.db, account).await);
+        tokio::time::pause();
+        let feed = authenticated_state_stream(
+            state.clone(), account, state.state_tx.subscribe_types(account, true).unwrap(),
+            push_filter(Some("Chat")), 0, false, Some(credential),
+        );
+        tokio::pin!(feed);
+        let send = |seq| {
+            state.state_tx.send(StateChange {
+                account_id: account, changed: HashMap::new(), only_chat: true,
+                chat: vec![crate::mailstore::chat::ChatEvent {
+                    account_id: account.to_string(), chat_id: "test".into(),
+                    seq, what: "line", notify: false,
+                }],
+            }).unwrap();
+        };
+        for seq in 1..=20 {
+            send(seq);
+            assert_eq!(event_json(&next_wire(&mut feed).await)["seq"], seq);
+        }
+        STREAM_AUTH_CHECKS.with(|checks| assert_eq!(checks.get(), 1));
+        assert!(db::token::revoke(&state.db.conn, &hash).await.unwrap());
+        send(21);
+        send(22);
+        assert_eq!(event_json(&next_wire(&mut feed).await)["seq"], 21);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(feed.next().await.is_none());
+        STREAM_AUTH_CHECKS.with(|checks| assert_eq!(checks.get(), 2));
     }
 
     #[tokio::test]
@@ -2025,6 +2076,7 @@ mod push_tests {
         let mut mail = Vec::new();
         let mut search = Vec::new();
         let mut lines = Vec::new();
+        let mut get = Vec::new();
         let mut event = Vec::new();
         let args = json!({"filter":{"inMailbox":inbox.0.to_string()},"limit":100,"calculateTotal":true,(chat::PROPERTY):{"show":"all"}});
         let mut mail_args = args.clone();
@@ -2064,6 +2116,12 @@ mod push_tests {
             .unwrap();
             sample(&mut lines, start, n);
             assert_eq!(value["lines"][0]["seq"], 500);
+            let start = Instant::now();
+            let value = chat::call(
+                &state.db, store, &state.domains_runtime, account, "Chat/get", json!({"ids":null}),
+            ).await.unwrap();
+            sample(&mut get, start, n);
+            assert_eq!(value["list"].as_array().unwrap().len(), 200);
         }
         let feed = authenticated_state_stream(
             state.clone(),
@@ -2072,7 +2130,7 @@ mod push_tests {
             push_filter(Some("Chat")),
             0,
             false,
-            Some(StreamCredential { token: None }),
+            Some(StreamCredential::new(None)),
         );
         tokio::pin!(feed);
         for n in 0..210 {
@@ -2107,6 +2165,7 @@ mod push_tests {
         report("mail-only Inbox", mail);
         report("common-word search", search);
         report("Chat/lines single line", lines);
+        report("Chat/get 200 chats", get);
         report("commit to chat SSE", event);
     }
 

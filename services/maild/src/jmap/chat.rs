@@ -97,6 +97,8 @@ fn domain(address: &str) -> &str {
 }
 
 async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
+    #[cfg(test)]
+    GROUP_READS.with(|reads| reads.set(reads.get() + 1));
     let domain = domain.to_ascii_lowercase();
     let key = ::props::record::RecordKey::collection(domains::namespace_name(), domain.clone());
     match runtime.store().get(&key).await {
@@ -104,6 +106,11 @@ async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
         Err(::props::store::StoreError::NotFound) => Ok(domain),
         Err(err) => Err(err.into()),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) async fn may_send(runtime: &::props::Runtime, address: &str) -> Result<bool> {
