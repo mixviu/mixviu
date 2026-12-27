@@ -40,7 +40,7 @@ $comp_pid = nil
 fn write_client()
   write_file($tmp .. "/cli.mix", join([
     "send $1 $2 timeout=15 body=$3",
-    "print(json_encode({rc: $rc, result: $result}))"
+    'print(json_encode({rc: $rc, result: $result}))'
   ], "\n"))
 end
 -- Fixture "binaries": record argv under the citizen's HOME and exit.
@@ -92,6 +92,12 @@ fn wait_ready()
   print("noded log: " .. ($nlog == nil ? "" : $nlog))
   print("citizen log: " .. ($slog == nil ? "" : $slog))
   raise("APPS_BUS_TEST", "apps citizen did not register")
+end
+fn start_registry()
+  global $svc_pid
+  $svc_pid = spawn([$mix, "--serve", $tmp .. "/citizen/apps.mix", "--name", "apps"],
+    {detach: true, clear_env: true, env: $citizen_env, stdout: {file: $tmp .. "/svc.log"}, stderr: "stdout"})
+  wait_ready()
 end
 fn read_file_or_nil($path)
   try
@@ -148,6 +154,10 @@ end
 on apps.started
   $starts = concat($starts, [$event.args])
 end
+$fixture_signals = {}
+on proc.exited
+  $fixture_signals[$event.args.tag] = $event.args.signal
+end
 fn await_exit($handle)
   $until = monotonic() + 1
   while monotonic() < $until
@@ -156,6 +166,41 @@ fn await_exit($handle)
     sleep(0.005)
   end
   raise("APPS_BUS_TEST", "no apps.exited for " .. $handle)
+end
+
+fn sweep_test($watched)
+  global $fixture_signals
+  $source = read_file($scripts .. "/apps_sweep.mix")
+  $dir = $tmp .. "/apps-cgroup"
+  $fixture_signals = {}
+  fixture("apps-cgroup/cgroup.events", "populated 1\n")
+  -- Without the file the sweep has nothing to watch and must go by time.
+  if not $watched then remove($dir .. "/cgroup.events") end
+  -- Run the production sweep against an isolated cgroup file fixture.
+  fixture("sweep.mix", before($source, '$instance =') .. "sweep(" .. json_encode($dir) .. ", 0.15)\n")
+  $term = nil
+  $stuck = nil
+  try
+    $term = spawn(["/usr/bin/sleep", "30"], {exit_event: true, tag: "sweep-term"})
+    $stuck = spawn(["/usr/bin/env", "--ignore-signal=TERM", "/usr/bin/sleep", "30"],
+      {exit_event: true, tag: "sweep-kill"})
+    $until = monotonic() + 0.25
+    while not starts_with(read_file("/proc/" .. $stuck .. "/status"), "Name:\tsleep")
+      check(monotonic() < $until, "TERM-ignoring sweep fixture did not exec")
+      sleep(0.005)
+    end
+    fixture("apps-cgroup/cgroup.procs", "\n" .. $term .. "\n0\ninvalid\n" .. $stuck .. "\n")
+    $sweep = run_argv([$mix, $tmp .. "/sweep.mix"], {timeout: 1})
+    check($sweep.exit_code == 0 and $sweep.duration_ms >= 150, "sweep skipped its TERM grace or failed: " .. $sweep.stderr)
+    $until = monotonic() + 0.25
+    while ($fixture_signals["sweep-term"] == nil or $fixture_signals["sweep-kill"] == nil) and monotonic() < $until
+      sleep(0.005)
+    end
+    check($fixture_signals["sweep-term"] == 15 and $fixture_signals["sweep-kill"] == 9, "sweep must TERM members then KILL the survivor")
+  finally
+    stop_pid($term)
+    stop_pid($stuck)
+  end
 end
 
 try
@@ -255,13 +300,11 @@ try
   mkdir($tmp .. "/citizen")
   run_argv_must(["ln", "-s", $scripts .. "/lib", $tmp .. "/citizen/lib"])
   $source = read_file($scripts .. "/apps.mix")
-  $signal_line = "kill(-$live[$handle].pid, $signal)"
+  $signal_line = 'kill(-$live[$handle].pid, $signal)'
   check(contains($source, $signal_line), "signal trace site changed")
-  $source = replace($source, $signal_line, "append_file(env(\"HOME\") .. \"/signals.jsonl\", json_encode({pid: $live[$handle].pid, signal: $signal}) .. \"\\n\"); " .. $signal_line)
+  $source = replace($source, $signal_line, 'append_file(env("HOME") .. "/signals.jsonl", json_encode({pid: $live[$handle].pid, signal: $signal}) .. "\n"); ' .. $signal_line)
   write_file($tmp .. "/citizen/apps.mix", $source)
-  $svc_pid = spawn([$mix, "--serve", $tmp .. "/citizen/apps.mix", "--name", "apps"],
-    {detach: true, clear_env: true, env: $citizen_env, stdout: {file: $tmp .. "/svc.log"}, stderr: "stdout"})
-  wait_ready()
+  start_registry()
   -- All property mutations are local-only, including early icon/terminal
   -- setup. Remote refusal fixtures below use a distinct WS-only client.
   export MIX_NODED_URL="unix://" .. $bus.dir .. "/run/noded/bus.sock"
@@ -802,18 +845,111 @@ end
   end
   $old_app = call("apps", "apps.start", json_encode({id: "hold"})).result
   $old = $old_app.handle
-  check(call("apps", "RELOAD", "{}").rc == 0, "reload refused")
-  $until = monotonic() + 1
-  while monotonic() < $until
-    if len(call("apps", "apps.running", "{}").result) == 0 then break end
-    sleep(0.005)
+  $ticks = proc_start_ticks($old_app.pid)
+  try
+    check(call("apps", "RELOAD", "{}").rc == 0, "reload refused")
+    $rows = call("apps", "apps.running", json_encode({id: "hold"})).result
+    check(process_alive($old_app.pid), "RELOAD killed the app")
+    check(proc_start_ticks($old_app.pid) == $ticks, "RELOAD replaced the process")
+    check(len($rows) == 1 and $rows[0].handle == $old and $rows[0].pid == $old_app.pid, "RELOAD lost the app handle")
+    check(call("apps", "apps.stop", json_encode({handle: $old})).rc == 0, "adopted handle could not stop")
+    $exit = await_exit($old)
+    check($exit.signal == 15 and $exit.reason == "stop", "RELOAD lost child exit status")
+    check(len(filter($exits, fn($row) = $row.handle == $old)) == 1, "RELOAD produced duplicate exits")
+  finally
+    if process_alive($old_app.pid) then kill(-$old_app.pid, 9) end
   end
-  check(call("apps", "apps.stop", json_encode({handle: $old})).rc == 14, "previous generation handle accepted")
-  check(not process_alive($old_app.pid), "RELOAD left managed child alive")
+  -- An app that ends just before a RELOAD is accounted for exactly once,
+  -- whichever generation sees it go.
+  $brief = call("apps", "apps.start", json_encode({id: "hold"})).result
+  check(kill(-$brief.pid, 9), "could not end the app before RELOAD")
+  check(call("apps", "RELOAD", "{}").rc == 0, "second reload refused")
+  await_exit($brief.handle)
+  check(len(call("apps", "apps.running", json_encode({id: "hold"})).result) == 0, "RELOAD kept a dead app")
   check(call("apps", "apps.props.watch", "{\"path\":\"apps.allow_argv\"}").result.value == false, "argv gate survived reload")
   if $limit_failure != nil then raise("APPS_BUS_TEST", $limit_failure) end
 
-  print("PASS apps Bus surface: list/get/launch, argv, DISPLAY, reload, manifest icon resolution, brand mark and explicit theme preference")
+  -- SIGKILL leaves the app and both pending stale rows on disk. The next
+  -- registry must adopt by the full identity and account for each loss once.
+  remove($tmp .. "/grandchild")
+  $survivor = call("apps", "apps.start", json_encode({id: "fork"})).result
+  $helper = nil
+  $stranger = nil
+  try
+    $helper = to_number(wait_file($tmp .. "/grandchild"))
+    $table = $tmp .. "/run/apps-live.json"
+    $saved = json_parse(read_file($table))
+    check(len($saved) == 1 and $saved[0].handle == $survivor.handle and $saved[0].start_ticks == proc_start_ticks($survivor.pid), "table did not record the survivor")
+    check(deep_eq(sort(keys($saved[0])), sort(["handle", "id", "name", "pid", "start_ticks", "started_utc", "state"])), "live table holds extraneous fields")
+    check(trim(run_argv_must(["stat", "-c", "%a", $table])) == "600", "live table is not private")
+    $stranger = spawn(["/usr/bin/sleep", "30"])
+    $stranger_ticks = proc_start_ticks($stranger)
+    check(kill($svc_pid, 9), "registry SIGKILL failed")
+    $until = monotonic() + 0.5
+    while process_alive($svc_pid) and monotonic() < $until
+      sleep(0.005)
+    end
+    check(not process_alive($svc_pid), "registry survived SIGKILL")
+    $dead_row = merge($saved[0], {handle: "dead", pid: $old_app.pid, start_ticks: $ticks})
+    $reused_row = merge($saved[0], {handle: "reused", pid: $stranger, start_ticks: $stranger_ticks + 1})
+    -- An older app had the PID that the survivor has now.
+    $older_row = merge($saved[0], {handle: "older", start_ticks: $saved[0].start_ticks - 1})
+    -- An app that had gone before its start time could be read.
+    $brisk_row = merge($saved[0], {handle: "brisk", pid: $stranger, start_ticks: 0})
+    -- Damaged rows are skipped: they neither stop the registry nor let it
+    -- touch a process that it cannot identify.
+    $damaged = ["text", merge($saved[0], {handle: "no-ticks", pid: $stranger, start_ticks: nil}),
+      merge($saved[0], {handle: "no-date", pid: $stranger, start_ticks: $stranger_ticks, started_utc: "soon"}),
+      merge($saved[0], {handle: "same-pid"})]
+    write_atomic($table, json_encode(concat([$older_row], $saved, [$dead_row, $reused_row, $brisk_row], $damaged)), {mode: 0o600})
+    start_registry()
+    $rows = call("apps", "apps.running", "{}").result
+    check(len($rows) == 1 and $rows[0].handle == $survivor.handle and $rows[0].pid == $survivor.pid, "crash recovery lost the surviving handle")
+    check(deep_eq(json_parse(read_file($table)), $saved), "crash recovery retained stale rows")
+    for $handle in ["older", "dead", "reused", "brisk"]
+      $exit = await_exit($handle)
+      check($exit.reason == "lost" and $exit.exit_code == nil and $exit.signal == nil and $exit.ran_ms == nil, "lost exit has wrong status")
+      check(call("apps", "apps.stop", json_encode({handle: $handle, mode: "force"})).rc == 14, "stale handle still accepts stop")
+    end
+    check(call("apps", "apps.stop", json_encode({handle: $survivor.handle, mode: "force"})).rc == 0, "could not stop crash survivor")
+    $exit = await_exit($survivor.handle)
+    check($exit.reason == "force" and $exit.signal == nil and $exit.exit_code == nil and $exit.ran_ms >= 0, "crash survivor exit has wrong status")
+    $until = monotonic() + 0.25
+    while process_alive($helper) and monotonic() < $until
+      sleep(0.005)
+    end
+    check(not process_alive($helper), "apps.stop did not signal the adopted process group")
+    check(process_alive($stranger) and proc_start_ticks($stranger) == $stranger_ticks, "wrong birth time let registry stop a stranger")
+    $lost = filter(call("apps", "apps.history", "{}").result.rows, fn($row) = $row.kind == "lost" and $row.data.handle != $brief.handle)
+    check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["brisk", "dead", "older", "reused"]), "lost rows missing from history")
+    for $handle in ["older", "dead", "reused", "brisk", $old, $brief.handle, $survivor.handle]
+      check(len(filter($exits, fn($row) = $row.handle == $handle)) == 1, "duplicate exit for " .. $handle)
+    end
+    for $handle in [$old, $survivor.handle]
+      check(len(filter($starts, fn($row) = $row.handle == $handle)) == 1, "adoption emitted a second start")
+    end
+    -- An unreadable table must not keep the registry down for the session.
+    check(kill($svc_pid, 9), "second registry SIGKILL failed")
+    $until = monotonic() + 0.5
+    while process_alive($svc_pid) and monotonic() < $until
+      sleep(0.005)
+    end
+    write_atomic($table, "[{\"handle\":", {mode: 0o600})
+    start_registry()
+    check(len(call("apps", "apps.running", "{}").result) == 0, "a torn table produced rows")
+    $again = call("apps", "apps.start", json_encode({id: "hold"})).result
+    check(len(json_parse(read_file($table))) == 1, "the table did not recover after damage")
+    check(call("apps", "apps.stop", json_encode({handle: $again.handle, mode: "force"})).rc == 0, "could not stop after recovery")
+    await_exit($again.handle)
+  finally
+    if process_alive($survivor.pid) then kill(-$survivor.pid, 9) end
+    stop_pid($helper)
+    stop_pid($stranger)
+  end
+  sweep_test(true)
+  sweep_test(false)
+
+  print("PASS apps Bus surface: launch, stop, RELOAD, crash adoption, stale identities, private live table and compositor sweep")
 finally
   stop_pid($svc_pid)
   stop_pid($comp_pid)

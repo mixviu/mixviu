@@ -350,8 +350,23 @@ The design's line height applies.
 
 A row or column with a definite main axis can mark one child `optional: true`.
 The child goes when the children cannot fit that axis with fitted text at its
-scaled minimum. An optional child cannot use `fill` or `grow`. The omitted
+scaled minimum. A column whose `scroll` is on or bound cannot have an
+`optional` child, because children outside the viewport can scroll into view.
+A bound `scroll` counts as on whatever its value, because the check runs before
+the scene has a model. A row can have one, since `scroll` does not move its
+children.
+A box with its own width (or height, in a column) counts at
+that size, and a box with a maximum counts at no more than that, even if its
+children spill out of it. A column or list that scrolls counts at the height the
+layout gives it. An optional child cannot use `fill` or `grow`. The omitted
 child reads as hidden in `shell.scene.layout`.
+
+Marking a child `optional` does not change how the room is shared: the layout
+runs as usual, and the child goes if that leaves it less room than its children
+need. An optional box that may shrink below its children can therefore go while
+a neighbour with a `basis` still has room to spare. `min_width: 0` allows that,
+and so does `fit` text inside the box. Without either, a neighbour that can
+shrink gives way first.
 
 This clock uses the pill's 40 px height to fit the time, with any remaining
 height available to the date. The tooltip still shows the date if the line

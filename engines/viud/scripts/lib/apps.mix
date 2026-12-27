@@ -124,6 +124,60 @@ fn running_row($r, $windows)
   return {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid, started_utc: $r.started_utc, state: $r.state, windows: map($windows, fn($w) = $w.id)}
 end
 
+fn live_row_valid($r)
+  if type($r) != "map" or type($r.handle) != "string" or $r.handle == "" or type($r.name) != "string" then return false end
+  if $r.id != nil and type($r.id) != "string" then return false end
+  if not is_int($r.pid) or $r.pid < 2 or not is_int($r.start_ticks) or $r.start_ticks < 0 then return false end
+  if not contains(["running", "stopping"], $r.state) or type($r.started_utc) != "string" then return false end
+  try
+    return type(date_parse($r.started_utc)) == "number"
+  catch $bad
+    return false
+  end
+end
+
+-- Damage must never stop the registry: systemd would restart it into the same
+-- file and no app could start for the rest of the session. Skip what cannot be
+-- read; the compositor still ends those apps with the session.
+fn live_table_read($path)
+  if $path == nil or not is_file($path) then return [] end
+  $rows = nil
+  try
+    $rows = json_parse(read_file($path))
+  catch $why
+    eprint("apps: cannot read the live table: " .. $why)
+  end
+  if type($rows) != "list" then
+    eprint("apps: the live table is damaged; no app is adopted")
+    return []
+  end
+  $good = []
+  $seen = {}
+  for $r in $rows
+    -- The same PID with another start time is another process, not a repeat.
+    if not live_row_valid($r) or has_key($seen, "h:" .. $r.handle) or has_key($seen, "p:" .. $r.pid .. ":" .. $r.start_ticks) then
+      eprint("apps: skipping a damaged or repeated live table row")
+      continue
+    end
+    $seen["h:" .. $r.handle] = true
+    $seen["p:" .. $r.pid .. ":" .. $r.start_ticks] = true
+    push($good, $r)
+  end
+  return $good
+end
+
+fn live_table_write($path, $live)
+  if $path == nil then return end
+  $rows = []
+  for $r in values($live)
+    if $r.start_ticks != nil then
+      push($rows, {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid,
+        start_ticks: $r.start_ticks, started_utc: $r.started_utc, state: $r.state})
+    end
+  end
+  write_atomic($path, json_encode($rows) .. "\n", {mode: 0o600})
+end
+
 fn history_data($r)
   $data = {handle: $r.handle, id: $r.id, pid: $r.pid, executable: ($r.argv ?? [])[0], argc: len($r.argv ?? []), exit_code: $r.exit_code, signal: $r.signal, reason: $r.reason}
   if has_key($r, "old") then $data = merge($data, {old: $r.old, value: $r.value}) end
