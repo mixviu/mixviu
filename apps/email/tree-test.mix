@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The account tree starts folded, and choosing an address shows its inbox.
 -- Stand-ins for plain mix. Inside the viu host its own functions run instead.
+-- lint: ignore MIX-W2313
 fn viu_app_dirs($app)
   return {config:"/nonexistent",state:"/nonexistent"}
 end
@@ -123,6 +124,7 @@ equal(surface_address("gone").body.error_code,"UNKNOWN_ACCOUNT","an unknown addr
 equal($active,"b","and changes nothing")
 
 -- Saved files: only opened rows count, so the old lists of folded rows open nothing.
+-- lint: ignore MIX-W2313
 fn viu_read_optional($path,$limit)
   return {found:true,text:read_file($path)}
 end
