@@ -349,7 +349,7 @@ pub fn schema() -> PropertySchema {
             },
             default: Some(PropValue::Null),
             secret: false,
-            help: "Null or absent uses this domain's name. Empty disables chat. A group name uses up to 32 letters, digits, hyphens or underscores.".into(),
+            help: "Null or absent uses this domain's name. Empty disables chat. A group name uses up to 32 ASCII lowercase letters, digits, hyphens or underscores.".into(),
             since: None,
             until: None,
             validators: Vec::new(),
@@ -838,10 +838,10 @@ fn validate_shape(key: &str, value: &PropValue) -> Result<(), HookError> {
             if group.len() <= 32
                 && group
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {}
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') => {}
         _ => {
             return Err(HookError::validation(format!(
-                "{INVALID_FIELD_PREFIX} chat_group must be null, empty or a group name of up to 32 ASCII letters, digits, hyphens or underscores"
+                "{INVALID_FIELD_PREFIX} chat_group must be null, empty or a group name of up to 32 ASCII lowercase letters, digits, hyphens or underscores"
             )));
         }
     }

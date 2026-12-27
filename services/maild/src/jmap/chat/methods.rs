@@ -138,7 +138,7 @@ async fn set(
         let ms = store.clone();
         let chat_id = id.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _lane = if patch.discard.is_some() { Some(send_lane(account)?) } else { None };
+            let _lane = patch.discard.map(|_| send_lane(account));
             apply_patch_locked(&db_conn,&ms,account,&chat_id,&patch)
         }).await?;
         match result {

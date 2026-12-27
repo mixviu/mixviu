@@ -548,14 +548,14 @@ async fn discard_and_retry_serialize_in_both_orders() {
         let chat_id = chat.id.clone();
         let winner = tokio::task::spawn_blocking(move || {
             let f = winner_fixture;
-            let _lane = send_lane(f.alice).unwrap();
+            let _lane = send_lane(f.alice);
             locked.send(()).unwrap();
             start.recv_timeout(Duration::from_secs(3)).unwrap();
             if retry_wins {
                 let sender = f.account(f.alice);
                 let peer = f.account(f.bob);
                 let (mut line,message) = store_sender(&f.db.conn,&f.store,&sender,&peer,&chat,&line_id,"waiting").unwrap();
-                deliver(&f.store,&sender,&peer,chat,&mut line,message.unwrap()).unwrap();
+                deliver(&f.db.conn,&f.store,&sender,&peer,chat,&mut line,message.unwrap()).unwrap();
                 assert_eq!(line.state,LineState::Delivered);
             } else {
                 let patch: ChatPatch = serde_json::from_value(json!({"discard":line_id})).unwrap();
@@ -1187,4 +1187,177 @@ fn old_accounts_get_unique_v4_keys_and_reopening_preserves_them() {
     );
     crate::db::account::migrate_chat_keys(&mut db).unwrap();
     assert_eq!(keys(&db), original);
+}
+
+std::thread_local! {
+    static REMOVE_PEER_AFTER_FILING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn after_peer_filed(conn: &Mutex<Connection>, peer: i32) {
+    if REMOVE_PEER_AFTER_FILING.replace(false) {
+        remove_account(conn, peer);
+    }
+}
+
+fn remove_account(conn: &Mutex<Connection>, account: i32) {
+    conn.lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE id=?1", [account])
+        .unwrap();
+}
+
+#[tokio::test]
+async fn peer_removed_after_lookup_is_not_filed_even_if_recreated() {
+    for recreate in [false, true] {
+        let f = Fixture::new().await;
+        let sender = f.account(f.alice);
+        let peer = f.account(f.bob);
+        let (mut line, chat, message) = f.waiting();
+        remove_account(&f.db.conn, peer.account);
+        let replacement = recreate.then(|| create_account(&f.db, BOB));
+
+        deliver(&f.db.conn, &f.store, &sender, &peer, chat, &mut line, message).unwrap();
+        assert_eq!(line.state, LineState::Failed);
+        assert!(!f.store.mds().list_sets().unwrap().contains(&account_id_to_setid(peer.account)));
+        if let Some(replacement) = replacement {
+            assert_ne!(replacement, peer.account);
+            assert!(f.copies(replacement).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn peer_removed_after_filing_leaves_sender_failed() {
+    let f = Fixture::new().await;
+    let sender = f.account(f.alice);
+    let peer = f.account(f.bob);
+    let (mut line, chat, message) = f.waiting();
+    REMOVE_PEER_AFTER_FILING.set(true);
+    deliver(&f.db.conn, &f.store, &sender, &peer, chat, &mut line, message).unwrap();
+
+    assert!(!REMOVE_PEER_AFTER_FILING.get());
+    assert_eq!(f.copies(peer.account).len(), 1);
+    assert_eq!(line.state, LineState::Failed);
+    let stored_chat = f.store.chat(f.alice, &line.chat_id).unwrap().unwrap();
+    let stored = f.store.chat_retry(f.alice, &stored_chat, &line.line_id).unwrap().unwrap();
+    assert_eq!(stored.line.state, LineState::Failed);
+}
+
+#[tokio::test]
+async fn pending_retries_consume_rate_slots_and_delivered_replays_do_not() {
+    let f = Fixture::new().await;
+    let (line, chat, _) = f.waiting();
+    f.update_quota(f.bob, 1);
+    let now = datetime::Utc::now().timestamp_millis();
+    for _ in 0..58 {
+        reserve(&f.db.conn, f.alice, now).unwrap();
+    }
+
+    let mut wrong = retry(&line);
+    wrong["text"] = json!("different");
+    assert_eq!(
+        f.refuse(f.alice, wrong).await["description"],
+        Refusal::DifferentText.to_string()
+    );
+    assert_eq!(f.send(f.alice, retry(&line)).await["state"], "failed");
+    f.update_quota(f.bob, 0);
+    assert_eq!(f.refuse(f.alice, retry(&line)).await["type"], "tooManyRequests");
+    let stored = f.store.chat_retry(f.alice, &chat, &line.line_id).unwrap().unwrap();
+    assert_eq!(stored.line.state, LineState::Failed);
+    assert!(f.copies(f.bob).is_empty());
+
+    f.db.conn.lock().unwrap().execute(
+        "UPDATE mail_chat_rate SET reserved_at=0 WHERE rowid=(SELECT MIN(rowid) FROM mail_chat_rate)",
+        [],
+    ).unwrap();
+    let delivered = f.send(f.alice, retry(&line)).await;
+    assert_eq!(delivered["state"], "delivered");
+    assert_eq!(f.send(f.alice, retry(&line)).await, delivered);
+    assert_eq!(f.refuse(f.alice, start(BOB, "next")).await["type"], "tooManyRequests");
+    assert_eq!(f.copies(f.bob).len(), 1);
+}
+
+#[tokio::test]
+async fn chat_topic_limit_counts_unicode_scalars() {
+    let f = Fixture::new().await;
+    let boundary = "e\u{0301}".repeat(100);
+    let mut request = start(BOB, "hi");
+    request["topic"] = json!(format!("{boundary}x"));
+    assert_eq!(
+        f.refuse(f.alice, request.clone()).await,
+        json!({"type":"invalidProperties","description":"A chat topic can have up to 200 characters."})
+    );
+    assert!(f.store.mds().list_sets().unwrap().is_empty());
+    request["topic"] = json!(boundary);
+    assert_eq!(f.send(f.alice, request).await["state"], "delivered");
+}
+
+#[tokio::test]
+async fn empty_chat_text_is_refused_but_whitespace_is_kept() {
+    let f = Fixture::new().await;
+    let expected = json!({"type":"invalidProperties","description":"A chat line must contain text."});
+    assert_eq!(f.refuse(f.alice, start(BOB, "")).await, expected);
+    assert!(f.store.mds().list_sets().unwrap().is_empty());
+
+    let request = start(BOB, " \t ");
+    let line = f.send(f.alice, request.clone()).await;
+    assert_eq!(f.send(f.alice, request).await, line);
+    let empty_retry = json!({"id":line["chatId"], "lineId":line["lineId"], "text":""});
+    assert_eq!(f.refuse(f.alice, empty_retry).await, expected);
+    assert_eq!(f.copies(f.alice).len(), 1);
+}
+
+#[tokio::test]
+async fn failing_rate_refund_preserves_the_filing_error() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "first")).await;
+    let chat = f.store.chat(f.alice, first["chatId"].as_str().unwrap()).unwrap().unwrap();
+    f.store.mds().with_set_tx(&account_id_to_setid(f.alice), |tx| {
+        tx.tx().execute_batch(
+            "CREATE TRIGGER fail_filing BEFORE INSERT ON mail_chat_lines
+             BEGIN SELECT RAISE(ABORT, 'sender filing failed'); END;",
+        ).map_err(|err| mds::Error::Other(err.to_string()))
+    }).unwrap();
+    f.db.conn.lock().unwrap().execute_batch(
+        "CREATE TRIGGER fail_refund BEFORE DELETE ON mail_chat_rate
+         BEGIN SELECT RAISE(ABORT, 'rate refund failed'); END;",
+    ).unwrap();
+
+    let error = store_sender(
+        &f.db.conn, &f.store, &f.account(f.alice), &f.account(f.bob), &chat,
+        &Uuid::new_v4().to_string(), "second",
+    ).err().expect("filing should fail");
+    assert!(matches!(
+        error.downcast_ref::<mds::Error>(),
+        Some(mds::Error::Other(message)) if message == "sender filing failed"
+    ), "{error}");
+    assert_eq!(f.copies(f.alice).len(), 1);
+}
+
+#[tokio::test]
+async fn chat_send_recovers_a_poisoned_lane() {
+    let f = Fixture::new().await;
+    let account = (SEND_LANES.len() - 1) as i32;
+    f.db.conn.lock().unwrap().execute(
+        "INSERT INTO accounts(id,email,password) VALUES (?1,'lane@example.com','unused')",
+        [account],
+    ).unwrap();
+    let lane = &SEND_LANES[account as usize];
+    let panic = std::panic::catch_unwind(|| {
+        let _guard = lane.lock().unwrap();
+        panic!("interrupt chat lane");
+    });
+    assert!(panic.is_err());
+    assert!(lane.is_poisoned());
+    assert_eq!(f.send(account, start(BOB, "hello")).await["state"], "delivered");
+    lane.clear_poison();
+}
+
+#[tokio::test]
+async fn chat_group_refuses_uppercase_letters() {
+    let f = Fixture::new().await;
+    let error = f.set_group("example.com", "Shared-3").await.unwrap_err();
+    assert!(error.to_string().contains("lowercase"), "{error}");
+    f.set_group("example.com", "shared-3").await.unwrap();
+    assert_eq!(f.send(f.alice, start(BOB, "hello")).await["state"], "delivered");
 }
