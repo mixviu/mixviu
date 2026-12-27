@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode wire_sessions ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
+$owned_chat=require("chat.mix")
+$owned_chat_scene=require("chat-scene.mix")
+$owned_chat_view=require("chat-view.mix")
+$chat_state=$owned_chat.new()
+
+fn chat_owner_visible()
+  $slot=$chat_state.active ?? ""
+  $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
+  return $account!=nil and $account==$active and $mode=="mail" and $owned_chat_view.availability($wire_sessions[$active]).read
+end
+
+fn chat_owner_update($event)
+  global $chat_state,$status
+  $out=$owned_chat.update_pane($chat_state,$event,floor(time()*1000))
+  $chat_state=$out.state
+  for $effect in $out.effects
+    if $effect.kind=="timer" then
+      viu_timer("email-chat-"..$effect.slot,$effect.delay,merge($effect,{kind:"chat-wait"}))
+    elif $effect.kind=="copy" then
+      send "viu-local" "native.copy" body={text:$effect.text}
+      if $rc!=0 then $status="Couldn’t copy the line." end
+    elif $effect.kind=="request" then
+      $op=$effect.op
+      if $op=="refresh-list" then wire_refresh_list($effect.account)
+      elif $op=="refresh-counts" then wire_refresh_boxes($effect.account)
+      elif $op=="refresh-session" then wire_start("email.account.connect",{id:$effect.account},nil,"connect")
+      elif $op=="write-email" then
+        $compose=composer_open({account:$effect.account,to:[$effect.to],subject:$effect.topic,body:$effect.text})
+        if $compose.rc!=0 then $status=$compose.body.message end
+      else
+        $guard=if $effect.purpose=="read" then {comp:env("MIX_COMP_SERVICE","viud"),pid:$ctx.pid} else nil end
+        $result=wire_start("chat.pane",{account:$effect.account,request:$effect,focus_guard:$guard},nil,"chat-pane")
+        if $result.rc!=0 then chat_owner_answer($effect,$result) end
+      end
+    end
+  end
+end
+fn chat_owner_answer($request,$result)
+  chat_owner_update({kind:"answer",slot:$request.slot,ticket:$request.ticket,result:$result})
+end
+fn chat_owner_close()
+  if $chat_state.active!=nil or $chat_state.form!=nil then chat_owner_update({kind:"close"}) end
+end
+fn chat_owner_open($id,$match=nil)
+  global $wire_open_targets
+  if not $owned_chat_view.availability($wire_sessions[$active]).read then return wire_refuse("DISABLED","Chat is unavailable.") end
+  $wire_open_targets=delete($wire_open_targets,$active)
+  chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match})
+  chat_owner_update({kind:"focus",focused:true})
+  return {rc:0,body:{chatId:$id}}
+end
+fn chat_owner_intent($input)
+  if not chat_owner_visible() then return wire_refuse("DISABLED","Chat is unavailable.") end
+  $event=$owned_chat_scene.intent($chat_state,$input)
+  if $event==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  if $event.kind=="submit" then $event.lineId=uuid() end
+  chat_owner_update($event)
+  return {rc:0,body:{}}
+end

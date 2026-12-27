@@ -37,10 +37,13 @@ fn address_display($a)
 end
 fn action_context()
   $d=$wire_data[$active] ?? {}
+  $chat_open=$chat_view.availability($wire_sessions[$active]).read and chat_owner_visible()
   $target=filter($mail_emails,fn($m)=$mail_everything or contains($mail_selection,$m.id))
-  if len($target)==0 and $message!=nil and len($mail_selection)==0 then $target=[$message] end
+  if len($target)==0 and $message!=nil and len($mail_selection)==0 and not $chat_open then $target=[$message] end
   if $mode!="mail" then $target=[] end
-  return merge($chrome,{connected:$connected,reading:$mode=="mail" and $message!=nil and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open"),targeted:$mode=="mail" and (selection_count()>0 or $message!=nil) and $bulk_fetches[$active]==nil,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
+  $reading=$mode=="mail" and not $chat_open and $message!=nil and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open")
+  $targeted=$mode=="mail" and not $chat_open and (selection_count()>0 or $message!=nil) and $bulk_fetches[$active]==nil
+  return merge($chrome,{connected:$connected,reading:$reading,targeted:$targeted,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
 end
 fn surface_toggle_target($flag)
   $ids=if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end
@@ -200,6 +203,7 @@ fn surface_account($id)
   if $active!="" and $wire_data[$active]!=nil then $wire_data[$active].table={selection:$mail_selection,focus:$mail_focus,sort:$mail_sort,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density,everything:$mail_everything} end
   $table=($wire_data[$id] ?? {}).table ?? {};selection_cancel($active);$mail_everything=$table.everything ?? false
   $mail_sort=$table.sort ?? {column:"date",order:"descending"};$mail_widths=$table.widths ?? {};$mail_hidden_columns=$table.hidden ?? [];$mail_density=$table.density ?? "compact"
+  if $id!=$active and $chat_view.availability($wire_sessions[$active]).read then chat_owner_close() end
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
   if $d.mixed!=nil and $chat_view.availability($wire_sessions[$id]).read then $rows=$chat_view.rows($id,$d.mixed,$rows,fn($stamp)=compact_date($stamp)) end
   $mail_selection=$table.selection ?? [];$mail_focus=$table.focus
@@ -247,6 +251,7 @@ fn surface_mailbox($account,$id)
   $r=surface_account($account)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
+  if $chat_view.availability($wire_sessions[$account]).read then chat_owner_close() end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
   $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={};$wire_data[$account].mixed=nil
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
@@ -282,7 +287,12 @@ fn surface_intent($a)
     if $kind=="select" or $kind=="activate" then
       $mail_focus=$p.key
       if $p.toggle==true then $mail_selection=if contains($mail_selection,$p.key) then filter($mail_selection,fn($k)=$k!=$p.key) else concat($mail_selection,[$p.key]) end
-      else $mail_selection=[$p.key];wire_start("email.open",{id:$p.key},nil,"open") end
+      else
+        $mail_selection=[$p.key]
+        $chat_row=$chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$p.key)
+        if $chat_row!=nil then chat_owner_open($chat_row.id,$chat_row.matchSeq)
+        else wire_start("email.open",{id:$p.key},nil,"open") end
+      end
     elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
     elif $kind=="everything" then $mail_selection=map($rows,fn($r)=$r.key);$mail_everything=true
     elif $kind=="cancel" then selection_cancel($active,true)

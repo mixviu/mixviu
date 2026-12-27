@@ -38,6 +38,7 @@ fn publish_email()
   $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
+  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
   if not $fixture then
     $current=wire_entry($active);$state=$wire_views[$active] ?? {}
@@ -112,6 +113,7 @@ include "compose-identities.mix"
 include "forms.mix"
 include "dialog.mix"
 include "persistence.mix"
+include "chat-owner.mix"
 if not $fixture then config_load() end
 if not $fixture then composer_load_drafts() end
 publish_email()
@@ -351,6 +353,7 @@ end
 on viu.timer
   $a=$event.args.value
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
+  if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
@@ -375,7 +378,11 @@ on email.compose.attachment.remove
 end
 on viu.window.focused
   if $event.args.window==nil and not $fixture then push_rearm(time()) end
+  if $event.args.window==nil and chat_owner_visible() then chat_owner_update({kind:"focus",focused:true});publish_email() end
   if $event.args.window!=nil then composer_focus($event.args.window) end
+end
+on chat.intent
+  $chat_intent_receipt=chat_owner_intent($event.args);publish_email();reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
   mail_drop($event.args);publish_email()

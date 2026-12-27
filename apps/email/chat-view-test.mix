@@ -44,3 +44,36 @@ equal($position,{mailbox:"inbox",limit:100,sort:"subject",query:"lunch",offset:1
 equal($policy.restart_page({queryState:"before"},$position,$position,{queryState:"after"}),true)
 equal($policy.restart_page({queryState:"before"},merge($position,{query:"elsewhere"}),$position,{queryState:"after"}),false)
 equal($policy.focus_index(reverse($view),"mail"),0)
+equal($policy.focus_index($view,"elsewhere"),nil)
+equal($policy.selected_chat($mixed,"local",$view[0].key),$r)
+equal($policy.selected_chat($mixed,"local","chat-email"),nil)
+
+include "chat-owner.mix"
+$active="local";$mode="mail";$wire_sessions={local:$known};$wire_open_targets={local:"old-mail-read"}
+$queued=[];$status="";$ctx={pid:1}
+fn wire_refuse($code,$msg)
+  return {rc:10,body:{error_code:$code,message:$msg}}
+end
+fn wire_start($command,$args,$call,$purpose)
+  global $queued
+  push($queued,{command:$command,args:$args,purpose:$purpose})
+  return {rc:0,body:{}}
+end
+equal(chat_owner_open("chat-id",4).rc,0)
+equal(chat_owner_visible(),true)
+equal($wire_open_targets.local,nil)
+equal(map($queued,fn($j)=$j.command),["chat.pane"])
+$get=$queued[0].args.request
+$metadata=merge($r,{kind:"pair",topic:"Lunch",peer:{email:"sam@example.com",available:true},lastSeq:4,
+  newestSeq:4,lines:1,muted:false,archived:false,starred:false,newestAt:"2026-12-27T00:00:00Z",matchSeq:4,stuck:nil})
+chat_owner_answer($get,{rc:0,body:{list:[$metadata]}})
+equal($queued[1].args.request.args,{chatId:"chat-id",around:4,limit:100})
+$editor=$owned_chat_scene.model($chat_state).editor
+equal(chat_owner_intent({id:$editor.id,action:"set",value:"half a draft"}).rc,0)
+chat_owner_close()
+equal(chat_owner_visible(),false)
+chat_owner_answer($queued[1].args.request,{rc:0,body:{chatId:"chat-id",lastSeq:4,more:false,lines:[]}})
+equal(chat_owner_visible(),false)
+chat_owner_open("chat-id")
+equal($owned_chat_scene.model($chat_state).editor.initial,"half a draft")
+print("chat view: the reader hands chat selection and drafts to the pane")

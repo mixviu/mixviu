@@ -5,6 +5,7 @@ $email_protocol_transport={tokens:{},ambiguous:true}
 -- version: 0.1.0
 $arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$suggest=require("suggest.mix");$printing=require("printing.mix")
 $chat_view=require("chat-view.mix")
+$chat_wire=require("chat-wire.mix")
 on job.run
   $a=$event.args
   try
@@ -17,6 +18,17 @@ on job.run
     if $e.password_file==nil and $accounts.password($e.id)=="" then raise("NO_PASSWORD","No password is saved for "..$e.user) end
     $s=$a.session ?? $protocol.connect($e)
     $command=$a.command;$p=$a.args
+    if $command=="chat.pane" then
+      if $p.focus_guard!=nil then
+        send $p.focus_guard.comp "comp.windows.list" body={} timeout=1
+        $windows=($reply ?? {}).windows ?? []
+        if $rc!=0 or not any($windows,fn($window)=$window.app_id=="mix.email" and $window.pid==$p.focus_guard.pid and $window.focused==true) then
+          reply(0,json_encode({rc:10,body:{error_code:"NOT_FOCUSED"}}));return
+        end
+      end
+      $r=$chat_wire.execute($e,$s,$p.request.op,$p.request.args)
+      reply(0,json_encode(merge($r,{session:$protocol.session($s)})));return
+    end
     if $command=="email.send" then
       $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.session($s)})));return
     end

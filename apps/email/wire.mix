@@ -1,7 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
 -- Native jobs own waits; request receipts remain held across callbacks.
 -- lint: globals ctx entries active session boxes box rows total offset selected message reader account mailbox connected revision serial status fixture c
 -- lint: globals push push_reset push_started push_finished
+-- lint: globals config_migration compose_quoting compose_suggest mode surface_account surface_mode selection_cancel selection_completed
+-- lint: globals chat_owner_close chat_owner_answer preview_completed config_migrate_start config_migrate_finish composer_reconcile
+-- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
@@ -73,6 +77,7 @@ fn wire_schedule($command,$args,$event,$purpose)
   if contains(["events","contacts"],$purpose) then $wire_pim_targets[$id.."/"..$purpose]=$job end
   if $command=="email.open" then
     if $id!=$active then surface_account($id) end
+    if $wire_chat_view.availability($wire_sessions[$id]).read then chat_owner_close() end
     $owner.mailbox=$box;$wire_open_targets[$id]=$job
   end
   $owner.session=if $command=="email.account.connect" then nil else $wire_sessions[$id] end
@@ -233,6 +238,7 @@ fn wire_pump()
       wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
+      if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
       continue
     end
@@ -253,6 +259,7 @@ fn wire_pump()
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
       if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
+      if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -335,6 +342,11 @@ fn wire_apply_completed($d)
   wire_pump()
   $entry=wire_entry($job.account)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
+  if $job.purpose=="chat-pane" then
+    if wire_current($job) and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
+    chat_owner_answer($job.args.request,if wire_current($job) and $d.rc==0 then $answer else nil end)
+    return
+  end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
   if not wire_current($job) then
     wire_boxes_lost($job,"The account reconnected")

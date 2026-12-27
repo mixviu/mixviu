@@ -45,7 +45,13 @@ fn restart_page($old,$previous,$args,$page)
   return true
 end
 fn focus_index($rows,$key)
-  return if $key==nil then nil else index_of(map($rows,fn($r)=$r.key),$key) end
+  if $key==nil then return nil end
+  $index=index_of(map($rows,fn($r)=$r.key),$key)
+  return if $index<0 then nil else $index end
+end
+fn selected_chat($mixed,$account,$key)
+  if $mixed==nil then return nil end
+  return filter(values($mixed.chats),fn($row)=$chat.key($account,$row.id)==$key)[0]
 end
 fn mail_ids($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)

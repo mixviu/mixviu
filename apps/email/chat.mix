@@ -607,6 +607,7 @@ fn update_pane($s,$e,$now)
     $slot=nil
   elif $kind=="focus" then
     $s.focused=$e.focused
+    if $e.focused and $s.panes[$slot ?? ""]!=nil then $s.panes[$slot].read_tried=0 end
   elif $kind=="files_enabled" then
     $s.files_enabled=$e.enabled==true
   elif $kind=="write_email" and $s.form!=nil then
