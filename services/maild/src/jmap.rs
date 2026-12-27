@@ -1225,9 +1225,10 @@ async fn refresh_stream_credential(
     if let Some(credential) = credential {
         let now = tokio::time::Instant::now();
         if now >= *next_check {
+            // Counted from the start: after a slow check the next send asks
+            // again at once.
             *next_check = now + STREAM_AUTH_INTERVAL;
-            return credential.valid(db, account).await
-                && tokio::time::Instant::now() < *next_check;
+            return credential.valid(db, account).await;
         }
     }
     true
@@ -1721,6 +1722,44 @@ mod push_tests {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         assert!(feed.next().await.is_none());
         STREAM_AUTH_CHECKS.with(|checks| assert_eq!(checks.get(), 2));
+    }
+
+    #[tokio::test]
+    async fn chat_review_a_slow_check_keeps_a_valid_stream() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "slow@example.com");
+        let hash = auth::tokens::hash_token("test-slow-token");
+        db::token::insert(&state.db.conn, account, &hash, None, 120)
+            .await
+            .unwrap();
+        let credential = StreamCredential::new(Some(hash));
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel::<()>();
+        let conn = state.db.conn.clone();
+        let busy = std::thread::spawn(move || {
+            let _conn = conn.lock().unwrap();
+            held.send(()).unwrap();
+            freed.recv().unwrap();
+        });
+        is_held.recv().unwrap();
+
+        tokio::time::pause();
+        let mut due = tokio::time::Instant::now();
+        {
+            let check = refresh_stream_credential(Some(&credential), &state.db, account, &mut due);
+            tokio::pin!(check);
+            tokio::select! {
+                biased;
+                _ = &mut check => panic!("the accounts database was held"),
+                _ = std::future::ready(()) => {}
+            }
+            tokio::time::advance(STREAM_AUTH_INTERVAL * 2).await;
+            free.send(()).unwrap();
+            assert!(check.await);
+        }
+        busy.join().unwrap();
+        assert!(due < tokio::time::Instant::now());
     }
 
     #[tokio::test]

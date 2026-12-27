@@ -1691,7 +1691,12 @@ impl SqliteMailStore {
             if ci.name == UPLOAD_STAGING_NAME {
                 continue;
             }
-            let status = mds::container::container_status(db, &ci.id)?;
+            // Outside a snapshot a mailbox can go between the two reads: leave
+            // it out rather than fail the whole list.
+            let status = match mds::container::container_status(db, &ci.id) {
+                Err(mds::Error::ContainerNotFound(_)) => continue,
+                status => status?,
+            };
             let role = ci
                 .attrs
                 .special_use
