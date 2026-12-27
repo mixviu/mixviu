@@ -41,9 +41,6 @@ fn message_rows($line,$name,$enabled,$match)
     end
     $i=$i+1
   end
-  if $line.text!="" then
-    push($rows,{id:$id..":copy",kind:"choices",choices:[choice("copy","Copy",{lineId:$id})]})
-  end
   return $rows
 end
 fn draft_rows($files)
