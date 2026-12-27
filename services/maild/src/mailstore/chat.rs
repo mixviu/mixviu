@@ -132,7 +132,26 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
             SELECT l.chat_id,l.seq,l.item_id,2 FROM membership m
             JOIN mail_chat_lines l ON l.item_id=m.item_id WHERE m.container_id=NEW.id;
         END;
-    ").map_err(sql)
+    ").map_err(sql)?;
+    // An older maild has no triggers, so its changes left the counts as they
+    // were. Any chat that differs goes the way of an ordinary change.
+    db.execute(
+        &format!(
+            "WITH tally AS MATERIALIZED (
+                SELECT l.chat_id, MAX(l.seq) newest,
+                    SUM(NOT l.mine AND NOT EXISTS(
+                        SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?1 <> 0
+                    )) unread
+                FROM mail_chat_lines l WHERE {VISIBLE} GROUP BY l.chat_id
+             )
+             INSERT INTO mail_chat_pending(chat_id,seq,item_id,kind)
+             SELECT c.chat_id,0,'',1 FROM mail_chats c LEFT JOIN tally t USING(chat_id)
+             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)"
+        ),
+        [Flags::SEEN],
+    )
+    .map_err(sql)?;
+    Ok(())
 }
 
 /// Recount affected chats and take the events out of the transaction.
@@ -205,7 +224,7 @@ pub(super) fn finish_mutations(
          WHERE chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))"
     ), [Flags::SEEN]).map_err(sql)?;
     db.execute(
-        "INSERT INTO mail_chat_state VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
+        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
         [],
     )
     .map_err(sql)?;
@@ -405,7 +424,7 @@ fn mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
     };
     tx.tx()
         .execute(
-            "INSERT INTO mail_chat_box VALUES (1,?1)
+            "INSERT INTO mail_chat_box(id,container_id) VALUES (1,?1)
          ON CONFLICT(id) DO UPDATE SET container_id=excluded.container_id",
             [id.0.to_string()],
         )
