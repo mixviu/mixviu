@@ -1486,6 +1486,11 @@ mod tests {
         assert!(store.unpin(&hash, "file:person").unwrap());
         let (status, _, _) = request(addr, "GET", &path, &[], b"");
         assert_eq!(status, 200);
+
+        // With no pin left it waits for the sweep, and must not open up.
+        assert!(store.unpin(&hash, "web").unwrap());
+        let (status, _, _) = request(addr, "GET", &path, &[], b"");
+        assert_eq!(status, 404);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

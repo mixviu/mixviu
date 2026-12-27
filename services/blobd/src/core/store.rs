@@ -255,7 +255,7 @@ pub struct ListEntry {
 }
 
 /// `blob.stat` reply data.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatInfo {
     pub present: bool,
     pub size: Option<u64>,
@@ -967,19 +967,21 @@ impl Store {
     }
 
     /// Whether this node may hand the bytes to anyone who names the hash:
-    /// they are present and no `file:` owner pins them. A file sent to one
-    /// person is read through the service that holds its pin, which knows
-    /// who may; the byte lane and other nodes are told it isn't here.
+    /// they are present, somebody pins them, and no `file:` owner does. A
+    /// file sent to one person is read through the service that holds its
+    /// pin, which knows who may; the byte lane and other nodes are told it
+    /// isn't here. Bytes nobody pins wait for the sweep: a private file whose
+    /// last pin has gone must not open up until then.
     pub fn offered(&self, hash: &BlobHash) -> Result<bool> {
         if !blob::exists(&self.blobs_root(), hash)? {
             return Ok(false);
         }
-        let private: bool = self
-            .db
+        self.db
             .lock()
             .unwrap()
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pins WHERE hash = ?1 AND substr(owner, 1, ?2) = ?3)",
+                "SELECT COUNT(*) > 0 AND COALESCE(SUM(substr(owner, 1, ?2) = ?3), 0) = 0 \
+                 FROM pins WHERE hash = ?1",
                 params![
                     blob::hex(hash),
                     PRIVATE_OWNER_PREFIX.len() as i64,
@@ -987,8 +989,7 @@ impl Store {
                 ],
                 |r| r.get(0),
             )
-            .map_err(db_err)?;
-        Ok(!private)
+            .map_err(db_err)
     }
 
     // ---- Pins ----
