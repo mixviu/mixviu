@@ -79,7 +79,10 @@ impl Session {
                 &json!(settings::session::DEFAULT_PROFILE).to_string(),
             );
             include_str!("../mix/session-scoped.mix")
-                .replace("$scoped=require(\"../../settings/mix/scoped.mix\")", &scoped)
+                .replace(
+                    "$scoped=require(\"../../settings/mix/scoped.mix\")",
+                    &scoped,
+                )
                 .replace("$scoped.", "")
         } else {
             include_str!("../mix/session-runtime.mix").into()
@@ -193,9 +196,8 @@ impl Session {
         // Buffer while the Mix worker is reading. A single repair covers
         // overflow, but keep the connection edge that establishes the scope.
         if self.notices.len() >= 64 {
-            self.notices.retain(|n| {
-                n["command"] == "bus.connected" || n["command"] == "bus.disconnected"
-            });
+            self.notices
+                .retain(|n| n["command"] == "bus.connected" || n["command"] == "bus.disconnected");
             self.notices.push(json!({"command":"bus.overflow"}));
         }
         self.notices.push(json!({
