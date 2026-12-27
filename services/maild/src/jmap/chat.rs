@@ -2,7 +2,7 @@
 
 //! Email/set chat creation and local delivery.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -25,6 +25,7 @@ use crate::{
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_TOPIC_CHARS: usize = 200;
 const REFUSAL_FLOOR: Duration = Duration::from_millis(20);
 
 // Serialise sends from the same account across the two store commits.
@@ -140,10 +141,16 @@ pub(super) async fn create(
     let (line_id, text) = match &request {
         Request::Existing(args) => (args.line_id, &args.text),
         Request::Start(args) => {
+            if args.topic.chars().take(MAX_TOPIC_CHARS + 1).count() > MAX_TOPIC_CHARS {
+                return Err(invalid("A chat topic can have up to 200 characters."));
+            }
             email::header_value(&args.topic).map_err(|_| invalid("Invalid chat topic."))?;
             (args.line_id, &args.text)
         }
     };
+    if text.is_empty() {
+        return Err(invalid("A chat line must contain text."));
+    }
     if text.len() > MAX_TEXT_BYTES {
         return Err(classify(Refusal::TooLarge.into()));
     }
@@ -221,7 +228,7 @@ async fn send(
     tokio::task::spawn_blocking(move || {
         let _lane = SEND_LANES[account as usize % SEND_LANES.len()]
             .lock()
-            .map_err(|_| anyhow!("chat send lock poisoned"))?;
+            .unwrap_or_else(PoisonError::into_inner);
         let (chat, text) = match request {
             Request::Existing(args) => (existing.ok_or(Refusal::Recipient)?, args.text),
             Request::Start(args) => {
@@ -245,7 +252,7 @@ async fn send(
         let (mut line, message) =
             store_sender(&conn, &store, &sender, &peer, &chat, &line_id, &text)?;
         if let Some(message) = message {
-            deliver(&store, &sender, &peer, chat, &mut line, message)?;
+            deliver(&conn, &store, &sender, &peer, chat, &mut line, message)?;
         }
         Ok(line)
     })
@@ -303,9 +310,12 @@ fn store_sender(
         if original != text {
             return Err(Refusal::DifferentText.into());
         }
-        let message = (stored.line.state != LineState::Delivered)
-            .then(|| import(stored.blob, &parsed, now.timestamp_millis()));
-        return Ok((stored.line, message));
+        if stored.line.state == LineState::Delivered {
+            return Ok((stored.line, None));
+        }
+        reserve(conn, sender.account, now.timestamp_millis())?;
+        let message = import(stored.blob, &parsed, now.timestamp_millis());
+        return Ok((stored.line, Some(message)));
     }
 
     let raw = compose(sender, peer, &chat.topic, text)?;
@@ -330,16 +340,34 @@ fn store_sender(
         Err(err) => {
             // An unfiled line consumes no slot. A crash can leave a
             // reservation behind, but the same window expires it.
-            conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?.execute(
-                "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
-                params![reservation, sender.account, now.timestamp_millis()],
-            )?;
+            let refund = (|| -> Result<()> {
+                conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?.execute(
+                    "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
+                    params![reservation, sender.account, now.timestamp_millis()],
+                )?;
+                Ok(())
+            })();
+            if let Err(error) = refund {
+                tracing::warn!(account = sender.account, %error, "chat rate refund failed");
+            }
             Err(err)
         }
     }
 }
 
+fn peer_exists(conn: &Mutex<Connection>, peer: &Member) -> Result<bool> {
+    let db = conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND chat_key=?2)",
+        params![peer.account, peer.key],
+        |row| row.get(0),
+    )?)
+}
+
 fn deliver(
+    conn: &Mutex<Connection>,
     store: &SqliteMailStore,
     sender: &Member,
     peer: &Member,
@@ -347,6 +375,9 @@ fn deliver(
     line: &mut Line,
     message: EmailImport,
 ) -> Result<()> {
+    if !peer_exists(conn, peer)? {
+        return store.finish_chat_line(sender.account, line, LineState::Failed);
+    }
     chat.peer_key.clone_from(&sender.key);
     let state = match store.file_chat_copy(
         peer.account,
@@ -356,7 +387,17 @@ fn deliver(
         &message,
         false,
     ) {
-        Ok(_) => LineState::Delivered,
+        Ok(_) => {
+            #[cfg(test)]
+            tests::after_peer_filed(conn, peer.account);
+            // AUTOINCREMENT account IDs are never reused. A matching row
+            // here was present when the peer copy committed.
+            if peer_exists(conn, peer)? {
+                LineState::Delivered
+            } else {
+                LineState::Failed
+            }
+        }
         Err(error) => {
             tracing::warn!(account = peer.account, %error, "chat peer copy failed");
             LineState::Failed
