@@ -1356,10 +1356,9 @@ mod tests {
                     }
                     let item = frame.draw();
                     let expected_backing = if transparent { ink } else { backing };
-                    for (field, expected) in [
-                        ("drawn_bounds", expected_backing),
-                        ("text_rect", ink),
-                    ] {
+                    for (field, expected) in
+                        [("drawn_bounds", expected_backing), ("text_rect", ink)]
+                    {
                         let actual = bounds(&item[field]);
                         let actual = [actual.min.x, actual.min.y, actual.width(), actual.height()];
                         // Allow only the floating-point error in the logical pixel conversion.
@@ -1458,7 +1457,8 @@ mod tests {
                     for scale in [1., 1.5, 2.] {
                         let margin = 62;
                         let bottom = (Frame::surface().height - margin) as f32;
-                        let mut fresh = Frame::at_text_scale(scene.clone(), "bottom", margin, scale);
+                        let mut fresh =
+                            Frame::at_text_scale(scene.clone(), "bottom", margin, scale);
                         let mut live = Frame::at_text_scale(
                             scene.clone(),
                             "bottom",
