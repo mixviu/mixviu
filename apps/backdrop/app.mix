@@ -1,6 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.2.0
+-- version: 0.2.1
 -- lint: globals app_args
 $startup_code=2
 try
@@ -28,7 +28,7 @@ try
   -- Now event-driven: read on bus.connected and on each wallpaper hint, in a
   -- worker job; one read in flight, a hint during it reads once more after.
   $core=require("core.mix")
-  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,retargeted:false,serial:0,applied:nil,error:nil}
+  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,retargeted:false,serial:0,applied:nil,error:nil,unreached:false}
   fn settings_read($st)
     if $st.busy then $st.again=true;return $st end
     $st.serial=$st.serial+1
@@ -272,8 +272,9 @@ try
         -- settingsd names the binding it serves (as prefs and session.mix do,
         -- retarget once): backdrop@N has no MIX_INSTANCE, so it asks "desktop".
         $settings.binding=$got.body.binding;$settings.retargeted=true;$settings.again=true;$settings.error=nil
-      elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
+      elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"));$settings.unreached=true
       else
+        $settings.unreached=false
         try
           $doc=$core.follow_settings($got.body.values ?? {},$startup_document)
           if not deep_eq($doc,$settings.applied) and not deep_eq($doc,$s.config) then
@@ -366,6 +367,7 @@ try
     $settings=settings_read($settings)
   end
   on props.changed
+    if $core.settings_retry_on($settings,$event.args.path) then $settings=settings_read($settings) end
     if starts_with($event.args.path ?? "","services.") then
       $s=refresh_views($s)
       $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy

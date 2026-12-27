@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
+-- version: 0.1.1
 $document=require("document.mix")
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
 fn rgb($text)
@@ -76,6 +76,12 @@ fn settings_document($v,$root=$media.system_folder())
   return $doc
 end
 fn settings_empty($doc) = $doc.default==nil and len(keys($doc.outputs ?? {}))==0
+
+-- At session start backdrop can ask before settingsd has registered. Read
+-- once more when the registered services change, only after a read that did
+-- not reach settingsd: no polling. A read in flight is marked to run again
+-- (settings_read), so a registration during that read is not lost.
+fn settings_retry_on($settings,$path) = ($settings.unreached ?? false) and starts_with($path ?? "","services.")
 
 fn follow_settings($values,$startup_document,$root=$media.system_folder())
   $doc=settings_document($values,$root)

@@ -23,7 +23,14 @@ if $off.default.image!="/tmp/one.png" then raise("SLIDESHOW_NO_FOLDER","A slides
 $none=$c.settings_document({"wallpaper.image":nil,"wallpaper.color":nil,"wallpaper.slideshow.enabled":false,"wallpaper.same_on_all":false,"wallpaper.outputs.HDMI-A-1.image":nil},"/nonexistent-wallpaper-bundle")
 if not $c.settings_empty($none) then raise("EMPTY","Unset wallpaper settings must be empty: "..json_encode($none)) end
 if $c.settings_empty($d) then raise("NOT_EMPTY","A chosen image is not empty") end
-print("backdrop: RGB, gradient, six refusals, per-output, slideshow and empty settings projection pass")
+-- A read that missed settingsd at session start is retried on the next change
+-- of registered services, and only then: no polling, no retry after success.
+if not $c.settings_retry_on({unreached:true,busy:false},"services.registered") then raise("RETRY","A read that missed settingsd must retry when services change") end
+if not $c.settings_retry_on({unreached:true,busy:true},"services.registered") then raise("RETRY_BUSY","A read in flight is marked to run again, not dropped") end
+if $c.settings_retry_on({unreached:false,busy:false},"services.registered") then raise("NO_RETRY","A read that reached settingsd must not be repeated") end
+if $c.settings_retry_on({unreached:true,busy:false},"lifecycle.state") then raise("NOT_SERVICES","Only a services change retries") end
+if $c.settings_retry_on({},nil) then raise("DEFAULT","No state, no retry") end
+print("backdrop: RGB, gradient, six refusals, per-output, slideshow, empty settings projection and settingsd retry pass")
 
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
 $engine=require("engine.mix")
