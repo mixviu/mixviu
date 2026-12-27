@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Labelled header rows, optional row actions and attachment chips. The Mix
 //! owner supplies visibility, values and commands; this control owns no mail.
-use crate::settings_browser::{typed_done, typed_edit, typed_text};
+use crate::settings_browser::{typed_done, typed_edit, typed_left, typed_text};
 use crate::widgets::Intent;
 use egui::{Id, Ui};
 use serde_json::{Value, json};
@@ -207,6 +207,9 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 if r["read_only"] == true || !ui.is_enabled() {
                                     typed_done(ui.ctx(), typed);
                                 } else {
+                                    if !ui.memory(|m| m.has_focus(field_id)) {
+                                        typed_left(ui.ctx(), typed);
+                                    }
                                     text = typed_text(ui.ctx(), typed, accepted);
                                 }
                                 let suggestions =
@@ -357,7 +360,6 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     edits.insert(key.to_owned(), json!(text));
                                 }
                                 if response.lost_focus() {
-                                    typed_done(ui.ctx(), typed);
                                     commits.push(json!(key));
                                 }
                             };
@@ -563,11 +565,13 @@ mod tests {
             "chooser":{"open":false,"title":"Attach","directory":"/"}
         });
         assert!(validate(&value));
+        let clock = std::cell::Cell::new(0.0);
         let frame = |value: &Value, typed: &str| {
+            clock.set(clock.get() + if typed == "wait" { 2.0 } else { 0.01 });
             let mut events = Vec::new();
             let input = egui::RawInput {
                 events: match typed {
-                    "" => vec![],
+                    "" | "wait" => vec![],
                     "Escape" => vec![egui::Event::Key {
                         key: egui::Key::Escape,
                         physical_key: None,
@@ -577,6 +581,7 @@ mod tests {
                     }],
                     typed => vec![egui::Event::Text(typed.into())],
                 },
+                time: Some(clock.get()),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(640.0, 480.0),
@@ -614,11 +619,19 @@ mod tests {
         assert_eq!(frame(&value, "N"), Some(json!("N")));
         value["fields"][0]["value"] = json!("N");
         frame(&value, "");
-        // An owner that refuses an edit publishes nothing new: leaving the box
-        // brings its text back.
+        // Leaving the box and coming back before the owner answers loses nothing.
         assert_eq!(frame(&value, " "), Some(json!("N ")));
         frame(&value, "Escape");
         value["focus_instance"] = json!(3);
+        frame(&value, "");
+        assert_eq!(frame(&value, "o"), Some(json!("N o")));
+        // An owner that refuses an edit publishes nothing new: its text comes back
+        // once the box has been left.
+        frame(&value, "wait");
+        assert_eq!(frame(&value, "p"), Some(json!("N op")));
+        frame(&value, "Escape");
+        frame(&value, "wait");
+        value["focus_instance"] = json!(4);
         frame(&value, "");
         assert_eq!(frame(&value, "o"), Some(json!("No")));
     }
