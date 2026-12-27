@@ -1861,6 +1861,10 @@ fn render_picked(
                 || i.modifiers.shift
                 || i.pointer.any_down()
                 || i.pointer.any_pressed()
+                // Super is a key and, on Linux, in no modifier.
+                || i.keys_down
+                    .iter()
+                    .any(|key| !matches!(key, Key::AltLeft | Key::AltRight))
                 || i.events.iter().any(|e| {
                     // Alt's own key event is the tap, not a use of Alt.
                     if let egui::Event::Key { key, pressed, .. } = e {
