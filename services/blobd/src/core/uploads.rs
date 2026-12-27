@@ -143,9 +143,10 @@ impl UploadSession {
 
     /// For another node: how far it is, and nothing that says which file it is
     /// (no hash, name, type, key, result or error). Leaving out only the
-    /// uploads of private files would tell which files those are.
+    /// uploads of private files would tell which files those are. It has no ID
+    /// either: whoever has one can read all of that from the lane.
     pub fn to_json_for_others(&self) -> serde_json::Value {
-        serde_json::json!({"upload": self.id, "owner": self.owner, "size": self.size,
+        serde_json::json!({"owner": self.owner, "size": self.size,
             "offset": self.offset, "created_at": self.created_at,
             "expires_at": self.expires_at, "state": self.state})
     }
@@ -1024,7 +1025,7 @@ impl Store {
                 // A transient disk error leaves the protected row for a
                 // client commit retry; one damaged session never blocks open.
                 if let Err(error) = self.finish_upload_commit(&s) {
-                    tracing::warn!("upload commit recovery deferred: {error}");
+                    tracing::warn!("upload commit not recovered: {error}");
                 }
             } else if s.state == "active" {
                 match self.open_upload_file(&s) {
@@ -1796,7 +1797,7 @@ mod tests {
 
     #[test]
     fn a_session_never_ends_in_a_private_pin() {
-        let (_dir, store) = store();
+        let (dir, store) = store();
         let session = UploadCreate {
             owner: "file:person".into(),
             ..create(0)
@@ -1804,6 +1805,14 @@ mod tests {
         let (s, _) = store.upload_create(&session).unwrap();
         let error = store.upload_commit(&s.id).unwrap_err();
         assert!(matches!(error, StoreError::BadRequest(_)), "{error:?}");
+        assert_eq!(store.upload_status(&s.id).unwrap().state, "failed");
+        let pins = store.stat(&blob::hash_bytes(b"")).unwrap().pins;
+        assert!(pins.is_empty(), "{pins:?}");
+        // Nor when it is recovered.
+        let (s, _) = store.upload_create(&session).unwrap();
+        store.prepare_upload_commit(&s).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().join("store"), options()).unwrap();
         assert_eq!(store.upload_status(&s.id).unwrap().state, "failed");
         let pins = store.stat(&blob::hash_bytes(b"")).unwrap().pins;
         assert!(pins.is_empty(), "{pins:?}");

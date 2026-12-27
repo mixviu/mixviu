@@ -2545,7 +2545,10 @@ mod tests {
         for (caller, count) in [(&CallerId::Local, 3), (&away, 2)] {
             let (_, body, _) =
                 c.dispatch_from(&command("blob.upload.list", "tester", json!({})), caller);
-            assert_eq!(body.contains(&hex), *caller == CallerId::Local);
+            // Nor its ID, which the lane would answer with the hash.
+            for secret in [&hex, &names_it.id, &s.id] {
+                assert_eq!(body.contains(secret.as_str()), *caller == CallerId::Local);
+            }
             let list: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(list["uploads"].as_array().unwrap().len(), count);
         }
