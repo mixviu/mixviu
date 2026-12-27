@@ -39,38 +39,67 @@ pub(crate) enum PatchError {
 }
 
 pub(super) fn chat_revision(db: &rusqlite::Connection) -> mds::Result<i64> {
-    db.query_row("SELECT revision FROM mail_chat_state WHERE id=1", [], |r| r.get(0))
-        .optional().map(|n| n.unwrap_or(0)).map_err(sql)
+    db.query_row("SELECT revision FROM mail_chat_state WHERE id=1", [], |r| {
+        r.get(0)
+    })
+    .optional()
+    .map(|n| n.unwrap_or(0))
+    .map_err(sql)
 }
 
-pub(super) fn newest_visible(db: &rusqlite::Connection, id: &str, newest: i64) -> mds::Result<Option<(String, i64, i64)>> {
-    let mut stmt = db.prepare_cached(&format!(
-        "SELECT i.id,l.seq,i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
+pub(super) fn newest_visible(
+    db: &rusqlite::Connection,
+    id: &str,
+    newest: i64,
+) -> mds::Result<Option<(String, i64, i64)>> {
+    let mut stmt = db
+        .prepare_cached(&format!(
+            "SELECT i.id,l.seq,i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
          WHERE l.chat_id=?1 AND l.seq=?2 AND {VISIBLE}"
-    )).map_err(sql)?;
+        ))
+        .map_err(sql)?;
     let map = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-    if let Some(row) = stmt.query_row(params![id,newest], map).optional().map_err(sql)? {
+    if let Some(row) = stmt
+        .query_row(params![id, newest], map)
+        .optional()
+        .map_err(sql)?
+    {
         return Ok(Some(row));
     }
     db.prepare_cached(&format!(
         "SELECT i.id,l.seq,i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
          WHERE l.chat_id=?1 AND {VISIBLE} ORDER BY l.seq DESC LIMIT 1"
-    )).map_err(sql)?.query_row([id], map).optional().map_err(sql)
+    ))
+    .map_err(sql)?
+    .query_row([id], map)
+    .optional()
+    .map_err(sql)
 }
 
-pub(super) fn historical_address(db: &rusqlite::Connection, item: &str) -> mds::Result<Option<String>> {
+pub(super) fn historical_address(
+    db: &rusqlite::Connection,
+    item: &str,
+) -> mds::Result<Option<String>> {
     db.prepare_cached(
         "SELECT CASE WHEN l.mine THEN json_extract(e.to_addrs,'$[0]') ELSE e.from_addr END
-         FROM mail_chat_lines l JOIN mail_envelopes e ON e.item_id=l.item_id WHERE l.item_id=?1"
-    ).map_err(sql)?.query_row([item], |r| r.get(0)).optional().map(Option::flatten).map_err(sql)
+         FROM mail_chat_lines l JOIN mail_envelopes e ON e.item_id=l.item_id WHERE l.item_id=?1",
+    )
+    .map_err(sql)?
+    .query_row([item], |r| r.get(0))
+    .optional()
+    .map(Option::flatten)
+    .map_err(sql)
 }
 
-pub(super) fn visible_tally(db: &rusqlite::Connection, id: &str) -> mds::Result<(i64,i64)> {
+pub(super) fn visible_tally(db: &rusqlite::Connection, id: &str) -> mds::Result<(i64, i64)> {
     db.prepare_cached(&format!(
         "SELECT COUNT(*),COALESCE(SUM(NOT l.mine AND NOT EXISTS(
             SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?2 <> 0
          )),0) FROM mail_chat_lines l WHERE l.chat_id=?1 AND {VISIBLE}"
-    )).map_err(sql)?.query_row(params![id,Flags::SEEN], |r| Ok((r.get(0)?,r.get(1)?))).map_err(sql)
+    ))
+    .map_err(sql)?
+    .query_row(params![id, Flags::SEEN], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(sql)
 }
 
 pub(super) fn chat_row(
@@ -84,19 +113,40 @@ pub(super) fn chat_row(
         .prepare_cached(
             "SELECT kind,peer_key,topic,last_seq,newest_seq,unread,muted,archived_seq,starred
              FROM mail_chats WHERE chat_id=?1",
-        ).map_err(sql)?.query_row([id], |r| Ok((
-            r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?, r.get(4)?, r.get::<_, i64>(5)?,
-            r.get::<_, bool>(6)?, r.get::<_, i64>(7)?, r.get::<_, bool>(8)?,
-        ))).optional().map_err(sql)? else { return Ok(None) };
-    let (newest,previous_address) = if count {
-        match newest_visible(db,id,stored_newest)? {
-            Some((item,seq,at)) => (Some((seq,at)),historical_address(db,&item)?),
-            None => (None,None),
+        )
+        .map_err(sql)?
+        .query_row([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, bool>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, bool>(8)?,
+            ))
+        })
+        .optional()
+        .map_err(sql)?
+    else {
+        return Ok(None);
+    };
+    let (newest, previous_address) = if count {
+        match newest_visible(db, id, stored_newest)? {
+            Some((item, seq, at)) => (Some((seq, at)), historical_address(db, &item)?),
+            None => (None, None),
         }
-    } else { (newest,None) };
-    let newest_seq = newest.map_or(0, |(seq,_)| seq);
-    let counts = if count || newest_seq != stored_newest { Some(visible_tally(db,id)?) } else { None };
+    } else {
+        (newest, None)
+    };
+    let newest_seq = newest.map_or(0, |(seq, _)| seq);
+    let counts = if count || newest_seq != stored_newest {
+        Some(visible_tally(db, id)?)
+    } else {
+        None
+    };
     let stuck = db.prepare_cached(&format!(
         "SELECT l.line_id,l.seq,l.state FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
          WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed') AND l.item_id IS NOT NULL
@@ -114,10 +164,14 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
-    if count && let Some((total,_)) = counts {
+    if count && let Some((total, _)) = counts {
         row["lines"] = json!(total);
     }
-    Ok(Some(ChatRow { peer_key, previous_address, row }))
+    Ok(Some(ChatRow {
+        peer_key,
+        previous_address,
+        row,
+    }))
 }
 
 fn utc_date(millis: i64) -> Option<String> {
@@ -127,7 +181,10 @@ fn utc_date(millis: i64) -> Option<String> {
 
 fn last_seq(db: &rusqlite::Connection, id: &str) -> mds::Result<Option<i64>> {
     db.prepare_cached("SELECT last_seq FROM mail_chats WHERE chat_id=?1")
-        .map_err(sql)?.query_row([id], |r| r.get(0)).optional().map_err(sql)
+        .map_err(sql)?
+        .query_row([id], |r| r.get(0))
+        .optional()
+        .map_err(sql)
 }
 
 fn trash_mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
@@ -146,50 +203,83 @@ fn trash_mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
 }
 
 impl SqliteMailStore {
-    pub(crate) fn chat_rows(&self, account: AccountId, ids: Option<Vec<String>>) -> Result<(String, Vec<ChatRow>, Vec<String>)> {
+    pub(crate) fn chat_rows(
+        &self,
+        account: AccountId,
+        ids: Option<Vec<String>>,
+    ) -> Result<(String, Vec<ChatRow>, Vec<String>)> {
         let (revision, rows, missing) = self.read_chat(account, |db| {
             let ids = match &ids {
                 Some(ids) => ids.clone(),
-                None => db.prepare("SELECT chat_id FROM mail_chats ORDER BY chat_id").map_err(sql)?
-                    .query_map([], |r| r.get(0)).map_err(sql)?
-                    .collect::<rusqlite::Result<Vec<String>>>().map_err(sql)?,
+                None => db
+                    .prepare("SELECT chat_id FROM mail_chats ORDER BY chat_id")
+                    .map_err(sql)?
+                    .query_map([], |r| r.get(0))
+                    .map_err(sql)?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+                    .map_err(sql)?,
             };
             let mut rows = Vec::new();
             let mut missing = Vec::new();
             for id in ids {
-                match chat_row(db,&id,None,None,true)? {
+                match chat_row(db, &id, None, None, true)? {
                     Some(row) => rows.push(row),
                     None => missing.push(id),
                 }
             }
-            Ok((Some(chat_revision(db)?),rows,missing))
+            Ok((Some(chat_revision(db)?), rows, missing))
         })?;
-        let missing = if revision.is_none() { ids.unwrap_or_default() } else { missing };
-        Ok((revision.unwrap_or(0).to_string(),rows,missing))
+        let missing = if revision.is_none() {
+            ids.unwrap_or_default()
+        } else {
+            missing
+        };
+        Ok((revision.unwrap_or(0).to_string(), rows, missing))
     }
 
-    pub(crate) fn standing_chat(&self, account: AccountId, peer_key: &str) -> Result<Option<String>> {
+    pub(crate) fn standing_chat(
+        &self,
+        account: AccountId,
+        peer_key: &str,
+    ) -> Result<Option<String>> {
         Ok(self.read_chat(account, |db| {
-            db.prepare_cached("SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1")
-                .map_err(sql)?.query_row([peer_key], |r| r.get(0)).optional().map_err(sql)
+            db.prepare_cached(
+                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1",
+            )
+            .map_err(sql)?
+            .query_row([peer_key], |r| r.get(0))
+            .optional()
+            .map_err(sql)
         })?)
     }
 
-    pub(crate) fn chat_lines(&self, account: AccountId, id: &str, window: LineWindow, limit: usize) -> Result<Option<Value>> {
+    pub(crate) fn chat_lines(
+        &self,
+        account: AccountId,
+        id: &str,
+        window: LineWindow,
+        limit: usize,
+    ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
-            let Some(last) = last_seq(db, id)? else { return Ok(None) };
+            let Some(last) = last_seq(db, id)? else {
+                return Ok(None);
+            };
             let (range, order, boundary) = match window {
                 LineWindow::After(seq) => ("l.seq>?2", "l.seq ASC", seq),
                 LineWindow::Before(seq) => ("l.seq<?2", "l.seq DESC", seq),
                 LineWindow::Around(seq) => ("1", "ABS(l.seq-?2),l.seq", seq),
                 LineWindow::Newest => ("l.seq<=?2", "l.seq DESC", last),
             };
-            let mut stmt = db.prepare_cached(&format!(
-                "SELECT l.seq,l.line_id,i.id,l.mine,l.state,i.received_at,i.blob_hash
+            let mut stmt = db
+                .prepare_cached(&format!(
+                    "SELECT l.seq,l.line_id,i.id,l.mine,l.state,i.received_at,i.blob_hash
                  FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
                  WHERE l.chat_id=?1 AND {range} AND {VISIBLE} ORDER BY {order} LIMIT ?3"
-            )).map_err(sql)?;
-            let mut rows = stmt.query(params![id,boundary,limit as i64 + 1]).map_err(sql)?;
+                ))
+                .map_err(sql)?;
+            let mut rows = stmt
+                .query(params![id, boundary, limit as i64 + 1])
+                .map_err(sql)?;
             let mut lines = Vec::new();
             let mut bytes = 0;
             let mut more = false;
@@ -199,11 +289,15 @@ impl SqliteMailStore {
                     break;
                 }
                 let hex: String = row.get(6).map_err(sql)?;
-                let blob = blob::from_hex(&hex).ok_or_else(|| mds::Error::Other("invalid chat blob hash".into()))?;
+                let blob = blob::from_hex(&hex)
+                    .ok_or_else(|| mds::Error::Other("invalid chat blob hash".into()))?;
                 let raw = self.mds.get_blob(&blob)?;
-                let message = mail_parser::MessageParser::default().parse(&raw)
+                let message = mail_parser::MessageParser::default()
+                    .parse(&raw)
                     .ok_or_else(|| mds::Error::Other("invalid chat message".into()))?;
-                let body = message.body_text(0).ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
+                let body = message
+                    .body_text(0)
+                    .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
                 let line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
@@ -212,15 +306,18 @@ impl SqliteMailStore {
                     "state": row.get::<_, LineState>(4).map_err(sql)?,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
-                bytes += serde_json::to_vec(&line).map_err(|err| mds::Error::Other(err.to_string()))?.len() + 1;
+                bytes += serde_json::to_vec(&line)
+                    .map_err(|err| mds::Error::Other(err.to_string()))?
+                    .len()
+                    + 1;
                 // Reserve space for the response metadata and the account ID.
                 if bytes + 128 > MAX_LINE_RESPONSE {
                     more = true;
                     break;
                 }
-                lines.push((seq,line));
+                lines.push((seq, line));
             }
-            lines.sort_unstable_by_key(|(seq,_)| *seq);
+            lines.sort_unstable_by_key(|(seq, _)| *seq);
             Ok(Some(json!({
                 "lastSeq":last, "more":more,
                 "lines":lines.into_iter().map(|(_,line)| line).collect::<Vec<_>>()
@@ -229,7 +326,11 @@ impl SqliteMailStore {
     }
 
     pub(crate) fn chat_receipt(
-        &self, account: AccountId, chat: &Chat, sender_key: &str, line_id: &str,
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        sender_key: &str,
+        line_id: &str,
     ) -> Result<bool> {
         Ok(self.read_chat(account, |db| {
             let owner = db.query_row(
@@ -248,7 +349,11 @@ impl SqliteMailStore {
     }
 
     pub(crate) fn patch_chat(
-        &self, account: AccountId, id: &str, patch: &ChatPatch, receipt: Option<bool>,
+        &self,
+        account: AccountId,
+        id: &str,
+        patch: &ChatPatch,
+        receipt: Option<bool>,
     ) -> Result<std::result::Result<Option<&'static str>, PatchError>> {
         let result = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             let Some(last) = (if has_schema(tx.tx())? { last_seq(tx.tx(),id)? } else { None })
@@ -328,13 +433,24 @@ impl SqliteMailStore {
 }
 
 fn item_id(id: &str) -> mds::Result<ItemId> {
-    Ok(ItemId(Uuid::parse_str(id).map_err(|e| mds::Error::Other(e.to_string()))?))
+    Ok(ItemId(
+        Uuid::parse_str(id).map_err(|e| mds::Error::Other(e.to_string()))?,
+    ))
 }
 
-fn marked_items(db: &rusqlite::Connection, id: &str, upper: i64, incoming_only: bool) -> mds::Result<Vec<ItemId>> {
+fn marked_items(
+    db: &rusqlite::Connection,
+    id: &str,
+    upper: i64,
+    incoming_only: bool,
+) -> mds::Result<Vec<ItemId>> {
     db.prepare_cached(
         "SELECT item_id FROM mail_chat_lines WHERE chat_id=?1 AND seq<=?2
-            AND item_id IS NOT NULL AND (NOT ?3 OR NOT mine)"
-    ).map_err(sql)?.query_map(params![id,upper,incoming_only], |r| r.get::<_, String>(0))
-        .map_err(sql)?.map(|r| item_id(&r.map_err(sql)?)).collect()
+            AND item_id IS NOT NULL AND (NOT ?3 OR NOT mine)",
+    )
+    .map_err(sql)?
+    .query_map(params![id, upper, incoming_only], |r| r.get::<_, String>(0))
+    .map_err(sql)?
+    .map(|r| item_id(&r.map_err(sql)?))
+    .collect()
 }

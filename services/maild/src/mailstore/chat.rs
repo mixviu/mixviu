@@ -5,10 +5,10 @@
 use super::*;
 use serde::Serialize;
 
-mod view;
 mod mixed;
-pub(crate) use view::{ChatPatch, ChatRow, LineWindow, PatchError};
+mod view;
 pub(crate) use mixed::{MixedQuery, PeerSummary};
+pub(crate) use view::{ChatPatch, ChatRow, LineWindow, PatchError};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
@@ -86,10 +86,14 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
     if !has_schema(db)? {
         return Ok(());
     }
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='mail_chat_pending')",
-        [], |r| r.get::<_, bool>(0),
-    ).map_err(sql)? {
+    if db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='mail_chat_pending')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?
+    {
         return Ok(());
     }
     db.execute_batch("
@@ -136,27 +140,33 @@ pub(super) fn finish_mutations(
     if !has_schema(db)? {
         return Ok(ChatChanges::default());
     }
-    let mut stmt = db.prepare_cached(
-        "SELECT p.chat_id,COALESCE(NULLIF(p.seq,0),c.last_seq),p.kind,p.notify AND NOT c.muted
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT p.chat_id,COALESCE(NULLIF(p.seq,0),c.last_seq),p.kind,p.notify AND NOT c.muted
          FROM mail_chat_pending p JOIN mail_chats c ON c.chat_id=p.chat_id
          WHERE p.kind<>1 OR p.seq=0 OR NOT EXISTS(
             SELECT 1 FROM mail_chat_pending other
             WHERE other.chat_id=p.chat_id AND other.seq=p.seq AND other.kind=2
          ) ORDER BY p.chat_id,p.seq,p.kind",
-    ).map_err(sql)?;
-    let events = stmt.query_map([], |row| {
-        Ok(ChatEvent {
-            account_id: account.to_string(),
-            chat_id: row.get(0)?,
-            seq: row.get(1)?,
-            what: match row.get::<_, i64>(2)? {
-                2 => "line",
-                3 => "state",
-                _ => "chat",
-            },
-            notify: row.get(3)?,
+        )
+        .map_err(sql)?;
+    let events = stmt
+        .query_map([], |row| {
+            Ok(ChatEvent {
+                account_id: account.to_string(),
+                chat_id: row.get(0)?,
+                seq: row.get(1)?,
+                what: match row.get::<_, i64>(2)? {
+                    2 => "line",
+                    3 => "state",
+                    _ => "chat",
+                },
+                notify: row.get(3)?,
+            })
         })
-    }).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
     if events.is_empty() {
         return Ok(ChatChanges::default());
     }
@@ -180,12 +190,19 @@ pub(super) fn finish_mutations(
     db.execute(
         "INSERT INTO mail_chat_state VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
         [],
-    ).map_err(sql)?;
+    )
+    .map_err(sql)?;
 
-    let only_chat = if let (Some((email_before, mailbox_before)), Some((_, mailbox_after))) = (before, after) {
-        let lifecycle = |token: &str| token.split_once(':').and_then(|(n, _)| n.parse::<i64>().ok()).unwrap_or(0);
-        db.query_row(
-            "SELECT NOT EXISTS(
+    let only_chat =
+        if let (Some((email_before, mailbox_before)), Some((_, mailbox_after))) = (before, after) {
+            let lifecycle = |token: &str| {
+                token
+                    .split_once(':')
+                    .and_then(|(n, _)| n.parse::<i64>().ok())
+                    .unwrap_or(0)
+            };
+            db.query_row(
+                "SELECT NOT EXISTS(
                 SELECT 1 FROM set_change s WHERE s.set_change_seq>?1
                   AND NOT EXISTS(SELECT 1 FROM mail_chat_pending p WHERE p.item_id=s.item_id)
              ) AND NOT EXISTS(
@@ -198,13 +215,20 @@ pub(super) fn finish_mutations(
                           AND json_extract(c.attrs,'$.special_use')='\\Trash'
                     )
                   ))
-             )", params![*email_before as i64,lifecycle(mailbox_before),lifecycle(mailbox_after)],
-            |row| row.get(0),
-        ).map_err(sql)?
-    } else {
-        false
-    };
-    db.execute("DELETE FROM mail_chat_pending", []).map_err(sql)?;
+             )",
+                params![
+                    *email_before as i64,
+                    lifecycle(mailbox_before),
+                    lifecycle(mailbox_after)
+                ],
+                |row| row.get(0),
+            )
+            .map_err(sql)?
+        } else {
+            false
+        };
+    db.execute("DELETE FROM mail_chat_pending", [])
+        .map_err(sql)?;
     Ok(ChatChanges { events, only_chat })
 }
 

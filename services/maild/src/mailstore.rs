@@ -1772,7 +1772,12 @@ impl SqliteMailStore {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
                 snapshot => snapshot,
             };
-            let chat = chat::finish_mutations(tx.tx(), account, before.as_ref().ok(), after.as_ref().ok())?;
+            let chat = chat::finish_mutations(
+                tx.tx(),
+                account,
+                before.as_ref().ok(),
+                after.as_ref().ok(),
+            )?;
             Ok((result, before, after, chat))
         })?;
         #[cfg(test)]

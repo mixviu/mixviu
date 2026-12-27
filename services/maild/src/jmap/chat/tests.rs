@@ -216,248 +216,414 @@ fn item(value: &Value) -> ItemId {
 
 impl Fixture {
     async fn chat_call(&self, account: i32, method: &str, args: Value) -> Result<Value> {
-        call(&self.db,&self.store,&self.domains,account,method,args).await
+        call(&self.db, &self.store, &self.domains, account, method, args).await
     }
 }
 
 #[tokio::test]
 async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
     let f = Fixture::new().await;
-    let a = f.send(f.alice,start(BOB,"one")).await;
-    let b = f.send(f.alice,start(BOB,"two")).await;
-    f.send(f.alice,start(BOB,"three")).await;
-    f.store.delete_email(f.alice,item(&b["id"])).unwrap();
+    let a = f.send(f.alice, start(BOB, "one")).await;
+    let b = f.send(f.alice, start(BOB, "two")).await;
+    f.send(f.alice, start(BOB, "three")).await;
+    f.store.delete_email(f.alice, item(&b["id"])).unwrap();
     for (window, expected) in [
-        (json!({"after":1}),json!([3])),
-        (json!({"before":3}),json!([1])),
-        (json!({"around":2}),json!([1,3])),
-        (json!({}),json!([1,3])),
+        (json!({"after":1}), json!([3])),
+        (json!({"before":3}), json!([1])),
+        (json!({"around":2}), json!([1, 3])),
+        (json!({}), json!([1, 3])),
     ] {
         let mut args = window;
         args["chatId"] = a["chatId"].clone();
-        let result = f.chat_call(f.alice,"Chat/lines",args).await.unwrap();
-        assert_eq!(result["lastSeq"],3);
-        let seqs: Vec<_> = result["lines"].as_array().unwrap().iter().map(|l| l["seq"].clone()).collect();
-        assert_eq!(json!(seqs),expected);
+        let result = f.chat_call(f.alice, "Chat/lines", args).await.unwrap();
+        assert_eq!(result["lastSeq"], 3);
+        let seqs: Vec<_> = result["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["seq"].clone())
+            .collect();
+        assert_eq!(json!(seqs), expected);
     }
 
     let (_line, chat, mut message) = f.waiting();
     let text = "\"".repeat(64 * 1024);
-    let raw = compose(&f.account(f.alice),&f.account(f.bob),"",&text).unwrap();
+    let raw = compose(&f.account(f.alice), &f.account(f.bob), "", &text).unwrap();
     message.blob = f.store.put_blob(&raw).unwrap();
     for _ in 0..200 {
-        f.store.file_chat_copy(f.alice,0,&chat,&Uuid::new_v4().to_string(),&message,false).unwrap();
+        f.store
+            .file_chat_copy(
+                f.alice,
+                0,
+                &chat,
+                &Uuid::new_v4().to_string(),
+                &message,
+                false,
+            )
+            .unwrap();
     }
-    let page = f.chat_call(f.alice, "Chat/lines", json!({"chatId":chat.id,"limit":200})).await.unwrap();
-    assert_eq!(page["more"],true);
+    let page = f
+        .chat_call(f.alice, "Chat/lines", json!({"chatId":chat.id,"limit":200}))
+        .await
+        .unwrap();
+    assert_eq!(page["more"], true);
     assert!(serde_json::to_vec(&page).unwrap().len() <= 1024 * 1024);
     let lines = page["lines"].as_array().unwrap();
-    assert_eq!(lines.last().unwrap()["seq"],204);
-    assert_eq!(lines.len(),7);
+    assert_eq!(lines.last().unwrap()["seq"], 204);
+    assert_eq!(lines.len(), 7);
     assert_eq!(lines[0]["text"], text);
 }
 
 #[tokio::test]
 async fn chat_lookup_hides_refusals_and_has_its_own_limit() {
     let f = Fixture::new().await;
-    let locked = create_account(&f.db,"locked@example.com");
-    f.db.conn.lock().unwrap().execute("UPDATE accounts SET password='!unused' WHERE id=?1",[locked]).unwrap();
+    let locked = create_account(&f.db, "locked@example.com");
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET password='!unused' WHERE id=?1",
+            [locked],
+        )
+        .unwrap();
     let expected = json!({"available":false,"chatId":null});
-    for address in [ALICE,"missing@example.com","locked@example.com","invalid"] {
-        assert_eq!(f.chat_call(f.alice,"Chat/lookup",json!({"to":address})).await.unwrap(),expected);
+    for address in [
+        ALICE,
+        "missing@example.com",
+        "locked@example.com",
+        "invalid",
+    ] {
+        assert_eq!(
+            f.chat_call(f.alice, "Chat/lookup", json!({"to":address}))
+                .await
+                .unwrap(),
+            expected
+        );
     }
-    f.set_group("example.com","").await.unwrap();
-    assert_eq!(f.chat_call(f.alice,"Chat/lookup",json!({"to":BOB})).await.unwrap(),expected);
-    f.set_group("example.com","example").await.unwrap();
+    f.set_group("example.com", "").await.unwrap();
+    assert_eq!(
+        f.chat_call(f.alice, "Chat/lookup", json!({"to":BOB}))
+            .await
+            .unwrap(),
+        expected
+    );
+    f.set_group("example.com", "example").await.unwrap();
     let request = json!({"to":BOB});
-    assert_eq!(f.chat_call(f.alice,"Chat/lookup",request.clone()).await.unwrap(),json!({"available":true,"chatId":null}));
-    let line = f.send(f.alice,start(BOB,"hello")).await;
+    assert_eq!(
+        f.chat_call(f.alice, "Chat/lookup", request.clone())
+            .await
+            .unwrap(),
+        json!({"available":true,"chatId":null})
+    );
+    let line = f.send(f.alice, start(BOB, "hello")).await;
     for _ in 6..30 {
-        assert_eq!(f.chat_call(f.alice,"Chat/lookup",request.clone()).await.unwrap(),
-            json!({"available":true,"chatId":line["chatId"]}));
+        assert_eq!(
+            f.chat_call(f.alice, "Chat/lookup", request.clone())
+                .await
+                .unwrap(),
+            json!({"available":true,"chatId":line["chatId"]})
+        );
     }
-    let error = f.chat_call(f.alice,"Chat/lookup",request).await.unwrap_err();
-    assert_eq!(error.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap().error_type,"rateLimit");
-    assert_eq!(f.chat_call(f.bob,"Chat/lookup",json!({"to":ALICE})).await.unwrap(),
-        json!({"available":true,"chatId":line["chatId"]}));
+    let error = f
+        .chat_call(f.alice, "Chat/lookup", request)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<crate::jmap::types::JmapMethodError>()
+            .unwrap()
+            .error_type,
+        "rateLimit"
+    );
+    assert_eq!(
+        f.chat_call(f.bob, "Chat/lookup", json!({"to":ALICE}))
+            .await
+            .unwrap(),
+        json!({"available":true,"chatId":line["chatId"]})
+    );
 }
 
 #[tokio::test]
 async fn chat_updates_stop_at_the_displayed_sequence_and_hide_foreign_ids() {
     let f = Fixture::new().await;
-    let outsider = create_account(&f.db,"outsider@example.com");
-    let one = f.send(f.bob,start(ALICE,"one")).await;
+    let outsider = create_account(&f.db, "outsider@example.com");
+    let one = f.send(f.bob, start(ALICE, "one")).await;
     let id = one["chatId"].as_str().unwrap();
-    let two = f.send(f.bob,start(ALICE,"two")).await;
-    assert_eq!(two["seq"],2);
+    let two = f.send(f.bob, start(ALICE, "two")).await;
+    assert_eq!(two["seq"], 2);
 
-    let get = |account, id| f.chat_call(account,"Chat/get",json!({"ids":[id]}));
-    let foreign = get(outsider,id).await.unwrap();
-    assert_eq!(foreign["list"],json!([]));
-    assert_eq!(foreign["notFound"],json!([id]));
-    assert!(f.chat_call(outsider,"Chat/lines",json!({"chatId":id})).await.is_err());
-    let set = |account, patch| f.chat_call(account,"Chat/set",json!({"update":{(id):patch}}));
-    let foreign = set(outsider,json!({"readTo":1,"archivedTo":1,"trashTo":1})).await.unwrap();
-    assert_eq!(foreign["notUpdated"][id]["type"],"notFound");
-    for property in ["readTo","archivedTo","trashTo"] {
-        let response = set(f.alice,json!({(property):3})).await.unwrap();
-        assert_eq!(response["notUpdated"][id]["type"],"invalidProperties");
+    let get = |account, id| f.chat_call(account, "Chat/get", json!({"ids":[id]}));
+    let foreign = get(outsider, id).await.unwrap();
+    assert_eq!(foreign["list"], json!([]));
+    assert_eq!(foreign["notFound"], json!([id]));
+    assert!(
+        f.chat_call(outsider, "Chat/lines", json!({"chatId":id}))
+            .await
+            .is_err()
+    );
+    let set = |account, patch| f.chat_call(account, "Chat/set", json!({"update":{(id):patch}}));
+    let foreign = set(outsider, json!({"readTo":1,"archivedTo":1,"trashTo":1}))
+        .await
+        .unwrap();
+    assert_eq!(foreign["notUpdated"][id]["type"], "notFound");
+    for property in ["readTo", "archivedTo", "trashTo"] {
+        let response = set(f.alice, json!({(property):3})).await.unwrap();
+        assert_eq!(response["notUpdated"][id]["type"], "invalidProperties");
     }
-    let response = set(f.alice,json!({"readTo":1,"archivedTo":1})).await.unwrap();
-    assert_eq!(response["updated"][id]["unread"],1);
-    assert_eq!(response["updated"][id]["archived"],false);
-    let response = set(f.alice,json!({"trashTo":1})).await.unwrap();
-    assert_eq!(response["updated"][id]["lines"],1);
-    let lines = f.chat_call(f.alice,"Chat/lines",json!({"chatId":id})).await.unwrap();
-    assert_eq!(lines["lines"][0]["seq"],2);
-    assert_eq!(lines["lines"][0]["text"],"two");
-    assert_eq!(get(f.alice,id).await.unwrap()["list"][0]["unread"],1);
+    let response = set(f.alice, json!({"readTo":1,"archivedTo":1}))
+        .await
+        .unwrap();
+    assert_eq!(response["updated"][id]["unread"], 1);
+    assert_eq!(response["updated"][id]["archived"], false);
+    let response = set(f.alice, json!({"trashTo":1})).await.unwrap();
+    assert_eq!(response["updated"][id]["lines"], 1);
+    let lines = f
+        .chat_call(f.alice, "Chat/lines", json!({"chatId":id}))
+        .await
+        .unwrap();
+    assert_eq!(lines["lines"][0]["seq"], 2);
+    assert_eq!(lines["lines"][0]["text"], "two");
+    assert_eq!(get(f.alice, id).await.unwrap()["list"][0]["unread"], 1);
 }
 
 #[tokio::test]
 async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     let f = Fixture::new().await;
-    let inbox = f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
-    let from = f.account(create_account(&f.db,"zoe@example.com"));
-    let raw = compose(&from,&f.account(f.alice),"Zoo","ordinary").unwrap();
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let from = f.account(create_account(&f.db, "zoe@example.com"));
+    let raw = compose(&from, &f.account(f.alice), "Zoo", "ordinary").unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
-    let ordinary = f.store.append_emails(f.alice,inbox,vec![import(blob,&parse(&raw).unwrap(),0)]).unwrap()[0].0;
+    let ordinary = f
+        .store
+        .append_emails(f.alice, inbox, vec![import(blob, &parse(&raw).unwrap(), 0)])
+        .unwrap()[0]
+        .0;
     let ordinary = ordinary.0.to_string();
-    let first = f.send(f.alice,start(BOB,"lunch")).await;
-    let newest = f.send(f.alice,start(BOB,"tomorrow")).await;
+    let first = f.send(f.alice, start(BOB, "lunch")).await;
+    let newest = f.send(f.alice, start(BOB, "tomorrow")).await;
     let chat = first["chatId"].as_str().unwrap();
     let args = json!({"filter":{"inMailbox":inbox.0.to_string()},"limit":1,"calculateTotal":true,(PROPERTY):{"show":"all"}});
-    let query = |args| email::query(&f.db,&f.store,f.alice,args);
-    for (property, asc_chat) in [("receivedAt",false),("subject",true),("from",true)] {
-        for ascending in [true,false] {
+    let query = |args| email::query(&f.db, &f.store, f.alice, args);
+    for (property, asc_chat) in [("receivedAt", false), ("subject", true), ("from", true)] {
+        for ascending in [true, false] {
             let mut args = args.clone();
             args["sort"] = json!([{"property":property,"isAscending":ascending}]);
             let page = query(args.clone()).await.unwrap();
-            assert_eq!(page["total"],2);
-            assert_eq!(page["position"],0);
+            assert_eq!(page["total"], 2);
+            assert_eq!(page["position"], 0);
             let chat_first = asc_chat == ascending;
-            assert_eq!(page["ids"], if chat_first { json!([newest["id"]]) } else { json!([ordinary]) });
+            assert_eq!(
+                page["ids"],
+                if chat_first {
+                    json!([newest["id"]])
+                } else {
+                    json!([ordinary])
+                }
+            );
             args["position"] = json!(1);
             let page = query(args.clone()).await.unwrap();
-            assert_eq!(page["position"],1);
-            assert_eq!(page["ids"], if chat_first { json!([ordinary]) } else { json!([newest["id"]]) });
+            assert_eq!(page["position"], 1);
+            assert_eq!(
+                page["ids"],
+                if chat_first {
+                    json!([ordinary])
+                } else {
+                    json!([newest["id"]])
+                }
+            );
             args["position"] = json!(50);
             let page = query(args).await.unwrap();
-            assert_eq!(page["position"],2);
-            assert_eq!(page["ids"],json!([]));
+            assert_eq!(page["position"], 2);
+            assert_eq!(page["ids"], json!([]));
         }
     }
-    f.store.move_email(f.alice,item(&newest["id"]),inbox).unwrap();
+    f.store
+        .move_email(f.alice, item(&newest["id"]), inbox)
+        .unwrap();
     let page = query(args.clone()).await.unwrap();
-    assert_eq!(page["total"],2);
+    assert_eq!(page["total"], 2);
     let mut search = args.clone();
     search["filter"]["text"] = json!("lunch");
     let found = query(search).await.unwrap();
-    assert_eq!(found["ids"],json!([newest["id"]]));
-    assert_eq!(found[PROPERTY]["chats"][newest["id"].as_str().unwrap()]["matchSeq"],1);
-    let update = |value| f.chat_call(f.alice,"Chat/set",json!({"update":{(chat):value}}));
+    assert_eq!(found["ids"], json!([newest["id"]]));
+    assert_eq!(
+        found[PROPERTY]["chats"][newest["id"].as_str().unwrap()]["matchSeq"],
+        1
+    );
+    let update = |value| f.chat_call(f.alice, "Chat/set", json!({"update":{(chat):value}}));
     update(json!({"archivedTo":2})).await.unwrap();
     let archived = query(args.clone()).await.unwrap();
-    assert_ne!(page["queryState"],archived["queryState"]);
-    assert_eq!(archived["total"],1);
-    let third = f.send(f.bob,start(ALICE,"a new line")).await;
-    assert_eq!(third["chatId"],chat);
+    assert_ne!(page["queryState"], archived["queryState"]);
+    assert_eq!(archived["total"], 1);
+    let third = f.send(f.bob, start(ALICE, "a new line")).await;
+    assert_eq!(third["chatId"], chat);
     let page = query(args.clone()).await.unwrap();
-    assert_eq!(page["total"],2);
-    let received = f.chat_call(f.alice,"Chat/lines",json!({"chatId":chat,"after":2,"limit":1})).await.unwrap();
-    f.store.move_email(f.alice,item(&received["lines"][0]["id"]),inbox).unwrap();
-    let marks = |args| crate::jmap::mailbox::get(&f.db,&f.store,f.alice,args);
+    assert_eq!(page["total"], 2);
+    let received = f
+        .chat_call(
+            f.alice,
+            "Chat/lines",
+            json!({"chatId":chat,"after":2,"limit":1}),
+        )
+        .await
+        .unwrap();
+    f.store
+        .move_email(f.alice, item(&received["lines"][0]["id"]), inbox)
+        .unwrap();
+    let marks = |args| crate::jmap::mailbox::get(&f.db, &f.store, f.alice, args);
     let boxes = marks(json!({(PROPERTY):{}})).await.unwrap();
     let boxes = boxes["list"].as_array().unwrap();
-    assert!(boxes.iter().any(|b| b["role"] == "inbox" && b[PROPERTY]["unreadChats"] == 1 && b["unreadEmails"] == 1));
+    assert!(boxes.iter().any(|b| b["role"] == "inbox"
+        && b[PROPERTY]["unreadChats"] == 1
+        && b["unreadEmails"] == 1));
     assert!(boxes.iter().any(|b| b[PROPERTY]["chatBox"] == true));
     let plain = marks(json!({"ids":[inbox.0.to_string()]})).await.unwrap();
-    assert_eq!(plain["list"][0]["unreadEmails"],2);
+    assert_eq!(plain["list"][0]["unreadEmails"], 2);
     update(json!({"trashTo":3})).await.unwrap();
-    assert_eq!(query(args).await.unwrap()["total"],1);
+    assert_eq!(query(args).await.unwrap()["total"], 1);
 }
 
 #[tokio::test]
 async fn mixed_list_uses_projections_without_loading_message_payloads() {
     let f = Fixture::new().await;
-    f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
-    let first = f.send(f.alice,start(BOB,"common word")).await;
-    let second = f.send(f.alice,start(BOB,"newest")).await;
-    for line in [&first,&second] {
-        let email = f.store.get_email(f.alice,item(&line["id"])).unwrap();
-        let path = mds::blob::blob_path(&f.store.mds().blobs_root(),&email.blob_hash);
+    f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let first = f.send(f.alice, start(BOB, "common word")).await;
+    let second = f.send(f.alice, start(BOB, "newest")).await;
+    for line in [&first, &second] {
+        let email = f.store.get_email(f.alice, item(&line["id"])).unwrap();
+        let path = mds::blob::blob_path(&f.store.mds().blobs_root(), &email.blob_hash);
         std::fs::remove_file(path).unwrap();
     }
-    let response = email::query(&f.db,&f.store,f.alice,
-        json!({"filter":{"text":"common"},"limit":1,(PROPERTY):{"show":"chats"}})).await.unwrap();
-    assert_eq!(response["ids"],json!([second["id"]]));
-    assert_eq!(response[PROPERTY]["chats"][second["id"].as_str().unwrap()]["matchSeq"],1);
+    let response = email::query(
+        &f.db,
+        &f.store,
+        f.alice,
+        json!({"filter":{"text":"common"},"limit":1,(PROPERTY):{"show":"chats"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response["ids"], json!([second["id"]]));
+    assert_eq!(
+        response[PROPERTY]["chats"][second["id"].as_str().unwrap()]["matchSeq"],
+        1
+    );
 }
 
-type ImapRead = tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;
+type ImapRead =
+    tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;
 type ImapWrite = tokio::io::WriteHalf<tokio::io::DuplexStream>;
 
-async fn imap_command(imap: &mut (ImapRead,ImapWrite), command: &str) {
+async fn imap_command(imap: &mut (ImapRead, ImapWrite), command: &str) {
     use tokio::io::AsyncWriteExt;
-    imap.1.write_all(format!("t {command}\r\n").as_bytes()).await.unwrap();
+    imap.1
+        .write_all(format!("t {command}\r\n").as_bytes())
+        .await
+        .unwrap();
     loop {
-        let line = tokio::time::timeout(Duration::from_secs(3),imap.0.next_line()).await.unwrap().unwrap().unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(3), imap.0.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         if line.starts_with("t ") {
-            assert!(line.starts_with("t OK"),"{command}: {line}");
+            assert!(line.starts_with("t OK"), "{command}: {line}");
             break;
         }
     }
 }
 
-async fn logged_in_imap(f: &Fixture) -> (ImapRead,ImapWrite) {
-    use tokio::io::{AsyncBufReadExt,BufReader};
-    f.db.conn.lock().unwrap().execute("UPDATE accounts SET password=?1 WHERE id=?2",
-        params![bcrypt::hash("fixture-password",4).unwrap(),f.alice]).unwrap();
-    let (client,server) = tokio::io::duplex(32 * 1024);
+async fn logged_in_imap(f: &Fixture) -> (ImapRead, ImapWrite) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET password=?1 WHERE id=?2",
+            params![bcrypt::hash("fixture-password", 4).unwrap(), f.alice],
+        )
+        .unwrap();
+    let (client, server) = tokio::io::duplex(32 * 1024);
     let db = f.db.clone();
     let store: Arc<dyn MailStore> = f.store.clone();
     tokio::spawn(crate::imap::session::handle_connection(
-        server,"127.0.0.1:0".parse().unwrap(),None,Arc::new(crate::imap::ImapConfig::default()),
-        db,store,crate::imap::session::AccountSlots::new(),"example.com".into(),
+        server,
+        "127.0.0.1:0".parse().unwrap(),
+        None,
+        Arc::new(crate::imap::ImapConfig::default()),
+        db,
+        store,
+        crate::imap::session::AccountSlots::new(),
+        "example.com".into(),
     ));
-    let (read,write) = tokio::io::split(client);
+    let (read, write) = tokio::io::split(client);
     let mut read = BufReader::new(read).lines();
     assert!(read.next_line().await.unwrap().is_some());
-    let mut imap = (read,write);
-    imap_command(&mut imap,"LOGIN alice@example.com fixture-password").await;
+    let mut imap = (read, write);
+    imap_command(&mut imap, "LOGIN alice@example.com fixture-password").await;
     imap
 }
 
 fn assert_recount(f: &Fixture, account: i32, step: usize) {
-    f.store.mds().with_set_read(&account_id_to_setid(account), |db| {
-        let mut chats = db.prepare("SELECT chat_id,newest_seq,unread FROM mail_chats").unwrap();
-        for row in chats.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap() {
-            let (id,stored_newest,stored_unread) = row.unwrap();
-            let mut lines = db.prepare(
-                "SELECT l.seq,l.mine,m.flags,json_extract(c.attrs,'$.special_use')
+    f.store
+        .mds()
+        .with_set_read(&account_id_to_setid(account), |db| {
+            let mut chats = db
+                .prepare("SELECT chat_id,newest_seq,unread FROM mail_chats")
+                .unwrap();
+            for row in chats
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .unwrap()
+            {
+                let (id, stored_newest, stored_unread) = row.unwrap();
+                let mut lines = db
+                    .prepare(
+                        "SELECT l.seq,l.mine,m.flags,json_extract(c.attrs,'$.special_use')
                  FROM mail_chat_lines l JOIN membership m ON m.item_id=l.item_id
                  JOIN container c ON c.id=m.container_id WHERE l.chat_id=?1",
-            ).unwrap();
-            let mut recount = std::collections::BTreeMap::new();
-            for row in lines.query_map([&id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,
-                r.get::<_,u32>(2)?,r.get::<_,Option<String>>(3)?))).unwrap() {
-                let (seq,mine,flags,role) = row.unwrap();
-                let entry = recount.entry(seq).or_insert((false,false,mine));
-                entry.0 |= role.as_deref() == Some("\\Trash");
-                entry.1 |= flags & Flags::SEEN != 0;
-            }
-            let mut newest = 0;
-            let mut unread = 0;
-            for (seq,(trash,seen,mine)) in recount {
-                if !trash {
-                    newest = seq;
-                    if !seen && !mine { unread += 1; }
+                    )
+                    .unwrap();
+                let mut recount = std::collections::BTreeMap::new();
+                for row in lines
+                    .query_map([&id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, u32>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    })
+                    .unwrap()
+                {
+                    let (seq, mine, flags, role) = row.unwrap();
+                    let entry = recount.entry(seq).or_insert((false, false, mine));
+                    entry.0 |= role.as_deref() == Some("\\Trash");
+                    entry.1 |= flags & Flags::SEEN != 0;
                 }
+                let mut newest = 0;
+                let mut unread = 0;
+                for (seq, (trash, seen, mine)) in recount {
+                    if !trash {
+                        newest = seq;
+                        if !seen && !mine {
+                            unread += 1;
+                        }
+                    }
+                }
+                assert_eq!(
+                    (stored_newest, stored_unread),
+                    (newest, unread),
+                    "step {step}, account {account}, chat {id}"
+                );
             }
-            assert_eq!((stored_newest,stored_unread),(newest,unread),"step {step}, account {account}, chat {id}");
-        }
-        Ok(())
-    }).unwrap();
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[tokio::test]
@@ -467,86 +633,159 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
     println!("chat recount seed={seed}");
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let f = Fixture::new().await;
-    let inbox = f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
-    let trash = f.mailbox(f.alice,"Trash",Some("\\Trash"));
-    let first = f.send(f.bob,start(ALICE,"initial")).await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let trash = f.mailbox(f.alice, "Trash", Some("\\Trash"));
+    let first = f.send(f.bob, start(ALICE, "initial")).await;
     let id = first["chatId"].as_str().unwrap();
-    let chat = f.store.list_mailboxes(f.alice).unwrap().into_iter().find(|b| b.name=="Chat").unwrap().id;
+    let chat = f
+        .store
+        .list_mailboxes(f.alice)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "Chat")
+        .unwrap()
+        .id;
     let mut wire = logged_in_imap(&f).await;
-    let mut covered = [0;10];
+    let mut covered = [0; 10];
     for step in 0..320 {
         use crate::mailstore::ListOpts;
-        let mut boxes = [(chat,"Chat"),(inbox,"Inbox"),(trash,"Trash")];
+        let mut boxes = [(chat, "Chat"), (inbox, "Inbox"), (trash, "Trash")];
         boxes.shuffle(&mut rng);
         let mut all = Vec::new();
-        for (mailbox,name) in boxes {
-            let rows = f.store.list_emails_in_mailbox(f.alice,mailbox,ListOpts::default()).unwrap();
-            all.extend(rows.into_iter().map(|row| (row,name)));
+        for (mailbox, name) in boxes {
+            let rows = f
+                .store
+                .list_emails_in_mailbox(f.alice, mailbox, ListOpts::default())
+                .unwrap();
+            all.extend(rows.into_iter().map(|row| (row, name)));
         }
-        let last = f.chat_call(f.alice,"Chat/get",json!({"ids":[id]})).await.unwrap()["list"][0]["lastSeq"].as_i64().unwrap();
+        let last = f
+            .chat_call(f.alice, "Chat/get", json!({"ids":[id]}))
+            .await
+            .unwrap()["list"][0]["lastSeq"]
+            .as_i64()
+            .unwrap();
         let bound = rng.gen_range(0..=last);
-        let action = if all.is_empty() { rng.gen_range(0..2) } else { rng.gen_range(0..10) };
+        let action = if all.is_empty() {
+            rng.gen_range(0..2)
+        } else {
+            rng.gen_range(0..10)
+        };
         match action {
-            0 => { f.send(f.alice,start(BOB,"send")).await; }
-            1 => { f.send(f.bob,start(ALICE,"receive")).await; }
+            0 => {
+                f.send(f.alice, start(BOB, "send")).await;
+            }
+            1 => {
+                f.send(f.bob, start(ALICE, "receive")).await;
+            }
             2 | 8 | 9 => {
-                let property = if action==2 {"readTo"} else if action==8 {"archivedTo"} else {"trashTo"};
-                let reply = f.chat_call(f.alice,"Chat/set",json!({"update":{(id):{(property):bound}}})).await.unwrap();
-                assert!(reply["updated"][id].is_object(),"{reply}");
+                let property = if action == 2 {
+                    "readTo"
+                } else if action == 8 {
+                    "archivedTo"
+                } else {
+                    "trashTo"
+                };
+                let reply = f
+                    .chat_call(
+                        f.alice,
+                        "Chat/set",
+                        json!({"update":{(id):{(property):bound}}}),
+                    )
+                    .await
+                    .unwrap();
+                assert!(reply["updated"][id].is_object(), "{reply}");
             }
             3..=6 => {
-                let eligible: Vec<_> = all.iter().filter(|(_,name)| {
-                    (action != 4 && action != 5) || *name != if action == 4 { "Trash" } else { "Inbox" }
-                }).collect();
-                let Some((row, name)) = eligible.choose(&mut rng).copied() else { continue };
-                imap_command(&mut wire,&format!("SELECT {name}")).await;
+                let eligible: Vec<_> = all
+                    .iter()
+                    .filter(|(_, name)| {
+                        (action != 4 && action != 5)
+                            || *name != if action == 4 { "Trash" } else { "Inbox" }
+                    })
+                    .collect();
+                let Some((row, name)) = eligible.choose(&mut rng).copied() else {
+                    continue;
+                };
+                imap_command(&mut wire, &format!("SELECT {name}")).await;
                 let uid = row.uid;
                 match action {
-                    3 => imap_command(&mut wire,&format!("UID STORE {uid} -FLAGS (\\Seen)")).await,
+                    3 => imap_command(&mut wire, &format!("UID STORE {uid} -FLAGS (\\Seen)")).await,
                     4 => {
-                        if f.store.get_email(f.alice,row.id).unwrap().mailbox_ids.contains(&trash) { continue; }
-                        imap_command(&mut wire,&format!("UID COPY {uid} Trash")).await;
+                        if f.store
+                            .get_email(f.alice, row.id)
+                            .unwrap()
+                            .mailbox_ids
+                            .contains(&trash)
+                        {
+                            continue;
+                        }
+                        imap_command(&mut wire, &format!("UID COPY {uid} Trash")).await;
                     }
                     5 => {
-                        if f.store.get_email(f.alice,row.id).unwrap().mailbox_ids.contains(&inbox) { continue; }
-                        imap_command(&mut wire,&format!("UID MOVE {uid} Inbox")).await;
+                        if f.store
+                            .get_email(f.alice, row.id)
+                            .unwrap()
+                            .mailbox_ids
+                            .contains(&inbox)
+                        {
+                            continue;
+                        }
+                        imap_command(&mut wire, &format!("UID MOVE {uid} Inbox")).await;
                     }
                     6 => {
-                        imap_command(&mut wire,&format!("UID STORE {uid} +FLAGS (\\Deleted)")).await;
-                        imap_command(&mut wire,&format!("UID EXPUNGE {uid}")).await;
+                        imap_command(&mut wire, &format!("UID STORE {uid} +FLAGS (\\Deleted)"))
+                            .await;
+                        imap_command(&mut wire, &format!("UID EXPUNGE {uid}")).await;
                     }
                     _ => unreachable!(),
                 }
             }
             7 => {
-                let (row,_) = all.choose(&mut rng).unwrap();
-                let reply = email::set(&f.db,&f.store,&f.domains,f.alice,json!({"destroy":[row.id.0.to_string()]}),&f.classifier).await.unwrap();
-                assert_eq!(reply["destroyed"],json!([row.id.0.to_string()]));
+                let (row, _) = all.choose(&mut rng).unwrap();
+                let reply = email::set(
+                    &f.db,
+                    &f.store,
+                    &f.domains,
+                    f.alice,
+                    json!({"destroy":[row.id.0.to_string()]}),
+                    &f.classifier,
+                )
+                .await
+                .unwrap();
+                assert_eq!(reply["destroyed"], json!([row.id.0.to_string()]));
             }
             _ => unreachable!(),
         }
         covered[action] += 1;
-        assert_recount(&f,f.alice,step);
-        assert_recount(&f,f.bob,step);
+        assert_recount(&f, f.alice, step);
+        assert_recount(&f, f.bob, step);
     }
-    assert!(covered.iter().all(|&n| n>0),"{covered:?}");
+    assert!(covered.iter().all(|&n| n > 0), "{covered:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn discard_and_retry_serialize_in_both_orders() {
     use crate::mailstore::chat::ChatPatch;
-    for retry_wins in [false,true] {
+    for retry_wins in [false, true] {
         let f = Arc::new(Fixture::new().await);
-        let (line,chat,_) = f.waiting();
-        f.store.mds().with_set_tx(&account_id_to_setid(f.alice), |tx| {
-            tx.tx().execute("UPDATE item SET received_at=?1 WHERE id=?2",
-                params![datetime::Utc::now().timestamp_millis()-11_000,line.id]).unwrap();
-            Ok(())
-        }).unwrap();
+        let (line, chat, _) = f.waiting();
+        f.store
+            .mds()
+            .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+                tx.tx()
+                    .execute(
+                        "UPDATE item SET received_at=?1 WHERE id=?2",
+                        params![datetime::Utc::now().timestamp_millis() - 11_000, line.id],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
         let retry_args = retry(&line);
         let patch_args = json!({"update":{(&chat.id):{"discard":line.line_id}}});
-        let (locked,ready) = tokio::sync::oneshot::channel();
-        let (go,start) = std::sync::mpsc::channel();
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (go, start) = std::sync::mpsc::channel();
         let winner_fixture = f.clone();
         let line_id = line.line_id.clone();
         let chat_id = chat.id.clone();
@@ -558,24 +797,41 @@ async fn discard_and_retry_serialize_in_both_orders() {
             if retry_wins {
                 let sender = f.account(f.alice);
                 let peer = f.account(f.bob);
-                let (mut line,message) = store_sender(&f.db.conn,&f.store,&sender,&peer,&chat,&line_id,"waiting").unwrap();
-                deliver(&f.db.conn,&f.store,&sender,&peer,chat,&mut line,message.unwrap()).unwrap();
-                assert_eq!(line.state,LineState::Delivered);
+                let (mut line, message) = store_sender(
+                    &f.db.conn, &f.store, &sender, &peer, &chat, &line_id, "waiting",
+                )
+                .unwrap();
+                deliver(
+                    &f.db.conn,
+                    &f.store,
+                    &sender,
+                    &peer,
+                    chat,
+                    &mut line,
+                    message.unwrap(),
+                )
+                .unwrap();
+                assert_eq!(line.state, LineState::Delivered);
             } else {
                 let patch: ChatPatch = serde_json::from_value(json!({"discard":line_id})).unwrap();
-                let outcome = methods::apply_patch_locked(&f.db.conn,&f.store,f.alice,&chat_id,&patch).unwrap();
-                assert!(matches!(outcome,Ok(Some("discarded"))));
+                let outcome =
+                    methods::apply_patch_locked(&f.db.conn, &f.store, f.alice, &chat_id, &patch)
+                        .unwrap();
+                assert!(matches!(outcome, Ok(Some("discarded"))));
             }
         });
         ready.await.unwrap();
-        let (entered,contending) = tokio::sync::oneshot::channel();
+        let (entered, contending) = tokio::sync::oneshot::channel();
         let loser_fixture = f.clone();
         let loser = tokio::spawn(async move {
             entered.send(()).unwrap();
             if retry_wins {
-                loser_fixture.chat_call(loser_fixture.alice,"Chat/set",patch_args).await.unwrap()
+                loser_fixture
+                    .chat_call(loser_fixture.alice, "Chat/set", patch_args)
+                    .await
+                    .unwrap()
             } else {
-                loser_fixture.refuse(loser_fixture.alice,retry_args).await
+                loser_fixture.refuse(loser_fixture.alice, retry_args).await
             }
         });
         contending.await.unwrap();
@@ -583,10 +839,16 @@ async fn discard_and_retry_serialize_in_both_orders() {
         winner.await.unwrap();
         let result = loser.await.unwrap();
         if retry_wins {
-            assert_eq!(result["updated"][line.chat_id]["discard"],"delivered");
-            assert_eq!(f.copies(f.bob).len(),1);
+            assert_eq!(result["updated"][line.chat_id]["discard"], "delivered");
+            assert_eq!(f.copies(f.bob).len(), 1);
         } else {
-            assert!(result["description"].as_str().unwrap().contains("discarded"),"{result}");
+            assert!(
+                result["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("discarded"),
+                "{result}"
+            );
             assert!(f.copies(f.bob).is_empty());
         }
     }
@@ -640,14 +902,18 @@ async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
             .filter(|event| !event.changed.is_empty())
             .collect();
         assert_eq!(events.len(), 2);
-        f.store.mds().with_set_read(&account_id_to_setid(owner), |db| {
-            let stored: (i64, i64) = db.query_row(
-                "SELECT newest_seq,unread FROM mail_chats", [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).unwrap();
-            assert_eq!(stored, (2, 1));
-            Ok(())
-        }).unwrap();
+        f.store
+            .mds()
+            .with_set_read(&account_id_to_setid(owner), |db| {
+                let stored: (i64, i64) = db
+                    .query_row("SELECT newest_seq,unread FROM mail_chats", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .unwrap();
+                assert_eq!(stored, (2, 1));
+                Ok(())
+            })
+            .unwrap();
         assert!(events.iter().all(|event| event.account_id == owner
             && event.changed.contains_key("Email")
             && event.changed.contains_key("Mailbox")));
@@ -1220,9 +1486,18 @@ async fn peer_removed_after_lookup_is_not_filed_even_if_recreated() {
         remove_account(&f.db.conn, peer.account);
         let replacement = recreate.then(|| create_account(&f.db, BOB));
 
-        deliver(&f.db.conn, &f.store, &sender, &peer, chat, &mut line, message).unwrap();
+        deliver(
+            &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+        )
+        .unwrap();
         assert_eq!(line.state, LineState::Failed);
-        assert!(!f.store.mds().list_sets().unwrap().contains(&account_id_to_setid(peer.account)));
+        assert!(
+            !f.store
+                .mds()
+                .list_sets()
+                .unwrap()
+                .contains(&account_id_to_setid(peer.account))
+        );
         if let Some(replacement) = replacement {
             assert_ne!(replacement, peer.account);
             assert!(f.copies(replacement).is_empty());
@@ -1237,13 +1512,20 @@ async fn peer_removed_after_filing_leaves_sender_failed() {
     let peer = f.account(f.bob);
     let (mut line, chat, message) = f.waiting();
     REMOVE_PEER_AFTER_FILING.set(true);
-    deliver(&f.db.conn, &f.store, &sender, &peer, chat, &mut line, message).unwrap();
+    deliver(
+        &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+    )
+    .unwrap();
 
     assert!(!REMOVE_PEER_AFTER_FILING.get());
     assert_eq!(f.copies(peer.account).len(), 1);
     assert_eq!(line.state, LineState::Failed);
     let stored_chat = f.store.chat(f.alice, &line.chat_id).unwrap().unwrap();
-    let stored = f.store.chat_retry(f.alice, &stored_chat, &line.line_id).unwrap().unwrap();
+    let stored = f
+        .store
+        .chat_retry(f.alice, &stored_chat, &line.line_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.line.state, LineState::Failed);
 }
 
@@ -1265,8 +1547,15 @@ async fn pending_retries_consume_rate_slots_and_delivered_replays_do_not() {
     );
     assert_eq!(f.send(f.alice, retry(&line)).await["state"], "failed");
     f.update_quota(f.bob, 0);
-    assert_eq!(f.refuse(f.alice, retry(&line)).await["type"], "tooManyRequests");
-    let stored = f.store.chat_retry(f.alice, &chat, &line.line_id).unwrap().unwrap();
+    assert_eq!(
+        f.refuse(f.alice, retry(&line)).await["type"],
+        "tooManyRequests"
+    );
+    let stored = f
+        .store
+        .chat_retry(f.alice, &chat, &line.line_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.line.state, LineState::Failed);
     assert!(f.copies(f.bob).is_empty());
 
@@ -1277,7 +1566,10 @@ async fn pending_retries_consume_rate_slots_and_delivered_replays_do_not() {
     let delivered = f.send(f.alice, retry(&line)).await;
     assert_eq!(delivered["state"], "delivered");
     assert_eq!(f.send(f.alice, retry(&line)).await, delivered);
-    assert_eq!(f.refuse(f.alice, start(BOB, "next")).await["type"], "tooManyRequests");
+    assert_eq!(
+        f.refuse(f.alice, start(BOB, "next")).await["type"],
+        "tooManyRequests"
+    );
     assert_eq!(f.copies(f.bob).len(), 1);
 }
 
@@ -1299,7 +1591,8 @@ async fn chat_topic_limit_counts_unicode_scalars() {
 #[tokio::test]
 async fn empty_chat_text_is_refused_but_whitespace_is_kept() {
     let f = Fixture::new().await;
-    let expected = json!({"type":"invalidProperties","description":"A chat line must contain text."});
+    let expected =
+        json!({"type":"invalidProperties","description":"A chat line must contain text."});
     assert_eq!(f.refuse(f.alice, start(BOB, "")).await, expected);
     assert!(f.store.mds().list_sets().unwrap().is_empty());
 
@@ -1315,26 +1608,49 @@ async fn empty_chat_text_is_refused_but_whitespace_is_kept() {
 async fn failing_rate_refund_preserves_the_filing_error() {
     let f = Fixture::new().await;
     let first = f.send(f.alice, start(BOB, "first")).await;
-    let chat = f.store.chat(f.alice, first["chatId"].as_str().unwrap()).unwrap().unwrap();
-    f.store.mds().with_set_tx(&account_id_to_setid(f.alice), |tx| {
-        tx.tx().execute_batch(
-            "CREATE TRIGGER fail_filing BEFORE INSERT ON mail_chat_lines
+    let chat = f
+        .store
+        .chat(f.alice, first["chatId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute_batch(
+                    "CREATE TRIGGER fail_filing BEFORE INSERT ON mail_chat_lines
              BEGIN SELECT RAISE(ABORT, 'sender filing failed'); END;",
-        ).map_err(|err| mds::Error::Other(err.to_string()))
-    }).unwrap();
-    f.db.conn.lock().unwrap().execute_batch(
-        "CREATE TRIGGER fail_refund BEFORE DELETE ON mail_chat_rate
+                )
+                .map_err(|err| mds::Error::Other(err.to_string()))
+        })
+        .unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_refund BEFORE DELETE ON mail_chat_rate
          BEGIN SELECT RAISE(ABORT, 'rate refund failed'); END;",
-    ).unwrap();
+        )
+        .unwrap();
 
     let error = store_sender(
-        &f.db.conn, &f.store, &f.account(f.alice), &f.account(f.bob), &chat,
-        &Uuid::new_v4().to_string(), "second",
-    ).err().expect("filing should fail");
-    assert!(matches!(
-        error.downcast_ref::<mds::Error>(),
-        Some(mds::Error::Other(message)) if message == "sender filing failed"
-    ), "{error}");
+        &f.db.conn,
+        &f.store,
+        &f.account(f.alice),
+        &f.account(f.bob),
+        &chat,
+        &Uuid::new_v4().to_string(),
+        "second",
+    )
+    .err()
+    .expect("filing should fail");
+    assert!(
+        matches!(
+            error.downcast_ref::<mds::Error>(),
+            Some(mds::Error::Other(message)) if message == "sender filing failed"
+        ),
+        "{error}"
+    );
     assert_eq!(f.copies(f.alice).len(), 1);
 }
 
@@ -1342,10 +1658,14 @@ async fn failing_rate_refund_preserves_the_filing_error() {
 async fn chat_send_recovers_a_poisoned_lane() {
     let f = Fixture::new().await;
     let account = (SEND_LANES.len() - 1) as i32;
-    f.db.conn.lock().unwrap().execute(
-        "INSERT INTO accounts(id,email,password) VALUES (?1,'lane@example.com','unused')",
-        [account],
-    ).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(id,email,password) VALUES (?1,'lane@example.com','unused')",
+            [account],
+        )
+        .unwrap();
     let lane = &SEND_LANES[account as usize];
     let panic = std::panic::catch_unwind(|| {
         let _guard = lane.lock().unwrap();
@@ -1353,7 +1673,10 @@ async fn chat_send_recovers_a_poisoned_lane() {
     });
     assert!(panic.is_err());
     assert!(lane.is_poisoned());
-    assert_eq!(f.send(account, start(BOB, "hello")).await["state"], "delivered");
+    assert_eq!(
+        f.send(account, start(BOB, "hello")).await["state"],
+        "delivered"
+    );
     lane.clear_poison();
 }
 
@@ -1363,5 +1686,8 @@ async fn chat_group_refuses_uppercase_letters() {
     let error = f.set_group("example.com", "Shared-3").await.unwrap_err();
     assert!(error.to_string().contains("lowercase"), "{error}");
     f.set_group("example.com", "shared-3").await.unwrap();
-    assert_eq!(f.send(f.alice, start(BOB, "hello")).await["state"], "delivered");
+    assert_eq!(
+        f.send(f.alice, start(BOB, "hello")).await["state"],
+        "delivered"
+    );
 }

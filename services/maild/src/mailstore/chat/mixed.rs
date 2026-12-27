@@ -30,7 +30,7 @@ pub(crate) struct MixedPage {
 pub(crate) struct MailboxMarks {
     pub chat_box: Option<String>,
     pub unread_chats: u64,
-    pub unread_lines: HashMap<String,u64>,
+    pub unread_lines: HashMap<String, u64>,
 }
 
 #[derive(Serialize)]
@@ -47,13 +47,19 @@ struct Candidate {
 }
 
 fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<String, i64>> {
-    if term.is_empty() { return Ok(HashMap::new()); }
+    if term.is_empty() {
+        return Ok(HashMap::new());
+    }
     db.prepare_cached(&format!(
         "SELECT l.chat_id,MAX(l.seq) FROM mail_search
          JOIN mail_chat_lines l ON l.item_id=mail_search.item_id
          WHERE mail_search MATCH ?1 AND {VISIBLE} GROUP BY l.chat_id"
-    )).map_err(sql)?.query_map([term], |r| Ok((r.get(0)?,r.get(1)?)))
-        .map_err(sql)?.collect::<rusqlite::Result<HashMap<_,_>>>().map_err(sql)
+    ))
+    .map_err(sql)?
+    .query_map([term], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(sql)?
+    .collect::<rusqlite::Result<HashMap<_, _>>>()
+    .map_err(sql)
 }
 
 impl SqliteMailStore {
@@ -65,7 +71,12 @@ impl SqliteMailStore {
     ) -> Result<MixedPage> {
         let set = account_id_to_setid(account);
         let requested = query.inbox.map(|id| id.0.to_string());
-        let empty = || MixedPage { ids: Vec::new(), chats: Map::new(), total: 0, state: "0:0:0:0".into() };
+        let empty = || MixedPage {
+            ids: Vec::new(),
+            chats: Map::new(),
+            total: 0,
+            state: "0:0:0:0".into(),
+        };
         let page = self.mds.with_set_read(&set, |db| {
             let db = db.unchecked_transaction().map_err(sql)?;
             let inbox = lookup_special_use_container(&db,SPECIAL_USE_INBOX)?.map(|id| id.0.to_string());
@@ -175,36 +186,71 @@ impl SqliteMailStore {
         });
         match page {
             Err(mds::Error::SetNotFound(_)) if requested.is_none() => Ok(empty()),
-            Err(mds::Error::SetNotFound(_)) => Err(anyhow!("Mixed Email/query accepts only the Inbox in inMailbox.")),
+            Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
+                "Mixed Email/query accepts only the Inbox in inMailbox."
+            )),
             result => Ok(result?),
         }
     }
 
     pub(crate) fn chat_mailbox_marks(&self, account: AccountId) -> Result<MailboxMarks> {
         Ok(self.read_chat(account, |db| {
-            let chat_box = db.query_row("SELECT container_id FROM mail_chat_box WHERE id=1",[], |r| r.get(0))
-                .optional().map_err(sql)?;
-            let mut stmt = db.prepare_cached(
-                "SELECT chat_id,newest_seq,unread FROM mail_chats c
-                 WHERE c.muted=0 AND (c.archived_seq=0 OR c.last_seq>c.archived_seq)"
-            ).map_err(sql)?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?;
+            let chat_box = db
+                .query_row(
+                    "SELECT container_id FROM mail_chat_box WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            let mut stmt = db
+                .prepare_cached(
+                    "SELECT chat_id,newest_seq,unread FROM mail_chats c
+                 WHERE c.muted=0 AND (c.archived_seq=0 OR c.last_seq>c.archived_seq)",
+                )
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(sql)?;
             let mut unread_chats = 0;
             for row in rows {
-                let (id,stored_seq,stored_unread) = row.map_err(sql)?;
-                let newest = newest_visible(db,&id,stored_seq)?.map_or(0, |(_,seq,_)| seq);
-                let unread = if newest == stored_seq { stored_unread } else { visible_tally(db,&id)?.1 };
-                if unread > 0 && newest > 0 { unread_chats += 1; }
+                let (id, stored_seq, stored_unread) = row.map_err(sql)?;
+                let newest = newest_visible(db, &id, stored_seq)?.map_or(0, |(_, seq, _)| seq);
+                let unread = if newest == stored_seq {
+                    stored_unread
+                } else {
+                    visible_tally(db, &id)?.1
+                };
+                if unread > 0 && newest > 0 {
+                    unread_chats += 1;
+                }
             }
-            let mut stmt = db.prepare_cached(
-                "SELECT c.id,COUNT(*) FROM container c
+            let mut stmt = db
+                .prepare_cached(
+                    "SELECT c.id,COUNT(*) FROM container c
                  CROSS JOIN membership m ON m.container_id=c.id
                  JOIN mail_chat_lines l ON l.item_id=m.item_id
-                 WHERE c.id<>COALESCE(?1,'') AND m.flags & ?2=0 GROUP BY c.id"
-            ).map_err(sql)?;
-            let counts = stmt.query_map(params![chat_box,Flags::SEEN], |r| Ok((r.get(0)?,r.get::<_,i64>(1)? as u64)))
-                .map_err(sql)?.collect::<rusqlite::Result<HashMap<_,_>>>().map_err(sql)?;
-            Ok(MailboxMarks { chat_box, unread_chats, unread_lines:counts })
+                 WHERE c.id<>COALESCE(?1,'') AND m.flags & ?2=0 GROUP BY c.id",
+                )
+                .map_err(sql)?;
+            let counts = stmt
+                .query_map(params![chat_box, Flags::SEEN], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
+                })
+                .map_err(sql)?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()
+                .map_err(sql)?;
+            Ok(MailboxMarks {
+                chat_box,
+                unread_chats,
+                unread_lines: counts,
+            })
         })?)
     }
 }

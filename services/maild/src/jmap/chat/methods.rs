@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::*;
 use super::super::types::JmapMethodError;
+use super::*;
 use crate::mailstore::{
     EmailQueryFilter, EmailSort, ListOpts,
     chat::{ChatPatch, ChatRow, LineWindow, MixedQuery, PatchError, PeerSummary},
@@ -12,11 +12,12 @@ fn error(kind: &str, description: &str) -> anyhow::Error {
     JmapMethodError {
         error_type: kind.into(),
         description: Some(description.into()),
-    }.into()
+    }
+    .into()
 }
 
 fn arguments(description: &str) -> anyhow::Error {
-    error("invalidArguments",description)
+    error("invalidArguments", description)
 }
 
 pub(in crate::jmap) async fn call(
@@ -28,11 +29,11 @@ pub(in crate::jmap) async fn call(
     args: Value,
 ) -> Result<Value> {
     match method {
-        "Chat/get" => get(db,store,domains,account,args).await,
-        "Chat/lines" => lines(store,account,args).await,
-        "Chat/set" => set(db,store,domains,account,args).await,
-        "Chat/lookup" => lookup(db,store,domains,account,args).await,
-        _ => Err(error("unknownMethod","Unknown Chat method.")),
+        "Chat/get" => get(db, store, domains, account, args).await,
+        "Chat/lines" => lines(store, account, args).await,
+        "Chat/set" => set(db, store, domains, account, args).await,
+        "Chat/lookup" => lookup(db, store, domains, account, args).await,
+        _ => Err(error("unknownMethod", "Unknown Chat method.")),
     }
 }
 
@@ -55,37 +56,49 @@ async fn populate_peer(
 }
 
 async fn get(
-    db: &Db, store: &Arc<SqliteMailStore>, domains: &::props::Runtime,
-    account: i32, args: Value,
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    account: i32,
+    args: Value,
 ) -> Result<Value> {
     let ids: Option<Vec<String>> = serde_json::from_value(args["ids"].clone())
         .map_err(|_| arguments("ids must be null or a list of chat IDs."))?;
     let store = store.clone();
     let db = db.conn.clone();
     let (state, rows, missing, viewer, peers) = tokio::task::spawn_blocking(move || {
-        let (state,rows,missing) = store.chat_rows(account,ids)?;
+        let (state, rows, missing) = store.chat_rows(account, ids)?;
         let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let viewer = member(&conn,"id",account)?.ok_or(Refusal::Recipient)?;
-        let peers = rows.iter().map(|row| member(&conn,"chat_key",&row.peer_key)).collect::<Result<Vec<_>>>()?;
-        Ok::<_,anyhow::Error>((state,rows,missing,viewer,peers))
-    }).await??;
+        let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
+        let peers = rows
+            .iter()
+            .map(|row| member(&conn, "chat_key", &row.peer_key))
+            .collect::<Result<Vec<_>>>()?;
+        Ok::<_, anyhow::Error>((state, rows, missing, viewer, peers))
+    })
+    .await??;
     let mut list = Vec::new();
     for (row, peer) in rows.into_iter().zip(peers) {
-        list.push(populate_peer(domains,&viewer,row,peer).await?);
+        list.push(populate_peer(domains, &viewer, row, peer).await?);
     }
     Ok(json!({"accountId":account.to_string(), "state":state, "list":list, "notFound":missing}))
 }
 
 async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Result<Value> {
-    let id = args["chatId"].as_str().ok_or_else(|| arguments("Supply chatId."))?.to_owned();
+    let id = args["chatId"]
+        .as_str()
+        .ok_or_else(|| arguments("Supply chatId."))?
+        .to_owned();
     let mut window = None;
     for (key, constructor) in [
-        ("after",LineWindow::After as fn(i64)->LineWindow),
-        ("before",LineWindow::Before),
-        ("around",LineWindow::Around),
+        ("after", LineWindow::After as fn(i64) -> LineWindow),
+        ("before", LineWindow::Before),
+        ("around", LineWindow::Around),
     ] {
         if let Some(value) = args.get(key) {
-            let seq = value.as_i64().filter(|seq| *seq >= 0)
+            let seq = value
+                .as_i64()
+                .filter(|seq| *seq >= 0)
                 .ok_or_else(|| arguments("Line sequence numbers must be non-negative integers."))?;
             if window.replace(constructor(seq)).is_some() {
                 return Err(arguments("Supply one of after, before or around."));
@@ -94,43 +107,72 @@ async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Resul
     }
     let limit = match args.get("limit") {
         None => 50,
-        Some(limit) => limit.as_u64().filter(|limit| *limit <= 200)
-            .ok_or_else(|| arguments("limit must be between 0 and 200."))? as usize,
+        Some(limit) => limit
+            .as_u64()
+            .filter(|limit| *limit <= 200)
+            .ok_or_else(|| arguments("limit must be between 0 and 200."))?
+            as usize,
     };
     let store = store.clone();
     let mut response = tokio::task::spawn_blocking(move || {
-        store.chat_lines(account,&id,window.unwrap_or(LineWindow::Newest),limit)
-    }).await??.ok_or_else(|| error("notFound","Chat not found."))?;
+        store.chat_lines(account, &id, window.unwrap_or(LineWindow::Newest), limit)
+    })
+    .await??
+    .ok_or_else(|| error("notFound", "Chat not found."))?;
     response["accountId"] = json!(account.to_string());
     Ok(response)
 }
 
 async fn set(
-    db: &Db, store: &Arc<SqliteMailStore>, domains: &::props::Runtime,
-    account: i32, args: Value,
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    account: i32,
+    args: Value,
 ) -> Result<Value> {
     if !args["create"].is_null() || !args["destroy"].is_null() {
-        return Err(arguments("Use Email/set to send a line or Chat/set update to archive or move lines to Trash."));
+        return Err(arguments(
+            "Use Email/set to send a line or Chat/set update to archive or move lines to Trash.",
+        ));
     }
     let empty = Map::new();
     let updates = match args.get("update") {
         None | Some(Value::Null) => &empty,
-        Some(value) => value.as_object().ok_or_else(|| arguments("update must be an object."))?,
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| arguments("update must be an object."))?,
     };
     let read_state = |store: Arc<SqliteMailStore>| async move {
-        tokio::task::spawn_blocking(move || store.chat_rows(account,Some(Vec::new())).map(|row| row.0)).await?
+        tokio::task::spawn_blocking(move || {
+            store.chat_rows(account, Some(Vec::new())).map(|row| row.0)
+        })
+        .await?
     };
     let old_state = read_state(store.clone()).await?;
-    if args.get("ifInState").is_some_and(|expected| expected.as_str() != Some(&old_state)) {
-        return Err(error("stateMismatch","Chat state has changed."));
+    if args
+        .get("ifInState")
+        .is_some_and(|expected| expected.as_str() != Some(&old_state))
+    {
+        return Err(error("stateMismatch", "Chat state has changed."));
     }
     let mut updated = Map::new();
     let mut not_updated = Map::new();
     for (id, value) in updates {
         let patch = match serde_json::from_value::<ChatPatch>(value.clone()) {
-            Ok(patch) if value.as_object().is_some_and(|properties| properties.values().all(|v| !v.is_null())) => patch,
+            Ok(patch)
+                if value
+                    .as_object()
+                    .is_some_and(|properties| properties.values().all(|v| !v.is_null())) =>
+            {
+                patch
+            }
             _ => {
-                not_updated.insert(id.clone(),json!(invalid("Supply chat update properties with their documented types.")));
+                not_updated.insert(
+                    id.clone(),
+                    json!(invalid(
+                        "Supply chat update properties with their documented types."
+                    )),
+                );
                 continue;
             }
         };
@@ -139,95 +181,164 @@ async fn set(
         let chat_id = id.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _lane = patch.discard.map(|_| send_lane(account));
-            apply_patch_locked(&db_conn,&ms,account,&chat_id,&patch)
-        }).await?;
+            apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)
+        })
+        .await?;
         match result {
-            Ok(Ok(outcome)) => { updated.insert(id.clone(),outcome.map(|result| json!({"discard":result})).unwrap_or(Value::Null)); }
+            Ok(Ok(outcome)) => {
+                updated.insert(
+                    id.clone(),
+                    outcome
+                        .map(|result| json!({"discard":result}))
+                        .unwrap_or(Value::Null),
+                );
+            }
             Ok(Err(reason)) => {
                 let failure = match reason {
-                    PatchError::NotFound => SetError { error_type: "notFound".into(), description: None },
-                    PatchError::OutOfRange => invalid("Sequence numbers must be between 0 and lastSeq."),
+                    PatchError::NotFound => SetError {
+                        error_type: "notFound".into(),
+                        description: None,
+                    },
+                    PatchError::OutOfRange => {
+                        invalid("Sequence numbers must be between 0 and lastSeq.")
+                    }
                     PatchError::CannotDiscard => invalid("This line cannot be discarded."),
                 };
-                not_updated.insert(id.clone(),json!(failure));
+                not_updated.insert(id.clone(), json!(failure));
             }
             Err(err) => {
                 tracing::warn!(error=%err, "chat update failed");
-                not_updated.insert(id.clone(),json!(SetError { error_type:"serverFail".into(), description:None }));
+                not_updated.insert(
+                    id.clone(),
+                    json!(SetError {
+                        error_type: "serverFail".into(),
+                        description: None
+                    }),
+                );
             }
         }
     }
-    let view = get(db,store,domains,account,json!({"ids":updated.keys().collect::<Vec<_>>()})).await?;
+    let view = get(
+        db,
+        store,
+        domains,
+        account,
+        json!({"ids":updated.keys().collect::<Vec<_>>()}),
+    )
+    .await?;
     for row in view["list"].as_array().into_iter().flatten() {
         if let Some(id) = row["id"].as_str()
             && let Some(entry) = updated.get_mut(id)
         {
             let outcome = entry.get("discard").cloned();
             *entry = row.clone();
-            if let Some(outcome) = outcome { entry["discard"] = outcome; }
+            if let Some(outcome) = outcome {
+                entry["discard"] = outcome;
+            }
         }
     }
-    Ok(json!({"accountId":account.to_string(), "oldState":old_state, "newState":view["state"],
-              "updated":updated, "notUpdated":not_updated}))
+    Ok(
+        json!({"accountId":account.to_string(), "oldState":old_state, "newState":view["state"],
+              "updated":updated, "notUpdated":not_updated}),
+    )
 }
 
 pub(super) fn apply_patch_locked(
-    db: &Mutex<Connection>, store: &SqliteMailStore, account: i32, id: &str, patch: &ChatPatch,
-) -> Result<std::result::Result<Option<&'static str>,PatchError>> {
+    db: &Mutex<Connection>,
+    store: &SqliteMailStore,
+    account: i32,
+    id: &str,
+    patch: &ChatPatch,
+) -> Result<std::result::Result<Option<&'static str>, PatchError>> {
     let mut receipt = None;
     if let Some(line_id) = patch.discard {
-        let Some(chat) = store.chat(account,id)? else { return Ok(Err(PatchError::NotFound)); };
-        let (sender,peer) = {
-            let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
-            (member(&conn,"id",account)?,member(&conn,"chat_key",&chat.peer_key)?)
+        let Some(chat) = store.chat(account, id)? else {
+            return Ok(Err(PatchError::NotFound));
         };
-        if let (Some(sender),Some(peer)) = (sender,peer) {
-            receipt = Some(store.chat_receipt(peer.account,&chat,&sender.key,&line_id.to_string())?);
+        let (sender, peer) = {
+            let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+            (
+                member(&conn, "id", account)?,
+                member(&conn, "chat_key", &chat.peer_key)?,
+            )
+        };
+        if let (Some(sender), Some(peer)) = (sender, peer) {
+            receipt =
+                Some(store.chat_receipt(peer.account, &chat, &sender.key, &line_id.to_string())?);
         }
     }
-    store.patch_chat(account,id,patch,receipt)
+    store.patch_chat(account, id, patch, receipt)
 }
 
 async fn lookup(
-    db: &Db, store: &Arc<SqliteMailStore>, domains: &::props::Runtime,
-    account: i32, args: Value,
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    account: i32,
+    args: Value,
 ) -> Result<Value> {
-    let address = args["to"].as_str().ok_or_else(|| arguments("Supply the recipient in to."))?.to_ascii_lowercase();
+    let address = args["to"]
+        .as_str()
+        .ok_or_else(|| arguments("Supply the recipient in to."))?
+        .to_ascii_lowercase();
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
     let to = address.clone();
     let (sender, peer) = tokio::task::spawn_blocking(move || {
-        let mut conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let mut conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let tx = conn.transaction()?;
         let now = datetime::Utc::now().timestamp_millis();
-        tx.execute("DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",params![account,now-60_000])?;
-        let used = tx.query_row("SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",[account], |r| r.get::<_,i64>(0))?;
+        tx.execute(
+            "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
+            params![account, now - 60_000],
+        )?;
+        let used = tx.query_row(
+            "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
+            [account],
+            |r| r.get::<_, i64>(0),
+        )?;
         if used >= 30 {
-            return Err(error("rateLimit","Chat lookup is limited to 30 requests a minute."));
+            return Err(error(
+                "rateLimit",
+                "Chat lookup is limited to 30 requests a minute.",
+            ));
         }
-        tx.execute("INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",params![account,now])?;
-        let members = (member(&tx,"id",account)?,member(&tx,"email",to)?);
+        tx.execute(
+            "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
+            params![account, now],
+        )?;
+        let members = (member(&tx, "id", account)?, member(&tx, "email", to)?);
         tx.commit()?;
-        Ok::<_,anyhow::Error>(members)
-    }).await??;
+        Ok::<_, anyhow::Error>(members)
+    })
+    .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
-    if !admitted(domains,&sender,&address,peer.as_ref()).await? {
+    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
     }
     let key = peer.ok_or(Refusal::Recipient)?.key;
     let store = store.clone();
-    let id = tokio::task::spawn_blocking(move || store.standing_chat(account,&key)).await??;
+    let id = tokio::task::spawn_blocking(move || store.standing_chat(account, &key)).await??;
     Ok(json!({"available":true,"chatId":id}))
 }
 
 pub(in crate::jmap) async fn mixed_query(
-    db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: &Value,
-    filter: EmailQueryFilter, sort: EmailSort, opts: ListOpts,
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    account: i32,
+    args: &Value,
+    filter: EmailQueryFilter,
+    sort: EmailSort,
+    opts: ListOpts,
 ) -> Result<Value> {
-    let selection = args[PROPERTY].as_object()
+    let selection = args[PROPERTY]
+        .as_object()
         .filter(|arg| arg.len() == 1)
-        .and_then(|arg| arg.get("show")).and_then(Value::as_str);
+        .and_then(|arg| arg.get("show"))
+        .and_then(Value::as_str);
     let only_chats = match selection {
         Some("chats") => true,
         Some("all") => false,
@@ -236,23 +347,42 @@ pub(in crate::jmap) async fn mixed_query(
     let store = store.clone();
     let conn = db.conn.clone();
     let position = opts.offset;
-    let page = tokio::task::spawn_blocking(move || store.mixed_page(
-        account,
-        MixedQuery { inbox:filter.in_mailbox,text:filter.text,sort,opts,only_chats },
-        |keys| {
-            let conn = conn.lock().map_err(|_| mds::Error::Other("account DB lock poisoned".into()))?;
-            let mut peers = std::collections::HashMap::new();
-            let mut seen = std::collections::HashSet::new();
-            for key in keys {
-                if seen.insert(key)
-                    && let Some(peer) = member(&conn,"chat_key",key).map_err(|err| mds::Error::Other(err.to_string()))?
-                {
-                    peers.insert(key.clone(),PeerSummary { email:peer.address,name:peer.name });
+    let page = tokio::task::spawn_blocking(move || {
+        store.mixed_page(
+            account,
+            MixedQuery {
+                inbox: filter.in_mailbox,
+                text: filter.text,
+                sort,
+                opts,
+                only_chats,
+            },
+            |keys| {
+                let conn = conn
+                    .lock()
+                    .map_err(|_| mds::Error::Other("account DB lock poisoned".into()))?;
+                let mut peers = std::collections::HashMap::new();
+                let mut seen = std::collections::HashSet::new();
+                for key in keys {
+                    if seen.insert(key)
+                        && let Some(peer) = member(&conn, "chat_key", key)
+                            .map_err(|err| mds::Error::Other(err.to_string()))?
+                    {
+                        peers.insert(
+                            key.clone(),
+                            PeerSummary {
+                                email: peer.address,
+                                name: peer.name,
+                            },
+                        );
+                    }
                 }
-            }
-            Ok(peers)
-        }
-    )).await?.map_err(|err| {
+                Ok(peers)
+            },
+        )
+    })
+    .await?
+    .map_err(|err| {
         if err.to_string().contains("accepts only the Inbox") {
             arguments("Mixed Email/query accepts only the Inbox in inMailbox.")
         } else {

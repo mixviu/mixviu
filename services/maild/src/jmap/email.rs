@@ -1112,12 +1112,17 @@ pub async fn query(
     let mixed = args.get(super::chat::PROPERTY).is_some();
     if mixed && let Some(filter) = args.get("filter").filter(|filter| !filter.is_null()) {
         if !filter.as_object().is_some_and(|filter| {
-            filter.keys().all(|key| matches!(key.as_str(),"inMailbox" | "text"))
+            filter
+                .keys()
+                .all(|key| matches!(key.as_str(), "inMailbox" | "text"))
         }) {
             return Err(JmapMethodError {
-                error_type:"unsupportedFilter".into(),
-                description:Some("Mixed Email/query accepts only inMailbox (Inbox) and text.".into()),
-            }.into());
+                error_type: "unsupportedFilter".into(),
+                description: Some(
+                    "Mixed Email/query accepts only inMailbox (Inbox) and text.".into(),
+                ),
+            }
+            .into());
         }
     }
 
@@ -1131,7 +1136,9 @@ pub async fn query(
     // (per-set `set_change_seq` head); the legacy
     // `db::changelog::current_state(_, "Email")` row stops being
     // written once `Email/set` and `Email/import` migrate to MDS.
-    let state = if mixed { String::new() } else {
+    let state = if mixed {
+        String::new()
+    } else {
         let ms_state = mailstore.clone();
         tokio::task::spawn_blocking(move || ms_state.email_state(account_id))
             .await?
@@ -1202,7 +1209,8 @@ pub async fn query(
     };
 
     if mixed {
-        return super::chat::mixed_query(db,mailstore,account_id,&args,filter,sort,opts).await;
+        return super::chat::mixed_query(db, mailstore, account_id, &args, filter, sort, opts)
+            .await;
     }
 
     let ms = mailstore.clone();

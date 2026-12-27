@@ -119,15 +119,20 @@ async fn admitted(
     let own_group = own_group?;
     let peer_group = peer_group?;
     let allowed = crate::submission_guard::recipients_allowed(
-        sender.allowed.as_deref(), &[address.to_owned()],
+        sender.allowed.as_deref(),
+        &[address.to_owned()],
     )?;
-    Ok(!sender.locked && !own_group.is_empty() && own_group == peer_group && allowed
+    Ok(!sender.locked
+        && !own_group.is_empty()
+        && own_group == peer_group
+        && allowed
         && peer.is_some_and(|peer| sender.account != peer.account && !peer.locked))
 }
 
 fn send_lane(account: i32) -> std::sync::MutexGuard<'static, ()> {
     SEND_LANES[account as usize % SEND_LANES.len()]
-        .lock().unwrap_or_else(PoisonError::into_inner)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn invalid(description: &str) -> SetError {

@@ -85,13 +85,18 @@ pub async fn get(
     let chat_marks = if let Some(argument) = args.get(super::chat::PROPERTY) {
         if !argument.as_object().is_some_and(serde_json::Map::is_empty) {
             return Err(JmapMethodError {
-                error_type:"invalidArguments".into(),
-                description:Some("Supply an empty chat argument to request Mailbox/get chat marks.".into()),
-            }.into());
+                error_type: "invalidArguments".into(),
+                description: Some(
+                    "Supply an empty chat argument to request Mailbox/get chat marks.".into(),
+                ),
+            }
+            .into());
         }
         let store = mailstore.clone();
         Some(tokio::task::spawn_blocking(move || store.chat_mailbox_marks(account_id)).await??)
-    } else { None };
+    } else {
+        None
+    };
 
     let requested_ids: Option<Vec<String>> = args
         .get("ids")
@@ -123,11 +128,14 @@ pub async fn get(
         for mailbox in &mut list {
             let mut marks = serde_json::Map::new();
             if mailbox["role"] == "inbox" {
-                marks.insert("unreadChats".into(),jmap_unsigned(chat_marks.unread_chats).into());
+                marks.insert(
+                    "unreadChats".into(),
+                    jmap_unsigned(chat_marks.unread_chats).into(),
+                );
             }
             let id = mailbox["id"].as_str().unwrap_or_default();
             if chat_marks.chat_box.as_deref() == Some(id) {
-                marks.insert("chatBox".into(),true.into());
+                marks.insert("chatBox".into(), true.into());
             }
             // A marked line can be filed elsewhere by IMAP or JMAP. Its
             // unread contribution is represented by unreadChats on Inbox.

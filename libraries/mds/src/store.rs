@@ -1113,7 +1113,12 @@ impl<'a> SqliteSetTx<'a> {
         tags: &Tags,
     ) -> Result<Vec<(ContainerId, ChangeToken)>> {
         container::store_item_keywords_in_tx(
-            &self.tx, &mut self.events, &self.set, item, flags, tags,
+            &self.tx,
+            &mut self.events,
+            &self.set,
+            item,
+            flags,
+            tags,
         )
     }
 
@@ -1126,7 +1131,11 @@ impl<'a> SqliteSetTx<'a> {
         tags: &Tags,
     ) -> Result<ChangeToken> {
         container::store_membership_keywords_in_tx(
-            &self.tx, &mut self.events, &self.set, item, mailbox,
+            &self.tx,
+            &mut self.events,
+            &self.set,
+            item,
+            mailbox,
             container::Keywords { flags, tags },
         )
     }
@@ -1623,7 +1632,9 @@ impl Mds for SqliteCasMds {
         flags: Flags,
         tags: Tags,
     ) -> Result<ChangeToken> {
-        self.with_set_tx(set, |tx| tx.store_membership_keywords(id, container_id, flags, &tags))
+        self.with_set_tx(set, |tx| {
+            tx.store_membership_keywords(id, container_id, flags, &tags)
+        })
     }
     fn store_item_keywords(
         &self,
