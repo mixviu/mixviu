@@ -1496,9 +1496,9 @@ mod push_tests {
     #[tokio::test]
     async fn chat_session_keeps_read_access_when_sending_is_disabled() {
         use ::props::{
-            record::{Actor, RecordKey},
+            record::{Actor, RecordKey, Version},
             runtime::SetOpts,
-            store::MergeMode,
+            store::{MergeMode, StoreError},
             value::PropValue,
         };
         use serde_json::json;
@@ -1557,12 +1557,18 @@ mod push_tests {
         if let PropValue::Object(values) = &mut config {
             values.insert("chat_group".into(), PropValue::String(String::new()));
         }
+        let key = RecordKey::collection(crate::props::domains::namespace_name(), "example.com");
+        let version = match domains.store().get(&key).await {
+            Ok(snapshot) => snapshot.value.version,
+            Err(StoreError::NotFound) => Version::zero(),
+            Err(error) => panic!("read test domain: {error}"),
+        };
         domains
             .set(
-                RecordKey::collection(crate::props::domains::namespace_name(), "example.com"),
+                key,
                 config,
                 SetOpts {
-                    expected_version: None,
+                    expected_version: Some(version),
                     merge: MergeMode::Replace,
                     actor: Actor::service("chat-tests").unwrap(),
                     cause: None,

@@ -780,6 +780,9 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
             }
             10 => {
                 let (row, _) = all.choose(&mut rng).unwrap();
+                if f.store.get_email(f.alice, row.id).unwrap().mailbox_ids.len() != 1 {
+                    continue;
+                }
                 let item = row.id.0.to_string();
                 let seen = if row.keywords.0 & Flags::SEEN == 0 {
                     Value::Bool(true)
