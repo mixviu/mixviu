@@ -417,7 +417,10 @@ fn lock_surface_press_does_not_follow_its_client_across_unlock() {
     let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
     let focus = pointer.current_focus().unwrap();
     assert!(h.wire.state.session_lock.owns(&focus));
-    assert!(matches!(h.client.state.buttons[..], [(_, BTN_LEFT, true, _)]));
+    assert!(matches!(
+        h.client.state.buttons[..],
+        [(_, BTN_LEFT, true, _)]
+    ));
     lock.unlock_and_destroy();
     role.destroy();
     surface.destroy();
@@ -486,7 +489,7 @@ fn agent_pointer_off_after_destruction_allows_a_fresh_click() {
     assert_click(&h.extra_clients[b].state.buttons);
 }
 
-fn foreign_release(kind: &str) {
+fn grabbed_by_b(kind: &str) -> (Harness, usize, u32) {
     let mut h = close_while_pressed(Human, &[BTN_LEFT]);
     let (b, surface, xdg, top) = other_window(&mut h);
     route(&mut h, |lp| button(lp, BTN_RIGHT, true, 3));
@@ -514,6 +517,12 @@ fn foreign_release(kind: &str) {
     let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
     assert!(pointer.has_grab(serial.into()));
     assert_eq!(pointer.current_pressed(), [BTN_LEFT, BTN_RIGHT]);
+    (h, b, serial)
+}
+
+fn foreign_release(kind: &str) {
+    let (mut h, b, serial) = grabbed_by_b(kind);
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
     let active = |h: &mut Harness| match kind {
         "popup" => h.wire.state.in_popup_grab(),
         "dnd" => h.wire.state.dnd.for_seat(Human).active,
@@ -558,6 +567,42 @@ fn foreign_release_during_resize() {
 #[test]
 fn foreign_release_during_drag() {
     foreign_release("dnd");
+}
+
+#[test]
+fn drag_can_finish_if_the_foreign_button_is_last() {
+    let (mut h, b, _) = grabbed_by_b("dnd");
+    route(&mut h, |lp| {
+        button(lp, BTN_RIGHT, false, 4);
+        button(lp, BTN_LEFT, false, 5);
+    });
+    h.roundtrip_client(b);
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    assert!(pointer.current_pressed().is_empty());
+    assert!(!pointer.is_grabbed());
+    assert!(!h.wire.state.dnd.for_seat(Human).active);
+    let state = &h.extra_clients[b].state;
+    assert_eq!(state.clipboard.drag_events, 0);
+    let events = &state.buttons;
+    let edges: Vec<_> = events.iter().map(|&(_, b, down, _)| (b, down)).collect();
+    assert_eq!(edges, [(BTN_RIGHT, true), (BTN_RIGHT, false)]);
+}
+
+#[test]
+fn a_new_press_through_a_live_grab_keeps_its_own_release() {
+    for kind in ["popup", "dnd"] {
+        let (mut h, b, serial) = grabbed_by_b(kind);
+        route(&mut h, |lp| button(lp, BTN_LEFT, false, 4));
+        h.roundtrip_client(b);
+        h.extra_clients[b].state.buttons.clear();
+        next_click(&mut h, Human);
+        h.roundtrip_client(b);
+        assert_click(&h.extra_clients[b].state.buttons);
+        let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+        assert!(pointer.has_grab(serial.into()));
+        assert_eq!(pointer.current_pressed(), [BTN_RIGHT]);
+        route(&mut h, |lp| button(lp, BTN_RIGHT, false, 9));
+    }
 }
 
 #[test]
