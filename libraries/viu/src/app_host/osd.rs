@@ -1360,7 +1360,8 @@ mod tests {
                             {
                                 failures.push(format!("{case}: backing {plate:?}"));
                             }
-                            if scale == 1. && words == "Notifications grow, too" && mode == "fresh" {
+                            if scale == 1. && words == "Notifications grow, too" && mode == "fresh"
+                            {
                                 eprintln!("{case}: ink {ink:?}, backing {plate:?}");
                             }
                             measurements.push((ink, item["text_rect"].clone()));
