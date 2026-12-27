@@ -12,11 +12,11 @@ use world::state::{CoordinateTrait, Loop, StatusSession};
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 
-fn button(lp: &mut Loop, button: u32, state: ButtonState, time: u32) {
+fn button(lp: &mut Loop, code: u32, state: ButtonState, time: u32) {
     let paused = matches!(lp.inner.status_session, StatusSession::Paused);
     if !drop_paused_event(paused, false) {
         let event = Btn {
-            button,
+            button: code,
             state,
             time,
         };
@@ -154,6 +154,7 @@ fn separator_drag_does_not_swallow_the_clients_release() {
         seat::inject::pointer_to(lp, (w / 2.0, h / 2.0).into(), 2);
         button(lp, RIGHT, Pressed, 2);
         assert!(lp.inner.output_views().separator_drag.is_some());
+        seat::inject::pointer_to(lp, (w / 2.0 + 32.0, h / 2.0).into(), 3);
         button(lp, LEFT, Released, 3);
         button(lp, RIGHT, Released, 4);
         assert!(lp.inner.output_views().separator_drag.is_none());

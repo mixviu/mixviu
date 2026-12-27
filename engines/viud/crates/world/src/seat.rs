@@ -8,17 +8,14 @@ use dispatcher::state::Dispatch;
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, PointerHandle};
 
-/// Forward only changes to this seat's button state. A pause may already
-/// have released the button. Smithay clears every hold of the same code on
-/// the first release, so overlapping presses must share one down as well.
-/// Keep compositor bookkeeping outside this check.
+/// A pause may already have released the button. Only filter releases:
+/// another press can be a second mouse or follow a lost release.
 pub fn send_button(
     pointer: &PointerHandle<Dispatch>,
     dispatch: &mut Dispatch,
     event: &ButtonEvent,
 ) -> bool {
-    let held = pointer.current_pressed().contains(&event.button);
-    if held == (event.state == ButtonState::Pressed) {
+    if event.state == ButtonState::Released && !pointer.current_pressed().contains(&event.button) {
         return false;
     }
     pointer.button(dispatch, event);

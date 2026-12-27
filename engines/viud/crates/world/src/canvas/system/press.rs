@@ -94,8 +94,7 @@ fn finalize_non_hand(cx: &mut SystemCx, button: u32) {
         }
 
         if let Some(pointer) = dispatch.seat.seat.get_pointer() {
-            crate::seat::send_button(
-                &pointer,
+            pointer.button(
                 dispatch,
                 &ButtonEvent {
                     button,
