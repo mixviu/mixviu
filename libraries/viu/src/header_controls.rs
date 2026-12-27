@@ -258,7 +258,9 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 } else {
                                     text_field(ui)
                                 };
+                                // Drawn while measuring too, the list would take the focus.
                                 if response.has_focus()
+                                    && !ui.is_sizing_pass()
                                     && let Some(suggestions) = suggestions
                                 {
                                     egui::Area::new(response.id.with("suggestions"))
