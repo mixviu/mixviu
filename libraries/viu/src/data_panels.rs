@@ -54,12 +54,20 @@ pub(crate) fn validate_block_list(properties: &Value, value: &Value) -> Result<(
             return Err(format!("block-list {key} requires a boolean"));
         }
     }
-    if properties.get("jump_bottom").is_some_and(|v| whole(v).is_none()) {
+    if properties
+        .get("jump_bottom")
+        .is_some_and(|v| whole(v).is_none())
+    {
         return Err("block-list jump_bottom requires a non-negative whole number".into());
     }
     if properties["anchor"] == true {
         let mut ids = BTreeSet::new();
-        if value.as_array().unwrap().iter().any(|row| !ids.insert(text(row, "id"))) {
+        if value
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| !ids.insert(text(row, "id")))
+        {
             return Err("block-list anchor requires unique row ids".into());
         }
     }
@@ -383,11 +391,13 @@ pub fn draw(
     }
     let rows = value.as_array().unwrap();
     if widget.properties["scroll"] == false {
-        return ui.vertical(|ui| {
-            for row in rows {
-                block(ui, id, row, geometry, events);
-            }
-        }).response;
+        return ui
+            .vertical(|ui| {
+                for row in rows {
+                    block(ui, id, row, geometry, events);
+                }
+            })
+            .response;
     }
     if let Some(space) = widget.properties["space_before"].as_f64() {
         ui.add_space(space as f32);
@@ -413,13 +423,18 @@ pub fn draw(
     let anchor_key = scroll_id.with("block-viewport");
     let report_key = scroll_id.with("scroll-edges");
     let jump = whole(&widget.properties["jump_bottom"]);
-    let jump_now = !ui.is_sizing_pass() && jump.is_some_and(|revision| ui.data_mut(|data| {
-        let previous = data.get_temp::<u64>(jump_key);
-        data.insert_temp(jump_key, revision);
-        previous != Some(revision)
-    }));
+    let jump_now = !ui.is_sizing_pass()
+        && jump.is_some_and(|revision| {
+            ui.data_mut(|data| {
+                let previous = data.get_temp::<u64>(jump_key);
+                data.insert_temp(jump_key, revision);
+                previous != Some(revision)
+            })
+        });
     let anchor = !ui.is_sizing_pass() && widget.properties["anchor"] == true;
-    let previous = anchor.then(|| ui.data(|data| data.get_temp::<BlockViewport>(anchor_key))).flatten();
+    let previous = anchor
+        .then(|| ui.data(|data| data.get_temp::<BlockViewport>(anchor_key)))
+        .flatten();
     let stick = widget.properties["stick_to_bottom"] == true;
     let scroll = if jump_now {
         scroll.scroll_source(egui::scroll_area::ScrollSource::NONE)
@@ -450,7 +465,9 @@ pub fn draw(
             let adjustment = if jump_now {
                 ui.cursor().top() - origin + viewport.height()
             } else {
-                previous.as_ref().map_or(0.0, |old| old.correction(&positions))
+                previous
+                    .as_ref()
+                    .map_or(0.0, |old| old.correction(&positions))
             };
             let adjusted = adjustment.abs() > 0.5 / ui.pixels_per_point();
             if adjusted {
@@ -463,7 +480,8 @@ pub fn draw(
     let tolerance = 0.5 / ui.pixels_per_point();
     let at_bottom = output.content_size.y - output.inner_rect.height() - offset <= tolerance;
     let at_top = offset <= tolerance;
-    if !ui.is_sizing_pass() && (adjusted || stick && at_bottom)
+    if !ui.is_sizing_pass()
+        && (adjusted || stick && at_bottom)
         && (output.state.unclamped_offset().y - painted_offset).abs() > tolerance
     {
         // The scroll area applies adjustments after laying out its contents.
@@ -476,7 +494,14 @@ pub fn draw(
     let report_pass = !ui.is_sizing_pass() && !ui.ctx().will_discard();
     ui.data_mut(|data| {
         if anchor {
-            data.insert_temp(anchor_key, BlockViewport { rows: positions, offset, at_bottom });
+            data.insert_temp(
+                anchor_key,
+                BlockViewport {
+                    rows: positions,
+                    offset,
+                    at_bottom,
+                },
+            );
         } else {
             data.remove::<BlockViewport>(anchor_key);
         }
@@ -494,5 +519,9 @@ pub fn draw(
             data.remove_temp::<(bool, bool)>(report_key);
         }
     });
-    ui.interact(output.inner_rect, ui.make_persistent_id(id), egui::Sense::hover())
+    ui.interact(
+        output.inner_rect,
+        ui.make_persistent_id(id),
+        egui::Sense::hover(),
+    )
 }

@@ -100,7 +100,10 @@ fn bounded_editor(
         .animated(false)
         .show_viewport(ui, |ui, viewport| {
             let (output, text) = edit.show_returning_text(ui);
-            (multiline_page_keys(ui, output, text.as_str()), viewport.min.y)
+            (
+                multiline_page_keys(ui, output, text.as_str()),
+                viewport.min.y,
+            )
         });
     let (mut response, painted_offset) = output.inner;
     if !ui.is_sizing_pass() {
@@ -760,21 +763,29 @@ impl Widget {
             "editor" | "markdown" => {
                 if self.kind == "editor" {
                     let chord = &self.properties["submit_chord"];
-                    if !chord.is_null() && !matches!(chord.as_str(), Some("Shift+Enter" | "Ctrl+Enter")) {
+                    if !chord.is_null()
+                        && !matches!(chord.as_str(), Some("Shift+Enter" | "Ctrl+Enter"))
+                    {
                         return Err("editor submit_chord must be Shift+Enter or Ctrl+Enter".into());
                     }
                     if (chord == "Shift+Enter" || self.properties.get("max_rows").is_some())
                         && (self.properties["native_document"] == true
                             || self.properties["read_only"] == true)
                     {
-                        return Err("editor Shift+Enter and max_rows require an editable text buffer".into());
+                        return Err(
+                            "editor Shift+Enter and max_rows require an editable text buffer"
+                                .into(),
+                        );
                     }
                     if let Some(max) = self.properties.get("max_rows")
                         && whole(max).is_none_or(|n| {
                             !(whole(&self.properties["rows"]).unwrap_or(24)..=100).contains(&n)
                         })
                     {
-                        return Err("editor max_rows requires a whole number from rows (default 24) to 100".into());
+                        return Err(
+                            "editor max_rows requires a whole number from rows (default 24) to 100"
+                                .into(),
+                        );
                     }
                 }
                 let handle = self.properties["native_document"] == true
@@ -1256,7 +1267,11 @@ struct TextEdits {
 
 impl TextEdits {
     fn new(owner: &str) -> Self {
-        Self { owner: owner.into(), pending: VecDeque::new(), next_draft: None }
+        Self {
+            owner: owner.into(),
+            pending: VecDeque::new(),
+            next_draft: None,
+        }
     }
 
     fn accept(&mut self, owner: &str) -> bool {
@@ -1264,7 +1279,9 @@ impl TextEdits {
             return false;
         }
         self.owner = owner.into();
-        if owner.is_empty() && let Some(draft) = self.next_draft.take() {
+        if owner.is_empty()
+            && let Some(draft) = self.next_draft.take()
+        {
             if draft.is_empty() {
                 self.pending.clear();
             } else {
@@ -1308,7 +1325,9 @@ impl EditorEnter {
             ui.data_mut(|data| data.remove_temp::<Self>(state_key));
             return false;
         }
-        let mut state = ui.data_mut(|data| data.remove_temp::<Self>(state_key)).unwrap_or_default();
+        let mut state = ui
+            .data_mut(|data| data.remove_temp::<Self>(state_key))
+            .unwrap_or_default();
         let submit = ui.input_mut(|input| {
             input.events.splice(0..0, state.deferred.drain(..));
             // A backend can report the commit on either side of the Enter
@@ -2166,10 +2185,14 @@ impl Widgets {
                         self.edits.remove(id);
                     }
                 }
-                let mut text = if sizing { measurement.as_ref() } else { self.edits.get(id) }
-                    .and_then(|edits| edits.next_draft.as_ref().or_else(|| edits.pending.back()))
-                    .cloned()
-                    .unwrap_or_else(|| owner.to_owned());
+                let mut text = if sizing {
+                    measurement.as_ref()
+                } else {
+                    self.edits.get(id)
+                }
+                .and_then(|edits| edits.next_draft.as_ref().or_else(|| edits.pending.back()))
+                .cloned()
+                .unwrap_or_else(|| owner.to_owned());
                 if self.focus.as_deref() == Some(id)
                     && let Some(range) = &mut self.focus_selection
                 {
@@ -2186,10 +2209,11 @@ impl Widgets {
                     && (widget.kind == "editor" || ui.is_enabled());
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
-                let submit_chord = widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
+                let submit_chord =
+                    widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
-                let submit_on_enter = submit_chord && interactive && !sizing
-                    && EditorEnter::pressed(ui, edit_id);
+                let submit_on_enter =
+                    submit_chord && interactive && !sizing && EditorEnter::pressed(ui, edit_id);
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
@@ -2200,11 +2224,7 @@ impl Widgets {
                         .password(password)
                         .id(edit_id);
                     let plain = widget.properties["plain"] == true;
-                    let edit = if plain {
-                        edit
-                    } else {
-                        edit.code_editor()
-                    };
+                    let edit = if plain { edit } else { edit.code_editor() };
                     if let Some(max_rows) = whole(&widget.properties["max_rows"]) {
                         bounded_editor(ui, edit_id, edit, plain, rows, max_rows)
                     } else {
@@ -2290,7 +2310,10 @@ impl Widgets {
                             i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
                         }));
                 if r.changed() && !sizing {
-                    self.edits.entry(id.clone()).or_insert_with(|| TextEdits::new(owner)).push(&text);
+                    self.edits
+                        .entry(id.clone())
+                        .or_insert_with(|| TextEdits::new(owner))
+                        .push(&text);
                 }
                 if !sizing && (r.changed() || restore_draft) {
                     // Preserve native edit-before-submit/cancel ordering when
@@ -2308,16 +2331,22 @@ impl Widgets {
                         value: Value::Null,
                     });
                 } else if (submit_on_enter && r.has_focus())
-                    || (!submit_chord && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    || (!submit_chord
+                        && r.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
                     if submit_on_enter {
-                        self.edits.entry(id.clone()).or_insert_with(|| TextEdits::new(owner))
+                        self.edits
+                            .entry(id.clone())
+                            .or_insert_with(|| TextEdits::new(owner))
                             .next_draft = Some(String::new());
                         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+                            state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
                             state.clear_undoer();
                             state.store(ui.ctx(), r.id);
                         }

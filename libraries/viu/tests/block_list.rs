@@ -31,16 +31,21 @@ impl List {
         self.time += 1.0 / 60.0;
         let model = json!({"values":{"blocks":self.rows}});
         let mut intents = Vec::new();
-        self.ctx.run_ui(RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
-            time: Some(self.time),
-            events,
-            ..Default::default()
-        }, |ui| {
-            self.widgets.begin_frame();
-            intents.extend(self.widgets.widget(ui, &self.widget, &model));
-            self.widgets.finish_frame().unwrap();
-        }).drop_without_applying_deltas();
+        self.ctx
+            .run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    self.widgets.begin_frame();
+                    intents.extend(self.widgets.widget(ui, &self.widget, &model));
+                    self.widgets.finish_frame().unwrap();
+                },
+            )
+            .drop_without_applying_deltas();
         intents
     }
 
@@ -67,7 +72,10 @@ impl List {
 
     fn first_visible(&self) -> usize {
         let view = self.widgets.geometry["blocks"];
-        self.rows.iter().position(|row| self.rect(&row["id"]).intersects(view)).unwrap()
+        self.rows
+            .iter()
+            .position(|row| self.rect(&row["id"]).intersects(view))
+            .unwrap()
     }
 
     fn last_is_visible(&self) {
@@ -77,37 +85,64 @@ impl List {
 }
 
 fn close_to(actual: f32, expected: f32) {
-    assert!((actual - expected).abs() <= 1.0, "expected {expected}, got {actual}");
+    assert!(
+        (actual - expected).abs() <= 1.0,
+        "expected {expected}, got {actual}"
+    );
 }
 
 fn scroll(intents: Vec<Intent>) -> Vec<Value> {
-    intents.into_iter().map(|intent| {
-        assert_eq!(intent.id, "blocks");
-        assert_eq!(intent.action, "scroll");
-        intent.value
-    }).collect()
+    intents
+        .into_iter()
+        .map(|intent| {
+            assert_eq!(intent.id, "blocks");
+            assert_eq!(intent.action, "scroll");
+            intent.value
+        })
+        .collect()
 }
 
 #[test]
 fn block_list_reports_edge_changes_only() {
     let mut list = List::new(30, json!({"report_scroll":true}));
-    assert_eq!(scroll(list.frame(vec![])), [json!({"at_top":true,"at_bottom":false})]);
+    assert_eq!(
+        scroll(list.frame(vec![])),
+        [json!({"at_top":true,"at_bottom":false})]
+    );
     for _ in 0..200 {
         assert!(list.frame(vec![]).is_empty());
     }
-    assert_eq!(scroll(list.wheel(-600.0)), [json!({"at_top":false,"at_bottom":false})]);
-    assert_eq!(scroll(list.wheel(-5000.0)), [json!({"at_top":false,"at_bottom":true})]);
+    assert_eq!(
+        scroll(list.wheel(-600.0)),
+        [json!({"at_top":false,"at_bottom":false})]
+    );
+    assert_eq!(
+        scroll(list.wheel(-5000.0)),
+        [json!({"at_top":false,"at_bottom":true})]
+    );
     for _ in 0..200 {
         assert!(list.frame(vec![]).is_empty());
     }
-    assert_eq!(scroll(list.wheel(600.0)), [json!({"at_top":false,"at_bottom":false})]);
-    assert_eq!(scroll(list.wheel(5000.0)), [json!({"at_top":true,"at_bottom":false})]);
+    assert_eq!(
+        scroll(list.wheel(600.0)),
+        [json!({"at_top":false,"at_bottom":false})]
+    );
+    assert_eq!(
+        scroll(list.wheel(5000.0)),
+        [json!({"at_top":true,"at_bottom":false})]
+    );
 }
 
 #[test]
 fn block_list_jumps_once_per_number_and_document() {
-    let mut list = List::new(24, json!({"jump_bottom":3,"document":"first","report_scroll":true}));
-    assert_eq!(scroll(list.frame(vec![])), [json!({"at_top":false,"at_bottom":true})]);
+    let mut list = List::new(
+        24,
+        json!({"jump_bottom":3,"document":"first","report_scroll":true}),
+    );
+    assert_eq!(
+        scroll(list.frame(vec![])),
+        [json!({"at_top":false,"at_bottom":true})]
+    );
     list.last_is_visible();
     list.wheel(260.0);
     let first = list.first_visible();
@@ -140,7 +175,8 @@ fn block_list_anchors_variable_height_rows() {
     assert!((5..90).contains(&first));
     let id = list.rows[first]["id"].clone();
     let top = list.rect(&id).top();
-    list.rows.splice(0..0, [row("a", 11), row("b", 3), row("c", 6)]);
+    list.rows
+        .splice(0..0, [row("a", 11), row("b", 3), row("c", 6)]);
     list.frame(vec![]);
     close_to(list.rect(&id).top(), top);
     list.rows.drain(1..3);
@@ -185,11 +221,34 @@ fn block_list_refuses_invalid_scroll_properties_and_payloads() {
         let mut properties = json!({});
         properties[property] = value;
         let list = List::new(1, properties);
-        assert!(list.widget.validate(&json!(list.rows)).unwrap_err().contains(property));
+        assert!(
+            list.widget
+                .validate(&json!(list.rows))
+                .unwrap_err()
+                .contains(property)
+        );
     }
-    let list = List::new(1, json!({"report_scroll":true, "anchor":true, "jump_bottom":3.0}));
+    let list = List::new(
+        1,
+        json!({"report_scroll":true, "anchor":true, "jump_bottom":3.0}),
+    );
     assert!(list.widget.validate(&json!(list.rows)).is_ok());
-    assert!(list.widget.validate(&json!([list.rows[0],list.rows[0]])).is_err());
-    assert!(list.widget.validate_action("scroll", &json!({"at_top":true,"at_bottom":false})).is_ok());
-    assert!(list.widget.validate_action("scroll", &json!({"at_top":true,"at_bottom":false,"offset":0})).is_err());
+    assert!(
+        list.widget
+            .validate(&json!([list.rows[0], list.rows[0]]))
+            .is_err()
+    );
+    assert!(
+        list.widget
+            .validate_action("scroll", &json!({"at_top":true,"at_bottom":false}))
+            .is_ok()
+    );
+    assert!(
+        list.widget
+            .validate_action(
+                "scroll",
+                &json!({"at_top":true,"at_bottom":false,"offset":0})
+            )
+            .is_err()
+    );
 }

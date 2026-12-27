@@ -23,10 +23,14 @@ fn tap(name: &str, modifiers: Modifiers) -> Vec<Event> {
 fn input(events: Vec<Event>, frame: u32) -> RawInput {
     RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 500.0))),
-        modifiers: events.iter().rev().find_map(|event| match event {
-            Event::Key { modifiers, .. } => Some(*modifiers),
-            _ => None,
-        }).unwrap_or_default(),
+        modifiers: events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default(),
         time: Some(f64::from(frame) / 60.0),
         events,
         ..Default::default()
@@ -50,7 +54,10 @@ impl Editor {
             owner: owner.into(),
             frame: 0,
         };
-        editor.widgets.request_focus("draft", Some([caret, caret])).unwrap();
+        editor
+            .widgets
+            .request_focus("draft", Some([caret, caret]))
+            .unwrap();
         editor.tick(vec![]);
         editor
     }
@@ -74,13 +81,26 @@ impl Editor {
     }
 
     fn caret(&self) -> usize {
-        let id = self.ctx.memory(|memory| memory.focused()).expect("editor retained focus");
-        egui::TextEdit::load_state(&self.ctx, id).unwrap().cursor.char_range().unwrap().primary.index
+        let id = self
+            .ctx
+            .memory(|memory| memory.focused())
+            .expect("editor retained focus");
+        egui::TextEdit::load_state(&self.ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .primary
+            .index
     }
 }
 
 fn values(intents: &[Intent], action: &str) -> Vec<Value> {
-    intents.iter().filter(|intent| intent.action == action).map(|intent| intent.value.clone()).collect()
+    intents
+        .iter()
+        .filter(|intent| intent.action == action)
+        .map(|intent| intent.value.clone())
+        .collect()
 }
 
 fn shift_submit() -> Value {
@@ -96,11 +116,21 @@ fn editor_shift_enter_submits_unchanged_text_once_with_focus() {
         assert!(values(&first, "set").is_empty());
         assert_eq!(editor.caret(), 0);
         for _ in 0..8 {
-            assert!(editor.tick(vec![key(name, Modifiers::SHIFT, true)]).is_empty());
+            assert!(
+                editor
+                    .tick(vec![key(name, Modifiers::SHIFT, true)])
+                    .is_empty()
+            );
         }
         editor.tick(vec![key(name, Modifiers::SHIFT, false)]);
-        assert_eq!(values(&editor.tick(vec![Event::Text("next".into())]), "set"), [json!("next")]);
-        assert_eq!(values(&editor.tick(tap(name, Modifiers::SHIFT)), "submit"), [json!("next")]);
+        assert_eq!(
+            values(&editor.tick(vec![Event::Text("next".into())]), "set"),
+            [json!("next")]
+        );
+        assert_eq!(
+            values(&editor.tick(tap(name, Modifiers::SHIFT)), "submit"),
+            [json!("next")]
+        );
     }
 }
 
@@ -119,7 +149,10 @@ fn editor_enter_inserts_at_the_caret_and_ctrl_enter_keeps_its_contract() {
     let mut editor = Editor::new("abcd", json!({"rows":2}), 2);
     let mut intents = editor.tick(vec![key("Enter", Modifiers::SHIFT, true)]);
     intents.extend(editor.tick(vec![key("Enter", Modifiers::SHIFT, true)]));
-    assert_eq!(values(&intents, "set"), [json!("ab\ncd"), json!("ab\n\ncd")]);
+    assert_eq!(
+        values(&intents, "set"),
+        [json!("ab\ncd"), json!("ab\n\ncd")]
+    );
     assert!(values(&intents, "submit").is_empty());
 
     let mut editor = Editor::new("abcd", json!({"rows":2,"submit_chord":"Ctrl+Enter"}), 2);
@@ -134,19 +167,31 @@ fn editor_composition_owns_enter_and_shift_enter() {
     for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
         for commit_first in [false, true] {
             let mut editor = Editor::new("", shift_submit(), 0);
-            editor.tick(vec![Event::Ime(ImeEvent::Preedit { text: "ni".into(), active_range_chars: None })]);
+            editor.tick(vec![Event::Ime(ImeEvent::Preedit {
+                text: "ni".into(),
+                active_range_chars: None,
+            })]);
             let mut events = tap("Enter", modifiers);
             let index = if commit_first { 0 } else { events.len() };
             events.insert(index, Event::Ime(ImeEvent::Commit("你".into())));
             let intents = editor.tick(events);
             assert!(values(&intents, "submit").is_empty());
             assert_eq!(values(&intents, "set"), [json!("你")]);
-            assert_eq!(values(&editor.tick(tap("Enter", Modifiers::SHIFT)), "submit"), [json!("你")]);
+            assert_eq!(
+                values(&editor.tick(tap("Enter", Modifiers::SHIFT)), "submit"),
+                [json!("你")]
+            );
         }
     }
     let mut editor = Editor::new("", json!({"rows":2}), 0);
-    editor.tick(vec![Event::Ime(ImeEvent::Preedit { text: "ni".into(), active_range_chars: None })]);
-    let intents = editor.tick(vec![Event::Ime(ImeEvent::Commit("你".into())), key("Enter", Modifiers::NONE, true)]);
+    editor.tick(vec![Event::Ime(ImeEvent::Preedit {
+        text: "ni".into(),
+        active_range_chars: None,
+    })]);
+    let intents = editor.tick(vec![
+        Event::Ime(ImeEvent::Commit("你".into())),
+        key("Enter", Modifiers::NONE, true),
+    ]);
     assert!(values(&intents, "submit").is_empty());
     assert_eq!(values(&intents, "set"), [json!("你\n")]);
 }
@@ -162,7 +207,7 @@ fn editor_retains_the_next_draft_across_a_delayed_clear() {
             let mut events = tap("Enter", Modifiers::SHIFT);
             events.push(Event::Text("d".into()));
             let mut intents = editor.tick(events);
-            for frame in 1..=delay+5 {
+            for frame in 1..=delay + 5 {
                 if frame == delay {
                     editor.owner.clear();
                 }
@@ -172,7 +217,9 @@ fn editor_retains_the_next_draft_across_a_delayed_clear() {
                     _ => vec![],
                 };
                 let edits = editor.tick(events);
-                if (frame >= delay || echo_before_clear) && let Some(text) = values(&edits, "set").last() {
+                if (frame >= delay || echo_before_clear)
+                    && let Some(text) = values(&edits, "set").last()
+                {
                     editor.owner = text.as_str().unwrap().into();
                 }
                 intents.extend(edits);
@@ -180,10 +227,17 @@ fn editor_retains_the_next_draft_across_a_delayed_clear() {
             assert_eq!(values(&intents, "submit"), [json!("abc")]);
             assert_eq!(editor.owner, "def");
             let (_, output) = editor.show(vec![]);
-            assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "def")));
+            assert!(
+                output.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "def")
+                )
+            );
             output.drop_without_applying_deltas();
             assert_eq!(editor.caret(), 3);
-            assert_eq!(values(&editor.tick(vec![Event::Text("!".into())]), "set"), [json!("def!")]);
+            assert_eq!(
+                values(&editor.tick(vec![Event::Text("!".into())]), "set"),
+                [json!("def!")]
+            );
         }
     }
 }
@@ -201,7 +255,10 @@ fn editor_typing_back_to_the_stale_owner_keeps_later_edits() {
 }
 
 fn lines(count: usize) -> String {
-    (1..=count).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n")
+    (1..=count)
+        .map(|n| format!("Line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
@@ -218,13 +275,28 @@ fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
     assert!(eight_rows > two_rows + 40.0);
     assert_eq!(editor.caret(), text.chars().count());
     let (_, output) = editor.show(vec![]);
-    let drawn = output.shapes.iter().find_map(|s| match &s.shape {
-        egui::Shape::Text(t) if t.galley.job.text == text => Some((t, s.clip_rect)),
-        _ => None,
-    }).expect("pasted text is painted");
-    let end = drawn.0.galley.pos_from_cursor(egui::text::CCursor::new(editor.caret()));
-    assert!(drawn.1.expand(1.0).contains(end.center() + drawn.0.pos.to_vec2()));
-    assert!(drawn.0.pos.y < drawn.1.top(), "the first lines must scroll out of view");
+    let drawn = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text == text => Some((t, s.clip_rect)),
+            _ => None,
+        })
+        .expect("pasted text is painted");
+    let end = drawn
+        .0
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(editor.caret()));
+    assert!(
+        drawn
+            .1
+            .expand(1.0)
+            .contains(end.center() + drawn.0.pos.to_vec2())
+    );
+    assert!(
+        drawn.0.pos.y < drawn.1.top(),
+        "the first lines must scroll out of view"
+    );
     output.drop_without_applying_deltas();
     editor.owner = text;
     editor.tick(vec![]);
@@ -258,7 +330,10 @@ citizen: test
         let mut frame = 0;
         let mut tick = |view: &mut SceneView, events| {
             frame += 1;
-            ctx.run_ui(input(events, frame), |ui| { view.show(ui); }).drop_without_applying_deltas();
+            ctx.run_ui(input(events, frame), |ui| {
+                view.show(ui);
+            })
+            .drop_without_applying_deltas();
         };
         tick(&mut view, vec![]);
         view.request_focus("draft").unwrap();
@@ -267,19 +342,28 @@ citizen: test
         }
         if scrolled_up {
             let point = view.geometry["blocks"].center();
-            tick(&mut view, vec![Event::PointerMoved(point), Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, 470.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            }]);
+            tick(
+                &mut view,
+                vec![
+                    Event::PointerMoved(point),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 470.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
             for _ in 0..40 {
                 tick(&mut view, vec![]);
             }
         }
         let bounds = view.geometry["blocks"];
-        let id = (0..100).map(|i| format!("blocks.{i}")).find(|id| view.geometry[id].intersects(bounds)).unwrap();
+        let id = (0..100)
+            .map(|i| format!("blocks.{i}"))
+            .find(|id| view.geometry[id].intersects(bounds))
+            .unwrap();
         let first_y = view.geometry[&id].top();
         let footer_height = view.geometry["draft"].height();
         if scrolled_up {
@@ -292,7 +376,10 @@ citizen: test
         if scrolled_up {
             assert!((view.geometry[&id].top() - first_y).abs() <= 1.0);
         } else {
-            assert!((view.geometry["blocks.99"].bottom() - view.geometry["blocks"].bottom()).abs() <= 1.0);
+            assert!(
+                (view.geometry["blocks.99"].bottom() - view.geometry["blocks"].bottom()).abs()
+                    <= 1.0
+            );
         }
     }
 }
