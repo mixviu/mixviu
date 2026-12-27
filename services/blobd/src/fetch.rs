@@ -1039,9 +1039,10 @@ impl Inner {
     ) -> Attempt {
         // The bytes may have landed while this fetch queued (a
         // concurrent put or fetch): nothing to move. Another node may not
-        // learn that way that a private file is here.
-        if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
-            && (!away || self.store.offered(&hash).unwrap_or(false))
+        // learn that way that a private file is here, so for one the store is
+        // asked first, whether the bytes are here or not.
+        if (!away || self.store.offered(&hash).unwrap_or(false))
+            && matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
         {
             let size = blob::size(&self.store.blobs_root(), &hash).unwrap_or(0);
             return Attempt::ok(None, size, "application/octet-stream".to_string(), None);

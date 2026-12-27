@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The rows of share/layout/host.tmpfiles.conf an archive may carry: those
--- whose user and group are root or one that the archive's sysusers files make.
+-- whose user and group are root or made by the archive's sysusers files.
 -- Library for tools/release_stage.mix:
 --
 --   $layout = require("layout_rows.mix")
@@ -11,13 +11,19 @@
 -- account the archive lacks, without a word, and systemd-tmpfiles reads each
 -- row as it is read here.
 fn accounts($texts)
-  $names = ["root"]
+  $users = ["root"]
+  $groups = ["root"]
   for $text in $texts
     for $line in split($text, "\n")
-      if re_match($line, '^[gu]!?[ \t]') then push($names, re_split($line, '[ \t]+')[1]) end
+      if re_match($line, '^[gu]!?[ \t]') then
+        $name = re_split($line, '[ \t]+')[1]
+        -- A u line makes the group of the same name too.
+        push($groups, $name)
+        if starts_with($line, "u") then push($users, $name) end
+      end
     end
   end
-  return $names
+  return {users: $users, groups: $groups}
 end
 fn rows($text, $accounts)
   $kept = []
@@ -27,7 +33,7 @@ fn rows($text, $accounts)
         raise("LAYOUT", "share/layout/host.tmpfiles.conf: expected `d PATH MODE USER GROUP -`, not: " .. $line)
       end
       $fields = re_split($line, '[ \t]+')
-      if not contains($accounts, $fields[3]) or not contains($accounts, $fields[4]) then continue end
+      if not contains($accounts.users, $fields[3]) or not contains($accounts.groups, $fields[4]) then continue end
     end
     push($kept, $line)
   end

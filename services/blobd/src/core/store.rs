@@ -239,10 +239,23 @@ pub struct StartupReport {
 }
 
 /// Pin owners that start with this hold private files: see
-/// [`Store::offered`]. Bytes, owners and pins stay hidden from other nodes.
-/// One thing can't: a node that may fetch, knows the hash and has another
-/// source for it can fetch it through this one. It then sees that the file is
-/// still not offered here, and can guess that someone holds it privately.
+/// [`Store::offered`]. Bytes, owners and pins stay hidden from other nodes,
+/// and no name or type is kept for such an owner.
+/// Known limits, until each pin records where its bytes came from:
+///
+/// - A node that saw or pinned an ordinary file sees it go missing when someone
+///   here pins it as private.
+/// - A node that may fetch, knows the hash and has another source for it can
+///   fetch it through this one. The file is still not offered here afterwards,
+///   and no `blob.pinned` names that node's pin, so it can guess that someone
+///   holds the file privately. So can a node that hears the `blob.fetched` of
+///   that fetch and then asks. The file appears once the private pin goes.
+/// - With `lane_auth: off`, a host that has the file can upload it and learn
+///   the same.
+/// - Totals without a hash or an owner (`blob.quota`, `blob.info`, `blob.gc`
+///   and the properties) count private files. A node that may read them can
+///   see them change when it lets go of a pin of its own from before the file
+///   turned private.
 pub const PRIVATE_OWNER_PREFIX: &str = "file:";
 /// The lane's answer to an upload that names such an owner.
 pub const PRIVATE_OWNER_HINT: &str = "X-Mix-Owner: names that start with file: are for private files, which don't use the byte lane. Send your service's own name.";
@@ -707,7 +720,7 @@ impl Store {
     /// re-put pins nothing new. The returned reference describes the
     /// attrs as they stand after the call — an already-recorded blob
     /// keeps its original mime/name, so the reference always matches
-    /// `blob.stat`.
+    /// `blob.stat`. The exception is a private blob: see [`settle_attrs`].
     pub fn record_upload(
         &self,
         hash: &BlobHash,
@@ -743,22 +756,9 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![blob::hex(hash), mime, name, self.options.origin, now_ms()],
-        )
-        .map_err(db_err)?;
-        // Read back what the table now holds: INSERT OR IGNORE keeps a
-        // pre-existing row, and the reference must not claim a mime or
-        // name the store is not serving.
-        let (mime, name): (String, Option<String>) = tx
-            .query_row(
-                "SELECT mime, name_hint FROM blob_attrs WHERE hash = ?1",
-                params![blob::hex(hash)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(db_err)?;
+        let hex = blob::hex(hash);
+        let (mime, name, origin) =
+            settle_attrs(&tx, &hex, owner, mime, name, &self.options.origin)?;
         let pinned = pin_with_cap(
             &tx,
             &blob::hex(hash),
@@ -783,7 +783,7 @@ impl Store {
                 size,
                 mime,
                 name,
-                origin: self.options.origin.clone(),
+                origin,
             },
             newly_pinned: pinned,
         })
@@ -841,12 +841,6 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
-             VALUES (?1, ?2, NULL, ?3, ?4)",
-            params![blob::hex(hash), mime, source_node, now_ms()],
-        )
-        .map_err(db_err)?;
         let mut pins = FetchPins::default();
         let mut ordered = owners.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|owner| !reservation.is_some_and(|r| &r.owner == *owner));
@@ -869,6 +863,16 @@ impl Store {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        // Only for an ordinary owner that holds it now: see `settle_attrs`.
+        let mut holders = pins.pinned.iter().chain(&pins.held);
+        if holders.any(|owner| !owner.starts_with(PRIVATE_OWNER_PREFIX)) {
+            tx.execute(
+                "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+                params![blob::hex(hash), mime, source_node, now_ms()],
+            )
+            .map_err(db_err)?;
         }
         tx.commit().map_err(db_err)?;
         if let Some(id) = credit {
@@ -1260,6 +1264,17 @@ impl Store {
     // ---- Quota ----
 
     pub fn quota_report(&self, owner: Option<&str>) -> Result<QuotaReport> {
+        self.quota_seen(owner, true)
+    }
+
+    /// The report for another node: no private owners, and an ordinary owner's
+    /// use leaves out the files that somebody else holds as private. Its sum
+    /// could otherwise be held against `blob.list`. The total stays whole.
+    pub fn quota_report_for_others(&self, owner: Option<&str>) -> Result<QuotaReport> {
+        self.quota_seen(owner, false)
+    }
+
+    fn quota_seen(&self, owner: Option<&str>, all: bool) -> Result<QuotaReport> {
         // One consistent snapshot, with the admission/settlement lock order.
         let reserved = self.reserved.lock().unwrap();
         let db = self.db.lock().unwrap();
@@ -1318,6 +1333,51 @@ impl Store {
                         reserved: *amount,
                     });
                 }
+            }
+        }
+        if !all {
+            owners.retain(|name, _| !name.starts_with(PRIVATE_OWNER_PREFIX));
+            let mut stmt = db
+                .prepare(
+                    "SELECT owner, size_bytes, hash FROM pins WHERE hash IN \
+                     (SELECT hash FROM pins WHERE substr(owner, 1, ?1) = ?2)",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(
+                    params![PRIVATE_OWNER_PREFIX.len() as i64, PRIVATE_OWNER_PREFIX],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            sql_u64(r, 1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .map_err(db_err)?;
+            for row in rows {
+                let (name, mut hidden, hash) = row.map_err(db_err)?;
+                let Some(quota) = owners.get_mut(&name) else {
+                    continue;
+                };
+                // A pre-v2 row has no size: take the file's. Without a file the
+                // owner shows no use at all, which hides more than it must.
+                if hidden == 0 {
+                    hidden = blob::from_hex(&hash)
+                        .and_then(|hash| {
+                            fs::metadata(blob::blob_path(&self.blobs_root(), &hash)).ok()
+                        })
+                        .map_or(u64::MAX, |file| file.len());
+                }
+                quota.used = quota.used.saturating_sub(hidden);
+            }
+            // Nor may the list show an owner that has only such files.
+            if owner.is_none() {
+                owners.retain(|name, quota| {
+                    quota.used > 0
+                        || quota.reserved > 0
+                        || self.options.owner_limits.contains_key(name)
+                });
             }
         }
         let total_used = db
@@ -1612,6 +1672,51 @@ fn bump_owner_used(tx: &rusqlite::Transaction<'_>, owner: &str, delta: u64) -> R
     )
     .map_err(db_err)?;
     Ok(())
+}
+
+/// Record what an uploader says about its bytes, and return the type, name and
+/// origin for its reference: what the table holds, as the first uploader's
+/// words stay. A private owner's words are not recorded, and while one holds
+/// the blob an ordinary uploader gets its own back, as for a new blob.
+fn settle_attrs(
+    tx: &rusqlite::Transaction<'_>,
+    hash_hex: &str,
+    owner: &str,
+    mime: &str,
+    name: Option<&str>,
+    origin: &str,
+) -> Result<(String, Option<String>, String)> {
+    if !owner.starts_with(PRIVATE_OWNER_PREFIX) {
+        tx.execute(
+            "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![hash_hex, mime, name, origin, now_ms()],
+        )
+        .map_err(db_err)?;
+        let private: bool = tx
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pins WHERE hash = ?1 AND substr(owner, 1, ?2) = ?3",
+                params![
+                    hash_hex,
+                    PRIVATE_OWNER_PREFIX.len() as i64,
+                    PRIVATE_OWNER_PREFIX
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if private {
+            return Ok((mime.into(), name.map(Into::into), origin.into()));
+        }
+    }
+    let kept = tx
+        .query_row(
+            "SELECT mime, name_hint, origin FROM blob_attrs WHERE hash = ?1",
+            params![hash_hex],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    Ok(kept.unwrap_or_else(|| ("application/octet-stream".into(), None, origin.into())))
 }
 
 /// Insert one pin row when the caps allow it (F6: every pin path pays
@@ -2327,6 +2432,38 @@ mod tests {
         age_file(&store.path(&hash).unwrap());
         let dry = store.gc(true).unwrap();
         assert_eq!(dry.swept, vec![blob::hex(&hash)]);
+    }
+
+    #[test]
+    fn a_fetch_for_private_owners_keeps_no_type() {
+        let dir = TempDir::new().unwrap();
+        let options = StoreOptions {
+            owner_limits: BTreeMap::from([("tiny".to_string(), 1)]),
+            ..options()
+        };
+        let store = Store::open(dir.path().join("store"), options).unwrap();
+        let hash = mds::blob::put(&store.blobs_root(), b"fetched").unwrap();
+        let person = "file:person".to_string();
+        let fetch = |owners: &[String]| {
+            store
+                .record_fetch(&hash, 7, "image/gif", "alpha", owners)
+                .unwrap();
+            let stat = store.stat(&hash).unwrap();
+            (stat.mime, stat.origin)
+        };
+        assert_eq!(fetch(std::slice::from_ref(&person)), (None, None));
+        // An ordinary owner with no room for it doesn't count.
+        assert_eq!(fetch(&[person.clone(), "tiny".into()]), (None, None));
+        assert_eq!(
+            fetch(&[person, "web".into()]),
+            (Some("image/gif".into()), Some("alpha".into()))
+        );
+        // A later put gets the reference that a stat gives.
+        let put = store.record_upload(&hash, 7, "text/plain", None, "clip");
+        assert_eq!(put.unwrap().reference.origin, "testnode");
+        store.unpin(&hash, "file:person").unwrap();
+        let put = store.record_upload(&hash, 7, "text/plain", None, "clip");
+        assert_eq!(put.unwrap().reference.origin, "alpha");
     }
 
     #[test]
