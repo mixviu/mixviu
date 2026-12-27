@@ -109,6 +109,16 @@ try
     check(len(filter($events, fn($e) = $e.kind == "agent_message_chunk" and $e.update.content.text == "perm:" .. $expected)) == 1,
       "ACP received " .. $expected .. " once")
   end
+  -- Answered somewhere else: the real notifyd closes the card and remembers it.
+  $id = question($t.session)
+  $asked = rpc("agent", "agent.session.read", {session: $t.session}).session.permissions[0]
+  rpc("agent", "agent.permission.respond", {session: $t.session, request: $asked.request, option: "deny"})
+  for $i = 1 to 50
+    $card = rpc("notify", "notify.get", {id: $id})
+    if $card.status != "open" then break end
+    sleep(0.1)
+  end
+  check($card.outcome.kind == "closed", "an answer elsewhere withdraws the card")
 catch $m
   for $name in ["test-host", "scene-toast", "scene-notes", "notify", "agent"]
     $log = $t.tmp .. "/" .. $name .. ".log"

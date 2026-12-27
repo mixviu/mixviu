@@ -69,11 +69,16 @@ fn body()
   return {}
 end
 
+-- A one-way message has nobody waiting, and reply() raises on it.
+fn answer($rc, $text)
+  if ($event.headers ?? {}).type == "request" then reply($rc, $text) end
+end
+
 fn fail($code, $message, $details = nil)
   $rc = if $code == "NOT_FOUND" then 14 elif contains(["ALREADY_ANSWERED", "EXPIRED"], $code) then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
   $answer = {error_code: $code, message: $message}
   if type($details) == "map" and $details.hint != nil then $answer.hint = $details.hint end
-  reply($rc, json_encode($answer))
+  answer($rc, json_encode($answer))
 end
 
 -- Require provenance stamped by the broker. Every honest origin is accepted.
@@ -120,7 +125,7 @@ fn settle_and_reply($id, $kind, $action, $press = nil)
     if $kind == "action" and $actual == "expired" then
       fail("EXPIRED", "This notification has expired")
     else
-      reply(0, json_encode($n.view($out.record)))
+      answer(0, json_encode($n.view($out.record)))
     end
     return $out.state
   catch $m, $err

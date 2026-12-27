@@ -38,8 +38,9 @@ log `HUMAN_ONLY` when notifyd refuses a press. Workshop and the terminal
 remain available until the deadline.
 
 This checks how viu classified the input. A program running as the same
-user could report a press that never happened. Input sent through
-`comp.input.*` on the human seat also looks physical to viu. Proving a
+user could report a press that never happened. Input on the agent seat, the
+default for `comp.input.*`, counts as `bus`. Input sent through `comp.input.*`
+on the human seat still looks physical to viu. Proving a
 person pressed this button requires a viud proof bound to the request.
 `outcome.press.viud_proof` is reserved for that proof and is currently null.
 

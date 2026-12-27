@@ -38,8 +38,8 @@
 --   update?, stop?}, agent.session.ended {session, exit_code, signal},
 --   agent.permission.requested {session, request, title, options}.
 -- Replies: rc 0 JSON; rc 10 bad request (USAGE, OUTSIDE_ROOTS, UNKNOWN_AGENT);
--- rc 14 UNKNOWN_SESSION; rc 15 AGENT_RUNNING, not ready, COMMAND_INTERRUPTED
--- or AGENT_NOT_RESUMABLE; rc 16 AGENT_LIMIT or AGENT_DEPTH; rc 17 AGENT_SELF.
+-- rc 14 UNKNOWN_SESSION; rc 15 AGENT_RUNNING, not ready, COMMAND_INTERRUPTED,
+-- EXPIRED or AGENT_NOT_RESUMABLE; rc 16 AGENT_LIMIT or AGENT_DEPTH; rc 17 AGENT_SELF.
 -- Errors use {error_code, message}.
 --
 -- Conf: $MIX_AGENTD_CONF, else <etc>/agent.conf.mix (strict data):
