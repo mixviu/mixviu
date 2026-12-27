@@ -75,7 +75,7 @@ impl OutputScales {
             .unwrap_or_else(|| output.name())
     }
 
-    pub fn apply(&self, output: &Output) -> Result<bool, u32> {
+    fn scale_change(&self, output: &Output) -> Result<Option<Scale>, u32> {
         let current = output.current_scale();
         let data = output.user_data();
         data.insert_if_missing(|| StartScale(current));
@@ -86,8 +86,15 @@ impl OutputScales {
         if desired.fractional_scale() == current.fractional_scale()
             && desired.integer_scale() == current.integer_scale()
         {
-            return Ok(false);
+            return Ok(None);
         }
+        Ok(Some(desired))
+    }
+
+    pub fn apply(&self, output: &Output) -> Result<bool, u32> {
+        let Some(desired) = self.scale_change(output)? else {
+            return Ok(false);
+        };
         output.change_current_state(None, None, Some(desired), None);
         layershell::dispatch::wire::output_scale_changed(output);
         Ok(true)
@@ -129,7 +136,8 @@ impl OutputScales {
         self.rescued.contains_key(&window)
     }
 
-    /// A move on the temporary output cancels the trip home.
+    /// A move cancels the trip home. The same check covers a window pushed
+    /// inwards on its own output when that output grows again.
     fn returning(
         &mut self,
         window: &Window,
@@ -138,9 +146,6 @@ impl OutputScales {
     ) -> Option<&Rescue> {
         let id = window.uuid()?;
         let rescue = self.rescued.get(&id)?;
-        if rescue.output == rescue.destination {
-            return None;
-        }
         let (_, area) = before
             .iter()
             .find(|(name, _)| *name == rescue.destination)?;
@@ -175,6 +180,17 @@ struct Placed {
 /// whether an output resized, and the newly refused settings.
 pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(String, u32)>) {
     let outputs = mapped_outputs(&mut lp.inner);
+    let scales = &mut lp.inner.output_scales;
+    scales.request(requested);
+    // Zoom carries windows even while dark. Settle pending removals first,
+    // while the saved layout and the windows still use the same coordinates.
+    if scales.before_hotplug.is_some()
+        && outputs
+            .iter()
+            .any(|(output, _)| matches!(scales.scale_change(output), Ok(Some(_))))
+    {
+        settle_hotplug(lp, &outputs);
+    }
     let windows = placed_windows(lp);
     let agent = lp.inner.comp.injection.agent_pointer.and_then(|(x, y)| {
         // The far edges count: a clamped pointer may rest exactly on them.
@@ -185,7 +201,6 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
             .then(|| (output.clone(), local_x, local_y))
         })
     });
-    lp.inner.output_scales.request(requested);
     let mut changed = false;
     for (output, _) in &outputs {
         if lp.inner.output_scales.apply_or_report(output) {
@@ -371,17 +386,27 @@ fn floating(comp: &super::CompState, window: &Window) -> bool {
             .is_some_and(|id| comp.placement(id).constrained())
 }
 
-/// Run before constrained windows restore their own saved floats. A dark
-/// native primary stays mapped even when every monitor has gone. In either
-/// kind of outage defer only the floating windows until a display is lit.
+/// Run before constrained windows restore their own saved floats. While
+/// dark, defer floating placement until display-on or a zoom relayout.
 pub fn finish_hotplug(lp: &mut Loop) -> bool {
     if lp.inner.output_scales.before_hotplug.is_none()
         || *lp.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
     {
         return false;
     }
-    let outputs: BTreeMap<_, _> = mapped_outputs(&mut lp.inner)
-        .into_iter()
+    let outputs = mapped_outputs(&mut lp.inner);
+    settle_hotplug(lp, &outputs)
+}
+
+fn settle_hotplug(lp: &mut Loop, outputs: &[(Output, Rectangle<i32, Logical>)]) -> bool {
+    if outputs.is_empty() {
+        return false;
+    }
+    let Some(before) = lp.inner.output_scales.before_hotplug.take() else {
+        return false;
+    };
+    let outputs: BTreeMap<_, _> = outputs
+        .iter()
         .map(|(output, area)| {
             let name = output.name();
             let reserved = lp
@@ -391,14 +416,10 @@ pub fn finish_hotplug(lp: &mut Loop) -> bool {
                 .get(&name)
                 .copied()
                 .unwrap_or_default();
-            let usable = super::geometry::usable_area(&output, area, reserved);
-            (name, (area, usable))
+            let usable = super::geometry::usable_area(output, *area, reserved);
+            (name, (*area, usable))
         })
         .collect();
-    if outputs.is_empty() {
-        return false;
-    }
-    let before = lp.inner.output_scales.before_hotplug.take().unwrap();
     let mut moved = false;
     for placed in placed_windows(lp) {
         let window = placed.window;
@@ -424,13 +445,14 @@ pub fn finish_hotplug(lp: &mut Loop) -> bool {
         {
             (name, r.from, name)
         } else {
-            // A survivor moved into a departed monitor's slot still needs
-            // a rescue record, even when the coordinates happen to match.
+            // A growing survivor can cover the departed monitor's windows.
+            // Leave a frame alone only if it was already within reach here.
+            let in_reach = |area| fit(&window, Point::default(), at, size, area) == at;
             if outputs.iter().any(|(key, (area, usable))| {
-                before
-                    .iter()
-                    .any(|(name, old)| name == key && old.loc == area.loc)
-                    && fit(&window, Point::default(), at, size, *usable) == at
+                in_reach(*usable)
+                    && before.iter().any(|(name, old)| {
+                        name == key && old.loc == area.loc && (old == area || in_reach(*old))
+                    })
             }) {
                 continue;
             }
