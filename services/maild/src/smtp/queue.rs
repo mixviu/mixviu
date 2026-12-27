@@ -654,8 +654,7 @@ pub(crate) fn record_local(
     Ok(())
 }
 
-pub(crate) const LOCAL_UNCONFIRMED_REPLY: &str =
-    "250 2.0.0 Local processing completed without filing";
+pub(crate) const LOCAL_FILED_REPLY: &str = "250 2.0.0 Filed in local mailbox";
 
 /// The same local delivery operation serves initial submission and queue retries.
 pub(crate) async fn deliver_local(
@@ -694,9 +693,9 @@ pub(crate) async fn deliver_local(
     )
     .await?;
     Ok(if filed.is_some() {
-        "250 2.0.0 Local delivery completed"
+        LOCAL_FILED_REPLY
     } else {
-        LOCAL_UNCONFIRMED_REPLY
+        "250 2.0.0 Local processing completed without filing"
     })
 }
 

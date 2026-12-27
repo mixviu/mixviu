@@ -314,6 +314,8 @@ impl Db {
             }
             // Install after the receipt table migration. A terminal outcome
             // and the owning account's change must commit together.
+            // The trigger still runs if an older binary is started again.
+            // Its changes response may list an ID as both created and updated.
             conn.execute_batch(
                 "CREATE TRIGGER IF NOT EXISTS smtp_delivery_settled
                  AFTER UPDATE OF status ON smtp_delivery

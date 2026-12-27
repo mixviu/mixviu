@@ -467,21 +467,19 @@ fn delivery_status(
 ) -> rusqlite::Result<Option<serde_json::Map<String, serde_json::Value>>> {
     // For an alias, expose failure first, then a pending target, then an
     // unconfirmed delivery. All targets must be confirmed to report yes.
+    // Older local success replies also covered filtering without filing.
     let mut stmt = conn.prepare_cached(
         "SELECT recipient, COALESCE(rcpt_reply, last_reply), CASE
              WHEN status='bounced' THEN 'no'
              WHEN status IN ('queued','deferred') THEN 'queued'
-             WHEN status='delivered' AND target<>'' AND last_reply IS NOT ?2 THEN 'yes'
+             WHEN status='delivered' AND target<>'' AND last_reply IN (?2,'250 filed') THEN 'yes'
              ELSE 'unknown' END AS delivered
          FROM smtp_delivery WHERE submission_id=?1
          ORDER BY CASE delivered WHEN 'no' THEN 0 WHEN 'queued' THEN 1
                                  WHEN 'unknown' THEN 2 ELSE 3 END,
                   updated_at DESC, rowid DESC",
     )?;
-    let mut rows = stmt.query(rusqlite::params![
-        submission_id,
-        queue::LOCAL_UNCONFIRMED_REPLY
-    ])?;
+    let mut rows = stmt.query(rusqlite::params![submission_id, queue::LOCAL_FILED_REPLY])?;
     let mut statuses = serde_json::Map::new();
     while let Some(row) = rows.next()? {
         let recipient: String = row.get(0)?;
@@ -499,32 +497,33 @@ fn delivery_status(
 }
 
 fn smtp_reply(stored: &str) -> String {
-    fn has_code(text: &str) -> bool {
-        matches!(
-            text.as_bytes(),
-            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9', b' ' | b'-', ..]
-        )
+    fn split_code(text: &str) -> Option<(&str, &str)> {
+        match text.as_bytes() {
+            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9'] => Some((text, "")),
+            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9', b' ' | b'-', ..] => {
+                Some((&text[..3], &text[4..]))
+            }
+            _ => None,
+        }
     }
 
+    let mut lines = stored.lines();
+    let first = lines.next().unwrap_or_default();
     // Older receipts can contain transport context ahead of the actual reply.
-    let reply = if has_code(stored) {
-        stored
-    } else if let Some((_, reply)) = stored.split_once(": ").filter(|(_, r)| has_code(r)) {
-        reply
-    } else {
+    let reply = split_code(first).or_else(|| split_code(first.split_once(": ")?.1));
+    let Some((code, first_body)) = reply else {
         return String::new();
     };
-    let mut lines = reply.lines();
-    let first = lines.next().unwrap_or_default();
-    let (code, first_body) = first.split_at(4);
-    let code = &code[..3];
-    let mut result = format!("{code} {first_body}");
+    let first_body = first_body.trim_end();
+    let mut result = code.to_string();
+    if !first_body.is_empty() {
+        result.push(' ');
+        result.push_str(first_body);
+    }
     for line in lines {
-        let mut body = if has_code(line) && &line[..3] == code {
-            &line[4..]
-        } else {
-            line
-        };
+        let mut body = split_code(line)
+            .filter(|(line_code, _)| *line_code == code)
+            .map_or(line, |(_, body)| body);
         for word in first_body.split_whitespace() {
             let end = body.find(char::is_whitespace).unwrap_or(body.len());
             if &body[..end] != word {
@@ -532,12 +531,34 @@ fn smtp_reply(stored: &str) -> String {
             }
             body = body[end..].trim_start();
         }
+        let body = body.trim_end();
         if !body.is_empty() {
             result.push(' ');
             result.push_str(body);
         }
     }
     result
+}
+
+#[cfg(test)]
+mod smtp_reply_tests {
+    use super::smtp_reply;
+
+    #[test]
+    fn smtp_reply_normalises_stored_replies() {
+        for (stored, expected) in [
+            (
+                "RCPT TO rejected: 550-5.1.1 Unknown\r\n550 5.1.1 user ",
+                "550 5.1.1 Unknown user",
+            ),
+            ("250", "250"),
+            ("250 ", "250"),
+            ("250-", "250"),
+            ("Peer closed connection: no reply", ""),
+        ] {
+            assert_eq!(smtp_reply(stored), expected, "stored reply {stored:?}");
+        }
+    }
 }
 
 /// EmailSubmission/changes — returns changes since a given state.

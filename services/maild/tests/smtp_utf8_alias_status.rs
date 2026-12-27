@@ -134,7 +134,7 @@ async fn guard_message<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 #[tokio::test]
-async fn queue_wake_during_delivery_pass() -> Result<()> {
+async fn queue_attempts_message_added_during_delivery_pass() -> Result<()> {
     use maild::smtp::queue;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -188,6 +188,12 @@ async fn jmap_submission_delivery_status() -> Result<()> {
                 "local@example.org",
                 "mailbox@example.org",
                 "delivered",
+                Some("250 2.0.0 Filed in local mailbox"),
+            ),
+            (
+                "old-local@example.org",
+                "mailbox@example.org",
+                "delivered",
                 Some("250 2.0.0 Local delivery completed"),
             ),
             (
@@ -200,7 +206,7 @@ async fn jmap_submission_delivery_status() -> Result<()> {
                 "alias@example.org",
                 "mailbox@example.org",
                 "delivered",
-                Some("250 2.0.0 Local delivery completed"),
+                Some("250 2.0.0 Filed in local mailbox"),
             ),
             (
                 "alias@example.org",
@@ -219,7 +225,8 @@ async fn jmap_submission_delivery_status() -> Result<()> {
     let expected = json!({
         "queued@example.org": {"smtpReply":"","delivered":"queued","displayed":"unknown"},
         "deferred@example.org": {"smtpReply":"451 4.2.0 Try later","delivered":"queued","displayed":"unknown"},
-        "local@example.org": {"smtpReply":"250 2.0.0 Local delivery completed","delivered":"yes","displayed":"unknown"},
+        "local@example.org": {"smtpReply":"250 2.0.0 Filed in local mailbox","delivered":"yes","displayed":"unknown"},
+        "old-local@example.org": {"smtpReply":"250 2.0.0 Local delivery completed","delivered":"unknown","displayed":"unknown"},
         "remote@example.net": {"smtpReply":"250 2.1.5 Accepted","delivered":"unknown","displayed":"unknown"},
         "alias@example.org": {"smtpReply":"550 5.1.1 Unknown user","delivered":"no","displayed":"unknown"},
     });

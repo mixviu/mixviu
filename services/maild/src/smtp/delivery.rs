@@ -339,8 +339,10 @@ pub(crate) fn sender_domain_of(addr: &str, default_domain: &str) -> String {
 
 const DELIVERY_BATCH: i64 = 50;
 // Bound the wait for terminal recovery, cancelled payloads, NDR retries and
-// receipt expiry even when there is no deliverable queue work.
-const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
+// receipt expiry. Keep the previous 30-second idle bound for standalone flush,
+// whose database connection cannot wake this worker, and for errors that
+// interrupt a pass with due work still pending.
+pub(crate) const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Background delivery worker — waits for enqueue, a retry or maintenance.
 pub async fn delivery_worker(state: Arc<SmtpState>) {
@@ -375,6 +377,8 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 }
 
 async fn wait_for_queue(db: &db::Db, delay: Duration) {
+    // A full batch skips the wait, so a kept permit may cause one extra
+    // immediate pass when the worker next has a nonzero wait.
     if !delay.is_zero() {
         // notify_one keeps a permit if enqueue commits while the pass is busy.
         tokio::select! {
@@ -402,15 +406,15 @@ mod queue_wait_tests {
         let db = queue_db().await?;
         db.conn.lock().unwrap().execute_batch(
             "INSERT INTO smtp_queue(from_addr,next_retry)
-             VALUES ('',datetime('now','+55 seconds')), ('',datetime('now','+45 seconds'));",
+             VALUES ('',datetime('now','+25 seconds')), ('',datetime('now','+15 seconds'));",
         )?;
         let delay = queue::next_retry_delay(&db.conn, None).await?.unwrap();
-        assert!((Duration::from_secs(43)..=Duration::from_secs(45)).contains(&delay));
+        assert!((Duration::from_secs(13)..=Duration::from_secs(15)).contains(&delay));
         let start = tokio::time::Instant::now();
         let wait = wait_for_queue(&db, delay);
         tokio::pin!(wait);
         assert!(
-            tokio::time::timeout(Duration::from_secs(42), &mut wait)
+            tokio::time::timeout(Duration::from_secs(12), &mut wait)
                 .await
                 .is_err()
         );
@@ -443,6 +447,7 @@ mod queue_wait_tests {
         );
         let delay = queue::next_retry_delay(&db.conn, domains).await?;
         assert_eq!(delay, None);
+        let start = tokio::time::Instant::now();
         let wait = wait_for_queue(&db, delay.unwrap_or(MAINTENANCE_INTERVAL));
         tokio::pin!(wait);
         assert!(
@@ -451,7 +456,30 @@ mod queue_wait_tests {
                 .is_err()
         );
         wait.await;
+        assert!(start.elapsed() < Duration::from_secs(31));
         assert_eq!(queue::list(&db.conn, 1).await?[0].attempts, 0);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_wake_is_kept_until_worker_waits() -> Result<()> {
+        let db = queue_db().await?;
+        queue::enqueue(
+            &db,
+            "",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+        )
+        .await?;
+
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_queue(&db, MAINTENANCE_INTERVAL),
+        )
+        .await
+        .expect("enqueue committed before the worker began waiting");
+        assert_eq!(start.elapsed(), Duration::ZERO);
         Ok(())
     }
 

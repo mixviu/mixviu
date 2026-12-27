@@ -545,7 +545,7 @@ enum QueueAction {
     Cancel { id: i64 },
     /// List queued messages
     List,
-    /// Flush queue (retry all now)
+    /// Make queued entries due for the delivery worker's next pass
     Flush,
 }
 
@@ -2570,7 +2570,10 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             QueueAction::Flush => {
                 let database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
                 let count = smtp::queue::flush(&database).await?;
-                println!("Flushed {count} queue entries for immediate retry.");
+                println!(
+                    "Flushed {count} queue entries. The running service retries eligible entries on its next pass, within {} seconds when idle.",
+                    smtp::delivery::MAINTENANCE_INTERVAL.as_secs()
+                );
             }
         },
 
