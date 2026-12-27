@@ -109,6 +109,54 @@ end
     }
 }
 
+/// The timer and the window's focus both start a new connect. No worker runs
+/// here, so its own reason in the page's text shows that it was tried.
+#[test]
+fn an_account_waiting_for_its_server_says_so_and_tries_on_the_timer_and_the_focus() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.waiting
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",url:"https://example.test",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  $wire_generations.a=0;$wire_views.a={state:"failed",error:"No answer from https://example.test"}
+  $wire_retry=if $event.args.waiting then {a:10000} else {} end
+  publish_email();reply(0,"{}")
+end
+"#);
+    let (_home, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let mut state = |command: &str, args: serde_json::Value| {
+        runtime.event(command.into(), args).unwrap();
+        complete(&runtime, &rx).model.unwrap()["account_state"].clone()
+    };
+    assert_eq!(
+        state("test.waiting", json!({"waiting":false})),
+        "No answer from https://example.test"
+    );
+    for (command, args) in [
+        (
+            "viu.timer",
+            json!({"timer":"email-connect-a","value":{"kind":"connect","account":"a","generation":0}}),
+        ),
+        ("viu.window.focused", json!({})),
+    ] {
+        assert_eq!(
+            state("test.waiting", json!({"waiting":true})),
+            "No answer from https://example.test. Email keeps trying to connect."
+        );
+        assert_eq!(
+            state(command, args),
+            "Mail worker unavailable. Email keeps trying to connect.",
+            "{command}"
+        );
+    }
+}
+
 #[test]
 fn desk_accounts_file_and_maild_string_sender_mount_before_and_after_connect() {
     let root = tempfile::tempdir().unwrap();
