@@ -1145,6 +1145,7 @@ impl CompState {
     }
 
     pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        self.tile_client_revision = None;
         // Outputs may be mapped in stages or absent for a whole session.
         // A work-area refresh only retires a split on known removal.
         for row in splits

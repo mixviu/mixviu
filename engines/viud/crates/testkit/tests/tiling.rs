@@ -695,6 +695,20 @@ fn incompatible_minima_hold_the_last_valid_layout_until_recovery() {
     assert_eq!(drop_placement, Placement::Floating);
     assert_eq!(h.comp().placement(new), Placement::Floating);
 
+    // Launch hints also go through the first-map path while held.
+    expect_client(&mut h, "top_right");
+    let expected = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&expected);
+    top.set_app_id("phone".into());
+    h.client.commit(&expected);
+    h.roundtrip();
+    let id = h.record(&h.handle_of(&expected)).unwrap().id();
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    h.client.attach(&expected, 640, 480);
+    h.roundtrip();
+    h.tick_frame();
+    assert!(h.comp().registry.get(id).unwrap().mapped());
+
     // An unavailable cross axis also needs a validated fallback, even if
     // the output width changed since the previous valid split.
     h.wire.inner.comp.reserved.insert(

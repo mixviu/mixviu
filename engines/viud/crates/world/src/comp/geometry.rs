@@ -89,6 +89,12 @@ pub fn place_as(
             }
         }
     };
+    if before != next && tile_layout::holds_placement(comp, sid, &next) {
+        return ControlReply::refused(
+            "tile_layout_held",
+            json!({"id": id, "hint": "Use comp.window.place_as with placement floating while the tile minimums conflict. Float an existing tile to make room before retrying."}),
+        );
+    }
     // Cancel an armed drag before applying explicit policy, so releasing its
     // button cannot overwrite this command later in the same dispatch.
     finish_interactive(comp, sid);
@@ -795,10 +801,10 @@ pub fn refresh_usable(
         {
             if !maximized
                 && matches!(placement, Placement::Tiled { .. })
-                && tile_layout::accepted(comp, *id, content.size)
+                && tile_layout::accepted(comp, *id, window, content.size)
             {
-                // Configuring the client's rounded answer back to it can
-                // make it round down again on every commit.
+                // Accept the rounded buffer without starting another
+                // configure and rounding cycle.
                 slot::set_expected_size(window, content.size);
                 space.map_element(window.clone(), content.loc, false);
             } else {
@@ -1128,7 +1134,9 @@ fn apply_grab_step(
     drag.tick(now);
     let preview_changed = drag.preview_rectangle != before;
     if grab.ended {
-        if let Some(armed) = drag.armed {
+        if let Some(armed) = drag.armed
+            && !tile_layout::holds_placement(comp, grab.id, &armed.placement)
+        {
             let saved = if drag.placement == Placement::Floating {
                 drag.start_output.map(|output| FloatGeometry {
                     location: start.loc,
