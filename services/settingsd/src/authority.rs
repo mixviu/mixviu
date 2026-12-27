@@ -218,6 +218,7 @@ impl Authority {
         if request.changes.len() + request.reset.len() > registry::MAX_BATCH {
             return Err(json!({"status":"validation_failed","message":"Batch limit exceeded"}));
         }
+        import::check_names(request.changes.keys().chain(&request.reset))?;
         if request
             .changes
             .keys()

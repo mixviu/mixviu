@@ -178,6 +178,14 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        // 11 -> 12 reserves edge modes. Absence still means the scene
+        // default. The panel records stay untouched until cutover.
+        Transition {
+            from: 11,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
