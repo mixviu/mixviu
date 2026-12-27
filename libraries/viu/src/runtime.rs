@@ -376,7 +376,9 @@ impl Runtime {
                         eval.register("viu_context", mix::sync_ext(move |_| from_json(context.clone())));
                         #[cfg(test)]
                         if let Some(observe) = &services.registry_observer { observe(eval.extension_names()); }
-                        let outcome = rt.block_on(bounded(&worker_stop, deadline, eval.execute_script_source(&program.source)));
+                        let outcome = rt.block_on(bounded(&worker_stop, deadline, async {
+                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.path))
+                        }));
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
                     }
@@ -640,6 +642,19 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// The parser reads text and does not know its file, so its errors name none.
+fn in_file(mut error: MixError, path: &std::path::Path) -> MixError {
+    if let MixError::LexerError { span, .. }
+    | MixError::ParseError { span, .. }
+    | MixError::IncompleteInput { span, .. }
+    | MixError::AssignmentChainParseError { span, .. } = &mut error
+    {
+        span.file
+            .get_or_insert_with(|| path.to_string_lossy().into_owned());
+    }
+    error
 }
 
 async fn bounded<T>(
