@@ -1610,6 +1610,8 @@ fn window_menu_key_holds_keyboard_and_restores_focus() {
     key(&f, "Alt_L", "release");
     await_event(&mut f, 7, true);
     f.pump_for(40);
+    // The client last heard of Alt before the menu opened: forget that.
+    f.a.state.keyboard_mods = 0;
     let codes = f.a.state.key_codes.len();
     key(&f, "Alt_L", "press");
     key(&f, "space", "tap");
