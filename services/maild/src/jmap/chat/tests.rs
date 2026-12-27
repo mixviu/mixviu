@@ -390,6 +390,204 @@ async fn mixed_list_uses_projections_without_loading_message_payloads() {
     assert_eq!(response[PROPERTY]["chats"][second["id"].as_str().unwrap()]["matchSeq"],1);
 }
 
+type ImapRead = tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;
+type ImapWrite = tokio::io::WriteHalf<tokio::io::DuplexStream>;
+
+async fn imap_command(imap: &mut (ImapRead,ImapWrite), command: &str) {
+    use tokio::io::AsyncWriteExt;
+    imap.1.write_all(format!("t {command}\r\n").as_bytes()).await.unwrap();
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(3),imap.0.next_line()).await.unwrap().unwrap().unwrap();
+        if line.starts_with("t ") {
+            assert!(line.starts_with("t OK"),"{command}: {line}");
+            break;
+        }
+    }
+}
+
+async fn logged_in_imap(f: &Fixture) -> (ImapRead,ImapWrite) {
+    use tokio::io::{AsyncBufReadExt,BufReader};
+    f.db.conn.lock().unwrap().execute("UPDATE accounts SET password=?1 WHERE id=?2",
+        params![bcrypt::hash("fixture-password",4).unwrap(),f.alice]).unwrap();
+    let (client,server) = tokio::io::duplex(32 * 1024);
+    let db = f.db.clone();
+    let store: Arc<dyn MailStore> = f.store.clone();
+    tokio::spawn(crate::imap::session::handle_connection(
+        server,"127.0.0.1:0".parse().unwrap(),None,Arc::new(crate::imap::ImapConfig::default()),
+        db,store,crate::imap::session::AccountSlots::new(),"example.com".into(),
+    ));
+    let (read,write) = tokio::io::split(client);
+    let mut read = BufReader::new(read).lines();
+    assert!(read.next_line().await.unwrap().is_some());
+    let mut imap = (read,write);
+    imap_command(&mut imap,"LOGIN alice@example.com fixture-password").await;
+    imap
+}
+
+fn assert_recount(f: &Fixture, account: i32, step: usize) {
+    f.store.mds().with_set_read(&account_id_to_setid(account), |db| {
+        let mut chats = db.prepare("SELECT chat_id,newest_seq,unread FROM mail_chats").unwrap();
+        for row in chats.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap() {
+            let (id,stored_newest,stored_unread) = row.unwrap();
+            let mut lines = db.prepare(
+                "SELECT l.seq,l.mine,m.flags,json_extract(c.attrs,'$.special_use')
+                 FROM mail_chat_lines l JOIN membership m ON m.item_id=l.item_id
+                 JOIN container c ON c.id=m.container_id WHERE l.chat_id=?1",
+            ).unwrap();
+            let mut recount = std::collections::BTreeMap::new();
+            for row in lines.query_map([&id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,
+                r.get::<_,u32>(2)?,r.get::<_,Option<String>>(3)?))).unwrap() {
+                let (seq,mine,flags,role) = row.unwrap();
+                let entry = recount.entry(seq).or_insert((false,false,mine));
+                entry.0 |= role.as_deref() == Some("\\Trash");
+                entry.1 |= flags & Flags::SEEN != 0;
+            }
+            let mut newest = 0;
+            let mut unread = 0;
+            for (seq,(trash,seen,mine)) in recount {
+                if !trash {
+                    newest = seq;
+                    if !seen && !mine { unread += 1; }
+                }
+            }
+            assert_eq!((stored_newest,stored_unread),(newest,unread),"step {step}, account {account}, chat {id}");
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn random_jmap_and_imap_changes_match_a_full_recount() {
+    use rand::{Rng, SeedableRng, seq::SliceRandom};
+    let seed = 27_122_026;
+    println!("chat recount seed={seed}");
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let trash = f.mailbox(f.alice,"Trash",Some("\\Trash"));
+    let first = f.send(f.bob,start(ALICE,"initial")).await;
+    let id = first["chatId"].as_str().unwrap();
+    let chat = f.store.list_mailboxes(f.alice).unwrap().into_iter().find(|b| b.name=="Chat").unwrap().id;
+    let mut wire = logged_in_imap(&f).await;
+    let mut covered = [0;10];
+    for step in 0..320 {
+        use crate::mailstore::ListOpts;
+        let mut boxes = [(chat,"Chat"),(inbox,"Inbox"),(trash,"Trash")];
+        boxes.shuffle(&mut rng);
+        let mut all = Vec::new();
+        for (mailbox,name) in boxes {
+            let rows = f.store.list_emails_in_mailbox(f.alice,mailbox,ListOpts::default()).unwrap();
+            all.extend(rows.into_iter().map(|row| (row,name)));
+        }
+        let last = f.chat_call(f.alice,"Chat/get",json!({"ids":[id]})).await.unwrap()["list"][0]["lastSeq"].as_i64().unwrap();
+        let bound = rng.gen_range(0..=last);
+        let action = if all.is_empty() { rng.gen_range(0..2) } else { rng.gen_range(0..10) };
+        match action {
+            0 => { f.send(f.alice,start(BOB,"send")).await; }
+            1 => { f.send(f.bob,start(ALICE,"receive")).await; }
+            2 | 8 | 9 => {
+                let property = if action==2 {"readTo"} else if action==8 {"archivedTo"} else {"trashTo"};
+                let reply = f.chat_call(f.alice,"Chat/set",json!({"update":{(id):{(property):bound}}})).await.unwrap();
+                assert!(reply["updated"][id].is_object(),"{reply}");
+            }
+            3..=6 => {
+                let eligible: Vec<_> = all.iter().filter(|(_,name)| {
+                    (action != 4 && action != 5) || *name != if action == 4 { "Trash" } else { "Inbox" }
+                }).collect();
+                let Some((row, name)) = eligible.choose(&mut rng).copied() else { continue };
+                imap_command(&mut wire,&format!("SELECT {name}")).await;
+                let uid = row.uid;
+                match action {
+                    3 => imap_command(&mut wire,&format!("UID STORE {uid} -FLAGS (\\Seen)")).await,
+                    4 => {
+                        if f.store.get_email(f.alice,row.id).unwrap().mailbox_ids.contains(&trash) { continue; }
+                        imap_command(&mut wire,&format!("UID COPY {uid} Trash")).await;
+                    }
+                    5 => {
+                        if f.store.get_email(f.alice,row.id).unwrap().mailbox_ids.contains(&inbox) { continue; }
+                        imap_command(&mut wire,&format!("UID MOVE {uid} Inbox")).await;
+                    }
+                    6 => {
+                        imap_command(&mut wire,&format!("UID STORE {uid} +FLAGS (\\Deleted)")).await;
+                        imap_command(&mut wire,&format!("UID EXPUNGE {uid}")).await;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            7 => {
+                let (row,_) = all.choose(&mut rng).unwrap();
+                let reply = email::set(&f.db,&f.store,&f.domains,f.alice,json!({"destroy":[row.id.0.to_string()]}),&f.classifier).await.unwrap();
+                assert_eq!(reply["destroyed"],json!([row.id.0.to_string()]));
+            }
+            _ => unreachable!(),
+        }
+        covered[action] += 1;
+        assert_recount(&f,f.alice,step);
+        assert_recount(&f,f.bob,step);
+    }
+    assert!(covered.iter().all(|&n| n>0),"{covered:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discard_and_retry_serialize_in_both_orders() {
+    use crate::mailstore::chat::ChatPatch;
+    for retry_wins in [false,true] {
+        let f = Arc::new(Fixture::new().await);
+        let (line,chat,_) = f.waiting();
+        f.store.mds().with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx().execute("UPDATE item SET received_at=?1 WHERE id=?2",
+                params![datetime::Utc::now().timestamp_millis()-11_000,line.id]).unwrap();
+            Ok(())
+        }).unwrap();
+        let retry_args = retry(&line);
+        let patch_args = json!({"update":{(&chat.id):{"discard":line.line_id}}});
+        let (locked,ready) = tokio::sync::oneshot::channel();
+        let (go,start) = std::sync::mpsc::channel();
+        let winner_fixture = f.clone();
+        let line_id = line.line_id.clone();
+        let chat_id = chat.id.clone();
+        let winner = tokio::task::spawn_blocking(move || {
+            let f = winner_fixture;
+            let _lane = send_lane(f.alice).unwrap();
+            locked.send(()).unwrap();
+            start.recv_timeout(Duration::from_secs(3)).unwrap();
+            if retry_wins {
+                let sender = f.account(f.alice);
+                let peer = f.account(f.bob);
+                let (mut line,message) = store_sender(&f.db.conn,&f.store,&sender,&peer,&chat,&line_id,"waiting").unwrap();
+                deliver(&f.store,&sender,&peer,chat,&mut line,message.unwrap()).unwrap();
+                assert_eq!(line.state,LineState::Delivered);
+            } else {
+                let patch: ChatPatch = serde_json::from_value(json!({"discard":line_id})).unwrap();
+                let outcome = methods::apply_patch_locked(&f.db.conn,&f.store,f.alice,&chat_id,&patch).unwrap();
+                assert!(matches!(outcome,Ok(Some("discarded"))));
+            }
+        });
+        ready.await.unwrap();
+        let (entered,contending) = tokio::sync::oneshot::channel();
+        let loser_fixture = f.clone();
+        let loser = tokio::spawn(async move {
+            entered.send(()).unwrap();
+            if retry_wins {
+                loser_fixture.chat_call(loser_fixture.alice,"Chat/set",patch_args).await.unwrap()
+            } else {
+                loser_fixture.refuse(loser_fixture.alice,retry_args).await
+            }
+        });
+        contending.await.unwrap();
+        go.send(()).unwrap();
+        winner.await.unwrap();
+        let result = loser.await.unwrap();
+        if retry_wins {
+            assert_eq!(result["updated"][line.chat_id]["discard"],"delivered");
+            assert_eq!(f.copies(f.bob).len(),1);
+        } else {
+            assert!(result["description"].as_str().unwrap().contains("discarded"),"{result}");
+            assert!(f.copies(f.bob).is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
     let f = Fixture::new().await;

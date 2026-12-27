@@ -139,18 +139,7 @@ async fn set(
         let chat_id = id.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _lane = if patch.discard.is_some() { Some(send_lane(account)?) } else { None };
-            let mut receipt = None;
-            if let Some(line_id) = patch.discard {
-                let Some(chat) = ms.chat(account,&chat_id)? else { return Ok(Err(PatchError::NotFound)); };
-                let (sender,peer) = {
-                    let conn = db_conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
-                    (member(&conn,"id",account)?,member(&conn,"chat_key",&chat.peer_key)?)
-                };
-                if let (Some(sender), Some(peer)) = (sender,peer) {
-                    receipt = Some(ms.chat_receipt(peer.account,&chat,&sender.key,&line_id.to_string())?);
-                }
-            }
-            ms.patch_chat(account,&chat_id,&patch,receipt)
+            apply_patch_locked(&db_conn,&ms,account,&chat_id,&patch)
         }).await?;
         match result {
             Ok(Ok(outcome)) => { updated.insert(id.clone(),outcome.map(|result| json!({"discard":result})).unwrap_or(Value::Null)); }
@@ -180,6 +169,23 @@ async fn set(
     }
     Ok(json!({"accountId":account.to_string(), "oldState":old_state, "newState":view["state"],
               "updated":updated, "notUpdated":not_updated}))
+}
+
+pub(super) fn apply_patch_locked(
+    db: &Mutex<Connection>, store: &SqliteMailStore, account: i32, id: &str, patch: &ChatPatch,
+) -> Result<std::result::Result<Option<&'static str>,PatchError>> {
+    let mut receipt = None;
+    if let Some(line_id) = patch.discard {
+        let Some(chat) = store.chat(account,id)? else { return Ok(Err(PatchError::NotFound)); };
+        let (sender,peer) = {
+            let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+            (member(&conn,"id",account)?,member(&conn,"chat_key",&chat.peer_key)?)
+        };
+        if let (Some(sender),Some(peer)) = (sender,peer) {
+            receipt = Some(store.chat_receipt(peer.account,&chat,&sender.key,&line_id.to_string())?);
+        }
+    }
+    store.patch_chat(account,id,patch,receipt)
 }
 
 async fn lookup(

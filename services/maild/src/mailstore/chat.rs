@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
+#[cfg(test)]
+pub(crate) fn create_benchmark_schema(db: &rusqlite::Connection) -> mds::Result<()> {
+    db.execute_batch(SCHEMA).map_err(sql)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static LAST_CHAT_COMMIT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) const VISIBLE: &str = "
     EXISTS(SELECT 1 FROM membership WHERE item_id=l.item_id)
     AND NOT EXISTS(
@@ -181,7 +191,13 @@ pub(super) fn finish_mutations(
              ) AND NOT EXISTS(
                 SELECT 1 FROM container_change_set s WHERE s.container_change_set_seq>?2
                   AND s.container_change_set_seq<=?3
-                  AND (s.kind<>'CONTAINER_CREATED' OR NOT EXISTS(SELECT 1 FROM mail_chat_box b WHERE b.container_id=s.container_id))
+                  AND (s.kind<>'CONTAINER_CREATED' OR (
+                    NOT EXISTS(SELECT 1 FROM mail_chat_box b WHERE b.container_id=s.container_id)
+                    AND NOT EXISTS(
+                        SELECT 1 FROM container c WHERE c.id=s.container_id
+                          AND json_extract(c.attrs,'$.special_use')='\\Trash'
+                    )
+                  ))
              )", params![*email_before as i64,lifecycle(mailbox_before),lifecycle(mailbox_after)],
             |row| row.get(0),
         ).map_err(sql)?

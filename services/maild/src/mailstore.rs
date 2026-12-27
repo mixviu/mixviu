@@ -1775,6 +1775,10 @@ impl SqliteMailStore {
             let chat = chat::finish_mutations(tx.tx(), account, before.as_ref().ok(), after.as_ref().ok())?;
             Ok((result, before, after, chat))
         })?;
+        #[cfg(test)]
+        if !chat.events.is_empty() {
+            chat::LAST_CHAT_COMMIT.set(Some(std::time::Instant::now()));
+        }
         match (before, after) {
             (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery, chat),
             (before, after) => {

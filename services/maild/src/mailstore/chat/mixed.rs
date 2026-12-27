@@ -2,6 +2,7 @@
 
 use super::{view::*, *};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 #[derive(Serialize)]

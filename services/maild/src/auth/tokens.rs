@@ -60,7 +60,7 @@ fn generate_token() -> String {
 /// (not bcrypt) because the input is a full-entropy 256-bit token, not a
 /// low-entropy password, so a fast hash is appropriate; lookup is an
 /// indexed equality on this digest.
-fn hash_token(token: &str) -> String {
+pub(crate) fn hash_token(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     hex::encode(digest)
 }
@@ -196,7 +196,7 @@ pub async fn revoke(State(state): State<Arc<AppState>>, headers: HeaderMap) -> i
 }
 
 /// Extract a non-empty `Bearer <token>` from the header map.
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let token = headers
         .get("authorization")?
         .to_str()
