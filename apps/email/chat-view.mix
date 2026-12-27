@@ -3,6 +3,7 @@
 $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
+$shape=require("chat-shape.mix")
 
 fn availability($session)
   return $chat_wire.support($session)
@@ -42,6 +43,36 @@ fn refusal()
 end
 fn inbox($boxes)
   return (filter($boxes,fn($b)=$b.role=="inbox")[0] ?? {}).id
+end
+fn mailbox_args($session,$ids=nil)
+  $args=if $ids==nil then {} else {ids:$ids} end
+  if availability($session).read then $args[$chat_wire.capability()]={} end
+  return $args
+end
+fn mailboxes($raw,$session)
+  $boxes=$protocol.boxes($raw)
+  if not availability($session).read then return $boxes end
+  $cap=$chat_wire.capability()
+  for $i=0 to len($boxes)-1
+    $marks=$raw[$i][$cap] ?? {}
+    $shape.need(type($marks)=="map")
+    $shape.need($marks.chatBox==nil or type($marks.chatBox)=="bool")
+    if $marks.chatBox==true then $boxes[$i].chatBox=true end
+    if $boxes[$i].role=="inbox" then
+      $shape.need($shape.seq_ok($marks.unreadChats))
+      $boxes[$i].unreadChats=$marks.unreadChats
+    end
+  end
+  return $boxes
+end
+fn mailbox_summary($boxes)
+  $visible=filter($boxes,fn($b)=$b.chatBox!=true)
+  $chats=(filter($visible,fn($b)=$b.role=="inbox")[0] ?? {}).unreadChats ?? 0
+  $unread=$chats
+  for $box in $visible
+    $unread=$unread+$box.unreadEmails
+  end
+  return {boxes:$visible,unread:$unread,unread_chats:$chats}
 end
 fn switch_choices($unread)
   return {all:"All",mail:"Mail",chats:if $unread>0 then "Chats ("..to_string($unread)..")" else "Chats" end}

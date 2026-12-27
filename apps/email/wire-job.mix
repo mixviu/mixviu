@@ -44,7 +44,8 @@ on job.run
         if exists($p.source) then viu_files("remove",{path:$p.source}) end
       end
     elif $command=="email.mailboxes" or $command=="email.account.connect" then
-      $answer={mailboxes:$protocol.boxes($protocol.call($e,$s,"Mailbox/get",{}).list)}
+      $mailboxes=$protocol.call($e,$s,"Mailbox/get",$chat_view.mailbox_args($s)).list
+      $answer={mailboxes:$chat_view.mailboxes($mailboxes,$s)}
     elif $command=="email.ids" then
       $limit=$protocol.object_limit($s,"maxObjectsInGet")
       if $p.chat_show=="mail" then

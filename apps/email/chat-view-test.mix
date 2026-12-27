@@ -48,6 +48,19 @@ equal($policy.focus_index($view,"elsewhere"),nil)
 equal($policy.selected_chat($mixed,"local",$view[0].key),$r)
 equal($policy.selected_chat($mixed,"local","chat-email"),nil)
 
+$raw_boxes=[{id:"inbox",role:"inbox",unreadEmails:6},{id:"chat-box",unreadEmails:50},{id:"archive",role:"archive",unreadEmails:1}]
+$raw_boxes[0][$cap]={unreadChats:3}
+$raw_boxes[1][$cap]={chatBox:true}
+equal($policy.mailbox_args($ordinary),{})
+equal($policy.mailbox_args($known)[$cap],{})
+$counts=$policy.mailbox_summary($policy.mailboxes($raw_boxes,$known))
+equal(map($counts.boxes,fn($box)=$box.id),["inbox","archive"])
+equal([$counts.unread,$counts.unread_chats],[10,3])
+equal($policy.switch_model("all",$counts.unread_chats).properties.labels.chats,"Chats (3)")
+$plain_counts=$policy.mailbox_summary($policy.mailboxes($raw_boxes,$future))
+equal([$plain_counts.unread,$plain_counts.unread_chats],[57,0])
+print("chat view: unread counts use the Inbox mark and omit the Chat mailbox")
+
 -- The owner is an app include with injected jobs, as in app.mix.
 -- lint: ignore MIX-W2401
 include "chat-owner.mix"
