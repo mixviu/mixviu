@@ -77,8 +77,23 @@ impl StateChange {
 /// Subscribing prunes entries whose last receiver has gone away.
 #[derive(Clone)]
 pub struct StateChannels {
-    senders: Arc<std::sync::Mutex<HashMap<i32, tokio::sync::broadcast::Sender<StateChange>>>>,
+    senders: Arc<std::sync::Mutex<HashMap<i32, AccountStreams>>>,
     capacity: usize,
+}
+
+type PushSender = tokio::sync::broadcast::Sender<StateChange>;
+
+#[derive(Default)]
+struct AccountStreams {
+    legacy: Option<PushSender>,
+    chat: Option<PushSender>,
+}
+
+impl AccountStreams {
+    fn receiver_count(&self) -> usize {
+        self.legacy.as_ref().map_or(0,PushSender::receiver_count)
+            + self.chat.as_ref().map_or(0,PushSender::receiver_count)
+    }
 }
 
 impl Default for StateChannels {
@@ -96,40 +111,53 @@ impl StateChannels {
     }
 
     pub fn subscribe(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
+        self.subscribe_types(account,false)
+    }
+
+    fn subscribe_types(&self, account: i32, chat: bool) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
         let mut senders = self.senders.lock().unwrap_or_else(|error| {
             self.senders.clear_poison();
             recover_push_lock("StateChannels::senders", error)
         });
         senders.retain(|_, sender| sender.receiver_count() != 0);
-        let sender = senders
-            .entry(account)
-            .or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0);
-        if sender.receiver_count() >= 8 {
+        let streams = senders.entry(account).or_default();
+        if streams.receiver_count() >= 8 {
             return None;
         }
-        Some(sender.subscribe())
+        let sender = if chat { &mut streams.chat } else { &mut streams.legacy };
+        Some(sender.get_or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0).subscribe())
     }
 
     pub fn send(
         &self,
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
-        let sender = {
+        let (legacy,chat) = {
             let mut senders = self.senders.lock().unwrap_or_else(|error| {
                 self.senders.clear_poison();
                 recover_push_lock("StateChannels::senders", error)
             });
             let account = change.account_id;
-            let Some(sender) = senders.get(&account) else {
+            let Some(streams) = senders.get(&account) else {
                 return Ok(0);
             };
-            if sender.receiver_count() == 0 {
+            if streams.receiver_count() == 0 {
                 senders.remove(&account);
                 return Ok(0);
             }
-            sender.clone()
+            (streams.legacy.clone(),streams.chat.clone())
         };
-        sender.send(change)
+        let mut delivered = 0;
+        if !change.changed.is_empty() && let Some(legacy) = legacy {
+            let state = StateChange {
+                account_id:change.account_id,changed:change.changed.clone(),chat:Vec::new(),only_chat:false,
+            };
+            delivered += legacy.send(state).unwrap_or(0);
+        }
+        if let Some(chat) = chat {
+            delivered += chat.send(change).unwrap_or(0);
+        }
+        Ok(delivered)
     }
 }
 
@@ -1061,7 +1089,7 @@ pub async fn eventsource(
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
     let type_filter = push_filter(params.types.as_deref());
-    let Some(rx) = state.state_tx.subscribe(account_id) else {
+    let Some(rx) = state.state_tx.subscribe_types(account_id, wants_chat(type_filter.as_deref())) else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
@@ -1145,6 +1173,10 @@ fn push_type(kind: &str) -> bool {
     PUSH_TYPES.contains(&kind)
 }
 
+fn wants_chat(types: Option<&[String]>) -> bool {
+    types.is_some_and(|types| types.iter().any(|kind| kind == "Chat"))
+}
+
 fn push_filter(requested: Option<&str>) -> Option<Vec<String>> {
     requested.filter(|types| *types != "*").map(|types| {
         let mut known = Vec::new();
@@ -1200,7 +1232,7 @@ fn authenticated_state_stream(
         reason: "closed",
     };
     async_stream::stream! {
-        let wants_chat = history.types.as_ref().is_some_and(|types| types.iter().any(|kind| kind == "Chat"));
+        let wants_chat = wants_chat(history.types.as_deref());
         let auth_interval = std::time::Duration::from_secs(1);
         let mut auth_at = tokio::time::Instant::now() + auth_interval;
         let mut pending = HashMap::<String, String>::new();
@@ -1379,7 +1411,11 @@ mod push_tests {
         let state = built.app_state.clone();
         let sender = stream_account(&state,"sender@example.com");
         let receiver = stream_account(&state,"receiver@example.com");
-        let open = |account,types| state_stream(state.clone(),account,state.state_tx.subscribe(account).unwrap(),push_filter(Some(types)),0,false);
+        let open = |account,types| {
+            let types = push_filter(Some(types));
+            let rx = state.state_tx.subscribe_types(account,wants_chat(types.as_deref())).unwrap();
+            state_stream(state.clone(),account,rx,types,0,false)
+        };
         let own = open(sender,"Chat,Email,Mailbox,EmailDelivery");
         let own_other = open(sender,"Chat");
         let peer = open(receiver,"Chat,Email,Mailbox,EmailDelivery");
@@ -1464,7 +1500,7 @@ mod push_tests {
         let state = built.app_state;
         let account = stream_account(&state,"slow@example.com");
         let channels = StateChannels::with_capacity(2);
-        let rx = channels.subscribe(account).unwrap();
+        let rx = channels.subscribe_types(account,true).unwrap();
         let reader = state_stream(state,account,rx,push_filter(Some("Chat")),0,false);
         tokio::pin!(reader);
         for seq in 1..=4 {
@@ -1617,7 +1653,7 @@ mod push_tests {
             sample(&mut lines,start,n);
             assert_eq!(value["lines"][0]["seq"],500);
         }
-        let feed = authenticated_state_stream(state.clone(),account,state.state_tx.subscribe(account).unwrap(),
+        let feed = authenticated_state_stream(state.clone(),account,state.state_tx.subscribe_types(account,true).unwrap(),
             push_filter(Some("Chat")),0,false,Some(StreamCredential { token:None }));
         tokio::pin!(feed);
         for n in 0..210 {

@@ -8,8 +8,8 @@ const MAX_LINE_RESPONSE: usize = 1024 * 1024;
 const WAITING_MS: i64 = 10_000;
 
 pub(crate) struct ChatRow {
-    pub id: String,
     pub peer_key: String,
+    pub previous_address: Option<String>,
     pub row: Value,
 }
 
@@ -58,6 +58,21 @@ pub(super) fn newest_visible(db: &rusqlite::Connection, id: &str, newest: i64) -
     )).map_err(sql)?.query_row([id], map).optional().map_err(sql)
 }
 
+pub(super) fn historical_address(db: &rusqlite::Connection, item: &str) -> mds::Result<Option<String>> {
+    db.prepare_cached(
+        "SELECT CASE WHEN l.mine THEN json_extract(e.to_addrs,'$[0]') ELSE e.from_addr END
+         FROM mail_chat_lines l JOIN mail_envelopes e ON e.item_id=l.item_id WHERE l.item_id=?1"
+    ).map_err(sql)?.query_row([item], |r| r.get(0)).optional().map(Option::flatten).map_err(sql)
+}
+
+pub(super) fn visible_tally(db: &rusqlite::Connection, id: &str) -> mds::Result<(i64,i64)> {
+    db.prepare_cached(&format!(
+        "SELECT COUNT(*),COALESCE(SUM(NOT l.mine AND NOT EXISTS(
+            SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?2 <> 0
+         )),0) FROM mail_chat_lines l WHERE l.chat_id=?1 AND {VISIBLE}"
+    )).map_err(sql)?.query_row(params![id,Flags::SEEN], |r| Ok((r.get(0)?,r.get(1)?))).map_err(sql)
+}
+
 pub(super) fn chat_row(
     db: &rusqlite::Connection,
     id: &str,
@@ -74,11 +89,14 @@ pub(super) fn chat_row(
             r.get::<_, i64>(3)?, r.get(4)?, r.get::<_, i64>(5)?,
             r.get::<_, bool>(6)?, r.get::<_, i64>(7)?, r.get::<_, bool>(8)?,
         ))).optional().map_err(sql)? else { return Ok(None) };
-    let newest = if count {
-        newest_visible(db,id,stored_newest)?.map(|(_,seq,at)| (seq,at))
-    } else {
-        newest
-    };
+    let (newest,previous_address) = if count {
+        match newest_visible(db,id,stored_newest)? {
+            Some((item,seq,at)) => (Some((seq,at)),historical_address(db,&item)?),
+            None => (None,None),
+        }
+    } else { (newest,None) };
+    let newest_seq = newest.map_or(0, |(seq,_)| seq);
+    let counts = if count || newest_seq != stored_newest { Some(visible_tally(db,id)?) } else { None };
     let stuck = db.prepare_cached(&format!(
         "SELECT l.line_id,l.seq,l.state FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
          WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed') AND l.item_id IS NOT NULL
@@ -90,18 +108,16 @@ pub(super) fn chat_row(
     ).optional().map_err(sql)?;
     let mut row = json!({
         "id": id, "kind": kind, "topic": topic, "lastSeq": last,
-        "newestSeq": newest.map_or(0, |(seq,_)| seq),
+        "newestSeq": newest_seq,
         "newestAt": newest.map(|(_,at)| utc_date(at)),
-        "unread": unread, "muted": muted, "archived": archived > 0 && archived >= last,
+        "unread": counts.map_or(unread, |(_,unread)| unread), "muted": muted,
+        "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
-    if count {
-        let total: i64 = db.prepare_cached(&format!(
-            "SELECT COUNT(*) FROM mail_chat_lines l WHERE l.chat_id=?1 AND {VISIBLE}"
-        )).map_err(sql)?.query_row([id], |r| r.get(0)).map_err(sql)?;
+    if count && let Some((total,_)) = counts {
         row["lines"] = json!(total);
     }
-    Ok(Some(ChatRow { id: id.into(), peer_key, row }))
+    Ok(Some(ChatRow { peer_key, previous_address, row }))
 }
 
 fn utc_date(millis: i64) -> Option<String> {

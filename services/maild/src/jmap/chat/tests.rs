@@ -364,11 +364,15 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     assert_eq!(third["chatId"],chat);
     let page = query(args.clone()).await.unwrap();
     assert_eq!(page["total"],2);
+    let received = f.chat_call(f.alice,"Chat/lines",json!({"chatId":chat,"after":2,"limit":1})).await.unwrap();
+    f.store.move_email(f.alice,item(&received["lines"][0]["id"]),inbox).unwrap();
     let marks = |args| crate::jmap::mailbox::get(&f.db,&f.store,f.alice,args);
     let boxes = marks(json!({(PROPERTY):{}})).await.unwrap();
     let boxes = boxes["list"].as_array().unwrap();
-    assert!(boxes.iter().any(|b| b["role"] == "inbox" && b[PROPERTY]["unreadChats"] == 1));
+    assert!(boxes.iter().any(|b| b["role"] == "inbox" && b[PROPERTY]["unreadChats"] == 1 && b["unreadEmails"] == 1));
     assert!(boxes.iter().any(|b| b[PROPERTY]["chatBox"] == true));
+    let plain = marks(json!({"ids":[inbox.0.to_string()]})).await.unwrap();
+    assert_eq!(plain["list"][0]["unreadEmails"],2);
     update(json!({"trashTo":3})).await.unwrap();
     assert_eq!(query(args).await.unwrap()["total"],1);
 }

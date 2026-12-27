@@ -26,6 +26,13 @@ pub(crate) struct MixedPage {
     pub state: String,
 }
 
+#[derive(Default)]
+pub(crate) struct MailboxMarks {
+    pub chat_box: Option<String>,
+    pub unread_chats: u64,
+    pub unread_lines: HashMap<String,u64>,
+}
+
 #[derive(Serialize)]
 struct Candidate {
     id: String,
@@ -36,6 +43,7 @@ struct Candidate {
     seq: i64,
     at: i64,
     match_seq: Option<i64>,
+    previous_address: Option<String>,
 }
 
 fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<String, i64>> {
@@ -87,9 +95,11 @@ impl SqliteMailStore {
                     let match_seq = matches.as_ref().and_then(|hits| hits.get(&chat_id)).copied();
                     if matches.is_some() && match_seq.is_none() { continue; }
                     if let Some((id,seq,at)) = newest_visible(&db,&chat_id,newest)? {
-                        let sender = peer.map(|p| p.email.to_ascii_lowercase()).unwrap_or_default();
+                        let previous_address = if peer.is_none() { historical_address(&db,&id)? } else { None };
+                        let sender = peer.map(|p| p.email.as_str()).or(previous_address.as_deref())
+                            .unwrap_or_default().to_ascii_lowercase();
                         let subject = if topic.is_empty() { sender.clone() } else { topic.to_ascii_lowercase() };
-                        candidates.push(Candidate { id,chat_id,peer_key,subject,sender,seq,at,match_seq });
+                        candidates.push(Candidate { id,chat_id,peer_key,subject,sender,seq,at,match_seq,previous_address });
                     }
                 }
             }
@@ -144,7 +154,10 @@ impl SqliteMailStore {
                     let c = &candidates[n as usize];
                     if let Some(mut row) = chat_row(&db,&c.chat_id,Some((c.seq,c.at)),c.match_seq,false)? {
                         let peer = peer_map.get(&c.peer_key);
-                        row.row["peer"] = json!({"email":peer.map(|p| &p.email),"name":peer.and_then(|p| p.name.as_ref())});
+                        row.row["peer"] = json!({
+                            "email":peer.map(|p| &p.email).or(c.previous_address.as_ref()),
+                            "name":peer.and_then(|p| p.name.as_ref())
+                        });
                         chats.insert(id.clone(),row.row);
                     }
                 }
@@ -167,16 +180,31 @@ impl SqliteMailStore {
         }
     }
 
-    pub(crate) fn chat_mailbox_marks(&self, account: AccountId) -> Result<(Option<String>, u64)> {
+    pub(crate) fn chat_mailbox_marks(&self, account: AccountId) -> Result<MailboxMarks> {
         Ok(self.read_chat(account, |db| {
             let chat_box = db.query_row("SELECT container_id FROM mail_chat_box WHERE id=1",[], |r| r.get(0))
                 .optional().map_err(sql)?;
-            let unread: i64 = db.query_row(
-                "SELECT COUNT(*) FROM mail_chats c WHERE c.muted=0 AND c.unread>0 AND c.newest_seq>0
-                  AND (c.archived_seq=0 OR c.last_seq>c.archived_seq)",
-                [], |r| r.get(0),
+            let mut stmt = db.prepare_cached(
+                "SELECT chat_id,newest_seq,unread FROM mail_chats c
+                 WHERE c.muted=0 AND (c.archived_seq=0 OR c.last_seq>c.archived_seq)"
             ).map_err(sql)?;
-            Ok((chat_box,unread as u64))
+            let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?;
+            let mut unread_chats = 0;
+            for row in rows {
+                let (id,stored_seq,stored_unread) = row.map_err(sql)?;
+                let newest = newest_visible(db,&id,stored_seq)?.map_or(0, |(_,seq,_)| seq);
+                let unread = if newest == stored_seq { stored_unread } else { visible_tally(db,&id)?.1 };
+                if unread > 0 && newest > 0 { unread_chats += 1; }
+            }
+            let mut stmt = db.prepare_cached(
+                "SELECT c.id,COUNT(*) FROM container c
+                 CROSS JOIN membership m ON m.container_id=c.id
+                 JOIN mail_chat_lines l ON l.item_id=m.item_id
+                 WHERE c.id<>COALESCE(?1,'') AND m.flags & ?2=0 GROUP BY c.id"
+            ).map_err(sql)?;
+            let counts = stmt.query_map(params![chat_box,Flags::SEEN], |r| Ok((r.get(0)?,r.get::<_,i64>(1)? as u64)))
+                .map_err(sql)?.collect::<rusqlite::Result<HashMap<_,_>>>().map_err(sql)?;
+            Ok(MailboxMarks { chat_box, unread_chats, unread_lines:counts })
         })?)
     }
 }

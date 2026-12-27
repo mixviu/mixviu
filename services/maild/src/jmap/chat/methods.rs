@@ -47,7 +47,7 @@ async fn populate_peer(
         None => false,
     };
     row.row["peer"] = json!({
-        "email": peer.as_ref().map(|peer| &peer.address),
+        "email": peer.as_ref().map(|peer| &peer.address).or(row.previous_address.as_ref()),
         "name": peer.as_ref().and_then(|peer| peer.name.as_ref()),
         "available": available
     });

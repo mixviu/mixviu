@@ -119,14 +119,21 @@ pub async fn get(
         let list = all.iter().map(record_to_jmap).collect();
         (list, Vec::new())
     };
-    if let Some((chat_box,unread)) = chat_marks {
+    if let Some(chat_marks) = chat_marks {
         for mailbox in &mut list {
             let mut marks = serde_json::Map::new();
             if mailbox["role"] == "inbox" {
-                marks.insert("unreadChats".into(),jmap_unsigned(unread).into());
+                marks.insert("unreadChats".into(),jmap_unsigned(chat_marks.unread_chats).into());
             }
-            if chat_box.as_deref().is_some_and(|id| mailbox["id"] == id) {
+            let id = mailbox["id"].as_str().unwrap_or_default();
+            if chat_marks.chat_box.as_deref() == Some(id) {
                 marks.insert("chatBox".into(),true.into());
+            }
+            // A marked line can be filed elsewhere by IMAP or JMAP. Its
+            // unread contribution is represented by unreadChats on Inbox.
+            if let Some(lines) = chat_marks.unread_lines.get(id) {
+                let unread = mailbox["unreadEmails"].as_u64().unwrap_or_default();
+                mailbox["unreadEmails"] = unread.saturating_sub(*lines).into();
             }
             if !marks.is_empty() {
                 mailbox[super::chat::PROPERTY] = serde_json::Value::Object(marks);
