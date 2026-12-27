@@ -883,15 +883,14 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute("INSERT OR IGNORE INTO blob_attrs(hash,mime,name_hint,origin,first_put) VALUES (?1,?2,?3,?4,?5)",
-            params![blob::hex(&hash),s.mime,s.name,self.options.origin,now_ms()]).map_err(db_err)?;
-        let (mime, name, origin): (String, Option<String>, String) = tx
-            .query_row(
-                "SELECT mime,name_hint,origin FROM blob_attrs WHERE hash=?1",
-                [blob::hex(&hash)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(db_err)?;
+        let (mime, name, origin) = settle_attrs(
+            &tx,
+            &blob::hex(&hash),
+            &s.owner,
+            &s.mime,
+            s.name.as_deref(),
+            &self.options.origin,
+        )?;
         pin_with_cap(
             &tx,
             &blob::hex(&hash),
@@ -1778,6 +1777,27 @@ mod tests {
             assert!(!blob::exists(&store.blobs_root(), &hash).unwrap());
         }
         assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
+    }
+
+    #[test]
+    fn a_session_hears_no_name_of_a_file_that_turned_private() {
+        let (_dir, store) = store();
+        let hash = blob::put(&store.blobs_root(), b"").unwrap();
+        store
+            .record_upload(&hash, 0, "image/png", Some("cat.png"), "web")
+            .unwrap();
+        let name_for = |key: &str| {
+            let session = UploadCreate {
+                key: Some(key.into()),
+                name: Some("mine.txt".into()),
+                ..create(0)
+            };
+            let (s, _) = store.upload_create(&session).unwrap();
+            store.upload_commit(&s.id).unwrap().0.name
+        };
+        assert_eq!(name_for("open").as_deref(), Some("cat.png"));
+        store.pin(&hash, "file:person").unwrap();
+        assert_eq!(name_for("private").as_deref(), Some("mine.txt"));
     }
 
     #[test]

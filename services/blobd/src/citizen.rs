@@ -587,7 +587,11 @@ impl Citizen {
         // Another node may let go of a pin it had before the file turned
         // private, but isn't told that there was one to let go of: the reply
         // is the one for an absent file, and no event goes out.
-        let before = self.props_input()?;
+        let before = if hidden {
+            None
+        } else {
+            Some(self.props_input()?)
+        };
         let changed = if pin {
             self.store.pin(&hash, &owner)?
         } else {
@@ -601,7 +605,7 @@ impl Citizen {
             let topic = if pin { TOPIC_PINNED } else { TOPIC_UNPINNED };
             events.extend(pin_event(&self.store, topic, &hash, &owner));
         }
-        if !hidden {
+        if let Some(before) = before {
             self.append_props_events(before, &mut events);
         }
         Ok((
@@ -1885,6 +1889,19 @@ mod tests {
         assert_eq!(
             (&open["name"], &open["mime"]),
             (&json!("cat.png"), &json!("image/png"))
+        );
+
+        // Nor does the open owner's name reach one that comes while it is hidden.
+        let later = json!({"owner": "guest", "name": "mine.txt"});
+        let guest = put(b"private", later);
+        assert_eq!(
+            (&guest["name"], &guest["mime"]),
+            (&json!("mine.txt"), &json!("text/plain"))
+        );
+        ask(
+            "blob.unpin",
+            json!({"blob": id, "owner": "guest"}),
+            &CallerId::Local,
         );
 
         // What an owner uses leaves the private file out.
