@@ -660,6 +660,7 @@ const LOCAL_DELIVERED_REPLY: &str = "250 2.0.0 Local delivery completed";
 /// The cause of a local failure goes to the log, never to the sender.
 pub(crate) const LOCAL_DEFERRED_REPLY: &str = "451 4.3.0 Local delivery deferred";
 pub(crate) const LOCAL_FAILED_REPLY: &str = "554 5.3.0 Local delivery failed";
+pub(crate) const IO_REPLY: &str = "451 4.3.0 The message could not be read from the store";
 
 /// The same local delivery operation serves initial submission and queue retries.
 pub(crate) async fn deliver_local(

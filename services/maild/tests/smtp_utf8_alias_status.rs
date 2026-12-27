@@ -263,7 +263,10 @@ async fn submission_status_hides_what_the_recipients_filter_did() -> Result<()> 
     let response = maild::jmap::submission::get(db, alice, json!({"ids":[id]})).await?;
     let delivery = &response["list"][0]["deliveryStatus"];
     assert_eq!(delivery["files@example.com"]["delivered"], "yes");
-    assert_eq!(delivery["files@example.com"], delivery["discards@example.com"]);
+    assert_eq!(
+        delivery["files@example.com"],
+        delivery["discards@example.com"]
+    );
 
     // The Bus reply too, apart from the names.
     let bus = status(&built, id).await?;
@@ -273,8 +276,38 @@ async fn submission_status_hides_what_the_recipients_filter_did() -> Result<()> 
         let row = row.as_object_mut().unwrap();
         row.remove("recipient");
         row.remove("target");
+        // Two statements write the rows, maybe in different seconds.
+        row.remove("updated_at");
     }
     assert_eq!(rows[0], rows[1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    // Without an inbox the delivery fails with an internal error.
+    let ms = &built.app_state.mailstore;
+    let inbox = ms.mailbox_by_role(bob, MailboxRole::Inbox)?.unwrap();
+    ms.update_mailbox(bob, inbox, None, None, Some(None), None, None)?;
+    let id = submit_native(
+        &built,
+        json!({"operation_id":"deferred-cause","account":"alice@example.com",
+            "to":["bob@example.com"],"subject":"Deferred","text":"body"}),
+    )
+    .await?;
+    let reply = "451 4.3.0 Local delivery deferred";
+    let args = json!({"ids":[id]});
+    let response = maild::jmap::submission::get(&built.app_state.db, alice, args).await?;
+    assert_eq!(
+        response["list"][0]["deliveryStatus"]["bob@example.com"],
+        json!({"smtpReply":reply,"delivered":"queued","displayed":"unknown"})
+    );
+    let bus = status(&built, id).await?;
+    assert_eq!(bus["recipients"][0]["last_smtp_reply"], reply);
     Ok(())
 }
 
