@@ -52,6 +52,14 @@ struct Dispatch {
 }
 
 impl Dispatch {
+    async fn respond(self, reply: ControlReply) -> bool {
+        self.connection
+            .client()
+            .respond(self.event.command(), reply.rc, &reply.body)
+            .await
+            .is_ok()
+    }
+
     /// `own` is a copy, so it cannot show that the actor has since lost the
     /// lease it was taken from. The fence can.
     async fn serve(&self) -> ControlReply {
@@ -1486,10 +1494,11 @@ impl Actor {
             child.pane.control_ready.store(false, Ordering::Release);
         }
         self.withdraw_ready();
-        if let Some(old) = self.connection.take() {
+        // Shutdown still needs the final counts if stop interrupts close.
+        if let Some(old) = &self.connection {
+            close_connection(old).await;
             report_lost(self.lost.flush(old.lost_requests()));
-            close_connection(&old).await;
-            report_lost(self.lost.flush(old.lost_requests()));
+            self.connection = None;
         }
         // The counts belong to one connection.
         self.lost = LostRequestLog::default();
@@ -1985,29 +1994,37 @@ impl Actor {
         // a flood sheds instead of growing, and serving is serial because
         // dispatch already serialises on the model and policy locks.
         let (dispatch_tx, mut dispatch_rx) = tokio::sync::mpsc::channel::<Dispatch>(DISPATCH_QUEUE);
+        // Keep a started write outside the server so shutdown can resume it
+        // without repeating the operation or starting a second response.
+        let mut writing = std::pin::pin!(None);
+        let mut unknown = false;
         let server = async {
             while let Some(job) = dispatch_rx.recv().await {
+                unknown = true;
                 let reply = job.serve().await;
-                let _ = tokio::time::timeout(
-                    RPC_BUDGET,
-                    job.connection
-                        .client()
-                        .respond(job.event.command(), reply.rc, &reply.body),
-                )
-                .await;
+                writing.set(Some(job.respond(reply)));
+                let write = writing.as_mut().as_pin_mut().unwrap();
+                let _ = tokio::time::timeout(RPC_BUDGET, write).await;
+                writing.set(None);
+                unknown = false;
+                // Recheck stop, renewal and notices even after a ready reply.
+                tokio::task::yield_now().await;
             }
         };
         tokio::select! {
+            biased;
             _ = stopped => {},
             _ = self.identity_loop(requests, dispatch_tx) => {},
             _ = server => {},
         }
         // Nothing queued may be served after the identity loop stops: shutdown
         // is about to revoke the records those jobs would be answered against.
-        // Dropping the server cancels only its current call, which may already
-        // have run. Count even a refusal interrupted halfway through a write.
+        // A cancelled call may have run. Only jobs still queued can be refused.
         let mut lost = dispatch_rx.len();
         let _ = tokio::time::timeout(DRAIN_BUDGET, async {
+            if let Some(write) = writing.as_mut().as_pin_mut() {
+                unknown = !write.await;
+            }
             while let Ok(job) = dispatch_rx.try_recv() {
                 if Self::send_refusal(&job.connection, &job.event, "FORBIDDEN").await {
                     lost -= 1;
@@ -2015,8 +2032,11 @@ impl Actor {
             }
         })
         .await;
-        if lost != 0 {
-            eprintln!("term native session: requests dropped without a reply: shutdown={lost}");
+        if lost != 0 || unknown {
+            eprintln!(
+                "term native session: requests dropped without a reply: shutdown={lost} outcome_unknown={}",
+                u8::from(unknown)
+            );
         }
     }
 
