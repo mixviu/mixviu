@@ -62,7 +62,9 @@ fn rpc($host, $command, $body)
       raise("SCENES_UPSTREAM", "scene host refused request", {upstream:{error_code:$host_state.old_mode_code ?? "UNKNOWN_COMMAND"}})
     end
     if $host_state.fail_mode_adopt then raise("SCENES_TRANSPORT", "temporary adopt failure", {}) end
-    if $host_state.apply and $body.modes.top != nil then
+    -- viu's protected_mode keeps queued and in-flight choices live during
+    -- adoption. A direct shell.panel.mode restore below has no such guard.
+    if $host_state.apply and $body.modes.top != nil and not $host_state.pending_top then
       $host_state.panels.top.mode = $body.modes.top
       $host_state.panels.top.visible = $body.modes.top != "hidden"
     end
@@ -494,6 +496,9 @@ title: "Locally edited bar"
   $m = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
   check($l.edge_mode_table($m).top == "pinned", "edited topbar gets shipped default")
   $m.host_live = true
+  $mark = log_mark()
+  $first = $l.accept_panel_snapshot($m, fixture_snapshot())
+  check($first.mode_generation == nil and len(since($mark,"shell.panel.modes.adopt")) == 0, "first snapshot leaves adoption to startup")
   $m = $l.adopt_edge_modes($m, true)
   check($m.mode_generation == "99", "adopt reply establishes the fence")
   $intent = {edge:"top", mode:"hidden", output:"o_secondary", page:"scene-topbar", seat:"agent", generation:"99", seq:1, workspace:"example"}
@@ -537,6 +542,26 @@ title: "Locally edited bar"
   $fresh = json_parse(run_argv_must([read_link("/proc/self/exe"), "-c",
     'source ' .. json_encode($fake) .. '; print(json_encode(snapshot())); exit(0)'], {timeout:5}))
   $host_state.generation = $fresh.generation
+  $host_state.rev = $fresh.revision
+  $host_state.fail_mode_adopt = true
+  $mark = log_mark()
+  $retry = $l.accept_panel_snapshot($m, $fresh)
+  check($retry.mode_generation == nil and $retry.mode_diagnostic.error_code == "SCENES_TRANSPORT" and len(since($mark,"shell.panel.modes.adopt")) == 1, "restart tries adoption once before recovery")
+  $host_state.fail_mode_adopt = false
+  -- The panel-read timer refreshes services with mode events disabled.
+  $retry = $l.services($retry, ["test-shell"], true, false)
+  check($retry.mode_generation == $fresh.generation and len(since($mark,"shell.panel.modes.adopt")) == 2, "recovery tick retries a failed restart adoption")
+  $retry = $l.panel_snapshot($retry)
+  check(not $l.panel_pending($retry) and len(since($mark,"shell.panel.modes.adopt")) == 2, "recovery stops after the receipt")
+
+  $host_state.old_mode_host = true
+  $mark = log_mark()
+  $old = $l.accept_panel_snapshot($m, $fresh)
+  $old = $l.services($old, ["test-shell"], false)
+  $old = $l.panel_snapshot($old)
+  check($old.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $l.panel_pending($old) and len(since($mark,"shell.panel.modes.adopt")) == 1, "unsupported host stays terminal across registration and snapshots")
+  $host_state.old_mode_host = false
+
   $mark = log_mark()
   $m = $l.accept_panel_snapshot($m, $fresh)
   $adopts = since($mark, "shell.panel.modes.adopt")
@@ -552,6 +577,8 @@ title: "Locally edited bar"
   check($bad.rc == 10 and $bad.response.error_code == "SCENES_ARGUMENT", "an intent that is not a map is refused")
   $before = read_file($mode_path)
   check($m.response.stored and not $m.response.ignored and data_parse($before).modes.top == "docked", "seq one persists for the new generation of the same loader")
+  $registered = $l.services($m, ["test-shell"], false)
+  check(not $registered.sync_needed and $registered.mode_seq.top == 1 and len(since($mark,"shell.panel.modes.adopt")) == 0, "registration after the snapshot keeps the receipt and sequence without re-adopting")
   -- Normal service recovery adopts before reading the new snapshot.
   $host_state.generation = $old_generation + 1
   $mark = log_mark()
@@ -632,6 +659,30 @@ title: "Locally edited bar"
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
   check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
+  -- A hide on the new host is pending when the adoption receipt times out.
+  -- The host can deliver that choice before the recovery timer fires.
+  $host_state.generation = $host_state.generation + 1
+  $host_state.panels.top.mode = "hidden"
+  $host_state.panels.top.visible = false
+  $host_state.pending_top = true
+  $host_state.fail_mode_adopt = true
+  $mark = log_mark()
+  $m = $l.panel_snapshot($m)
+  check($m.mode_generation == nil and $l.panel_pending(merge($m,{sync_needed:false})), "missing restart receipt keeps bounded recovery pending after remount")
+  check($host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "restart fallback cannot undo a pending hide")
+  $host_state.fail_mode_adopt = false
+  -- Both orderings must leave the host showing the choice. First let a
+  -- same-generation snapshot retry while the write is still queued.
+  $queued = $l.panel_snapshot($m)
+  check($queued.mode_generation == $m.panel_generation and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.modes.adopt")) == 2, "snapshot retry preserves a queued hide")
+  -- Now deliver the write before that snapshot, from the same failed state.
+  $mark = log_mark()
+  $pending = merge($intent,{generation:to_string($host_state.generation),output:"o_test_1",mode:"hidden",seq:1})
+  $m = $l.edge_mode_intent($m, $sender, $pending)
+  check($m.response.stored and $m.mode_generation == $pending.generation and $m.mode_seq.top == 1, "in-flight choice recovers the lost receipt before storing")
+  $host_state.pending_top = false
+  $m = $l.panel_snapshot($m)
+  check(data_parse(read_file($mode_path)).modes.top == "hidden" and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.modes.adopt")) == 1, "host and store retain the pending hide after recovery")
   $host_state = $saved_host
   $host_state.generation = nil
   write_file($log, "")

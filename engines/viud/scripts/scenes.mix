@@ -431,7 +431,8 @@ on "shell.panel.changed"
         $settings_revision = ($state.panels.top ?? {}).settings_revision
         $state = schedule_handover($loader.panel_changed($state, $event.args))
         $current_revision = ($state.panels.top ?? {}).settings_revision
-        if $current_revision != nil and $current_revision != $settings_revision then
+        -- A pending restart already tried adoption while accepting this read.
+        if $current_revision != nil and $current_revision != $settings_revision and not $state.mode_retry_needed then
           $state = $loader.retry_edge_modes($state)
         end
       end
