@@ -811,7 +811,8 @@ fn decorated_client_with_a_gap_accepts_content_without_a_configure() {
 
 #[test]
 fn vertical_client_takes_its_committed_height_and_leaves_the_remainder() {
-    for (side, opposite, seam, video_y) in [("top", "bottom", 478, 0), ("bottom", "top", 602, 602)] {
+    for (side, opposite, seam, video_y) in [("top", "bottom", 478, 0), ("bottom", "top", 602, 602)]
+    {
         let (mut h, id, generation, video, surface, _) = fixture();
         let (neighbour, other_generation, other, _) = second_window(&mut h);
         h.client.attach(&surface, 400, 100);
