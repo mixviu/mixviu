@@ -384,7 +384,7 @@ on test.blank
   $out={}
   $key=test_open();$path=test_draft($key);$out.signature=$composers[$key].body;$out.saved=exists($path)
   composer_close($key);$out.cleared={open:$composers[$key]!=nil,draft:exists($path)}
-  $key=test_open();$path=test_draft($key);$composers[$key].body=" \n"
+  $key=test_open();$path=test_draft($key);$composers[$key].body=" \n";$composers[$key].to="  "
   composer_close($key);$out.no_signature={open:$composers[$key]!=nil,draft:exists($path)}
   for $field in ["to","cc","bcc","subject","body"]
     $key=test_open();$composers[$key][$field]="x"
@@ -403,6 +403,9 @@ on test.blank
   $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
   $key=test_open();$path=test_draft($key)
   $entries=[];composer_reconcile();$out.aside={offered:len($compose_restore),draft:exists($path)}
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:nil}]}]
+  $key=composer_open({from:"two@example.test"}).body.window;$composers[$key].revision=1;composer_save($key);$path=test_draft($key)
+  $out.second_signature=$composers[$key].body;composer_close($key);$out.second={open:$composers[$key]!=nil,draft:exists($path)}
   publish_email();reply(0,json_encode($out))
 end
 "#);
@@ -432,6 +435,9 @@ end
     // The account and its signature are gone, so the text that is left is kept.
     assert_eq!(body["aside_signature"], 1);
     assert_eq!(body["aside"], json!({"offered":0,"draft":false}));
+    // The signature of the sender that was chosen, not of the first one.
+    assert_eq!(body["second_signature"], "\n\n-- \nSecond\n");
+    assert_eq!(body["second"], gone);
 }
 
 /// The first window stays when its account goes. An autosave that was still
