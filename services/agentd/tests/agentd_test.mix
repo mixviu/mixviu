@@ -6,7 +6,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- - A private noded broker, the real notifyd, a topic listener and agentd.
 -- - Covers start, ready, a prompt turn's streamed text and stop reason, the
 --   mix-mcp session env, a 2 MiB frame, a busy turn and cancel, a
---   permission answered by the human through notifyd, an allow_once
+--   permission answered directly while notifyd holds it, an allow_once
 --   auto-policy, the AGENT_SELF refusal (an impostor registered under the
 --   session's mcp-s- name), the live-session cap, roots, close, command
 --   ids (a retry replays its receipt, never re-runs), paged reads, and an
@@ -245,7 +245,7 @@ try
   sleep(0.3)
   sleep(0.3)
 
-  -- Permission answered by the human through notifyd.
+  -- The direct response path remains available alongside the notification.
   agent("agent.session.prompt", {session: $s, content: "PERMISSION"})
   check("permission request published", saw("permission " .. $s, ""))
   $nid = nil
@@ -265,7 +265,7 @@ try
   check("the card never offers allow_always", len(filter($card.options, fn($o) = $o.kind == "allow_always")) == 0 and len($card.options) == 2)
   $labels = if $nid != nil then map(call("notify", "notify.get", {id: $nid}).v.actions, fn($x) = $x.id) else [] end
   check("allow_always is never offered as a button", not contains($labels, "always") and contains($labels, "deny"))
-  call("notify", "notify.action", {id: $nid, action: "deny"})
+  agent("agent.permission.respond", {session: $s, request: $card.request, option: "deny"})
   check("the human's answer reached the agent", saw("updated " .. $s .. " ", "agent_message_chunk perm:deny"))
 
   -- The session's own agent cannot act on it (sender mcp-s-<id>-...).

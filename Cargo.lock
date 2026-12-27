@@ -762,6 +762,7 @@ dependencies = [
  "rav1e",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "svg-image",
  "tempfile",
 ]
@@ -6735,6 +6736,7 @@ dependencies = [
  "serde_json",
  "slots",
  "smithay",
+ "testkit",
  "uuid",
  "world",
  "x11-wm",
@@ -10521,6 +10523,7 @@ dependencies = [
  "decor",
  "design",
  "dispatcher",
+ "drivers",
  "frames",
  "image",
  "libc",
@@ -13407,8 +13410,6 @@ dependencies = [
 [[package]]
 name = "zbus"
 version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
 dependencies = [
  "async-broadcast",
  "async-executor",
