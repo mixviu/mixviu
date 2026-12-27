@@ -74,15 +74,9 @@ pub(super) fn entries(files: &[ChatFile]) -> serde_json::Value {
 /// Several times the longest record that maild writes.
 const MAX_RECORD: usize = 64 * 1024;
 
-/// All that is read of a record's entry. Other fields, also those of a newer
-/// maild, are passed over without being kept.
-#[derive(serde::Deserialize)]
-struct Recorded {
-    name: Option<String>,
-}
-
 /// The names in a message's record, for search. Anyone may have written the
-/// message, so a longer record than maild's own is not read.
+/// message, so a longer record than maild's own is not read, and an entry
+/// without a name says nothing about the others.
 pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String> {
     use mail_parser::MimeHeaders;
     let is_record = part.content_type().is_some_and(|kind| {
@@ -93,8 +87,10 @@ pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String>
     if !is_record || part.contents().len() > MAX_RECORD {
         return Vec::new();
     }
-    let entries: Vec<Recorded> = serde_json::from_slice(part.contents()).unwrap_or_default();
-    entries.into_iter().filter_map(|entry| entry.name).collect()
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(part.contents()).unwrap_or_default();
+    let names = entries.iter().filter_map(|entry| entry["name"].as_str());
+    names.map(str::to_owned).collect()
 }
 
 fn sql(error: rusqlite::Error) -> mds::Error {
@@ -422,5 +418,11 @@ mod tests {
         let newer = r#"[{"name":"a","more":{"name":[1]}},{"other":2},{"name":"b"}]"#;
         assert_eq!(names(newer), ["a", "b"]);
         assert!(names("no list").is_empty());
+    }
+
+    #[test]
+    fn a_bad_entry_in_a_record_does_not_hide_the_others() {
+        let mixed = r#"[{"name":"a"},{"name":5},null,"b",[{"name":"c"}],{"name":"d"}]"#;
+        assert_eq!(names(mixed), ["a", "d"]);
     }
 }
