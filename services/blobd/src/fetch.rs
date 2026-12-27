@@ -968,7 +968,7 @@ impl Inner {
                 Err(_) => return, // the semaphore is never closed
             },
         };
-        let (target, owner, away) = {
+        let (target, owner, mut away) = {
             let mut state = self.state.lock().unwrap();
             let Some(entry) = state.entries.get_mut(&hash) else {
                 return;
@@ -984,7 +984,9 @@ impl Inner {
             picked
         };
 
-        let attempt = self.execute(hash, target, owner, away).await;
+        let mut attempt = self
+            .execute(hash, target.clone(), owner.clone(), away)
+            .await;
 
         // Completion: take the entry (its owners froze at this point —
         // later fetches for the same hash start fresh) and release the
@@ -994,8 +996,19 @@ impl Inner {
         // `running` never exceeds `fetch_max_concurrent`. The download
         // is over; `complete()` pins and publishes outside the bound,
         // and its props diff sees the gauge already lowered.
-        let (owners, away) = {
+        let (owners, away) = loop {
             let mut state = self.state.lock().unwrap();
+            // Another node joined after this fetch had settled for the copy
+            // that is here: fetch again as if it were not.
+            let local = attempt.outcome == FetchOutcome::Ok && attempt.origin_used.is_none();
+            if local && !away && state.entries.get(&hash).is_some_and(|entry| entry.away) {
+                drop(state);
+                away = true;
+                attempt = self
+                    .execute(hash, target.clone(), owner.clone(), away)
+                    .await;
+                continue;
+            }
             let asked = state
                 .entries
                 .remove(&hash)
@@ -1003,7 +1016,7 @@ impl Inner {
                 .unwrap_or_default();
             state.running = state.running.saturating_sub(1);
             drop(permit);
-            asked
+            break asked;
         };
 
         self.complete(hash, attempt, owners, away).await;
