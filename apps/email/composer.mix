@@ -231,7 +231,7 @@ fn composer_attachments($command,$a)
     if $command=="email.compose.attachment.add" then $c.attachments=unique(concat($c.attachments,$a.paths))
     elif not contains($c.attachments,$a.path) then return wire_refuse("NOT_FOUND","No such attachment")
     else $c.attachments=filter($c.attachments,fn($p)=$p!=$a.path) end
-    $c=composer_files($c,true);$c.revision=$c.revision+1;$composers[$key]=$c;composer_save($key)
+    $c=composer_files($c,true);$c.revision=$c.revision+1;$composers[$key]=$c;composer_autosave($key)
     return {rc:0,body:{compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end
 end
@@ -321,7 +321,7 @@ fn composer_command($key,$id)
     $composers[$key].chooser=true;$composers[$key].chooser_instance=($composers[$key].chooser_instance ?? 0)+1
     return {rc:0,body:{executed:$id}}
   end
-  if $id=="compose.attachments.clear" then $composers[$key].attachments=[];$composers[$key]=composer_files($composers[$key]);$composers[$key].revision=$composers[$key].revision+1;composer_save($key);return {rc:0,body:{executed:$id}} end
+  if $id=="compose.attachments.clear" then $composers[$key].attachments=[];$composers[$key]=composer_files($composers[$key]);$composers[$key].revision=$composers[$key].revision+1;composer_autosave($key);return {rc:0,body:{executed:$id}} end
   if contains(["compose.undo","compose.redo","compose.cut","compose.copy","compose.paste"],$id) then
     $composers[$key].edit_serial=($composers[$key].edit_serial ?? 0)+1;$composers[$key].edit_command=split($id,".")[1];return {rc:0,body:{executed:$id}}
   end
