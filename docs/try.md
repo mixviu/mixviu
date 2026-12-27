@@ -133,7 +133,7 @@ upgrade commands. Upgrade refuses a running trial.
 Allow at least 6 GiB free on the trial filesystem and an internet connection
 for Arch. The script checks the full allowance again when resuming before
 the release switch. This estimate still needs a physical measurement.
-Upgrade keeps the account, `/home/mix`, device groups, installed extras,
+Upgrade keeps the account, its home folder, device groups, installed extras,
 VT and scale. Only upgrade can switch release source or signer. A new
 upgrade defaults to the release selected by this `mixit`. Use `--version V`
 to select another release. For a signed local candidate, use the

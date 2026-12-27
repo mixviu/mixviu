@@ -433,7 +433,7 @@ end
 fn describe_upgrade($s,$u,$key)
   print("Upgrade MixViu " .. $u.from .. " to " .. $u.to .. " from step " .. $u.step)
   print("  Current signer " .. $s.release_key .. ", new signer " .. $key)
-  print("  Keep /home/mix, account, device groups, VT" .. to_string($s.vt) .. ", scale " .. to_string($s.scale) .. " and installed extras")
+  print("  Keep the home folder, account, device groups, VT" .. to_string($s.vt) .. ", scale " .. to_string($s.scale) .. " and installed extras")
   print("  Update Arch and clear its package cache. Allow 6 GiB free. Arch packages stay updated on rollback.")
   print("  Save settings and empty /root/release before installing. Start and probe the signed desktop, then prune old versions, staging and profile copies.")
 end
