@@ -572,9 +572,7 @@ impl LayerProgram for ToastProgram {
         for message in messages.into_iter().filter(|_| interactive) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self
-                    .send
-                    .send(Outgoing::Fire(to.into(), command.into(), body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
             entry.1.update(message);
         }
@@ -735,6 +733,71 @@ pub(super) mod tests {
             scale: 1.0,
         };
         (program, ctx, info)
+    }
+
+    #[tokio::test]
+    async fn toast_key_activation_reaches_the_scene_with_its_input_header() {
+        let (mut program, ctx, mut info) = handover_fixture();
+        let (send, outgoing) = tokio::sync::mpsc::unbounded_channel();
+        program.send = send;
+        program.setup(&ctx);
+        toolkit::drive::install(&ctx, "shell");
+        (info.width, info.height) = program.presentation(&ctx, &info).size.unwrap();
+        let size = egui::vec2(info.width as f32, info.height as f32);
+        let draw = |program: &mut ToastProgram, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let _answers = toolkit::drive::logic(&ctx);
+        };
+        for _ in 0..3 {
+            draw(&mut program, vec![]);
+        }
+        let layout = program.views["test"].1.layout();
+        let button = layout.placed.iter().find(|item| item.id == "b0").unwrap();
+        let focus = egui::Id::unique(("scene-node", &button.key));
+        ctx.memory_mut(|m| m.request_focus(focus));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut program, vec![enter]);
+        ctx.memory_mut(|m| m.request_focus(focus));
+        let key = json!({"key": "Space"});
+        assert!(toolkit::drive::request(&ctx, 1, "ui.key", &key).is_none());
+        for _ in 0..6 {
+            draw(&mut program, vec![]);
+        }
+
+        // Drain after the input passes. Check what the behaviour actually gets.
+        let broker = test_broker::Broker::start();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let (_scene, mut events, listener) = idle_bus::native(&broker, "scene-toast").await;
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            Arc::new(Mutex::new(State::new())),
+            outgoing,
+            incoming,
+        ));
+        for input in ["physical", "bus"] {
+            let event = idle_bus::ready("toast", events.recv()).await.unwrap();
+            assert_eq!(event.command, "toast.press0");
+            assert_eq!(event.header("viu_input"), Some(input));
+        }
+        task.abort();
+        forward.abort();
+        listener.abort();
     }
 
     fn open_notes(state: &mut State) {
