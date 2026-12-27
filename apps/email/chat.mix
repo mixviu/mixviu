@@ -40,6 +40,11 @@ fn open_pane($s,$e)
   elif $s.active!=$slot then
     $p.reload=true
     $p.meta_due=true
+  elif not $p.loaded and $p.running==nil then
+    -- It failed to load before: opening it again is asking again.
+    $p.note=""
+    $p.meta_due=true
+    if $p.window==nil then $p.window=window($p.id,"tail") end
   end
   $s.panes[$slot]=$p
   $s.active=$slot
@@ -125,7 +130,10 @@ fn exact($p,$seq,$line)
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
+  $sending=$p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
+  -- My line has arrived past the end of an old place: go to it, or it seems lost.
+  if $sending and $p.pending==nil and $p.detached and $seq>($p.upper ?? 0) then return newest($p) end
   if $seq>$p.lower and (not $p.detached or $seq<=($p.upper ?? 0)) then
     $p.lines=merge_lines($p.lines,[$line])
   end
@@ -139,6 +147,20 @@ fn send_args($p)
   $args={lineId:$line.lineId,text:$line.text}
   if len($line.files)>0 then $args.files=map($line.files,fn($f)=$shape.file_fields($f)) end
   return merge($args,$line.target ?? {id:$p.id})
+end
+fn newest($p)
+  $p.hold_history=false
+  if $p.detached then
+    $p.detached=false
+    $p.upper=nil
+    $p.loaded=false
+    $p.match=nil
+    $p.window=window($p.id,"tail")
+  else
+    $p.jump=$p.jump+1
+    $p.arrivals={}
+  end
+  return $p
 end
 fn blocked($p,$enabled,$text)
   if byte_length($text)>65536 then return "This line is too long for chat." end
@@ -162,6 +184,9 @@ fn submit($p,$enabled,$e,$now)
   if $enabled then $p.files=[] end
   $p.mutation="send"
   $p.note=""
+  -- Sending goes to the end of the chat, where the line lands. From an old
+  -- place that waits for the receipt, so the pane is not emptied meanwhile.
+  if $p.id!=nil and not $p.detached and not $p.bottom then $p=newest($p) end
   return $p
 end
 fn plan($p,$active,$focused)
@@ -594,17 +619,7 @@ fn interact($p,$e,$enabled,$now)
       $p.hold_history=$p.bottom
     end
   elif $e.kind=="newer" and $p.id!=nil then
-    $p.hold_history=false
-    if $p.detached then
-      $p.detached=false
-      $p.upper=nil
-      $p.loaded=false
-      $p.match=nil
-      $p.window=window($p.id,"tail")
-    else
-      $p.jump=$p.jump+1
-      $p.arrivals={}
-    end
+    $p=newest($p)
   elif $e.kind=="timer" and $p.pending!=nil and $p.pending.lineId==$e.lineId and $p.pending.deadline==$e.deadline and $now>=$e.deadline then
     $p.pending.expired=true
   end

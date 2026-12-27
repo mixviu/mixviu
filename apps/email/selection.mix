@@ -66,6 +66,10 @@ fn selection_folder($action,$command,$args,$event)
   $data=$wire_data[$active] ?? {}
   $inbox=$selection_chat.inbox($data.boxes ?? [])
   $mixed=$box==$inbox and $selection_chat.availability($wire_sessions[$active]).read
+  if $mixed and $data.select_waiting==true then
+    $status="The list is being read again. Try in a moment."
+    return {rc:10,body:{error_code:"BUSY",message:$status}}
+  end
   if $count>5000 and not $mixed then $status=grouped($count).." emails is more than 5,000 at once; nothing was changed.";return {rc:0,body:{}} end
   $token=if $event==nil then nil else $event.headers["viu-call"] end
   if $token!=nil and not viu_reply("hold",$token,{}) then return {rc:10,body:{error_code:"BUSY",message:"Request receipt unavailable."}} end

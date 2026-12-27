@@ -196,6 +196,27 @@ $before=$wire_sequence
 chat_owner_shown()
 equal($wire_sequence,$before)
 
+-- Select all after a live line: the list is read again, and only then acted on.
+populate(20)
+$chat_live.queued={};$chat_live.armed=false;$chat_live.running=nil
+tick_chat("server","chat-2",101)
+chat_live_timer($timers["email-chat-events"])
+complete_live({"chat-2":row("chat-2",101)})
+equal($wire_data.local.mixed.stale,true)
+$mail_everything=false
+$wire_data.local.select_waiting=true
+wire_refresh_list("local")
+$id=$wire_waiting[len($wire_waiting)-1]
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:10,body:{error_code:"SERVER",message:"No answer"}}})
+equal([$wire_data.local.select_waiting,$wire_data.local.mixed.stale],[false,true])
+$wire_data.local.select_state="page";$wire_data.local.select_waiting=true
+wire_refresh_list("local")
+$id=$wire_waiting[len($wire_waiting)-1]
+equal($wire_pending[$id].purpose,"refresh-list")
+$fresh=merge(delete($wire_data.local.mixed,"stale"),{queryState:"newer"})
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{emails:$mail_emails,total:$total,offset:0,mixed:$fresh}}})
+equal([$wire_data.local.select_waiting,$wire_data.local.select_state,$wire_data.local.mixed.stale],[false,"newer",nil])
+
 -- A failed batch reads the list again once, and doesn’t repeat by itself.
 populate(20)
 $chat_live.queued={};$chat_live.armed=false;$chat_live.running=nil

@@ -152,6 +152,8 @@ fn chat_live_finished($request,$answer,$sequence)
       $next=$owned_chat_live.reconcile($data.mixed,$data.list_args ?? {},$mail_emails,$answer.body.meta.list,$request.batch)
       if $next.changed then
         $wire_data[$active].mixed=$next.page
+        -- Changed here, so the server knows this list under another state now.
+        $wire_data[$active].mixed.stale=true
         $rows=$owned_chat_view.rows($active,$next.page,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
         $total=$next.page.total
         $wire_data[$active].total=$total

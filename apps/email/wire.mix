@@ -435,6 +435,10 @@ fn wire_apply_completed($d)
     return
   end
   if contains(["list","refresh-list"],$job.purpose) and $wire_list_targets[$job.account]!=$id then return end
+  -- Not read after all: the next action says the list changed, and Select all asks again.
+  if $answer.rc!=0 and contains(["list","refresh-list"],$job.purpose) and ($wire_data[$job.account] ?? {}).select_waiting==true then
+    $wire_data[$job.account].select_waiting=false
+  end
   if contains(["events","contacts"],$job.purpose) and $wire_pim_targets[$job.account.."/"..$job.purpose]!=$id then return end
   if $answer.rc==0 and $answer.session!=nil then
     $wire_sessions[$job.account]=$answer.session
@@ -528,6 +532,10 @@ fn wire_apply_completed($d)
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     if $answer.body.mixed!=nil then $rows=$wire_chat_view.rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp)) end
     $wire_data[$job.account].mixed=$answer.body.mixed
+    if $wire_data[$job.account].select_waiting==true then
+      $wire_data[$job.account].select_waiting=false
+      $wire_data[$job.account].select_state=($answer.body.mixed ?? {}).queryState
+    end
     $recent=($wire_data[$job.account] ?? {}).recent ?? [];$sent=(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="sent"
     for $email in $mail_emails
       for $address in (if $sent then concat($email.to ?? [],$email.cc ?? []) else $email.from ?? [] end)
