@@ -1862,10 +1862,13 @@ fn render_picked(
                 || i.pointer.any_down()
                 || i.pointer.any_pressed()
                 || i.events.iter().any(|e| {
+                    // Alt's own key event is the tap, not a use of Alt.
+                    if let egui::Event::Key { key, pressed, .. } = e {
+                        return *pressed && !matches!(key, Key::AltLeft | Key::AltRight);
+                    }
                     matches!(
                         e,
-                        egui::Event::Key { pressed: true, .. }
-                            | egui::Event::Text(_)
+                        egui::Event::Text(_)
                             | egui::Event::PointerButton { pressed: true, .. }
                             | egui::Event::MouseWheel { .. }
                     )
