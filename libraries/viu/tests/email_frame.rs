@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -493,7 +493,7 @@ fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     program.source.push_str(r#"
 on test.ready
   $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
-  $wire_views.a={state:"ready",unread:1};$connected=true
+  $wire_views.a={state:"ready",unread:1};$connected=true;$tree_open=["a"]
   $boxes=[{id:"inbox",name:"Inbox",role:"inbox",parentId:nil,totalEmails:1,unreadEmails:1}]
   $mail_emails=[{id:"e1",subject:"Hello",from:[{name:"Example",email:"sender@example.test"}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
   $wire_data.a={boxes:$boxes,emails:$mail_emails};$box="inbox";$rows=gold_rows($mail_emails);$total=1
@@ -708,6 +708,115 @@ end
     assert!(view.geometry.contains_key("compose-error"));
     assert!(view.geometry["compose-body"].bottom() <= view.geometry["compose-footer"].top() + 1.0);
     assert!(view.geometry["compose-error"].bottom() < 701.0);
+}
+
+#[test]
+fn long_emails_open_and_leave_the_window_working() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+on test.long
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:"ready",unread:0};$connected=true;$mode="mail"
+  $message={id:"e1",subject:"Long",from:[{email:"sender@example.test"}]}
+  $message[$event.args.part]=repeat("Zoë wrote a line.\n",$event.args.lines)
+  $reader_markdown=$event.args.markdown
+  publish_email();reply(0,"{}")
+end
+on test.long_fields
+  $long=repeat("🙂 long ",2000);$mode=$event.args.mode;$status=$long
+  $entries=[{id:"a",name:$long,label:$long,user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:$event.args.state,error:$long,unread:0};$connected=true
+  $boxes=[{id:"inbox",name:$long,role:"inbox"}];$box="inbox"
+  $mail_emails=[{id:"e1",subject:$long,from:[{name:$long,email:$long}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
+  $rows=gold_rows($mail_emails);$total=1
+  $message={id:"e1",subject:$long,from:[{name:$long,email:$long}],to:map(range(1,3000),fn($n)={email:"user"..to_string($n).."@example.test"}),text:"Body",
+    attachments:[{partId:"1",blobId:"b",name:$long,type:"image/png",size:1}]}
+  $wire_data.a={boxes:$boxes,emails:$mail_emails,box:"inbox",
+    calendars:[{id:"c",name:$long}],calendar:"c",open_event:"v",
+    events:[{id:"v",title:$long,start:"2026-11-07T08:00:00Z",end:"2026-11-07T09:00:00Z",calendarId:"c",data:{description:$long}}],
+    books:[{id:"k",name:$long}],book:"k",open_contact:"p",
+    contacts:[{id:"p",name:$long,email:$long,phone:$long,company:$long,addressBookId:"k",data:{emails:{x:{address:$long}}}}]}
+  $reader_transfers.a={e1:{"1":{state:"failed",detail:$long}}}
+  $preview_owner={account:"a",generation:$wire_generations.a ?? 0,email:"e1",ticket:nil};$preview_entries={b:{state:"failed",reason:$long}}
+  -- The two search boxes keep what is typed, so they refuse what they cannot show.
+  for $id in ["contact-filter","search-mail"]
+    if surface_intent({id:$id,action:"change",value:$long}).rc!=10 then raise("TEST",$id.." took a long value") end
+  end
+  publish_email();reply(0,"{}")
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let draw = |model: Value, what: &str| {
+        let mut view = viu::gold_frame::mount(&bundle.scene, model)
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    // Whatever a sender, a server or a calendar can write, 18 kB of it.
+    for (mode, state) in [
+        ("mail", "ready"),
+        ("calendar", "ready"),
+        ("contacts", "ready"),
+        ("mail", "failed"),
+    ] {
+        runtime
+            .event(
+                "test.long_fields".into(),
+                json!({"mode":mode,"state":state}),
+            )
+            .unwrap();
+        let model = complete(&runtime, &rx).model.unwrap();
+        assert!(
+            model["values"]["message-subject"]
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
+        draw(model, &format!("long fields, {mode}, {state}"));
+    }
+    // 5 kB, 95 kB and 950 kB (the app holds no text over 1 MiB), as plain text, as
+    // formatted text and as HTML source.
+    for (part, markdown) in [("text", false), ("text", true), ("html", false)] {
+        for lines in [300, 5_000, 50_000] {
+            runtime
+                .event(
+                    "test.long".into(),
+                    json!({"part":part,"markdown":markdown,"lines":lines}),
+                )
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let shown = model["values"]["message-body"].as_str().unwrap();
+            assert!(shown.starts_with("Zoë wrote a line.\n"));
+            assert_eq!(
+                shown.contains("too long to show in full"),
+                lines == 50_000,
+                "{part} with {lines} lines"
+            );
+            draw(model, &format!("{part} with {lines} lines"));
+        }
+    }
 }
 
 #[test]

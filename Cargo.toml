@@ -239,6 +239,8 @@ input = { path = "vendor/input" }
 dirs-sys = { path = "vendor/dirs-sys" }
 # maild's MIME depth and part-count limits (MixViu vendor/mail-parser/PATCHES.md).
 mail-parser = { path = "vendor/mail-parser" }
+# RUSTSEC-2026-0724 on the 5.x line, which accesskit still needs (vendor/zbus/PATCHES.md).
+zbus = { path = "vendor/zbus" }
 
 [patch."https://github.com/raphamorim/rio"]
 teletypewriter = { path = "vendor/teletypewriter" }

@@ -46,11 +46,12 @@ pub(crate) fn concrete(pattern: &str) -> String {
         .split('.')
         .map(|part| match part {
             "<connector>" => "HDMI-A-1",
-            "<panel>" | "<horizontal_panel>" => "top",
+            "<panel>" | "<horizontal_panel>" | "<edge>" => "top",
             "<tablet>" => "pen",
             "<app>" => "term",
             "<action>" => "nav.back",
             "<name>" => "browser",
+            "<group>" => "fixture",
             "<category>" => "web",
             "<desktop_id>" => "org.example.Clock.desktop",
             "<token>" => token,
@@ -112,6 +113,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
         Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
+        Kind::ImportMarker => json!({"state":"pending","claims":["window.gaps"]}),
         Kind::WindowRule => json!({"app_id":"mixviu.term","workspace":"last"}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
@@ -334,9 +336,9 @@ fn the_counts_match_the_design() {
         ("menu", (1, 0)),
         ("network+", (2, 2)),
         ("power", (6, 2)),
-        ("shell", (16, 0)),
+        ("shell", (17, 0)),
         ("sound", (13, 7)),
-        ("state", (2, 0)),
+        ("state", (3, 0)),
         ("system", (4, 4)),
         ("terminal", (14, 0)),
         ("time+", (9, 0)),
@@ -355,10 +357,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 175);
+    assert_eq!(desktop.len(), 177);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 160);
-    assert_eq!(keys().len(), 214);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 162);
+    assert_eq!(keys().len(), 216);
 }
 
 #[test]
@@ -794,6 +796,26 @@ fn c8_is_enforced_on_write_and_a_stored_conflict_still_loads() {
     )
     .unwrap();
     assert!(constraint::conflicts(&fixed).is_empty());
+}
+
+#[test]
+fn edge_modes_accept_only_scene_modes_and_null_restores_the_scene_default() {
+    for edge in ["top", "bottom", "left", "right"] {
+        let key = format!("shell.edges.{edge}.mode");
+        assert_eq!(effective(&Values::new(), &key), Some(Value::Null));
+        for mode in ["hidden", "pinned", "docked"] {
+            let values = set(&[(&key, json!(mode))]).unwrap();
+            assert_eq!(values[&key], mode);
+            let clear = Values::from([(key.clone(), Value::Null)]);
+            let reset = apply(&values, &clear, &[]).unwrap();
+            assert!(reset.is_empty());
+            assert_eq!(effective(&reset, &key), Some(Value::Null));
+        }
+        let error = set(&[(&key, json!("dock"))]).unwrap_err();
+        assert!(error[0].message.contains("hidden, pinned, docked"));
+    }
+    let error = set(&[("shell.edges.centre.mode", json!("pinned"))]).unwrap_err();
+    assert!(error[0].message.contains("top, bottom, left, right"));
 }
 
 #[test]

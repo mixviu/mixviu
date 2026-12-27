@@ -80,6 +80,12 @@ fn dp_enabled($state,$id)
   end
   return true
 end
+-- A held key runs an on/off command once; other commands repeat with the key.
+fn dp_binding($id,$chord)
+  $binding={id:$id,chord:$chord}
+  if starts_with($id,"view.toggle-") or $id=="theme.mode-toggle" then $binding.repeat=false end
+  return $binding
+end
 fn dp_command($state,$contract,$id)
   $a=filter($contract.actions,fn($a)=$a.id==$id)[0]
   if $a==nil then raise("UNKNOWN_ACTION",$id) end
