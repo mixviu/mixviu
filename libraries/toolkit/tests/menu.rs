@@ -1563,24 +1563,19 @@ fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
 
 /// Linux reports Super as a key and in no modifier.
 #[test]
-fn alt_with_another_held_key_opens_menus_only_when_that_is_alt() {
-    for (other, opens) in [
-        (Key::SuperLeft, false),
-        (Key::SuperRight, false),
-        (Key::AltRight, true),
-    ] {
-        for other_first in [true, false] {
+fn alt_with_super_held_does_not_open_menus() {
+    for other in [Key::SuperLeft, Key::SuperRight] {
+        for super_first in [true, false] {
             let mut h = window();
-            let order = if other_first {
-                [other, Key::AltLeft]
-            } else {
-                [Key::AltLeft, other]
-            };
-            for key in order {
-                h.event(key_event(key, true, Modifiers::NONE));
-                if key == Key::AltLeft {
-                    h.event(Event::ModifiersChanged(Modifiers::ALT));
-                }
+            if super_first {
+                h.event(key_event(other, true, Modifiers::NONE));
+                h.run_steps(1);
+            }
+            h.event(key_event(Key::AltLeft, true, Modifiers::NONE));
+            h.event(Event::ModifiersChanged(Modifiers::ALT));
+            h.run_steps(1);
+            if !super_first {
+                h.event(key_event(other, true, Modifiers::ALT));
                 h.run_steps(1);
             }
             h.event(key_event(Key::AltLeft, false, Modifiers::ALT));
@@ -1588,13 +1583,30 @@ fn alt_with_another_held_key_opens_menus_only_when_that_is_alt() {
             h.run_steps(1);
             h.event(key_event(other, false, Modifiers::NONE));
             h.run();
-            assert_eq!(
-                menu::is_open(&h.ctx),
-                opens,
-                "{other:?}, first={other_first}"
+            assert!(
+                !menu::is_open(&h.ctx),
+                "{other:?}, super_first={super_first}"
             );
         }
     }
+}
+
+/// The modifier stays until the last of the two is up.
+#[test]
+fn a_tap_of_both_alt_keys_opens_menus() {
+    let mut h = window();
+    h.event(key_event(Key::AltLeft, true, Modifiers::NONE));
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(1);
+    h.event(key_event(Key::AltRight, true, Modifiers::ALT));
+    h.run_steps(1);
+    h.event(key_event(Key::AltLeft, false, Modifiers::ALT));
+    h.run_steps(1);
+    assert!(!menu::is_open(&h.ctx));
+    h.event(key_event(Key::AltRight, false, Modifiers::ALT));
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+    assert!(menu::is_open(&h.ctx));
 }
 
 /// The compositor sends leave and enter when it takes a chord while Alt is down.
@@ -1615,6 +1627,7 @@ fn a_chord_the_compositor_takes_does_not_open_menus() {
             h.input_mut().events.push(event);
             if split_frames {
                 h.run_steps(1);
+                assert!(!menu::is_open(&h.ctx), "opened between leave and enter");
             }
         }
         h.run_steps(1);

@@ -666,6 +666,9 @@ impl AltGate {
                     };
                 }
                 egui::Event::ModifiersChanged(modifiers) if !modifiers.alt => {
+                    // Alt goes up before the modifiers clear. Still down, it is
+                    // the window losing the keyboard, not a tap.
+                    over |= input.key_down(Key::AltLeft) || input.key_down(Key::AltRight);
                     self.block = AltBlock::None;
                 }
                 egui::Event::ModifiersChanged(_) if self.block == AltBlock::UntilFocusModifiers => {
