@@ -129,7 +129,9 @@ fn shell_button_default_geometry() {
             "notes" => "fbc610ecdf3d606ce800acd6407fda8234909eced873d2d83af30bedd1fb6b2a",
             "volume" => "9226836fdf6b1918bef3751201fa24c31abc2271d46d786b8fe192dd487a9cce",
             "calendar" => "8c29582f932fcb8331b21a3a894eba4f36706c8fabd4e267cd1fe7430f038d08",
-            "workspace-rename" => "a863f0c9b03653e32bdb7df8493fe7363e46a9b44730c0d41b2042d4d450f4d9",
+            "workspace-rename" => {
+                "a863f0c9b03653e32bdb7df8493fe7363e46a9b44730c0d41b2042d4d450f4d9"
+            }
             "network" => "803b1dc3a4c4988599189346e1a28bdbcc2d118159838fe84701f2c5a92a25a8",
             "editor" => "b94acb040c983ad50a0d718abe635046a7904910ec8fdad47fc62fcaeeb5ef9d",
             "installed" => "bb3b0ec4a499edabf5f01dc4819c77553572c7738a6bc9fe7fdfb7023d517da4",
@@ -143,57 +145,60 @@ fn shell_button_default_geometry() {
 #[test]
 fn shell_button_labels_fit() {
     let mut failures = Vec::new();
-        scenes(&[1., 1.5, 2., 3., 0.5], |name, scale, scene, output| {
-            let placed = &scene.layout().placed;
-            let mut seen = 0;
-            for (i, item) in placed.iter().enumerate() {
-                for other in &placed[..i] {
-                    assert!(
-                        item.parent != other.parent || !item.rect.intersect(other.rect).is_positive(),
-                        "{name} {scale} {item:?} overlaps {other:?}"
-                    );
-                }
-                let node = node_of(scene, item).unwrap();
-                if node.family != "button" {
-                    continue;
-                }
-                let icon = toolkit::Icon::from_name(port_text(node, "icon"));
-                let label = crate::view::button_label(node, icon);
-                if label.is_empty() {
-                    continue;
-                }
-                seen += 1;
-                let case = format!("{name} {scale} {label} {:?}", item.rect);
-                let Some((text, clip)) = output.shapes.iter().find_map(|s| {
-                    let egui::Shape::Text(t) = &s.shape else {
-                        return None;
-                    };
-                    (t.galley.job.text == label && item.rect.contains(t.pos + t.galley.size() * 0.5))
-                        .then_some((t, s.clip_rect))
-                }) else {
-                    failures.push(format!("{case} missing"));
-                    continue;
-                };
-                let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
-                if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
-                    failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
-                }
-                let size = if port_text(node, "button_style") == "panel" {
-                    scene.text_styles().ui.size
-                } else {
-                    button_tokens::LABEL_SIZE * scale
-                };
-                assert_eq!(text.galley.job.sections[0].format.font_id.size, size, "{case}");
+    scenes(&[1., 1.5, 2., 3., 0.5], |name, scale, scene, output| {
+        let placed = &scene.layout().placed;
+        let mut seen = 0;
+        for (i, item) in placed.iter().enumerate() {
+            for other in &placed[..i] {
+                assert!(
+                    item.parent != other.parent || !item.rect.intersect(other.rect).is_positive(),
+                    "{name} {scale} {item:?} overlaps {other:?}"
+                );
             }
-            let expected = match name {
-                "toast" | "notes" | "network" => 4,
-                "volume" => 6,
-                "calendar" => 1,
-                "workspace-rename" | "editor" => 2,
-                "installed" | "fork" => 11,
-                _ => unreachable!(),
+            let node = node_of(scene, item).unwrap();
+            if node.family != "button" {
+                continue;
+            }
+            let icon = toolkit::Icon::from_name(port_text(node, "icon"));
+            let label = crate::view::button_label(node, icon);
+            if label.is_empty() {
+                continue;
+            }
+            seen += 1;
+            let case = format!("{name} {scale} {label} {:?}", item.rect);
+            let Some((text, clip)) = output.shapes.iter().find_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else {
+                    return None;
+                };
+                (t.galley.job.text == label && item.rect.contains(t.pos + t.galley.size() * 0.5))
+                    .then_some((t, s.clip_rect))
+            }) else {
+                failures.push(format!("{case} missing"));
+                continue;
             };
-            assert_eq!(seen, expected, "{name} at {scale}");
-        });
+            let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+            if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
+                failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
+            }
+            let size = if port_text(node, "button_style") == "panel" {
+                scene.text_styles().ui.size
+            } else {
+                button_tokens::LABEL_SIZE * scale
+            };
+            assert_eq!(
+                text.galley.job.sections[0].format.font_id.size, size,
+                "{case}"
+            );
+        }
+        let expected = match name {
+            "toast" | "notes" | "network" => 4,
+            "volume" => 6,
+            "calendar" => 1,
+            "workspace-rename" | "editor" => 2,
+            "installed" | "fork" => 11,
+            _ => unreachable!(),
+        };
+        assert_eq!(seen, expected, "{name} at {scale}");
+    });
     assert!(failures.is_empty(), "{failures:#?}");
 }

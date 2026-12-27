@@ -497,7 +497,10 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
             fixture.paired_layout(380, 1.);
             let layout = fixture.program.views["test"].1.layout();
             let last = layout.nodes["b3"];
-            let scroll = layout.lists.get("card").map_or(0., |area| area.max_scroll());
+            let scroll = layout
+                .lists
+                .get("card")
+                .map_or(0., |area| area.max_scroll());
             let end = last.translate(vec2(0., -scroll));
             assert!(layout.nodes["root"].contains_rect(end), "{last:?} {scroll}");
         }
