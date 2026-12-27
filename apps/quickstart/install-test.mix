@@ -351,6 +351,8 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
     {name:"no store",versions:[],dry:true},
     {name:"malformed store",versions:[],malformed:true,dry:true,blocked:true},
     {name:"unreadable store",versions:[],unreadable:true,blocked:true},
+    {name:"store that is a broken link",versions:[],broken:"store",dry:true,blocked:true},
+    {name:"profile that is a broken link",versions:[10],broken:"profile",blocked:true},
     {name:"empty answer",versions:[12],answer:"",dry:true,blocked:true},
     {name:"answer that is not a number",versions:[12],answer:"{}",blocked:true}
   ]
@@ -366,6 +368,11 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
       if $case.malformed then write_file($bad_file,"{ broken")
       else symlink("missing.conf.mix",$bad_file) end
     end
+    if $case.broken == "profile" then symlink("missing",$fixture.settings_root .. "/old") end
+    if $case.broken == "store" then
+      $fixture.settings_root = $fixture.settings_root .. "/store"
+      symlink("missing",$fixture.settings_root)
+    end
     $fixture.settings_answer = $case.answer
     $fixture.commands = []
     $fixture.steps = []
@@ -380,12 +387,14 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
       if $case.blocked then
         if $case.malformed or $case.unreadable then
           rejected($call,"SETTINGS","/etc/mix/settingsd/bad/desktop.conf.mix")
+        elif $case.broken != nil then
+          rejected($call,"SETTINGS",if $case.broken == "store" then "/etc/mix/settingsd must be a directory" else "/etc/mix/settingsd/old is a broken link" end)
         elif $case.answer != nil then
           rejected($call,"SETTINGS","no usable answer")
         else
           $message = rejected($call,"SETTINGS","sudo pct listsnapshot 246")
           expect(contains($message,"registry 12") and contains($message,"supports registry 10") and
-            contains($message,"Nothing has changed") and contains($message,"takes the whole guest back"),$message)
+            contains($message,"Nothing has changed, and --force does not skip this check") and contains($message,"takes the whole guest back"),$message)
         end
       else
         $call()
