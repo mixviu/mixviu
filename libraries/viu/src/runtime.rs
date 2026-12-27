@@ -1063,7 +1063,10 @@ mod tests {
     #[test]
     fn a_load_error_names_the_app_file_and_its_own_line() {
         for (behaviour, fault) in [
-            ("-- first line\n$args = $app_args\n$startup = $app_startup\n", None),
+            (
+                "-- first line\n$args = $app_args\n$startup = $app_startup\n",
+                None,
+            ),
             ("$x = [1 2]\n", Some(1)),
             ("-- first line\n\n$x = [1 2]\n", Some(3)),
             ("-- first line\n$x = \"never closed\n", Some(2)),
