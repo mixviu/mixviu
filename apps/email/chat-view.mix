@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 $chat_wire=require("chat-wire.mix")
+$protocol=require("protocol.mix")
+$chat=require("chat.mix")
 
 fn availability($session)
   return $chat_wire.support($session)
@@ -19,4 +21,31 @@ fn list_args($args,$session,$inbox,$show)
     return $args
   end
   return merge($args,{chat_show:$show ?? "all"})
+end
+fn mail_ids($page)
+  return filter($page.ids,fn($id)=$page.chats[$id]==nil)
+end
+fn fetch_list($entry,$session,$args)
+  $query=$protocol.list_query($session,$args)
+  $query[$chat_wire.capability()]={show:$args.chat_show}
+  $result=$chat_wire.execute($entry,$session,"query",$query)
+  if $result.rc!=0 then return $result end
+  $r=$result.body
+  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
+end
+fn chat_row($account,$r,$date)
+  $topic=if trim($r.topic)=="" then "Chat" else $r.topic end
+  $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
+  $markers=["message-square"]
+  if $r.stuck!=nil then push($markers,"circle-alert") end
+  return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
+    cells:[$topic,$peer,$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
+end
+fn rows($account,$mixed,$mail_rows,$date)
+  if $mixed==nil then return $mail_rows end
+  $by={}
+  for $r in $mail_rows
+    $by[$r.key]=$r
+  end
+  return map($mixed.ids,fn($id)=if $mixed.chats[$id]==nil then $by[$id] else chat_row($account,$mixed.chats[$id],$date($mixed.chats[$id].newestAt)) end)
 end

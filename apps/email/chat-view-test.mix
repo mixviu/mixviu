@@ -24,3 +24,13 @@ equal($policy.list_args($args,$known,"inbox","all").chat_show,"all")
 equal($policy.list_args($args,$known,"elsewhere","all"),$args)
 equal($policy.list_args($args,$known,"inbox","mail"),$args)
 print("chat view: unsupported sessions keep the mail model and query")
+$r={id:"chat-id",topic:"",peer:{email:"sam@example.com",name:"Sam"},newestAt:"today",unread:2,stuck:{seq:1}}
+$mixed={ids:["chat-email","mail"],chats:{"chat-email":$r},total:2}
+equal($policy.mail_ids($mixed),["mail"])
+$view=$policy.rows("local",$mixed,$model.native_table.rows,fn($date)=$date)
+equal($view[0].key,json_encode(["local","chat-id"]))
+equal($view[0].cells,["Chat","Sam","today"])
+equal($view[0].markers[0],["message-square","circle-alert"])
+equal($view[0].strong,true)
+equal($view[1],$model.native_table.rows[0])
+print("chat view: the mixed page skips chat Email/get and draws keyed chat rows")

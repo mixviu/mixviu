@@ -5,6 +5,7 @@
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
+$wire_chat_view=require("chat-view.mix")
 $wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
@@ -43,7 +44,12 @@ fn wire_schedule($command,$args,$event,$purpose)
     if $entry.enabled==false then return wire_refuse("NOT_CONNECTED","Not connected") end
     if $command!="email.account.connect" and $wire_sessions[$id]==nil then return wire_refuse("NOT_CONNECTED","Not connected") end
     if $command=="email.list" then $args.mailbox=$args.mailbox ?? ($wire_data[$id] ?? {}).box ?? (if $id==$active then $box else nil end) end
-    if contains(["email.list","email.search"],$command) then $args.limit=$args.limit ?? $mail_settings.page_size end
+    if contains(["email.list","email.search"],$command) then
+      $args.limit=$args.limit ?? $mail_settings.page_size
+      $args=delete($args,"chat_show")
+      $inbox=filter(($wire_data[$id] ?? {}).boxes ?? [],fn($b)=$b.role=="inbox")[0]
+      $args=$wire_chat_view.list_args($args,$wire_sessions[$id],($inbox ?? {}).id,"all")
+    end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
     if contains(["email.contacts","email.contact.create"],$command) then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
     if $command=="email.print" then
@@ -422,6 +428,8 @@ fn wire_apply_completed($d)
     $answer.body={id:$job.account}
   elif $answer.rc==0 and contains(["list","refresh-list"],$job.purpose) and $job.account==$active then
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
+    if $answer.body.mixed!=nil then $rows=$wire_chat_view.rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp)) end
+    $wire_data[$job.account].mixed=$answer.body.mixed
     $recent=($wire_data[$job.account] ?? {}).recent ?? [];$sent=(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="sent"
     for $email in $mail_emails
       for $address in (if $sent then concat($email.to ?? [],$email.cc ?? []) else $email.from ?? [] end)

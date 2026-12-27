@@ -4,6 +4,7 @@ $email_protocol_transport={tokens:{},ambiguous:true}
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 $arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$suggest=require("suggest.mix");$printing=require("printing.mix")
+$chat_view=require("chat-view.mix")
 on job.run
   $a=$event.args
   try
@@ -40,6 +41,10 @@ on job.run
     elif $command=="email.list" or $command=="email.search" then
       if $command=="email.search" then $p.query=$arg.required($p,"text")
       else $p.mailbox=$arg.required($p,"mailbox") end
+      if $p.chat_show!=nil then
+        $mixed=$chat_view.fetch_list($e,$s,$p)
+        reply(0,json_encode(merge($mixed,{session:$protocol.session($s)})));return
+      end
       $answer=$protocol.list($e,$s,$p)
     elif contains(["email.get","email.open","email.reply","email.forward"],$command) then $answer=$protocol.get($e,$s,$p.id)
     elif $command=="email.print" then $answer=$printing.execute($protocol.get($e,$s,$p.id),$p.markdown ?? false)
