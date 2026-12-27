@@ -58,6 +58,11 @@ async fn a_bare_return_ends_before_a_closing_keyword() {
             "out",
         ),
         (
+            "done",
+            "fn f()\n  while true return done\n  print(\"after\")\nend\nf()\nprint(\"out\")\n",
+            "out",
+        ),
+        (
             "end",
             "fn f($a)\n  if $a then return end\n  print(\"no\")\nend\nf(true)\nf(false)\n",
             "no",
@@ -82,5 +87,10 @@ async fn a_bare_return_takes_no_pipe_or_chain() {
         let source = format!("fn f()\n  return {tail}\nend\nf()\n");
         let error = run(&source).await.expect_err(&source);
         assert!(error.contains("line 2:10"), "{source}: {error}");
+        assert_eq!(
+            error.contains("shell pipe"),
+            tail.starts_with("| "),
+            "{source}: {error}"
+        );
     }
 }
