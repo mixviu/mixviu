@@ -248,7 +248,8 @@ pub struct StartupReport {
 /// - A node that may fetch, knows the hash and has another source for it can
 ///   fetch it through this one. The file is still not offered here afterwards,
 ///   and no `blob.pinned` names that node's pin, so it can guess that someone
-///   holds the file privately. The file appears once the private pin goes.
+///   holds the file privately. So can a node that hears the `blob.fetched` of
+///   that fetch and then asks. The file appears once the private pin goes.
 /// - With `lane_auth: off`, a host that has the file can upload it and learn
 ///   the same.
 /// - Totals without a hash or an owner (`blob.quota`, `blob.info`, `blob.gc`

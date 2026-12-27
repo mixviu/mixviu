@@ -141,8 +141,9 @@ impl UploadSession {
             "expires_at": self.expires_at, "state": self.state, "result": self.result, "error": self.error})
     }
 
-    /// For another node: how far it is, and nothing about the file. Leaving
-    /// out only the uploads of private files would tell which files those are.
+    /// For another node: how far it is, and nothing that says which file it is
+    /// (no hash, name, type, key, result or error). Leaving out only the
+    /// uploads of private files would tell which files those are.
     pub fn to_json_for_others(&self) -> serde_json::Value {
         serde_json::json!({"upload": self.id, "owner": self.owner, "size": self.size,
             "offset": self.offset, "created_at": self.created_at,
@@ -855,6 +856,12 @@ impl Store {
         s: &UploadSession,
         publish: impl FnOnce(&Path, &Path, &BlobHash) -> mds::Result<u64>,
     ) -> Result<Reference> {
+        // The lane refuses such an owner when a session starts. One from before
+        // it did must not end in a private pin either.
+        if s.owner.starts_with(PRIVATE_OWNER_PREFIX) {
+            self.fail_upload(s, "the owner's name is for private files")?;
+            return Err(StoreError::BadRequest(PRIVATE_OWNER_HINT.into()));
+        }
         let hash = s
             .actual_hash
             .as_deref()
@@ -1785,6 +1792,21 @@ mod tests {
             assert!(!blob::exists(&store.blobs_root(), &hash).unwrap());
         }
         assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
+    }
+
+    #[test]
+    fn a_session_never_ends_in_a_private_pin() {
+        let (_dir, store) = store();
+        let session = UploadCreate {
+            owner: "file:person".into(),
+            ..create(0)
+        };
+        let (s, _) = store.upload_create(&session).unwrap();
+        let error = store.upload_commit(&s.id).unwrap_err();
+        assert!(matches!(error, StoreError::BadRequest(_)), "{error:?}");
+        assert_eq!(store.upload_status(&s.id).unwrap().state, "failed");
+        let pins = store.stat(&blob::hash_bytes(b"")).unwrap().pins;
+        assert!(pins.is_empty(), "{pins:?}");
     }
 
     #[test]

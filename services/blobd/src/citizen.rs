@@ -8,8 +8,9 @@
 //! other reads are private, so a remote caller needs an allow on this
 //! node; `blob.put` names a path here, so it refuses one even then.
 //! The caller comes from the verified delivery, never from the
-//! request: a remote caller's `owner` argument is ignored and the owner is
-//! the account and node the broker vouches for. Quotas are correctness,
+//! request: where a command would act for an owner, a remote caller's `owner`
+//! argument is ignored, and the owner is the account and node the broker
+//! vouches for. The reads take it to choose among what the caller may see. Quotas are correctness,
 //! not authorisation. Bytes never ride a frame: this namespace is
 //! metadata only; the byte lane moves them. Every event publish carries
 //! `retain: false` — noded's `topic.publish` defaults to `retain: true`,
