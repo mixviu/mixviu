@@ -1388,6 +1388,31 @@ mod tests {
         }
 
         #[test]
+        fn fitting_large_captions_keep_main_pixel_positions() {
+            // Measured on main with the same 72 px margin and 2.5 device scale.
+            let scene = json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160});
+            for (scale, edge, backing, ink) in [
+                (1.5, "top", [581.6, 71.6, 372.4, 96.4], [594., 84., 348., 72.]),
+                (1.5, "bottom", [581.6, 695.6, 372.4, 96.4], [594., 708., 348., 72.]),
+                (2., "top", [523.6, 71.6, 488.4, 120.4], [536., 84., 464., 96.]),
+                (2., "bottom", [523.6, 671.6, 488.4, 120.4], [536., 684., 464., 96.]),
+            ] {
+                let item = Frame::at_text_scale(scene.clone(), edge, 72, scale).draw();
+                for (field, [x, y, width, height]) in
+                    [("drawn_bounds", backing), ("text_rect", ink)]
+                {
+                    let actual = bounds(&item[field]);
+                    let expected = Rect::from_min_size(pos2(x, y), vec2(width, height));
+                    assert!(
+                        (actual.min - expected.min).length() < 0.001
+                            && (actual.max - expected.max).length() < 0.001,
+                        "scale {scale}, {edge}, {field}: {actual:?} expected {expected:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn caption_growth_respects_anchors_and_margins() {
             let info = Frame::surface();
             let top_margin = 36.;
@@ -1724,6 +1749,7 @@ mod tests {
                 let (item, shapes) = frame.draw_with_shapes();
                 let plate = bounds(&item["drawn_bounds"]);
                 let mut found_wrapped = false;
+                let mut found_body = false;
                 for paint in shapes {
                     if let egui::Shape::Text(text) = &paint.shape
                         && text.galley.mesh_bounds.is_positive()
@@ -1731,6 +1757,7 @@ mod tests {
                         if text.galley.job.text == wrapped {
                             found_wrapped = text.galley.rows.len() > 1;
                         }
+                        found_body |= scene["text"] == text.galley.job.text.as_str();
                         let ink = paint.shape.visual_bounding_rect();
                         if !paint.clip_rect.contains_rect(ink)
                             || !plate.expand(0.5).contains_rect(ink)
@@ -1748,7 +1775,7 @@ mod tests {
                 } else {
                     (plate.bottom() - (Frame::surface().height - margin) as f32).abs() <= 0.5
                 };
-                if !found_wrapped || plate.height() <= 80. || !edge_is_anchored {
+                if !found_wrapped || !found_body || plate.height() <= 80. || !edge_is_anchored {
                     failures.push(format!("{scene}, window={window}: {item}"));
                 }
             }
