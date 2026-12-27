@@ -73,6 +73,7 @@ end
 if len($samples)>0 then
   $stats={
     count:len($samples),under_200:len(filter($samples,fn($v)=$v.drawn<200)),rows:$samples[len($samples)-1].rows,
+    splices:len(filter($samples,fn($v)=$v.publication=="splice")),
     key_request:summary($samples,fn($v)=$v.request),request_filed:summary($samples,fn($v)=$v.filed-$v.request),
     filed_event:summary($samples,fn($v)=$v.event-$v.filed),event_fetch:summary($samples,fn($v)=$v.fetched-$v.event),
     fetch_draw:summary($samples,fn($v)=$v.drawn-$v.fetched),total:summary($samples,fn($v)=$v.drawn),

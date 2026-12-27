@@ -386,7 +386,7 @@ pub fn draw(
         });
     if widget.properties["report_scroll"] == true {
         let key = output.id.with("at-bottom");
-        let offset = output.state.offset().y;
+        let offset = output.state.clamped_offset().y;
         let at_bottom = output.content_size.y - output.inner_rect.height() - offset <= 1.0;
         let changed = ui.data_mut(|data| {
             let previous = data.get_temp::<bool>(key);

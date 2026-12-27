@@ -1994,24 +1994,6 @@ impl Widgets {
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
                 let enter_sends = widget.kind == "editor" && widget.properties["submit_chord"] == "Enter";
-                let edit_id = ui.make_persistent_id((id, "enter-submit"));
-                let submit_enter = enter_sends
-                    && ui.memory(|memory| memory.has_focus(edit_id))
-                    && ui.input_mut(|input| {
-                        let mut submit = false;
-                        input.events.retain(|event| {
-                            if let egui::Event::Key {
-                                key: egui::Key::Enter, pressed: true, repeat, modifiers, ..
-                            } = event
-                                && *modifiers == egui::Modifiers::NONE
-                            {
-                                submit |= !repeat;
-                                return false;
-                            }
-                            true
-                        });
-                        submit
-                    });
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
@@ -2021,7 +2003,11 @@ impl Widgets {
                         .interactive(interactive)
                         .password(password)
                         .id_salt(id);
-                    let edit = if enter_sends { edit.id(edit_id) } else { edit };
+                    let edit = if enter_sends {
+                        edit.return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                    } else {
+                        edit
+                    };
                     let edit = if widget.properties["plain"] == true {
                         edit
                     } else {
@@ -2130,7 +2116,11 @@ impl Widgets {
                         action: "cancel".into(),
                         value: Value::Null,
                     });
-                } else if submit_enter
+                } else if (enter_sends && r.has_focus() && ui.input(|input| {
+                    input.events.iter().any(|event| matches!(event, egui::Event::Key {
+                        key: egui::Key::Enter, pressed: true, repeat: false, modifiers, ..
+                    } if *modifiers == egui::Modifiers::NONE))
+                }))
                     || (!enter_sends && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"

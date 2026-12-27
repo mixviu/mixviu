@@ -52,6 +52,7 @@ $target=realpath(env("CARGO_TARGET_DIR","target"))
 for $arg in args()
   if contains(["reuse","windows","native","bundle"],$arg) then continue end
   if $arg=="crash" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix"]);continue end
+  if $arg=="crash-ui" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix","ui"]);continue end
   $pair=split($arg,":")
   checked(concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],$pair))
 end

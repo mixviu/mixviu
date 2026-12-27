@@ -46,13 +46,8 @@ impl Window {
     fn draw(&mut self, events: Vec<Event>, screenshot: Option<&Path>) -> String {
         let started = timestamp();
         self.host.pump(&self.context);
-        let modifiers = events.iter().find_map(|event| match event {
-            Event::Key { modifiers, .. } => Some(*modifiers),
-            _ => None,
-        }).unwrap_or_default();
         let mut raw = egui::RawInput {
             events,
-            modifiers,
             focused: true,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 580.))),
             ..Default::default()
@@ -148,8 +143,8 @@ impl Pair {
                 && pair.sam.host.view.geometry.contains_key("composer")
                 && pair.alex.host.jobs.pending() == 0 && pair.sam.host.jobs.pending() == 0
                 && pair.alex.host.job_results.is_empty() && pair.sam.host.job_results.is_empty()
-                && pair.alex.host.model["send"]["properties"]["enabled"] == true
-                && pair.sam.host.model["send"]["properties"]["enabled"] == true
+                && pair.alex.probe()["chat"].is_string()
+                && pair.sam.probe()["chat"].is_string()
         });
         pair.alex.click("composer");
         pair
@@ -168,6 +163,7 @@ impl Pair {
         let key = self.start(text);
         let mut seen = None;
         let mut draw_ms = 0.0;
+        let mut publication = Value::Null;
         let mut waiting = None;
         let mut delivered = None;
         self.wait(|pair, a, b| {
@@ -180,6 +176,7 @@ impl Pair {
             if b.contains(text) && seen.is_none() {
                 seen = Some(timestamp());
                 draw_ms = pair.sam.last_frame_ms;
+                publication = pair.sam.probe()["publication"].clone();
             }
             seen.is_some() && delivered.is_some() && pair.alex.probe()["pending"].is_null()
         });
@@ -192,7 +189,7 @@ impl Pair {
             "fetch_request":to_ms(&live["request"]),"fetched":to_ms(&live["fetched"]),
             "drawn":(seen.unwrap()-key)*1000.0,"ack":to_ms(&send["ack"]),
             "waiting":waiting.map(|t|(t-key)*1000.0),"delivered":(delivered.unwrap()-key)*1000.0,
-            "rows":self.sam.probe()["count"],"draw_ms":draw_ms})
+            "rows":self.sam.probe()["count"],"draw_ms":draw_ms,"publication":publication})
     }
 }
 
@@ -213,6 +210,22 @@ fn messages_pane() {
         return;
     }
     let mut pair = Pair::open(app, &alex, &sam);
+    if group == "reopen-crash" {
+        let id = pair.alex.probe()["pending"]["lineId"].clone();
+        assert!(id.is_string(), "sender must reopen the waiting copy");
+        pair.wait(|p, a, b| p.alex.probe()["pending"]["state"] == "Waiting"
+            && a.contains("Crash between commits")
+            && !b.contains("Crash between commits"));
+        assert_eq!(pair.sam.probe()["last"], 0);
+        pair.alex.click("retry");
+        pair.wait(|p, a, b| p.alex.probe()["pending"].is_null()
+            && a.contains("Delivered\nCrash between commits")
+            && b.contains("Exact text survives"));
+        assert_eq!(pair.alex.probe()["last_send"]["line"], id);
+        assert_eq!(pair.sam.probe()["last"], 1);
+        println!("CHAT_CRASH_UI restored waiting, retried the same lineId, drew the only copy");
+        return;
+    }
     if group == "idle" {
         let before = [pair.alex.probe().clone(), pair.sam.probe().clone()];
         let t = timestamp();

@@ -22,6 +22,14 @@ $n=$f.boot($n)
 $a=$f.jmap_call($n.alex,"Chat/lines",{id:$chat,after:0}).lines
 $b=$f.jmap_call($n.sam,"Chat/lines",{id:$chat,after:0}).lines
 $f.check(len($a)==1 and len($b)==0 and $a[0].state=="waiting" and $a[0].text==$text,"wrong copies after kill")
+if args()[0]=="ui" then
+  $env=merge($n.env,{CHAT_APP:realpath(path_join(dirname(script_path()),"../../apps/email/chat-lab")),
+    CHAT_GROUP:"reopen-crash",CHAT_ALEX:$f.profile($n,$n.alex,{trace:true}),CHAT_SAM:$f.profile($n,$n.sam,{trace:true})})
+  $ui=run_argv([env("CHAT_TEST_EXE"),"--ignored","--exact","app_host::messages_pane_lab::messages_pane",
+    "--nocapture","--test-threads=1"],{env:$env,clear_env:true,timeout:20,stderr:"stdout"})
+  print($ui.stdout)
+  $f.check($ui.ok and contains($ui.stdout,"CHAT_CRASH_UI"),"crash reopen did not recover in the pane")
+end
 $first=$f.line($n.alex,$chat,$text,$id)
 $repeat=$f.line($n.alex,$chat,$text,$id)
 $a2=$f.jmap_call($n.alex,"Chat/lines",{id:$chat,after:0}).lines

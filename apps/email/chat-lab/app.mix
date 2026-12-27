@@ -30,6 +30,7 @@ end
 fn publish_chat($append_hint=nil)
   global $revision,$projected,$publish_bytes,$publish_ms
   $started=monotonic()
+  $splice=$append_hint!=nil and $config.append==true and $applied==$revision and $projected!=nil and $pending==nil
   $rows=if $append_hint!=nil and $projected!=nil and $pending==nil then concat($projected.lines.initial,[$append_hint])
     else map($line_rows,fn($line)=block_for($line)) end
   if $pending!=nil then push($rows,block_for($pending)) end
@@ -48,11 +49,12 @@ fn publish_chat($append_hint=nil)
     send:button("send","Send",$pending==nil and $chat!=nil),
     retry:button("retry","Retry",not $sending),
     retry_visible:$pending!=nil and not $sending,
-    probe:if $config.trace==true then {last:$last,draft:$draft,pending:$pending,latest:$latest,last_send:$last_send,
+    probe:if $config.trace==true then {chat:$chat,last:$last,draft:$draft,pending:$pending,latest:$latest,last_send:$last_send,
+      publication:if $splice then "splice" else "full" end,
       reads:$reads,events:$events,new:$new,at_bottom:$at_bottom,count:len($line_rows),error:$error,email:$show_email} else nil end
   }
   $revision=$revision+1
-  if $append_hint!=nil and $config.append==true and $applied==$revision-1 and $projected!=nil and $pending==nil then
+  if $splice then
     $ops=[{op:"splice",path:["lines","initial"],index:len($projected.lines.initial),remove:0,items:[$append_hint]}]
     for $key in ["newer","new_visible","older","probe"] if not deep_eq($m[$key],$projected[$key]) then
       push($ops,{op:"set",path:[$key],value:$m[$key]})
