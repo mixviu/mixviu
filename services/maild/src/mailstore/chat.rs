@@ -166,6 +166,22 @@ fn parse_container_id(id: &str) -> mds::Result<ContainerId> {
     Uuid::parse_str(id).map(ContainerId).map_err(|err| mds::Error::Other(err.to_string()))
 }
 
+fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM mail_chat_lines l
+            WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed')
+              AND EXISTS(SELECT 1 FROM membership m WHERE m.item_id=l.item_id)
+              AND NOT EXISTS(
+                SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                WHERE m.item_id=l.item_id AND json_extract(c.attrs, '$.special_use')=?2
+              )
+         )",
+        params![chat_id, SPECIAL_USE_TRASH],
+        |row| row.get(0),
+    ).map_err(sql)
+}
+
 impl SqliteMailStore {
     fn read_chat<T: Default>(
         &self,
@@ -224,9 +240,11 @@ impl SqliteMailStore {
                     SELECT 1 FROM mail_chat_lines newer
                     WHERE newer.chat_id=l.chat_id AND newer.mine=1 AND newer.seq>l.seq
                  )
-                 FROM mail_chat_lines l LEFT JOIN item i ON i.id=l.item_id
-                 WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2",
-                params![chat.id, line_id],
+                 FROM mail_chat_lines l JOIN mail_chats c ON c.chat_id=l.chat_id
+                 LEFT JOIN item i ON i.id=l.item_id
+                 WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2
+                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4",
+                params![chat.id, line_id, chat.peer_key, chat.topic],
                 |row| Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -247,6 +265,28 @@ impl SqliteMailStore {
             line: Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state },
             blob,
         }))
+    }
+
+    /// Check before writing a new blob. Filing repeats both checks under
+    /// the write transaction because email can be moved or appended meanwhile.
+    pub(crate) fn chat_sender_space(
+        &self, account: AccountId, chat: &Chat, quota: u64, size: u64,
+    ) -> Result<()> {
+        if self.read_chat(account, |db| blocked(db, &chat.id))? {
+            return Err(Refusal::Blocked.into());
+        }
+        if quota > 0 {
+            let has_space = match self.mds.with_set_read(&account_id_to_setid(account), |db| {
+                has_mail_quota(db, quota, size)
+            }) {
+                Err(mds::Error::SetNotFound(_)) => size <= quota,
+                result => result?,
+            };
+            if !has_space {
+                return Err(Refusal::OverQuota.into());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn is_chat_item(&self, account: AccountId, item: ItemId) -> Result<bool> {
@@ -279,17 +319,12 @@ impl SqliteMailStore {
         };
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             tx.tx().execute_batch(SCHEMA).map_err(sql)?;
-            let owner: Option<String> = tx.tx().query_row(
-                "SELECT peer_key FROM mail_chats WHERE chat_id=?1 AND kind='pair' AND topic=?2",
-                params![chat.id, chat.topic],
+            let owner: Option<bool> = tx.tx().query_row(
+                "SELECT peer_key=?2 AND kind='pair' AND topic=?3 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, chat.peer_key, chat.topic],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
-            if owner.as_deref().is_some_and(|key| key != chat.peer_key)
-                || (owner.is_none() && tx.tx().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE chat_id=?1)",
-                    [&chat.id], |row| row.get::<_, bool>(0),
-                ).map_err(sql)?)
-            {
+            if owner == Some(false) {
                 return Ok(Err(Refusal::Recipient));
             }
             if !mine && tx.tx().query_row(
@@ -299,19 +334,7 @@ impl SqliteMailStore {
             ).map_err(sql)? {
                 return Ok(Ok(None));
             }
-            if mine && tx.tx().query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM mail_chat_lines l
-                    WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed')
-                      AND l.item_id IS NOT NULL
-                      AND NOT EXISTS(
-                        SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
-                        WHERE m.item_id=l.item_id AND json_extract(c.attrs, '$.special_use')=?2
-                      )
-                 )",
-                params![chat.id, SPECIAL_USE_TRASH],
-                |row| row.get::<_, bool>(0),
-            ).map_err(sql)? {
+            if mine && blocked(tx.tx(), &chat.id)? {
                 return Ok(Err(Refusal::Blocked));
             }
             let size = self.mds.blob_size(&message.blob)?;

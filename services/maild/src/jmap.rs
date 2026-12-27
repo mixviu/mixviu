@@ -206,7 +206,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    // Advertise the chat capability and its version here once Chat/get and Chat/set are available.
+    // Advertise version 1 of the chat capability here once Chat/get and Chat/set are available.
 
     let mut account_caps = HashMap::new();
     account_caps.insert(

@@ -17,7 +17,7 @@ use super::{email, types::SetError};
 use crate::{
     db::Db,
     mailstore::{
-        EmailImport, SqliteMailStore,
+        EmailImport, MailStore, SqliteMailStore,
         chat::{Chat, Line, LineState, Refusal},
     },
     props::domains,
@@ -226,7 +226,7 @@ fn standing_id(a: &str, b: &str) -> String {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, keys.join(":").as_bytes()).to_string()
 }
 
-fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<()> {
+fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
     let mut conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
@@ -242,8 +242,9 @@ fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<()> {
         return Err(Refusal::Rate.into());
     }
     tx.execute("INSERT INTO mail_chat_rate VALUES (?1,?2)", params![account, now])?;
+    let reservation = tx.last_insert_rowid();
     tx.commit()?;
-    Ok(())
+    Ok(reservation)
 }
 
 fn store_sender(
@@ -267,15 +268,30 @@ fn store_sender(
     if raw.len() > store.max_message_size {
         return Err(Refusal::TooLarge.into());
     }
+    store.chat_sender_space(sender.account, chat, sender.quota, raw.len() as u64)?;
     let parsed = parse(&raw)?;
-    reserve(conn, sender.account, now.timestamp_millis())?;
-    let blob = store.put_blob(&raw)?;
-    let mut message = import(blob, &parsed, now.timestamp_millis());
-    message.flags = Flags(Flags::SEEN);
-    let line = store.file_chat_copy(sender.account, sender.quota, chat, line_id, &message, true)?
-        .ok_or_else(|| anyhow!("missing sender copy"))?;
-    message.flags = Flags(0);
-    Ok((line, Some(message)))
+    let reservation = reserve(conn, sender.account, now.timestamp_millis())?;
+    let filed = (|| {
+        let blob = store.put_blob(&raw)?;
+        let mut message = import(blob, &parsed, now.timestamp_millis());
+        message.flags = Flags(Flags::SEEN);
+        let line = store.file_chat_copy(sender.account, sender.quota, chat, line_id, &message, true)?
+            .ok_or_else(|| anyhow!("missing sender copy"))?;
+        message.flags = Flags(0);
+        Ok((line, Some(message)))
+    })();
+    match filed {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            // An unfiled line consumes no slot. A crash can leave a
+            // reservation behind, but the same window expires it.
+            conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?.execute(
+                "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
+                params![reservation, sender.account, now.timestamp_millis()],
+            )?;
+            Err(err)
+        }
+    }
 }
 
 fn deliver(
@@ -308,10 +324,12 @@ fn compose(sender: &Member, peer: &Member, topic: &str, text: &str) -> Result<Ve
         }
     }
     let mut raw = Vec::new();
+    let message_id = format!("{}@{}", Uuid::new_v4(), domain(&sender.address));
     MessageBuilder::new()
         .from(sender.address.as_str())
         .to(peer.address.as_str())
         .subject(if topic.is_empty() { "Chat" } else { topic })
+        .message_id(message_id.as_str())
         .body(body)
         .write_to(&mut raw)?;
     Ok(raw)

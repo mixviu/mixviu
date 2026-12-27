@@ -261,8 +261,8 @@ async fn waiting_line_blocks_until_trashed_and_old_retry_is_refused() {
 }
 
 async fn append(store: Arc<SqliteMailStore>, account: i32, mailbox: &str, raw: Vec<u8>) {
-    let literal = format!("\"{mailbox}\" {{{}}}", raw.len());
-    let response = crate::imap::op::append::handle("test", &literal, raw, account, store).await;
+    let head = format!("\"{mailbox}\"");
+    let response = crate::imap::op::append::handle("test", &head, raw, account, store).await;
     assert!(response.starts_with("test OK"), "{response}");
 }
 
@@ -270,10 +270,11 @@ async fn append(store: Arc<SqliteMailStore>, account: i32, mailbox: &str, raw: V
 async fn chat_subjects_and_references_do_not_thread_and_imap_upload_is_mail() {
     let f = Fixture::new().await;
     f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
-    let send = |text| async {
+    let fixture = &f;
+    let send = |text| async move {
         let mut request = start(BOB, text);
         request["topic"] = json!("Hi");
-        f.send(f.alice, request).await
+        fixture.send(fixture.alice, request).await
     };
     let first = send("one").await;
     let second = send("two").await;
@@ -472,6 +473,39 @@ async fn limits_apply_to_both_copies_and_chat_rate_is_separate() {
     assert_eq!(f.send(f.alice, start(BOB, "60th")).await["state"], "delivered");
     assert_eq!(f.refuse(f.alice, start(BOB, "61st")).await["type"], "tooManyRequests");
     assert_eq!(f.send(f.bob, start(ALICE, "separate account")).await["state"], "delivered");
+}
+
+#[tokio::test]
+async fn configured_size_limit_and_sieve_discard_are_applied_at_the_right_entry_points() {
+    let mut f = Fixture::new().await;
+    Arc::get_mut(&mut f.store).unwrap().max_message_size = 16;
+    assert_eq!(
+        f.refuse(f.alice, start(BOB, "hello")).await["description"],
+        Refusal::TooLarge.to_string()
+    );
+    assert!(f.copies(f.alice).is_empty());
+    assert!(f.copies(f.bob).is_empty());
+    Arc::get_mut(&mut f.store).unwrap().max_message_size = 64 * 1024;
+    crate::sieve::store::put(&f.db, f.bob, "discard", "discard;", None)
+        .await.unwrap();
+    crate::sieve::store::activate(&f.db, f.bob, "discard").await.unwrap();
+    assert_eq!(f.send(f.alice, start(BOB, "hello")).await["state"], "delivered");
+    assert_eq!(f.copies(f.bob).len(), 1);
+}
+
+#[tokio::test]
+async fn delivery_checks_the_peer_stores_owner() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "original")).await;
+    f.store.mds().with_set_tx(&account_id_to_setid(f.bob), |tx| {
+        tx.tx().execute("UPDATE mail_chats SET peer_key=?1", [Uuid::new_v4().to_string()])
+            .map_err(|e| mds::Error::Other(e.to_string()))?;
+        Ok(())
+    }).unwrap();
+    let second = f.send(f.alice, start(BOB, "wrong owner")).await;
+    assert_eq!(second["chatId"], first["chatId"]);
+    assert_eq!(second["state"], "failed");
+    assert_eq!(f.copies(f.bob).len(), 1);
 }
 
 #[test]
