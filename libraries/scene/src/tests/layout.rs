@@ -110,6 +110,15 @@ fn optional_rejects_bound_scroll() {
 }
 
 #[test]
+fn a_bound_optional_child_is_refused_in_a_scrolling_column_too() {
+    responsive_error(
+        &SCROLLING_COLUMN.replace("optional: true", r#"optional: "= $model.tight""#),
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
 fn scroll_and_optional_work_separately() {
     for body in [
         SCROLLING_COLUMN.replace("scroll: true, ", ""),

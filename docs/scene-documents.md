@@ -350,8 +350,9 @@ The design's line height applies.
 
 A row or column with a definite main axis can mark one child `optional: true`.
 The child goes when the children cannot fit that axis with fitted text at its
-scaled minimum. A scrolling column cannot have an `optional` child because
-children outside the viewport can scroll into view.
+scaled minimum. A column whose `scroll` is on or bound cannot have an
+`optional` child, because children outside the viewport can scroll into view.
+A row can, since `scroll` does not move its children.
 A box with its own width (or height, in a column) counts at
 that size, and a box with a maximum counts at no more than that, even if its
 children spill out of it. A column or list that scrolls counts at the height the
