@@ -478,7 +478,7 @@ pub fn draw(
         if anchor {
             data.insert_temp(anchor_key, BlockViewport { rows: positions, offset, at_bottom });
         } else {
-            data.remove_temp::<BlockViewport>(anchor_key);
+            data.remove::<BlockViewport>(anchor_key);
         }
         if report && report_pass {
             let edges = (at_bottom, at_top);
