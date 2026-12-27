@@ -7,7 +7,7 @@ use crate::mailstore::files::ChatFile;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 use tokio::io::AsyncWriteExt;
 use tokio_stream::{Stream, StreamExt};
 

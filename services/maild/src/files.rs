@@ -12,7 +12,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use mds::{Mds, SetId, SqliteCasMds};
@@ -185,8 +185,9 @@ pub(crate) struct Files {
     mds: Arc<SqliteCasMds>,
     db: Arc<Mutex<Connection>>,
     blobd: Arc<dyn Blobd>,
-    /// Shared while pins are being taken, alone while they are given back.
-    lanes: Vec<Arc<RwLock<()>>>,
+    /// Each account's lane, for as long as someone has it. It is shared while
+    /// pins are being taken, and alone while they are given back.
+    lanes: Mutex<HashMap<SetId, Weak<RwLock<()>>>>,
     looks: mpsc::UnboundedSender<Look>,
     /// Where uploads land first, on blobd's file system.
     stage: PathBuf,
@@ -235,7 +236,7 @@ impl Files {
             mds,
             db,
             blobd,
-            lanes: (0..64).map(|_| Arc::default()).collect(),
+            lanes: Mutex::default(),
             looks: sender,
             stage,
             arriving: Mutex::default(),
@@ -312,7 +313,14 @@ impl Files {
     }
 
     fn lane(&self, set: &SetId) -> Arc<RwLock<()>> {
-        self.lanes[set.0.as_u128() as usize % self.lanes.len()].clone()
+        let mut lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lane) = lanes.get(set).and_then(Weak::upgrade) {
+            return lane;
+        }
+        lanes.retain(|_, lane| lane.strong_count() > 0);
+        let lane = Arc::default();
+        lanes.insert(*set, Arc::downgrade(&lane));
+        lane
     }
 
     async fn blocking<T: Send + 'static>(

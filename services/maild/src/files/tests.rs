@@ -458,6 +458,30 @@ async fn a_busy_account_is_looked_at_again() {
     assert!(b.stand.pins(&b.owner).is_empty());
 }
 
+/// Two accounts that shared a lane when there were 64 for all.
+#[tokio::test]
+async fn accounts_do_not_wait_for_each_other() {
+    let b = Bench::new();
+    b.expired().await;
+    let other = SetId(uuid::Uuid::from_u128(b.set.0.as_u128() ^ (1 << 100)));
+    let sending = b.files.lane(&other).read_owned().await;
+    assert!(b.files.release(b.set).await.0);
+    assert!(b.stand.pins(&b.owner).is_empty());
+    drop(sending);
+
+    let _giving_back = b.files.lane(&other).write_owned().await;
+    let held = b.hold(&"0".repeat(64));
+    let held = tokio::time::timeout(Duration::from_secs(10), held).await;
+    let _taken = held.unwrap().unwrap();
+    // Only the lanes that someone has are kept, and the last one asked for.
+    for _ in 0..1000 {
+        b.files.lane(&SetId(uuid::Uuid::new_v4()));
+    }
+    assert_eq!(b.files.lanes.lock().unwrap().len(), 3);
+    assert!(b.files.lane(&b.set).try_write().is_err());
+    assert!(b.files.lane(&other).try_read().is_err());
+}
+
 #[tokio::test]
 async fn a_pin_left_by_a_stop_is_given_back() {
     for stop in ["held", "pinned", "unpinned"] {
