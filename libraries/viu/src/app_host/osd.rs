@@ -1226,15 +1226,22 @@ mod tests {
                 }
             }
 
-            fn draw_with_shapes(&mut self) -> (Value, Vec<egui::epaint::ClippedShape>) {
-                let info = SurfaceInfo {
+            fn surface() -> SurfaceInfo {
+                SurfaceInfo {
                     output: Some("HEADLESS-1".into()),
                     width: 1536,
                     height: 864,
                     scale: 2.5,
-                };
+                }
+            }
+
+            fn draw_with_shapes(&mut self) -> (Value, Vec<egui::epaint::ClippedShape>) {
+                let info = Self::surface();
                 let mut input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1536., 864.))),
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(info.width as f32, info.height as f32),
+                    )),
                     ..Default::default()
                 };
                 input
@@ -1285,6 +1292,117 @@ mod tests {
             assert!(
                 delta.x.abs() <= 0.5 && delta.y.abs() <= 0.5,
                 "{actual:?} expected {expected:?}"
+            );
+        }
+
+        #[test]
+        fn captions_keep_main_pixel_positions_at_text_scale_one() {
+            // Pixel bounds observed on main with a 72 px bottom margin at device scale 2.5.
+            let single_line = "Notifications grow with the text size";
+            let single_backing = [571.2, 746., 393.6, 46.];
+            let single_ink = [583.6, 758.4, 369.2, 21.6];
+            let mut failures = Vec::new();
+            for (scene, backing, ink) in [
+                (json!({"kind":"caption","text":single_line}), single_backing, single_ink),
+                (json!({"kind":"caption","text":single_line,"height":80}), single_backing, single_ink),
+                (
+                    json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160}),
+                    [639.6, 719.2, 256.4, 72.8],
+                    [652., 731.6, 232., 48.4],
+                ),
+            ] {
+                for transparent in [false, true] {
+                    let mut frame = Frame::new(scene.clone(), "bottom", 72);
+                    if transparent {
+                        accepted(
+                            &mut frame.program,
+                            "osd.update",
+                            json!({"id":"test","backing":"none","pointer_input":false}),
+                        );
+                    }
+                    let item = frame.draw();
+                    let expected_backing = if transparent { ink } else { backing };
+                    for (field, expected) in [
+                        ("drawn_bounds", expected_backing),
+                        ("text_rect", ink),
+                    ] {
+                        let actual = bounds(&item[field]);
+                        let actual = [actual.min.x, actual.min.y, actual.width(), actual.height()];
+                        // Allow only the floating-point error in the logical pixel conversion.
+                        if actual
+                            .into_iter()
+                            .zip(expected)
+                            .any(|(actual, expected)| (actual - expected).abs() > 0.001)
+                        {
+                            failures.push(format!(
+                                "{scene}, transparent={transparent}, {field}: {actual:?} expected {expected:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn caption_growth_keeps_both_vertical_margins() {
+            let info = Frame::surface();
+            let top_margin = 36.;
+            let bottom_margin = 70.;
+            let words = vec!["Keep every word"; 20].join("\n");
+            let mut failures = Vec::new();
+            for edge in ["top", "bottom"] {
+                let scene = json!({"kind":"caption","text":words,"height":80});
+                let mut frame = Frame::at_text_scale(scene, edge, 0, 2.);
+                accepted(
+                    &mut frame.program,
+                    "osd.update",
+                    json!({"id":"test","anchor":{"output":info.output,"edge":edge,
+                        "margin":{"top":top_margin,"bottom":bottom_margin}}}),
+                );
+                let (item, shapes) = frame.draw_with_shapes();
+                let plate = bounds(&item["drawn_bounds"]);
+                let ink = bounds(&item["text_rect"]);
+                let top = top_margin;
+                let bottom = info.height as f32 - bottom_margin;
+                let text_is_clipped = shapes.iter().any(|paint| {
+                    matches!(&paint.shape, egui::Shape::Text(shape) if shape.galley.rows.len() == 20)
+                        && !paint.clip_rect.contains_rect(paint.shape.visual_bounding_rect())
+                });
+                if (plate.top() - top).abs() > 0.001
+                    || (plate.bottom() - bottom).abs() > 0.001
+                    || !plate.contains_rect(ink)
+                    || ink.height() < plate.height() - 48.
+                    || !text_is_clipped
+                {
+                    failures.push(format!("{edge}: backing {plate:?}, text {ink:?}, clipped {text_is_clipped}"));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn transparent_caption_growth_stays_inside_reported_rect() {
+            let scene = json!({"kind":"caption","text":"Notifications grow\nKeep every line","height":80});
+            let margin = 72;
+            let mut frame = Frame::at_text_scale(scene, "bottom", margin, 2.);
+            let backed = frame.draw();
+            accepted(
+                &mut frame.program,
+                "osd.update",
+                json!({"id":"test","backing":"none","pointer_input":false}),
+            );
+            let (plain, _) = frame.draw_with_shapes();
+            let rect = bounds(&plain["rect"]);
+            let ink = bounds(&plain["drawn_bounds"]);
+            assert!(rect.height() > 80. && ink.is_positive(), "{plain}");
+            assert!(rect.contains_rect(ink), "{plain}");
+            assert_eq!(plain["drawn_bounds"], backed["text_rect"]);
+            assert!(
+                (bounds(&backed["drawn_bounds"]).bottom()
+                    - (Frame::surface().height - margin) as f32)
+                    .abs()
+                    < 0.001
             );
         }
 
