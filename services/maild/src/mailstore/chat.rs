@@ -9,6 +9,8 @@ use serde::Serialize;
 mod mixed;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
+#[cfg(test)]
+pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
 const SCHEMA: &str = "
