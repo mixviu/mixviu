@@ -83,6 +83,8 @@ try
   check(len($s.queue)==1 and $apply.kind=="light-apply" and not $actions.text_light($s),"one apply and no optimistic override")
   $request=$apply.payload.request
   check($request.expected_revision=="1" and $request.expected_incarnation=="example" and deep_eq($request.changes,{"ced.editor.light":true}),"fenced toggle")
+  $s.queue=[]
+  $s=$light.completed($s,$apply,{rc:0,body:{status:"changed",receipt:{operation_id:$request.operation_id,incarnation:"example",revision:"2"}}})
   $f=advance($f,"2",{"ced.editor.light":true})
   $s=project($s,$f)
   $s.tabs=[{document:"1",path:"one",selection:{head:{offset:17}},first_line:3}]
@@ -91,7 +93,7 @@ try
   check($old.text_light and $old.tabs[0].caret==17 and $old.tabs[0].first_line==3 and deep_eq($old.recent,["one","two"]),"older Ced gets the new choice and original session data")
   $f=advance($f,"3",{"ced.editor.light":false,"appearance.mode":"light","keymaps.ced.view.test":["F4"],"other.key":1})
   $s=project($s,$f)
-  check(not $actions.text_light($s) and not $session.session_value($s).text_light and len($s.queue)==1,"Prefs reaches open Ced without an echo")
+  check(not $actions.text_light($s) and not $session.session_value($s).text_light and len($s.queue)==0,"Prefs reaches open Ced without an echo")
   check($s.look.values["appearance.mode"]=="light" and $s.look.values["keymaps.ced.view.test"][0]=="F4" and not has_key($s.look.values,"other.key"),"frame, keymap and editor share a scope")
 
   $other={instance:"example",profile:"other"}
@@ -100,7 +102,7 @@ try
   check(deep_eq($second.binding,$other) and deep_eq($second.changes,{}) and not $second.copy_to_profile,"another profile starts clean")
   $s=project($s,scope($other,false,$done))
   $s=$actions.toggle_text_light($s,nil)
-  check(deep_eq($s.queue[-1].payload.request.binding,$other),"toggle stays in the selected profile")
+  check($s.queue[-1].kind=="light-apply" and deep_eq($s.queue[-1].payload.request.binding,$other),"toggle stays in the selected profile")
   $md={document:"md",language:"markdown"}
   $s.tab_modes={md:"dark"};$before=$s.queue
   $s=$actions.toggle_text_light($s,$md)
@@ -108,11 +110,15 @@ try
 
   -- Exercise the job's real retry loop with the first Bus answer missing.
   $source=read_file(path_join($app,"light.mix"))
-  $source=replace($source,'"../../libraries/', '"'..$app..'/../../libraries/')
+  $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')
   $trace=path_join($dir,"trace")
-  $source=replace($source,'send "settingsd" $command body=$job.payload.request timeout=2',
+  $losses=path_join($dir,"losses")
+  write_file($losses,"1")
+  $source=replace_must($source,'send "settingsd" $command body=$job.payload.request timeout=2',
     'append_file('..json_encode($trace)..',json_encode([$command,$job.payload.request]).."\n")
-      $rc=if $attempt==1 then -2 else 0 end
+      $left=to_number(read_file('..json_encode($losses)..'))
+      write_file('..json_encode($losses)..',to_string($left-1))
+      $rc=if $left>0 or $command=="settings.apply" then -2 else 0 end
       $reply=if $rc==0 then {status:"completed"} else nil end')
   $stub=path_join($dir,"submit.mix");write_file($stub,$source)
   $worker=require($stub)
@@ -121,6 +127,26 @@ try
   check($result.rc==0 and len($calls)==2 and $calls[0]==$calls[1],"lost answer retries the identical import")
   $result=$worker.submit($apply)
   check($result.rc!=0 and contains($result.body.message,"not stored") and len(split(trim(read_file($trace)),"\n"))==3,"lost apply reports failure without a second write")
+
+  -- Previously a second loss left the read ticket permanently marked sent.
+  write_file($trace,"");write_file($losses,"2")
+  write_file($file,json_encode(merge($session.empty_session(),{text_light:true})))
+  $f=scope($default,false,nil)
+  $s=project(restore(initial(),$file),$f)
+  $job=$s.queue[0];$s.queue=[]
+  $lost=$worker.submit($job)
+  $s=$light.completed($s,$job,$lost)
+  check($lost.rc!=0 and len($s.queue)==0,"two lost answers wait for a confirmation without polling")
+  $f=advance($f,"2",{"appearance.mode":"light"})
+  $s=project($s,$f)
+  check(len($s.queue)==1 and deep_eq($s.queue[0].payload,$job.payload),"same ticket reoffers the original boolean")
+  $job=$s.queue[0];$s.queue=[]
+  $good=$worker.submit($job)
+  $s=$light.completed($s,$job,$good)
+  $calls=split(trim(read_file($trace)),"\n")
+  check($good.rc==0 and len($calls)==3 and len(unique($calls))==1,"third answer confirms the identical import")
+  $s=project($s,advance($f,"3",{}))
+  check(len($s.queue)==0,"no fourth offer while waiting for the marker")
 finally
   run_argv_must(["rm","-r","--",$dir])
 end

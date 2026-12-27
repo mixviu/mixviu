@@ -90,9 +90,8 @@ on viu.job.completed
   $job=$completion.tag.owner
   if $state.running[$job.id]!=nil then
     $state.running=delete($state.running,$job.id)
-    if $job.kind=="light-apply" and $job.payload.call!=nil and $state.waits[$job.payload.call]!=nil then
-      $body=if $completion.rc==0 then {id:"view.text_light",ok:true,result:$completion.body} else {error_code:"UNAVAILABLE",message:$completion.body?.message ?? "Light text area was not stored."} end
-      $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$body)
+    if contains(["light-apply","light-import"],$job.kind) then
+      $state=$ced_light.completed($state,$job,$completion)
     end
     $state=$ced_mail.mail_completed($state,$job,$completion)
     if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$completion.body) end
