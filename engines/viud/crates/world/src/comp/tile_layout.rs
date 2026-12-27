@@ -840,8 +840,16 @@ mod tests {
             ((1600, 400), (1600, 600), true),
             ((1440, 1080), (1920, 1080), true),
         ] {
-            assert_eq!(reshaped(from.into(), to.into()), expected, "{from:?} {to:?}");
-            assert_eq!(reshaped(to.into(), from.into()), expected, "{to:?} {from:?}");
+            assert_eq!(
+                reshaped(from.into(), to.into()),
+                expected,
+                "{from:?} {to:?}"
+            );
+            assert_eq!(
+                reshaped(to.into(), from.into()),
+                expected,
+                "{to:?} {from:?}"
+            );
         }
     }
 
