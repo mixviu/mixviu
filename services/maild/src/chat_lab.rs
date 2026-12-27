@@ -67,7 +67,7 @@ fn pair(db: &db::Db, account: i32) -> Result<(Member, Member, String)> {
     if !has_key {
         tx.execute_batch("ALTER TABLE accounts ADD COLUMN chat_key TEXT")?;
     }
-    let mut member = |email: &str| -> Result<Member> {
+    let member = |email: &str| -> Result<Member> {
         let (id, key): (i32, Option<String>) = tx.query_row(
             "SELECT id,chat_key FROM accounts WHERE email=?1", [email],
             |r| Ok((r.get(0)?,r.get(1)?)),

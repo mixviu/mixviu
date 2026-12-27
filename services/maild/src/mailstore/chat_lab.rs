@@ -85,7 +85,8 @@ fn mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
     let id = match id {
         Some(id) => ContainerId(Uuid::parse_str(&id).map_err(|e| mds::Error::Other(e.to_string()))?),
         None => {
-            let id = tx.create_container_named(None, "Chat", &ContainerAttrs::default())?;
+            let attrs = ContainerAttrs {special_use:None, subscribed:false, extra:serde_json::json!({})};
+            let id = tx.create_container_named(None, "Chat", &attrs)?;
             imap_allocate_uidvalidity(tx.tx(), &id)?;
             id
         }

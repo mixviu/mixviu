@@ -5,7 +5,6 @@
     "app_id": "mix.email.chat-lab",
     "title": "Messages lab",
     "size": [640, 580],
-    "frame": "gold",
     "bus_metadata_v2": true,
     "follow_settings": false,
     "job_limit": 4,

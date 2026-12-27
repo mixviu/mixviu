@@ -22,7 +22,7 @@ impl Readers {
     pub async fn watch(
         &mut self, connection: &Arc<VerifiedConnection>, db: &db::Db,
         cmd: &IncomingCommand, caller: Caller<'_>,
-    ) -> (i32, String) {
+    ) -> (u8, String) {
         let refused = || (10, json!({"error":"fixture watch refused"}).to_string());
         if !matches!(caller, Caller::Local(_)) || !matches!(cmd.from.as_str(), "chat-alex" | "chat-sam") {
             return refused();

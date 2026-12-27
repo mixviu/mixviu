@@ -1734,10 +1734,10 @@ pub async fn set(
                 match crate::chat_lab::create(db, mailstore, account_id, entry).await {
                     Ok(line) => { created_map.insert(client_id.clone(), line); }
                     Err(error) => {
-                        not_created.insert(client_id.clone(), SetError {
-                            error_type: "invalidProperties".into(),
-                            description: Some(error.to_string()),
-                        });
+                        not_created.insert(client_id.clone(), serde_json::json!({
+                            "type": "invalidProperties",
+                            "description": error.to_string(),
+                        }));
                     }
                 }
                 continue;
