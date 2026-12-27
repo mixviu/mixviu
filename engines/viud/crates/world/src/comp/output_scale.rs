@@ -359,7 +359,9 @@ pub(crate) fn before_hotplug(inner: &mut Orchestrator, removing: bool) {
 }
 
 fn floating(comp: &super::CompState, window: &Window) -> bool {
-    !window.x11_surface().is_some_and(|x| x.is_override_redirect())
+    !window
+        .x11_surface()
+        .is_some_and(|x| x.is_override_redirect())
         && !SurfaceHandle::of_window(window)
             .and_then(|handle| comp.registry.id_for_handle(&handle))
             .is_some_and(|id| comp.placement(id).constrained())
@@ -379,7 +381,13 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
         .into_iter()
         .map(|(output, area)| {
             let name = output.name();
-            let reserved = lp.inner.comp.reserved.get(&name).copied().unwrap_or_default();
+            let reserved = lp
+                .inner
+                .comp
+                .reserved
+                .get(&name)
+                .copied()
+                .unwrap_or_default();
             let usable = super::geometry::usable_area(&output, area, reserved);
             (name, (area, usable))
         })
@@ -397,7 +405,9 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
         if restore.is_some()
             && before.iter().any(|(name, old)| {
                 old.loc == placed.location
-                    && outputs.get(name).is_none_or(|(area, _)| area.loc != old.loc)
+                    && outputs
+                        .get(name)
+                        .is_none_or(|(area, _)| area.loc != old.loc)
             })
         {
             super::fullscreen::refit(lp, &window);
@@ -421,7 +431,9 @@ pub fn finish_hotplug(lp: &mut Loop) -> Option<bool> {
             else {
                 continue;
             };
-            if outputs.get(name).is_some_and(|(area, _)| area.loc == old.loc)
+            if outputs
+                .get(name)
+                .is_some_and(|(area, _)| area.loc == old.loc)
                 || outputs.iter().any(|(key, (area, usable))| {
                     before.get(key).is_some_and(|old| old.loc == area.loc)
                         && fit(&window, Point::default(), at, size, *usable) == at
