@@ -266,7 +266,7 @@ async fn send(
                     standing_id(&sender.key, &peer.key)
                 } else {
                     store
-                        .chat_for_first_line(account, &peer.key, &args.topic, &line_id)?
+                        .chat_for_first_line(account, Some(&peer.key), &args.topic, &line_id, None)?
                         .unwrap_or_else(|| Uuid::new_v4().to_string())
                 };
                 (

@@ -310,7 +310,7 @@ impl SqliteMailStore {
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()
                     + 1;
-                // Reserve space for the response metadata and the account ID.
+                // Reserve space for the response metadata and IDs.
                 if bytes + 128 > MAX_LINE_RESPONSE {
                     more = true;
                     break;
@@ -319,7 +319,7 @@ impl SqliteMailStore {
             }
             lines.sort_unstable_by_key(|(seq, _)| *seq);
             Ok(Some(json!({
-                "lastSeq":last, "more":more,
+                "chatId":id, "lastSeq":last, "more":more,
                 "lines":lines.into_iter().map(|(_,line)| line).collect::<Vec<_>>()
             })))
         })?)

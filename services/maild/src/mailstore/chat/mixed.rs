@@ -16,7 +16,14 @@ pub(crate) struct MixedQuery {
     pub text: Option<String>,
     pub sort: EmailSort,
     pub opts: ListOpts,
-    pub only_chats: bool,
+    pub mode: MixedMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MixedMode {
+    All,
+    Chats,
+    Mail,
 }
 
 pub(crate) struct MixedPage {
@@ -88,7 +95,7 @@ impl SqliteMailStore {
             let mut candidates = Vec::new();
             let mut peer_map = HashMap::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
-            if marked {
+            if marked && query.mode != MixedMode::Mail {
                 let matches = term.as_deref().map(|term| chat_hits(&db,term)).transpose()?;
                 let mut stmt = db.prepare_cached(
                     "SELECT chat_id,peer_key,topic,newest_seq FROM mail_chats
@@ -122,7 +129,7 @@ impl SqliteMailStore {
                 Some(_) => mail_where.push_str(" AND m.item_id IN (SELECT item_id FROM mail_search WHERE mail_search MATCH ?2)"),
                 None => {}
             }
-            let mail_total: i64 = if query.only_chats || inbox.is_none() { 0 } else {
+            let mail_total: i64 = if query.mode == MixedMode::Chats || inbox.is_none() { 0 } else {
                 db.prepare_cached(&format!("SELECT COUNT(*) FROM membership m WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
                         rusqlite::params_from_iter([inbox.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),

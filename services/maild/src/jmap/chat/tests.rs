@@ -221,6 +221,257 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn chat_additions_lines_identify_the_requested_chat() {
+    let f = Fixture::new().await;
+    let line = f.send(f.alice, start(BOB, "hello")).await;
+    for args in [
+        json!({"chatId":line["chatId"],"after":0}),
+        json!({"chatId":line["chatId"],"after":1}),
+    ] {
+        let result = f.chat_call(f.alice, "Chat/lines", args).await.unwrap();
+        assert_eq!(result["chatId"], line["chatId"]);
+    }
+}
+
+#[tokio::test]
+async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
+    let f = Fixture::new().await;
+    let mut first = start(BOB, "one");
+    first["topic"] = json!("Lunch");
+    let mut second = start(BOB, "two");
+    second["topic"] = first["topic"].clone();
+    let sent_one = f.send(f.alice, first.clone()).await;
+    let sent_two = f.send(f.alice, second.clone()).await;
+    assert_ne!(sent_one["chatId"], sent_two["chatId"]);
+    let find = |account, to, topic, line_id| {
+        f.chat_call(
+            account,
+            "Chat/lookup",
+            json!({"to":to,"topic":topic,"lineId":line_id}),
+        )
+    };
+    // The recovery form remains usable after the standard lookup limit.
+    {
+        let conn = f.db.conn.lock().unwrap();
+        let now = datetime::Utc::now().timestamp_millis();
+        for _ in 0..30 {
+            conn.execute(
+                "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
+                params![f.alice, now],
+            )
+            .unwrap();
+        }
+    }
+    for (sent, args) in [(&sent_one, &first), (&sent_two, &second)] {
+        assert_eq!(
+            find(f.alice, BOB, "Lunch", args["lineId"].clone())
+                .await
+                .unwrap(),
+            json!({"chatId":sent["chatId"]})
+        );
+    }
+    let unknown = json!({"chatId":null});
+    assert_eq!(
+        find(f.alice, BOB, "Lunch", json!(Uuid::new_v4()))
+            .await
+            .unwrap(),
+        unknown
+    );
+    assert_eq!(
+        find(
+            f.alice,
+            "missing@example.com",
+            "Lunch",
+            first["lineId"].clone()
+        )
+        .await
+        .unwrap(),
+        unknown
+    );
+    assert_eq!(
+        find(f.bob, ALICE, "Lunch", first["lineId"].clone())
+            .await
+            .unwrap(),
+        unknown
+    );
+    assert_eq!(
+        find(f.alice, BOB, "Other", first["lineId"].clone())
+            .await
+            .unwrap(),
+        unknown
+    );
+
+    f.set_group("example.com", "").await.unwrap();
+    assert_eq!(
+        find(f.alice, BOB, "Lunch", first["lineId"].clone())
+            .await
+            .unwrap(),
+        json!({"chatId":sent_one["chatId"]})
+    );
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE id=?1", [f.bob])
+        .unwrap();
+    assert_eq!(
+        find(f.alice, BOB, "Lunch", first["lineId"].clone())
+            .await
+            .unwrap(),
+        json!({"chatId":sent_one["chatId"]})
+    );
+    assert_eq!(f.copies(f.alice).len(), 2);
+    assert_eq!(f.copies(f.bob).len(), 2);
+    let rate: i64 =
+        f.db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
+                [f.alice],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(rate, 30);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_additions_lookup_waits_for_a_send_to_finish() {
+    let f = Arc::new(Fixture::new().await);
+    let line_id = Uuid::new_v4().to_string();
+    let sending = f.clone();
+    let send_id = line_id.clone();
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (file, can_file) = std::sync::mpsc::channel();
+    let (filed, have_filed) = tokio::sync::oneshot::channel();
+    let (finish, can_finish) = std::sync::mpsc::channel();
+    let send = tokio::task::spawn_blocking(move || {
+        let _lane = send_lane(sending.alice);
+        locked.send(()).unwrap();
+        can_file.recv_timeout(Duration::from_secs(5)).unwrap();
+        let sender = sending.account(sending.alice);
+        let peer = sending.account(sending.bob);
+        let chat = Chat {
+            id: Uuid::new_v4().to_string(),
+            peer_key: peer.key.clone(),
+            topic: "Lunch".into(),
+        };
+        let (mut line, message) = store_sender(
+            &sending.db.conn,
+            &sending.store,
+            &sender,
+            &peer,
+            &chat,
+            &send_id,
+            "in progress",
+        )
+        .unwrap();
+        filed.send(chat.id.clone()).unwrap();
+        can_finish.recv_timeout(Duration::from_secs(5)).unwrap();
+        deliver(
+            &sending.db.conn,
+            &sending.store,
+            &sender,
+            &peer,
+            chat,
+            &mut line,
+            message.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(line.state, LineState::Delivered);
+    });
+    ready.await.unwrap();
+    let mut lookup = tokio::spawn(async move {
+        f.chat_call(
+            f.alice,
+            "Chat/lookup",
+            json!({"to":BOB,"topic":"Lunch","lineId":line_id}),
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut lookup)
+            .await
+            .is_err()
+    );
+    file.send(()).unwrap();
+    let id = have_filed.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut lookup)
+            .await
+            .is_err()
+    );
+    finish.send(()).unwrap();
+    send.await.unwrap();
+    assert_eq!(lookup.await.unwrap(), json!({"chatId":id}));
+}
+
+#[tokio::test]
+async fn chat_additions_mail_only_excludes_marked_inbox_lines_from_ids_and_search() {
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let alice = f.account(f.alice);
+    let bob = f.account(f.bob);
+    let mut ordinary = Vec::new();
+    for (at, text) in ["lunch", "other", "other"].into_iter().enumerate() {
+        let raw = compose(&bob, &alice, "Ordinary", text).unwrap();
+        let blob = f.store.put_blob(&raw).unwrap();
+        let (id, _) = f
+            .store
+            .append_emails(
+                f.alice,
+                inbox,
+                vec![import(blob, &parse(&raw).unwrap(), at as i64 + 1)],
+            )
+            .unwrap()[0];
+        ordinary.push(id.0.to_string());
+    }
+    let sent = f.send(f.bob, start(ALICE, "lunch")).await;
+    let lines = f
+        .chat_call(f.alice, "Chat/lines", json!({"chatId":sent["chatId"]}))
+        .await
+        .unwrap();
+    let marked = item(&lines["lines"][0]["id"]);
+    f.store.move_email(f.alice, marked, inbox).unwrap();
+
+    let query = |args| email::query(&f.db, &f.store, f.alice, args);
+    for flags in [Flags(0), Flags(Flags::SEEN)] {
+        f.store
+            .set_keywords(f.alice, marked, flags, Tags::new())
+            .unwrap();
+        let mut args = json!({
+            "filter":{"inMailbox":inbox.0.to_string()},
+            "sort":[{"property":"receivedAt","isAscending":true}],
+            "limit":1,"calculateTotal":true,(PROPERTY):{"show":"mail"}
+        });
+        let mut ids = Vec::new();
+        for position in 0..=ordinary.len() {
+            args["position"] = json!(position);
+            let result = query(args.clone()).await.unwrap();
+            assert_eq!(result["position"], position);
+            assert_eq!(result["total"], ordinary.len());
+            assert!(result.get(PROPERTY).is_none());
+            let page = result["ids"].as_array().unwrap();
+            assert_eq!(page.len(), usize::from(position < ordinary.len()));
+            ids.extend(page.iter().map(|id| id.as_str().unwrap().to_owned()));
+        }
+        assert_eq!(ids, ordinary);
+        args["position"] = json!(0);
+        args["filter"]["text"] = json!("lunch");
+        let result = query(args.clone()).await.unwrap();
+        assert_eq!(result["ids"], json!([ordinary[0]]));
+        assert_eq!(result["total"], 1);
+        assert!(result.get(PROPERTY).is_none());
+
+        args.as_object_mut().unwrap().remove(PROPERTY);
+        args["limit"] = json!(2);
+        let plain = query(args).await.unwrap();
+        assert_eq!(plain["ids"], json!([ordinary[0], marked.0.to_string()]));
+        assert_eq!(plain["total"], 2);
+    }
+}
+
+#[tokio::test]
 async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
     let f = Fixture::new().await;
     let a = f.send(f.alice, start(BOB, "one")).await;
@@ -780,7 +1031,13 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
             }
             10 => {
                 let (row, _) = all.choose(&mut rng).unwrap();
-                if f.store.get_email(f.alice, row.id).unwrap().mailbox_ids.len() != 1 {
+                if f.store
+                    .get_email(f.alice, row.id)
+                    .unwrap()
+                    .mailbox_ids
+                    .len()
+                    != 1
+                {
                     continue;
                 }
                 let item = row.id.0.to_string();

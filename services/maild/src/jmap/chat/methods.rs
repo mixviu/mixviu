@@ -4,7 +4,7 @@ use super::super::types::JmapMethodError;
 use super::*;
 use crate::mailstore::{
     EmailQueryFilter, EmailSort, ListOpts,
-    chat::{ChatPatch, ChatRow, LineWindow, MixedQuery, PatchError, PeerSummary},
+    chat::{ChatPatch, ChatRow, LineWindow, MixedMode, MixedQuery, PatchError, PeerSummary},
 };
 use serde_json::{Map, json};
 
@@ -284,6 +284,37 @@ async fn lookup(
         .as_str()
         .ok_or_else(|| arguments("Supply the recipient in to."))?
         .to_ascii_lowercase();
+    if args.get("topic").is_some() || args.get("lineId").is_some() {
+        let topic = args["topic"]
+            .as_str()
+            .ok_or_else(|| arguments("Supply a topic and lineId together."))?
+            .to_owned();
+        let line_id = args["lineId"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .ok_or_else(|| arguments("Supply a topic and UUID lineId together."))?
+            .to_string();
+        let store = store.clone();
+        let conn = db.conn.clone();
+        return tokio::task::spawn_blocking(move || {
+            // An outstanding send can be between its two account commits.
+            let _lane = send_lane(account);
+            let peer = {
+                let conn = conn
+                    .lock()
+                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
+                member(&conn, "email", &address)?
+            };
+            let key = peer.as_ref().map(|peer| peer.key.as_str());
+            let id = match store.chat_for_first_line(account, key, &topic, &line_id, Some(&address))
+            {
+                Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => None,
+                result => result?,
+            };
+            Ok(json!({"chatId":id}))
+        })
+        .await?;
+    }
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
     let to = address.clone();
@@ -342,10 +373,15 @@ pub(in crate::jmap) async fn mixed_query(
         .filter(|arg| arg.len() == 1)
         .and_then(|arg| arg.get("show"))
         .and_then(Value::as_str);
-    let only_chats = match selection {
-        Some("chats") => true,
-        Some("all") => false,
-        _ => return Err(arguments("Set the chat argument's show to all or chats.")),
+    let mode = match selection {
+        Some("chats") => MixedMode::Chats,
+        Some("all") => MixedMode::All,
+        Some("mail") => MixedMode::Mail,
+        _ => {
+            return Err(arguments(
+                "Set the chat argument's show to all, chats or mail.",
+            ));
+        }
     };
     let store = store.clone();
     let conn = db.conn.clone();
@@ -358,7 +394,7 @@ pub(in crate::jmap) async fn mixed_query(
                 text: filter.text,
                 sort,
                 opts,
-                only_chats,
+                mode,
             },
             |keys| {
                 let conn = conn
@@ -392,9 +428,13 @@ pub(in crate::jmap) async fn mixed_query(
             err
         }
     })?;
-    Ok(json!({
+    let mut response = json!({
         "accountId":account.to_string(), "queryState":page.state,
         "canCalculateChanges":false, "position":u64::from(position).min(page.total),
-        "ids":page.ids,"total":page.total, (PROPERTY):{"chats":page.chats}
-    }))
+        "ids":page.ids,"total":page.total
+    });
+    if mode != MixedMode::Mail {
+        response[PROPERTY] = json!({"chats":page.chats});
+    }
+    Ok(response)
 }
