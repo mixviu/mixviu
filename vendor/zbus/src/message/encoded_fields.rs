@@ -79,7 +79,7 @@ fn known_fields(message: &Data<'_, '_>, endian: Endian) -> Option<[Range<usize>;
             0 => return None,
             1..=9 => {
                 let previous = &mut known[usize::from(code - 1)];
-                if !previous.is_empty() {
+                if !Range::is_empty(previous) {
                     // Fields::set keeps the last value, but it checks every occurrence.
                     let field = message.slice(previous.clone());
                     decode_field(&field, &mut Fields::new()).ok()?;
