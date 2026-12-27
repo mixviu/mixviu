@@ -532,6 +532,53 @@ fn install_upgrade_rollback($io,$node,$id)
   return "Select a pre-upgrade snapshot with sudo pct listsnapshot " .. $id .. ", then run sudo pct rollback " .. $id .. " SNAPNAME"
 end
 
+fn install_upgrade_settings($io,$exec,$node,$id,$manifest)
+  -- Strict walks distinguish an absent store from a directory we cannot inspect.
+  $source = '$root = "/etc/mix/settingsd"
+$highest = nil
+if realpath($root) != nil then
+  $entries = {max_depth:0,include_dirs:true,strict:true}
+  for $profile in walk($root,$entries)
+    if realpath($profile) == nil or not is_dir($profile) then continue end
+    $path = $profile .. "/desktop.conf.mix"
+    if not contains(walk($profile,$entries),$path) then continue end
+    if not stat($path,{follow_symlinks:false}).is_file then
+      raise("SETTINGS",$path .. " must be a regular file")
+    end
+    $store = load_data($path)
+    $version = if type($store) == "map" then $store.registry_version else nil end
+    if type($version) != "number" or $version < 1 or $version > 4294967295 or floor($version) != $version then
+      raise("SETTINGS",$path .. " must record an integer registry_version")
+    end
+    $highest = max($highest ?? $version,$version)
+  end
+end
+print(json_encode($highest))'
+  $run = $io.run
+  $probe = $run(concat($exec,["/opt/mix/bin/mix","--no-prelude","-c",$source]),30)
+  if not $probe.ok then
+    $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
+    if $detail == "" then $detail = $probe.error ?? "guest Mix failed" end
+    refuse("SETTINGS","Cannot read guest settings under /etc/mix/settingsd. Nothing has changed.\n" .. $detail)
+  end
+  $stored = json_parse($probe.stdout)
+  if $stored == nil then return end
+  $supported = $manifest.settings_registry
+  if not has_key($manifest,"settings_registry") then
+    $rollback = install_upgrade_rollback($io,$node,$id)
+    $io.say("Warning: MixViu " .. $manifest.version .. " does not declare a settings registry version. Its settingsd may refuse the guest store. A rollback takes the whole guest back. " .. $rollback)
+    return
+  end
+  if type($supported) != "number" or $supported < 1 or $supported > 4294967295 or floor($supported) != $supported then
+    refuse("SETTINGS","The signed manifest has an invalid settings_registry. Nothing has changed.")
+  end
+  if $stored > $supported then
+    $rollback = install_upgrade_rollback($io,$node,$id)
+    refuse("SETTINGS","CT " .. $id .. " has settings registry " .. $stored .. ", but MixViu " .. $manifest.version ..
+      " supports registry " .. $supported .. ". Nothing has changed. To go back with the older release's settings, restore its snapshot. A rollback takes the whole guest back.\n" .. $rollback)
+  end
+end
+
 fn install_upgrade($opts,$node,$io)
   $id = $opts.id
   $owner = install_owner($opts,$node,$io)
@@ -567,6 +614,7 @@ fn install_upgrade($opts,$node,$io)
     if $desk.indexd then
       refuse("SESSION","CT " .. $id .. " has an indexd overlay. This upgrade only stages the desktop profile. Inspect with sudo pct exec " .. $id .. " -- cat /opt/mix/.mixviu-install")
     end
+    install_upgrade_settings($io,$exec,$node,$id,load_data($stage .. "/MANIFEST.conf.mix"))
     for $profile in ["server","desktop"]
       tar_unpack($stage .. "/mixviu-" .. $profile .. "-" .. $version .. "-x86_64.tar.zst",$stage .. "/" .. $profile,{numeric_owner:false})
     end

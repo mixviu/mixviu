@@ -138,6 +138,11 @@ try
   $install = concat($install_base,["--yes"])
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
   $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
+  $registry = re_find(read_file("libraries/settings/src/registry.rs"), 'REGISTRY_VERSION: u32 = ([0-9]+);')
+  if len($registry) != 1 or type($manifest.settings_registry) != "number" or $manifest.settings_registry != to_number($registry[0].groups[0]) then
+    raise("TEST","Staged manifest must record the tree's numeric settings registry version")
+  end
+  print("Staged manifest settings registry matches the source tree PASS")
   for $asset in [{name:"mixit-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mixit"},
                  {name:"mixit-1.0.0-preview.1-aarch64-linux",src:$tmp .. "/bin/mixit-aarch64"},
                  {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
