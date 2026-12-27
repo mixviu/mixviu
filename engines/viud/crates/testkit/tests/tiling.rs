@@ -443,6 +443,55 @@ fn client_split_stops_chasing_alternating_sizes_with_repeated_frames() {
     check_alternating_sizes(2);
 }
 
+/// A client that takes any size answers a fill with the whole area. That says
+/// nothing about its shape, so the seam is back when the neighbour is.
+#[test]
+fn client_split_keeps_its_shape_through_a_fill() {
+    let (mut h, right, generation, video, surface, _) = fixture();
+    let (left, left_generation, term, _) = second_window(&mut h);
+    let windows = [(left, term.clone()), (right, video.clone())];
+    h.client.attach(&surface, 180, 400);
+    h.roundtrip();
+    tile_left(&mut h, left, left_generation, &term);
+    command(
+        &mut h,
+        &video,
+        "comp.window.place_as",
+        json!({"id":right.0,"generation":generation,"placement":"tiled","slot":"right"}),
+    );
+    command(
+        &mut h,
+        &video,
+        "comp.tiles.split",
+        json!({"spec":{"slot":"right","aspect":"client","fill":true}}),
+    );
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    let target = json!({"id":left.0,"generation":left_generation});
+    for _ in 0..2 {
+        command(&mut h, &term, "comp.window.minimize", target.clone());
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        assert_eq!(slot::decided_size(&video), Some((1920, 1080).into()));
+        h.client.attach(&surface, 1920, 1080);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        command(&mut h, &term, "comp.window.restore", target.clone());
+        // The second refresh still finds the buffer of the fill.
+        for _ in 0..2 {
+            refresh_tiles(&mut h, &windows);
+            h.roundtrip();
+            assert_eq!(slot::decided_size(&video), Some((486, 1080).into()));
+            h.wire.inner.comp.settings_changed("stack", "comp.window");
+        }
+        h.client.attach(&surface, 486, 1080);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        let view = command(&mut h, &video, "comp.tiles.get", json!({}));
+        assert_eq!(view["split"]["x"], 1434.0 / 1920.0);
+    }
+}
+
 fn check_alternating_sizes(frames: usize) {
     let (mut h, right, generation, phone, surface, _) = fixture();
     let (left, other_generation, term, _) = second_window(&mut h);
@@ -465,6 +514,7 @@ fn check_alternating_sizes(frames: usize) {
     refresh_tiles(&mut h, &windows);
     h.roundtrip();
     let mut resting = Value::Null;
+    let mut moved = Value::Null;
     let mut count = 0;
     for (reply, (w, hgt)) in [(450, 1000), (486, 1080)]
         .into_iter()
@@ -479,6 +529,9 @@ fn check_alternating_sizes(frames: usize) {
             h.roundtrip();
         }
         let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+        if reply == 0 {
+            moved = view["split"].clone();
+        }
         if reply < 4 {
             resting = view["split"].clone();
             count = h.client.state.toplevel_configures.len();
@@ -487,6 +540,7 @@ fn check_alternating_sizes(frames: usize) {
             assert_eq!(h.client.state.toplevel_configures.len(), count);
         }
     }
+    assert_ne!(moved, resting, "the first size must move the seam");
 }
 
 #[test]
