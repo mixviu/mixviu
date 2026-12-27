@@ -239,7 +239,8 @@ pub struct StartupReport {
 }
 
 /// Pin owners that start with this hold private files: see
-/// [`Store::offered`]. Bytes, owners and pins stay hidden from other nodes.
+/// [`Store::offered`]. Bytes, owners and pins stay hidden from other nodes,
+/// and no name or type is kept for such an owner.
 /// Known limits, until each pin records where its bytes came from:
 ///
 /// - A node that may fetch, knows the hash and has another source for it can
@@ -750,12 +751,16 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![blob::hex(hash), mime, name, self.options.origin, now_ms()],
-        )
-        .map_err(db_err)?;
+        // What a private owner calls its file is not for the next owner of the
+        // same bytes to read.
+        if !owner.starts_with(PRIVATE_OWNER_PREFIX) {
+            tx.execute(
+                "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![blob::hex(hash), mime, name, self.options.origin, now_ms()],
+            )
+            .map_err(db_err)?;
+        }
         // Read back what the table now holds: INSERT OR IGNORE keeps a
         // pre-existing row, and the reference must not claim a mime or
         // name the store is not serving.
@@ -765,7 +770,9 @@ impl Store {
                 params![blob::hex(hash)],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .map_err(db_err)?;
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or_else(|| ("application/octet-stream".into(), None));
         let pinned = pin_with_cap(
             &tx,
             &blob::hex(hash),
@@ -1267,6 +1274,17 @@ impl Store {
     // ---- Quota ----
 
     pub fn quota_report(&self, owner: Option<&str>) -> Result<QuotaReport> {
+        self.quota_seen(owner, true)
+    }
+
+    /// The report for another node: no private owners, and an ordinary owner's
+    /// use leaves out the files that somebody else holds as private. Its sum
+    /// could otherwise be held against `blob.list`. The total stays whole.
+    pub fn quota_report_for_others(&self, owner: Option<&str>) -> Result<QuotaReport> {
+        self.quota_seen(owner, false)
+    }
+
+    fn quota_seen(&self, owner: Option<&str>, all: bool) -> Result<QuotaReport> {
         // One consistent snapshot, with the admission/settlement lock order.
         let reserved = self.reserved.lock().unwrap();
         let db = self.db.lock().unwrap();
@@ -1324,6 +1342,27 @@ impl Store {
                         limit: self.options.owner_limit(o),
                         reserved: *amount,
                     });
+                }
+            }
+        }
+        if !all {
+            owners.retain(|name, _| !name.starts_with(PRIVATE_OWNER_PREFIX));
+            let mut stmt = db
+                .prepare(
+                    "SELECT owner, SUM(size_bytes) FROM pins WHERE hash IN \
+                     (SELECT hash FROM pins WHERE substr(owner, 1, ?1) = ?2) GROUP BY owner",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(
+                    params![PRIVATE_OWNER_PREFIX.len() as i64, PRIVATE_OWNER_PREFIX],
+                    |r| Ok((r.get::<_, String>(0)?, sql_u64(r, 1)?)),
+                )
+                .map_err(db_err)?;
+            for row in rows {
+                let (name, hidden) = row.map_err(db_err)?;
+                if let Some(quota) = owners.get_mut(&name) {
+                    quota.used = quota.used.saturating_sub(hidden);
                 }
             }
         }
