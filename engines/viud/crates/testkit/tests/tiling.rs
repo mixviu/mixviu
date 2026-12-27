@@ -361,6 +361,53 @@ fn client_split_hugs_the_reply_without_requesting_another_resize() {
 }
 
 #[test]
+fn client_fit_survives_a_fullscreen_buffer_on_exit() {
+    use world::window::interface::draw::fullscreen::fullscreen_set_in_space;
+
+    let (mut h, id, generation, phone, surface, _) = fixture();
+    h.client.attach(&surface, 180, 400);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &phone);
+    let before = command(
+        &mut h,
+        &phone,
+        "comp.tiles.split",
+        json!({"spec":{"slot":"left","aspect":"client"}}),
+    );
+    let windows = [(id, phone.clone())];
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
+    h.client.attach(&surface, 484, 1078);
+    h.roundtrip();
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&phone), Some((484, 1078).into()));
+
+    for enabled in [true, false] {
+        let host = &mut h.wire.inner;
+        assert!(fullscreen_set_in_space(
+            &host.comp,
+            &mut host.space.state,
+            &phone,
+            enabled,
+            enabled.then_some(((0, 0).into(), (1920, 1080).into())),
+            false,
+        ));
+        h.roundtrip();
+        // The exit ack can commit the fullscreen buffer before the tiled
+        // redraw arrives.
+        h.client.attach(&surface, 1920, 1080);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+    }
+    assert_eq!(before["spec"]["aspect"], "client");
+    assert_eq!(phone.geometry().size, (1920, 1080).into());
+    assert_eq!(slot::decided_size(&phone), Some((484, 1078).into()));
+    let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+    assert_eq!(view["split"]["x"], 484.0 / 1920.0);
+}
+
+#[test]
 fn client_growth_reserves_the_neighbours_minimum_and_recovers_from_zero_height() {
     use world::comp::usable::Reserved;
 
@@ -551,6 +598,17 @@ fn incompatible_minima_hold_the_last_valid_layout_until_recovery() {
         assert_eq!(view["split"], reply["split"]);
         assert!(tile_events(&mut h).is_empty());
     }
+
+    let (new, new_generation, newcomer, _) = second_window(&mut h);
+    let refused = command(
+        &mut h,
+        &newcomer,
+        "comp.window.place_as",
+        json!({"id":new.0,"generation":new_generation,"placement":"tiled","slot":"top_right"}),
+    );
+    assert_eq!(refused["error"], "tile_layout_held");
+    assert!(refused["hint"].as_str().unwrap().contains("floating"));
+    assert_eq!(h.comp().placement(new), Placement::Floating);
 
     // An unavailable cross axis also needs a validated fallback, even if
     // the output width changed since the previous valid split.
@@ -783,6 +841,43 @@ fn client_split_waits_for_an_expected_tiles_first_buffer() {
     assert_eq!(slot::decided_size(&term), Some((1434, 1080).into()));
     assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
     assert_eq!(tile_events(&mut h).len(), 1);
+}
+
+#[test]
+fn restored_client_split_fits_after_the_client_maps() {
+    let (mut first, id, generation, window, surface, _) = fixture();
+    first.client.attach(&surface, 180, 400);
+    first.roundtrip();
+    tile_left(&mut first, id, generation, &window);
+    let before = command(
+        &mut first,
+        &window,
+        "comp.tiles.split",
+        json!({"spec":{"slot":"left","aspect":"client"}}),
+    );
+    assert_eq!(before["split"]["x"], 486.0 / 1920.0);
+    let saved = first.comp().saved_tile_splits();
+    drop(first);
+
+    let mut h = Harness::new();
+    h.wire.inner.comp.restore_tile_splits(&saved);
+    refresh_tiles(&mut h, &[]);
+    expect_client(&mut h, "left");
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_app_id("phone".into());
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 180, 400);
+    h.roundtrip();
+    h.tick_frame();
+    let id = h.record(&h.handle_of(&surface)).unwrap().id();
+    let window = h.wire.inner.space.state.elements().next().unwrap().clone();
+    refresh_tiles(&mut h, &[(id, window.clone())]);
+    let after = command(&mut h, &window, "comp.tiles.get", json!({}));
+    assert_eq!(after["spec"], before["spec"]);
+    assert_eq!(after["split"], before["split"]);
+    assert_eq!(slot::decided_size(&window), Some((486, 1080).into()));
 }
 
 #[test]
