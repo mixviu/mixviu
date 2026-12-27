@@ -27,7 +27,7 @@ pub mod fixtures;
 mod schema;
 mod source;
 
-pub use schema::{PortDescribe, describe, is_length_port};
+pub use schema::{PortDescribe, describe, is_length_port, text_fit_range};
 use schema::{check_port_value, normalize_number, port_for, schema};
 pub use source::to_source;
 
@@ -386,6 +386,141 @@ fn check_layout_declarations(id: &str, node: &RawNode, out: &mut Vec<Diagnostic>
             node.line,
             format!("{id}: remove legacy fill / fixed row height / spacer size before conflicting explicit flex sizing"),
         ));
+    }
+}
+
+// A binding can activate a layout declaration on a later model update.
+fn may_enable(value: Option<&JsonValue>) -> bool {
+    value.is_some_and(|v| v == &JsonValue::Bool(true) || bindings::binding_source(v).is_some())
+}
+
+fn fills_main(node: &RawNode, axis: &str) -> bool {
+    may_enable(node.ports.get("fill"))
+        || node.ports.get("grow").is_some_and(|v| {
+            v.as_f64().is_some_and(|grow| grow > 0.0) || bindings::binding_source(v).is_some()
+        })
+        || node.ports.get(axis).and_then(JsonValue::as_str) == Some("fill")
+}
+
+fn constrained_axis<'a>(
+    mut id: &'a str,
+    axis: &str,
+    doc: &SceneDocument,
+    parents: &HashMap<&str, &'a str>,
+) -> bool {
+    let min = format!("min_{axis}");
+    let max = format!("max_{axis}");
+    for _ in 0..=64 {
+        let node = &doc.nodes[id];
+        let ports = &node.ports;
+        if ports.get(axis).is_some_and(|v| {
+            v.is_number() || schema::length_token(v) || bindings::binding_source(v).is_some()
+        }) || (ports.contains_key(&min) && ports.get(&min) == ports.get(&max))
+        {
+            return true;
+        }
+        let Some(&parent) = parents.get(id) else {
+            return id == "root" && fills_main(node, axis);
+        };
+        let family = &doc.nodes[parent].widget;
+        if !matches!(family.as_str(), "row" | "column" | "grid") {
+            return false;
+        }
+        id = parent;
+    }
+    false
+}
+
+fn check_responsive_layout(doc: &SceneDocument, out: &mut Vec<Diagnostic>) {
+    let fitted = |n: &RawNode| n.widget == "text" && n.ports.contains_key("fit");
+    let optional = |n: &RawNode| may_enable(n.ports.get("optional"));
+    if !doc.nodes.values().any(|n| fitted(n) || optional(n)) {
+        return;
+    }
+    let mut parents = HashMap::new();
+    let mut optional_counts = HashMap::<&str, usize>::new();
+    for (id, node) in &doc.nodes {
+        if let Some(children) = node.ports.get("children").and_then(JsonValue::as_array) {
+            for child in children.iter().filter_map(JsonValue::as_str) {
+                if let Some(n) = doc.nodes.get(child) {
+                    parents.insert(child, id.as_str());
+                    if optional(n) {
+                        *optional_counts.entry(id).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (id, node) in &doc.nodes {
+        let mut error = |code, message| out.push(Diagnostic::error(code, node.line, message));
+        if fitted(node) {
+            if node.ports.contains_key("size") {
+                error(
+                    "text-fit-size",
+                    format!("{id}: fit and size both set the font size. Remove size"),
+                );
+            }
+            if may_enable(node.ports.get("wrap")) {
+                error(
+                    "text-fit-wrap",
+                    format!("{id}: fit needs a single line. Remove wrap"),
+                );
+            }
+            if !["width", "height"]
+                .iter()
+                .any(|axis| constrained_axis(id, axis, doc, &parents))
+            {
+                error(
+                    "text-fit-box",
+                    format!(
+                        "{id}: fit needs a definite axis. Give the text or its container a fixed width or height, or allocate space with fill or grow"
+                    ),
+                );
+            }
+        }
+        if optional(node) {
+            if fills_main(node, "width") || fills_main(node, "height") {
+                error(
+                    "optional-grow",
+                    format!(
+                        "{id}: optional conflicts with fill or grow. Remove the fill or grow declaration"
+                    ),
+                );
+            }
+            let parent = parents.get(id.as_str()).copied();
+            match parent.map(|id| (id, doc.nodes[id].widget.as_str())) {
+                Some((parent, "row" | "column")) => {
+                    let axis = if doc.nodes[parent].widget == "row" {
+                        "width"
+                    } else {
+                        "height"
+                    };
+                    if !constrained_axis(parent, axis, doc, &parents) {
+                        error(
+                            "optional-content-size",
+                            format!(
+                                "{id}: {parent} has a content-sized {axis}. Give {parent} a definite {axis}"
+                            ),
+                        );
+                    }
+                }
+                _ => error(
+                    "optional-parent",
+                    format!(
+                        "{id}: optional needs a row or column parent. Move the child into a row or column"
+                    ),
+                ),
+            }
+        }
+        if optional_counts
+            .get(id.as_str())
+            .is_some_and(|&count| count > 1)
+        {
+            error(
+                "optional-count",
+                format!("{id}: only one child can be optional. Keep optional on a single child"),
+            );
+        }
     }
 }
 
@@ -819,6 +954,7 @@ fn lint_structure(doc: &SceneDocument) -> Vec<Diagnostic> {
             ));
         }
     }
+    check_responsive_layout(doc, &mut out);
     if !doc.nodes.contains_key("root") {
         out.push(Diagnostic::error(
             "missing-root",
@@ -905,6 +1041,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
         };
         let mut ports: IndexMap<String, JsonValue> = ps
             .iter()
+            .filter(|p| !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit")))
             .filter_map(|p| {
                 r.ports
                     .get(p.name)
