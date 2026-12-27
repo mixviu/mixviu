@@ -489,12 +489,16 @@ fn check_responsive_layout(doc: &SceneDocument, out: &mut Vec<Diagnostic>) {
             }
             let parent = parents.get(id.as_str()).copied();
             match parent.map(|id| (id, doc.nodes[id].widget.as_str())) {
-                Some((parent, "row" | "column")) => {
-                    let axis = if doc.nodes[parent].widget == "row" {
-                        "width"
-                    } else {
-                        "height"
-                    };
+                Some((parent, family @ ("row" | "column"))) => {
+                    if family == "column" && may_enable(doc.nodes[parent].ports.get("scroll")) {
+                        error(
+                            "optional-scroll",
+                            format!(
+                                "{id}: {parent} can scroll, so its children need not fit its height. Remove scroll from {parent} or optional from {id}"
+                            ),
+                        );
+                    }
+                    let axis = if family == "row" { "width" } else { "height" };
                     if !constrained_axis(parent, axis, doc, &parents) {
                         error(
                             "optional-content-size",
