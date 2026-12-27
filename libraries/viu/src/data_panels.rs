@@ -421,6 +421,11 @@ pub fn draw(
     let anchor = !ui.is_sizing_pass() && widget.properties["anchor"] == true;
     let previous = anchor.then(|| ui.data(|data| data.get_temp::<BlockViewport>(anchor_key))).flatten();
     let stick = widget.properties["stick_to_bottom"] == true;
+    let scroll = if jump_now {
+        scroll.scroll_source(egui::scroll_area::ScrollSource::NONE)
+    } else {
+        scroll
+    };
     let viewport_top = ui.available_rect_before_wrap().top();
     let output = scroll
         .id_salt(salt)
@@ -463,14 +468,19 @@ pub fn draw(
     {
         // The scroll area applies adjustments after laying out its contents.
         ui.ctx().request_discard("block-list scroll adjustment");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
     }
+    let report = widget.properties["report_scroll"] == true;
+    let report_pass = !ui.is_sizing_pass() && !ui.ctx().will_discard();
     ui.data_mut(|data| {
         if anchor {
             data.insert_temp(anchor_key, BlockViewport { rows: positions, offset, at_bottom });
         } else {
             data.remove_temp::<BlockViewport>(anchor_key);
         }
-        if !ui.is_sizing_pass() && widget.properties["report_scroll"] == true {
+        if report && report_pass {
             let edges = (at_bottom, at_top);
             if data.get_temp::<(bool, bool)>(report_key) != Some(edges) {
                 data.insert_temp(report_key, edges);
@@ -480,7 +490,7 @@ pub fn draw(
                     value: json!({"at_bottom": at_bottom, "at_top": at_top}),
                 });
             }
-        } else {
+        } else if !report {
             data.remove_temp::<(bool, bool)>(report_key);
         }
     });

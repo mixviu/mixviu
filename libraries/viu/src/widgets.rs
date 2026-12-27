@@ -116,6 +116,9 @@ fn bounded_editor(
             || (output.state.unclamped_offset().y - painted_offset).abs() > 1.0
         {
             ui.ctx().request_discard("bounded editor layout");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
         }
     }
     response.rect = response.rect.intersect(output.inner_rect);
@@ -1297,7 +1300,7 @@ struct EditorEnter {
 }
 
 impl EditorEnter {
-    fn pressed(ui: &Ui, id: Id) -> bool {
+    fn pressed(ui: &egui::Ui, id: Id) -> bool {
         use egui::{Event, ImeEvent, Key, Modifiers};
 
         let state_key = id.with("editor-enter");

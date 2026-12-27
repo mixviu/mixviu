@@ -106,8 +106,8 @@ fn block_list_reports_edge_changes_only() {
 
 #[test]
 fn block_list_jumps_once_per_number_and_document() {
-    let mut list = List::new(24, json!({"jump_bottom":3,"document":"first"}));
-    list.frame(vec![]);
+    let mut list = List::new(24, json!({"jump_bottom":3,"document":"first","report_scroll":true}));
+    assert_eq!(scroll(list.frame(vec![])), [json!({"at_top":false,"at_bottom":true})]);
     list.last_is_visible();
     list.wheel(260.0);
     let first = list.first_visible();
@@ -130,6 +130,10 @@ fn block_list_jumps_once_per_number_and_document() {
 #[test]
 fn block_list_anchors_variable_height_rows() {
     let mut list = List::new(100, json!({"anchor":true}));
+    for (i, block) in list.rows.iter_mut().enumerate() {
+        *block = row(&i.to_string(), 1);
+        block["space"] = json!(i);
+    }
     list.frame(vec![]);
     list.wheel(-1900.0);
     let first = list.first_visible();
