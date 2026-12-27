@@ -655,6 +655,7 @@ impl SqliteMailStore {
 
     /// File one copy. For a peer receipt, a tombstone is sufficient proof
     /// of delivery and deliberately carries no item id.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_chat_copy(
         &self,
         account: AccountId,

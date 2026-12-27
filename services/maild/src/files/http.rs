@@ -102,6 +102,7 @@ impl IntoResponse for FileError {
 }
 
 /// The account that signed in, if the path names it, and its owner in blobd.
+#[allow(clippy::result_large_err)]
 async fn caller(
     state: &AppState,
     headers: &HeaderMap,

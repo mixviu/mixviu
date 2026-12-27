@@ -171,7 +171,7 @@ fn invalid(description: &str) -> SetError {
 }
 
 /// A refused line. Only a fault in `files` names its property.
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub(super) struct Refused {
     #[serde(flatten)]
     error: SetError,
