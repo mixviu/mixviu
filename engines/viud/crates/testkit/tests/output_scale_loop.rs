@@ -609,7 +609,13 @@ fn monitor_loss_growing_home_clears_its_own_rescue() {
         .map_output_everywhere(&desk.output, (0, 0).into());
     policy_host::control::refresh_usable(&mut desk.lp);
     assert_eq!(desk.at(&window), (3400, 120));
-    assert!(!desk.lp.inner.output_scales.remembers(window.uuid().unwrap()));
+    assert!(
+        !desk
+            .lp
+            .inner
+            .output_scales
+            .remembers(window.uuid().unwrap())
+    );
 }
 
 #[test]
