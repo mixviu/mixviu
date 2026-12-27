@@ -106,8 +106,8 @@ fn bounded_editor(
                 .data_mut(|data| data.remove_temp::<bool>(follow_key))
                 .unwrap_or(false);
             if !ui.is_sizing_pass()
-                && response.has_focus()
-                && let Some(caret) = output.cursor_range.map(|range| range.primary)
+                && (response.has_focus() || follow)
+                && let Some(caret) = output.state.cursor.char_range().map(|range| range.primary)
             {
                 // When typing replaces the hint, the text edit can return the
                 // old empty layout with the new caret. Follow after relayout.
@@ -296,6 +296,23 @@ impl Widget {
     }
     pub fn encode(&self) -> Value {
         json!({"id":self.id,"kind":self.kind,"label":self.label,"initial":self.initial,"properties":self.properties})
+    }
+    pub(crate) fn encode_intent(&self, intent: &Intent, model: &Value) -> Value {
+        let mut body = intent.encode();
+        let child_context = if self.kind == "widget-row" && intent.id != self.id {
+            let row = self.value(model);
+            ["left", "right"]
+                .into_iter()
+                .flat_map(|side| row[side].as_array().into_iter().flatten())
+                .find(|child| child["id"] == intent.id)
+                .and_then(|child| child["properties"]["context"].as_str())
+        } else {
+            None
+        };
+        if let Some(context) = child_context.or_else(|| self.properties["context"].as_str()) {
+            body["context"] = json!(context);
+        }
+        body
     }
     pub fn with_properties(mut self, properties: Value) -> Self {
         self.properties = properties;
@@ -638,6 +655,11 @@ impl Widget {
         self.properties[key].as_str().unwrap_or("")
     }
     pub fn validate(&self, value: &Value) -> Result<(), String> {
+        if self.properties.get("context").is_some_and(|context| {
+            context.as_str().is_none_or(|text| text.is_empty() || text.len() > 128)
+        }) {
+            return Err("control context must be a string of 1 to 128 bytes".into());
+        }
         if self.kind == "network-map" {
             return crate::network_map::validate(value);
         }
@@ -1390,6 +1412,7 @@ impl EditorEnter {
 pub struct Widgets {
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
+    text_contexts: BTreeMap<String, String>,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1594,6 +1617,22 @@ impl Widgets {
         events: &mut Vec<Intent>,
     ) {
         let id = &widget.id;
+        let context_changed = if matches!(widget.kind.as_str(), "field" | "multiline" | "editor") {
+            let context = widget.properties["context"].as_str();
+            let changed = self.text_contexts.get(id).map(String::as_str) != context;
+            if changed && !ui.is_sizing_pass() {
+                if let Some(context) = context {
+                    self.text_contexts.insert(id.clone(), context.into());
+                } else {
+                    self.text_contexts.remove(id);
+                }
+                self.edits.remove(id);
+                self.editors.forget(id);
+            }
+            changed
+        } else {
+            false
+        };
         if widget.kind == "dialog-form" && value["open"] != true {
             return;
         }
@@ -2155,9 +2194,10 @@ impl Widgets {
                         selection,
                         events,
                         &mut self.document_focus,
+                        context_changed,
                     )
                 } else {
-                    let response = self.editors.draw(ui, widget, value, selection, events);
+                    let response = self.editors.draw(ui, widget, value, selection, events, context_changed);
                     self.text_input_active |= response.has_focus();
                     response
                 }
@@ -2176,12 +2216,19 @@ impl Widgets {
                     .id_salt((id, "read-only"))
                     .max_height(height)
                     .show(ui, |ui| {
+                        let reset = context_changed && !ui.is_sizing_pass();
+                        if reset {
+                            reset_text_edit(ui, ui.make_persistent_id(egui::IdSalt::new(id)), text);
+                        }
                         let output = egui::TextEdit::multiline(&mut text)
                             .code_editor()
                             .desired_rows(rows as usize)
                             .desired_width(ui.available_width())
                             .id_salt(id)
                             .show(ui);
+                        if reset {
+                            ui.scroll_to_rect(output.text_clip_rect, Some(egui::Align::BOTTOM));
+                        }
                         multiline_page_keys(ui, output, text)
                     });
                 let mut response = output.inner;
@@ -2193,7 +2240,9 @@ impl Widgets {
                 let owner = value.as_str().unwrap_or_default();
                 let mut measurement = None;
                 let sizing = ui.is_sizing_pass();
-                let edits = if sizing {
+                let edits = if context_changed {
+                    None
+                } else if sizing {
                     measurement = self.edits.get(id).cloned();
                     measurement.as_mut()
                 } else {
@@ -2206,7 +2255,9 @@ impl Widgets {
                         self.edits.remove(id);
                     }
                 }
-                let mut text = if sizing {
+                let mut text = if context_changed {
+                    None
+                } else if sizing {
                     measurement.as_ref()
                 } else {
                     self.edits.get(id)
@@ -2233,6 +2284,16 @@ impl Widgets {
                 let submit_chord =
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                if context_changed && !sizing {
+                    reset_text_edit(ui, edit_id, owner);
+                    if widget.properties.get("max_rows").is_some() {
+                        let scroll_id = ui.make_persistent_id(egui::IdSalt::new((edit_id, "editor-scroll")));
+                        ui.data_mut(|data| {
+                            data.remove::<egui::scroll_area::State>(scroll_id);
+                            data.insert_temp(edit_id.with("editor-follow-caret"), true);
+                        });
+                    }
+                }
                 let submit_on_enter =
                     submit_chord && interactive && !sizing && EditorEnter::pressed(ui, edit_id);
                 let r = if widget.kind == "editor" {
@@ -3049,6 +3110,17 @@ impl Widgets {
         if let Some(value) = changed {
             events.push(Intent::set(id, value));
         }
+    }
+}
+
+fn reset_text_edit(ui: &egui::Ui, id: Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+    state.store(ui.ctx(), id);
+    ui.data_mut(|data| data.remove::<EditorEnter>(id.with("editor-enter")));
+    if ui.memory(|memory| memory.has_focus(id)) {
+        ui.memory_mut(|memory| memory.interrupt_ime());
+        ui.input_mut(|input| input.events.retain(|event| !matches!(event, egui::Event::Ime(_))));
     }
 }
 

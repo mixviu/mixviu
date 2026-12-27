@@ -784,7 +784,9 @@ impl SceneView {
                             if let Some(command) =
                                 node.ports.get("on_intent").and_then(Value::as_str)
                             {
-                                events.push(Event::from_intent(command, &self.tree.name, intent));
+                                events.push(Event::from_control_intent(
+                                    command, &self.tree.name, &widget, &self.tree.model, &intent,
+                                ));
                             }
                         }
                     });
@@ -1441,7 +1443,7 @@ impl SceneView {
                             Ok(widget)=> {
                                 for intent in self.widgets.widget(ui,&widget,&self.tree.model) {
                                     if let Some(command)=node.ports.get("on_intent").and_then(Value::as_str) {
-                                        events.push(Event::from_intent(command,&self.tree.name,intent));
+                                        events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));
                                     }
                                 }
                             }
@@ -1700,7 +1702,7 @@ impl SceneView {
                                                 if node.ports.get("native_spacing")==Some(&Value::Bool(true)) && control.family=="control" {
                                                     match Widget::decode(&control.ports["definition"]) {
                                                         Ok(widget)=>for intent in self.widgets.widget_inline(ui,&widget,&self.tree.model) {
-                                                            if let Some(command)=control.ports.get("on_intent").and_then(Value::as_str){events.push(Event::from_intent(command,&self.tree.name,intent));}
+                                                            if let Some(command)=control.ports.get("on_intent").and_then(Value::as_str){events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));}
                                                         },
                                                         Err(error)=>{ui.colored_label(Color32::RED,error);}
                                                     }
@@ -1798,7 +1800,7 @@ impl SceneView {
                                                 if node.ports.get("native_spacing")==Some(&Value::Bool(true)) && control.family=="control" {
                                                     match Widget::decode(&control.ports["definition"]) {
                                                         Ok(widget)=>for intent in self.widgets.widget_inline(ui,&widget,&self.tree.model) {
-                                                            if let Some(command)=control.ports.get("on_intent").and_then(Value::as_str){events.push(Event::from_intent(command,&self.tree.name,intent));}
+                                                            if let Some(command)=control.ports.get("on_intent").and_then(Value::as_str){events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));}
                                                         },
                                                         Err(error)=>{ui.colored_label(Color32::RED,error);}
                                                     }
@@ -3223,9 +3225,16 @@ impl SceneView {
 
 impl Event {
     pub fn from_intent(command: &str, scene: &str, intent: Intent) -> Self {
-        let mut body = intent.encode();
+        Self::with_intent_body(command, scene, &intent.id, intent.encode())
+    }
+
+    fn from_control_intent(command: &str, scene: &str, widget: &Widget, model: &Value, intent: &Intent) -> Self {
+        Self::with_intent_body(command, scene, &intent.id, widget.encode_intent(intent, model))
+    }
+
+    fn with_intent_body(command: &str, scene: &str, id: &str, mut body: Value) -> Self {
         body["scene"] = json!(scene);
-        body["node"] = json!(intent.id);
+        body["node"] = json!(id);
         Self {
             command: command.into(),
             body,

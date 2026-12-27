@@ -86,6 +86,17 @@ and an explicit callback command. The gallery routes these to gallery.execute;
 application reducers retain policy. Legacy scene callbacks keep their existing
 {scene,node,kind,value?} or template-item body shapes, preserving Quoin callers.
 
+A control can set `properties.context: "item-42"` to identify the model it
+represents. The value must be a string of 1 to 128 bytes. Every intent from
+that control includes `context` alongside `id`, `action` and `value`, using
+the definition that handled the input. Apps can compare it with their current
+context before applying an intent that arrived after a switch.
+
+Changing a text control's context starts with the owner's current text and
+puts the caret at its end, keeping keyboard focus. Selection, local undo and
+pending edits start fresh even when returning to a former context. A
+`block-list` continues to track its scroll position by `document`.
+
 Widget::actions, validate_action and admit define the shared native contract.
 Row activate uses the same range/type rule as set. Enabled admission uses kind
 and current state, not an application-specific widget ID. The host validates
