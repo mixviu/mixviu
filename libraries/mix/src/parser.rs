@@ -598,12 +598,14 @@ impl Parser {
             | Token::Finally => Ok(()),
             // Allow pipe and chain operators (consumed by parse_statement's post-processing)
             Token::Pipe | Token::AndAnd | Token::OrOr => Ok(()),
-            other => Err(self.foreign_elif_error(self.pos).unwrap_or_else(|| {
-                MixError::ParseError {
-                    msg: format!("expected end of statement, got {:?}", other),
-                    span: self.peek_span(),
-                }
-            })),
+            other => {
+                Err(self
+                    .foreign_elif_error(self.pos)
+                    .unwrap_or_else(|| MixError::ParseError {
+                        msg: format!("expected end of statement, got {:?}", other),
+                        span: self.peek_span(),
+                    }))
+            }
         }
     }
 
