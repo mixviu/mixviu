@@ -2315,6 +2315,7 @@ pub(crate) mod tests {
     struct CloseLane {
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
+        stream: std::sync::Mutex<Option<UnboundedSender<Request>>>,
         stop: tokio::sync::Notify,
         wake: Arc<tokio::sync::Notify>,
         served_at_flush: AtomicU64,
@@ -2348,6 +2349,7 @@ pub(crate) mod tests {
                     self.release.notified().await;
                     // Both signals are ready before the next job can start.
                     self.served_at_flush.store(0, Ordering::Relaxed);
+                    self.stream.lock().unwrap().take();
                     self.stop.notify_one();
                     self.wake.notify_one();
                 }
@@ -2473,6 +2475,7 @@ pub(crate) mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum ReadyQueue {
         Stop,
+        EndOfStream,
         Writing,
         Notice,
     }
@@ -2508,11 +2511,17 @@ pub(crate) mod tests {
                 })
             };
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let tx = if case == ReadyQueue::EndOfStream {
+                *lane.stream.lock().unwrap() = Some(tx);
+                None
+            } else {
+                Some(tx)
+            };
             let losses = actor.lease_losses.clone();
             let owners = Arc::strong_count(&losses);
             let stopped = tokio::sync::Notify::new();
             let stop = async {
-                if case == ReadyQueue::Notice {
+                if matches!(case, ReadyQueue::Notice | ReadyQueue::EndOfStream) {
                     std::future::pending::<()>().await;
                 }
                 lane.stop.notified().await;
@@ -2522,7 +2531,7 @@ pub(crate) mod tests {
                 let first = call();
                 lane.entered.notified().await;
                 let count = match case {
-                    ReadyQueue::Stop => 4,
+                    ReadyQueue::Stop | ReadyQueue::EndOfStream => 4,
                     ReadyQueue::Writing => 0,
                     ReadyQueue::Notice => DISPATCH_QUEUE,
                 };
@@ -2543,7 +2552,7 @@ pub(crate) mod tests {
                 assert_eq!(first.await.unwrap().0, 0);
                 for answer in queued {
                     let (rc, body, _) = answer.await.unwrap();
-                    if case == ReadyQueue::Stop {
+                    if matches!(case, ReadyQueue::Stop | ReadyQueue::EndOfStream) {
                         assert_eq!(rc, 10);
                         assert_eq!(body, ControlReply::error("FORBIDDEN").body);
                     } else {
@@ -2570,6 +2579,11 @@ pub(crate) mod tests {
     #[test]
     fn closing_checks_stop_before_ready_jobs() {
         exercise_ready_queue(ReadyQueue::Stop);
+    }
+
+    #[test]
+    fn closing_checks_end_of_stream_before_ready_jobs() {
+        exercise_ready_queue(ReadyQueue::EndOfStream);
     }
 
     #[test]
