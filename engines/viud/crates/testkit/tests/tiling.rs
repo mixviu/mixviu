@@ -505,6 +505,98 @@ fn client_split_follows_three_rotations_after_confirmed_fits() {
     }
 }
 
+/// A phone mirror scales its native buffer and never commits the size it was
+/// asked for, so no reply ever confirms a fit. Each shape is `(w, h)` with the
+/// size the tile must get.
+fn check_unconfirmed_shapes(slot: &str, axis: &str, shapes: [[(i32, i32); 2]; 2]) {
+    let (mut h, id, generation, phone, surface, _) = fixture();
+    h.client.attach(&surface, shapes[0][0].0, shapes[0][0].1);
+    h.roundtrip();
+    command(
+        &mut h,
+        &phone,
+        "comp.window.place_as",
+        json!({"id":id.0,"generation":generation,"placement":"tiled","slot":slot}),
+    );
+    command(
+        &mut h,
+        &phone,
+        "comp.tiles.split",
+        json!({"spec":{"slot":slot,"aspect":"client"}}),
+    );
+    let windows = [(id, phone.clone())];
+    for [(w, hgt), fitted] in shapes.into_iter().cycle().take(8) {
+        h.client.attach(&surface, w, hgt);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        assert_eq!(slot::decided_size(&phone), Some(fitted.into()));
+        let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+        let seam = if axis == "x" {
+            f64::from(fitted.0) / 1920.0
+        } else {
+            f64::from(fitted.1) / 1080.0
+        };
+        assert_eq!(view["split"][axis], seam);
+    }
+}
+
+#[test]
+fn client_split_follows_every_rotation_without_a_confirmed_fit() {
+    check_unconfirmed_shapes(
+        "left",
+        "x",
+        [[(300, 400), (810, 1080)], [(400, 300), (1440, 1080)]],
+    );
+}
+
+#[test]
+fn client_split_follows_new_shapes_on_a_top_tile() {
+    // Both are landscape: only the ratio says that the shape changed.
+    check_unconfirmed_shapes(
+        "top",
+        "y",
+        [[(1600, 400), (1920, 480)], [(1600, 600), (1920, 720)]],
+    );
+}
+
+#[test]
+fn client_split_follows_a_rotation_after_the_fit_is_pinned() {
+    let (mut h, id, generation, phone, surface, _) = fixture();
+    h.client.attach(&surface, 300, 400);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &phone);
+    command(
+        &mut h,
+        &phone,
+        "comp.tiles.split",
+        json!({"spec":{"slot":"left","aspect":"client"}}),
+    );
+    let windows = [(id, phone.clone())];
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    // The overshoots use up the budget and pin the fit at 814. Both rotations
+    // after that are followed.
+    for (w, hgt, expected) in [
+        (812, 1080, 812),
+        (814, 1080, 814),
+        (816, 1080, 814),
+        (818, 1080, 814),
+        (400, 300, 1440),
+        (300, 400, 810),
+    ] {
+        h.client.attach(&surface, w, hgt);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        assert_eq!(
+            slot::decided_size(&phone),
+            Some((expected, 1080).into()),
+            "after a {w}x{hgt} buffer"
+        );
+    }
+}
+
 #[test]
 fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
     use world::window::interface::draw::fullscreen::fullscreen_set_in_space;
@@ -515,6 +607,16 @@ fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
         {"output":"testkit-0","workspace":1,"spec":{"slot":"left","aspect":"client"}}
     ]));
     let windows = [(id, phone.clone())];
+    // At 600 px the 1920x1080 buffer has a valid seam of its own (1067 px),
+    // so taking its ratio by mistake would show.
+    h.wire.inner.comp.reserved.insert(
+        "testkit-0".into(),
+        world::comp::usable::Reserved {
+            top: 480,
+            ..Default::default()
+        },
+    );
+    refresh_tiles(&mut h, &windows);
     for enabled in [true, false] {
         let host = &mut h.wire.inner;
         assert!(fullscreen_set_in_space(
@@ -536,7 +638,7 @@ fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
     h.client.attach(&surface, 180, 400);
     h.roundtrip();
     refresh_tiles(&mut h, &windows);
-    assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
+    assert_eq!(slot::decided_size(&phone), Some((270, 600).into()));
 }
 
 #[test]
