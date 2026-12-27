@@ -797,7 +797,9 @@ catch $message,$error
 end
 if not $install_module then
   try
-    install_main(args(),dirname(script_path()))
+    -- mixit runs this embedded, with no script file and nothing beside it.
+    $script = script_path()
+    install_main(args(),if $script == nil then nil else dirname($script) end)
   catch $message,$error
     if $error.code != "QUICKSTART_REFUSAL" then raise($error.code,$message) end
     eprint($message)
