@@ -58,6 +58,8 @@ pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonE
 pub struct StateChange {
     pub account_id: i32,
     pub changed: HashMap<String, String>,
+    pub(crate) chat: Vec<crate::mailstore::chat::ChatEvent>,
+    pub(crate) only_chat: bool,
 }
 
 impl StateChange {
@@ -65,6 +67,8 @@ impl StateChange {
         Self {
             account_id,
             changed: HashMap::from([(object_type, new_state)]),
+            chat: Vec::new(),
+            only_chat: false,
         }
     }
 }

@@ -258,7 +258,18 @@ async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
                 Ok(ContainerEvent::ItemAdded { .. })
             ));
         }
-        let events = [push.try_recv().unwrap(), push.try_recv().unwrap()];
+        let events: Vec<_> = std::iter::from_fn(|| push.try_recv().ok())
+            .filter(|event| !event.changed.is_empty())
+            .collect();
+        assert_eq!(events.len(), 2);
+        f.store.mds().with_set_read(&account_id_to_setid(owner), |db| {
+            let stored: (i64, i64) = db.query_row(
+                "SELECT newest_seq,unread FROM mail_chats", [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(stored, (2, 1));
+            Ok(())
+        }).unwrap();
         assert!(events.iter().all(|event| event.account_id == owner
             && event.changed.contains_key("Email")
             && event.changed.contains_key("Mailbox")));

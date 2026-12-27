@@ -628,7 +628,7 @@ pub fn store_flags(
             change_seq: new_change_seq,
         },
     );
-    sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
+    events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
         set_id: *set,
         item_id: *item_id,
         container_id: *container_id,
@@ -673,19 +673,15 @@ pub(crate) struct Keywords<'a> {
     pub tags: &'a Tags,
 }
 
-pub(crate) fn store_membership_keywords(
-    conn: &mut Connection,
-    notifier: &Notifier,
-    sink: &EventSink,
+pub(crate) fn store_membership_keywords_in_tx(
+    tx: &Transaction,
+    events: &mut BufferedEvents,
     set: &SetId,
     item_id: &ItemId,
     container_id: &ContainerId,
     keywords: Keywords<'_>,
 ) -> Result<ChangeToken> {
     let Keywords { flags, tags } = keywords;
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| map_sql_err("BEGIN store_membership_keywords", e))?;
     let row: Option<(i64, i64)> = tx
         .query_row(
             "SELECT flags, seq FROM membership WHERE item_id = ?1 AND container_id = ?2",
@@ -751,11 +747,9 @@ pub(crate) fn store_membership_keywords(
             changed_at: now_ms(),
         },
     )?;
-    tx.commit()
-        .map_err(|e| map_sql_err("commit store_membership_keywords", e))?;
-    notifier.publish(
-        set,
-        container_id,
+    events.push_notifier(
+        *set,
+        *container_id,
         ContainerEvent::FlagsChanged {
             item_id: *item_id,
             change_seq: new_change_seq,
@@ -766,7 +760,7 @@ pub(crate) fn store_membership_keywords(
     // to react. Subscribers wanting the full keyword set re-fetch via
     // `item_memberships`. A dedicated keywords-changed Bus event can
     // land later if a real consumer asks for the diff in-band.
-    sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
+    events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
         set_id: *set,
         item_id: *item_id,
         container_id: *container_id,
@@ -791,18 +785,14 @@ pub(crate) fn store_membership_keywords(
 /// Use `store_membership_keywords` for IMAP STORE per-mailbox
 /// semantics, where the caller intentionally diverges keywords across
 /// mailboxes.
-pub fn store_item_keywords(
-    conn: &mut Connection,
-    notifier: &Notifier,
-    sink: &EventSink,
+pub(crate) fn store_item_keywords_in_tx(
+    tx: &Transaction,
+    events: &mut BufferedEvents,
     set: &SetId,
     item_id: &ItemId,
     flags: Flags,
     tags: &Tags,
 ) -> Result<Vec<(ContainerId, ChangeToken)>> {
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| map_sql_err("BEGIN store_item_keywords", e))?;
     let rows: Vec<(ContainerId, Flags, Seq)> = {
         let mut stmt = tx
             .prepare(
@@ -832,8 +822,6 @@ pub fn store_item_keywords(
         out
     };
     if rows.is_empty() {
-        // No memberships → no work, no commit. Drop the empty IMMEDIATE
-        // tx silently; SQLite reverts the reservation on drop.
         return Ok(Vec::new());
     }
     let tags_json = encode_tags_for_membership(tags)?;
@@ -876,19 +864,17 @@ pub fn store_item_keywords(
         )?;
         updates.push((container_id, old_flags, flags, new_change_seq));
     }
-    tx.commit()
-        .map_err(|e| map_sql_err("commit store_item_keywords", e))?;
     let mut out = Vec::with_capacity(updates.len());
     for (container_id, old_flags, new_flags, new_change_seq) in updates {
-        notifier.publish(
-            set,
-            &container_id,
+        events.push_notifier(
+            *set,
+            container_id,
             ContainerEvent::FlagsChanged {
                 item_id: *item_id,
                 change_seq: new_change_seq,
             },
         );
-        sink.emit(MdsEvent::ItemFlagged(ItemFlagged {
+        events.push_sink(MdsEvent::ItemFlagged(ItemFlagged {
             set_id: *set,
             item_id: *item_id,
             container_id,

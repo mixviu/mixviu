@@ -1697,6 +1697,7 @@ impl SqliteMailStore {
         before: (u64, String),
         after: (u64, String),
         delivery: bool,
+        chat: chat::ChatChanges,
     ) {
         let push = self.push.read().unwrap_or_else(|error| {
             self.push.clear_poison();
@@ -1715,13 +1716,15 @@ impl SqliteMailStore {
         if before.1 != after.1 {
             states.push(("Mailbox", after.1));
         }
-        if !states.is_empty() {
+        if !states.is_empty() || !chat.events.is_empty() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
                 changed: states
                     .into_iter()
                     .map(|(kind, value)| (kind.into(), value))
                     .collect(),
+                chat: chat.events,
+                only_chat: chat.only_chat,
             });
         }
     }
@@ -1748,8 +1751,7 @@ impl SqliteMailStore {
             .map_err(|e| mds::Error::Other(format!("mail state snapshot: {e}")))
     }
 
-    // New mail mutators must use this wrapper (or with_keyword_write for
-    // MDS-owned keyword transactions); direct MDS writes will not push.
+    // New mail mutators must use this wrapper; direct MDS writes will not push.
     // Deliberate exceptions: upload-staging create_blob_ref, import_legacy_ref
     // and the expiry sweep mutate hidden items, so must not send visible push.
     fn with_mail_tx<R>(
@@ -1759,7 +1761,8 @@ impl SqliteMailStore {
         set: &SetId,
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
-        let (result, before, after) = self.mds.with_set_tx(set, |tx| {
+        let (result, before, after, chat) = self.mds.with_set_tx(set, |tx| {
+            chat::watch_mutations(tx.tx())?;
             let before = match Self::mail_states(tx) {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
                 snapshot => snapshot,
@@ -1769,10 +1772,11 @@ impl SqliteMailStore {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
                 snapshot => snapshot,
             };
-            Ok((result, before, after))
+            let chat = chat::finish_mutations(tx.tx(), account, before.as_ref().ok(), after.as_ref().ok())?;
+            Ok((result, before, after, chat))
         })?;
         match (before, after) {
-            (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery),
+            (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery, chat),
             (before, after) => {
                 tracing::warn!(
                     account_id = account,
@@ -1802,54 +1806,11 @@ impl SqliteMailStore {
                             .into_iter()
                             .map(|kind| (kind.into(), String::new()))
                             .collect(),
+                        chat: chat.events,
+                        only_chat: false,
                     });
                 }
             }
-        }
-        Ok(result)
-    }
-
-    // MDS's keyword APIs own their transaction rather than exposing a
-    // SqliteSetTx equivalent. Observe its committed state with the same
-    // comparison, without turning a post-commit notification error into a
-    // failed write response.
-    // Non-atomic Email reads only suppress proven no-ops. If either read
-    // fails, announce the successful write with markers resolved at flush.
-    fn with_keyword_write<R>(
-        &self,
-        account: AccountId,
-        f: impl FnOnce() -> mds::Result<R>,
-    ) -> mds::Result<R> {
-        let before = self.email_state(account);
-        let result = f()?;
-        let after = self.email_state(account);
-        if matches!((&before, &after), (Ok(a), Ok(b)) if a == b) {
-            return Ok(result);
-        }
-        if before.is_err() || after.is_err() {
-            tracing::warn!(
-                account_id = account,
-                ?before,
-                ?after,
-                "push keyword state read failed"
-            );
-        }
-        if let Some(sender) = self
-            .push
-            .read()
-            .unwrap_or_else(|error| {
-                self.push.clear_poison();
-                crate::jmap::recover_push_lock("SqliteMailStore::push", error)
-            })
-            .as_ref()
-        {
-            let _ = sender.send(crate::jmap::StateChange {
-                account_id: account,
-                changed: ["Email", "Mailbox"]
-                    .into_iter()
-                    .map(|kind| (kind.into(), String::new()))
-                    .collect(),
-            });
         }
         Ok(result)
     }
@@ -4653,8 +4614,8 @@ impl MailStore for SqliteMailStore {
         // window): JMAP has no addressable target, so we surface a
         // single `"email not found"` sentinel — *stricter* than
         // `get_email`, matching the previous contract.
-        let changed = self.with_keyword_write(account, || {
-            self.mds.store_item_keywords(&set, &id, keywords, tags)
+        let changed = self.with_mail_tx(account, false, &set, |tx| {
+            tx.store_item_keywords(&id, keywords, &tags)
         });
         match changed {
             Ok(touched) if touched.is_empty() => Err(anyhow!("email not found: {id}", id = id.0)),
@@ -4691,9 +4652,8 @@ impl MailStore for SqliteMailStore {
         // mailbox-parametric MailStore command — and the second to
         // "email not found", so existing error-prefix matchers keep
         // working.
-        match self.with_keyword_write(account, || {
-            self.mds
-                .store_membership_keywords(&set, &id, &mailbox, keywords, tags)
+        match self.with_mail_tx(account, false, &set, |tx| {
+            tx.store_membership_keywords(&id, &mailbox, keywords, &tags)
         }) {
             Ok(_) => Ok(()),
             Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
