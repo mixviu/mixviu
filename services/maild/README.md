@@ -106,7 +106,9 @@ an account is only missing from the accounts database, its files stay and maild
 logs a warning.
 
 An account can have four uploads in progress, and they count against its share.
-Each may take ten minutes and the time its length needs at 256 KiB a second.
+Each may take ten minutes and the time its length needs at 256 KiB a second. A
+download may take ten minutes and its length at 64 KiB a second; after that the
+client can go on with a range.
 
 ## Ingress authentication
 

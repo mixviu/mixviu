@@ -458,6 +458,30 @@ async fn a_busy_account_is_looked_at_again() {
     assert!(b.stand.pins(&b.owner).is_empty());
 }
 
+/// Two accounts that shared a lane when there were 64 for all.
+#[tokio::test]
+async fn accounts_do_not_wait_for_each_other() {
+    let b = Bench::new();
+    b.expired().await;
+    let other = SetId(uuid::Uuid::from_u128(b.set.0.as_u128() ^ (1 << 100)));
+    let sending = b.files.lane(&other).read_owned().await;
+    assert!(b.files.release(b.set).await.0);
+    assert!(b.stand.pins(&b.owner).is_empty());
+    drop(sending);
+
+    let _giving_back = b.files.lane(&other).write_owned().await;
+    let hash = "0".repeat(64);
+    let held = tokio::time::timeout(Duration::from_secs(10), b.hold(&hash)).await;
+    let _taken = held.unwrap().unwrap();
+    // Only the lanes that someone has are kept, and the last one asked for.
+    for _ in 0..1000 {
+        b.files.lane(&SetId(uuid::Uuid::new_v4()));
+    }
+    assert_eq!(b.files.lanes.lock().unwrap().len(), 3);
+    assert!(b.files.lane(&b.set).try_write().is_err());
+    assert!(b.files.lane(&other).try_read().is_err());
+}
+
 #[tokio::test]
 async fn a_pin_left_by_a_stop_is_given_back() {
     for stop in ["held", "pinned", "unpinned"] {
@@ -842,6 +866,78 @@ async fn a_lane_that_comes_up_during_an_upload_ends_it() {
 
 /// This runtime has one thread, which is this one.
 #[tokio::test]
+async fn a_staging_file_is_never_removed_on_an_async_thread() {
+    let b = Bench::new();
+    let gone = |uploads: usize| {
+        let mut slow = b.files.testing.slow.lock().unwrap().clone();
+        slow.retain(|(name, _)| *name == "remove_file");
+        assert_eq!(slow.len(), uploads);
+        let here = std::thread::current().id();
+        assert!(slow.iter().all(|(_, thread)| *thread != here));
+        assert_eq!(std::fs::read_dir(&b.files.stage).unwrap().count(), 0);
+        assert_eq!(b.files.coming(), (0, 0));
+    };
+    b.send(1000, chunks(&[1000])).await.unwrap();
+    gone(1);
+    let short = b.send(1000, chunks(&[500])).await;
+    assert!(matches!(short, Err(FileError::Incomplete)));
+    gone(2);
+    let long = b.send(1000, chunks(&[500, 600])).await;
+    assert!(matches!(long, Err(FileError::Incomplete)));
+    gone(3);
+    let broken = tokio_stream::iter([Ok(vec![7; 500]), Err("broken".to_owned())]);
+    let broken = b.send(1000, broken).await;
+    assert!(matches!(broken, Err(FileError::Incomplete)));
+    gone(4);
+    *b.files.testing.full_after.lock().unwrap() = Some(600);
+    let full = b.send(1000, chunks(&[500, 500])).await;
+    assert!(matches!(full, Err(FileError::Space)));
+    gone(5);
+    tokio::time::pause();
+    let late = async_stream::stream! {
+        loop {
+            yield Ok(Vec::new());
+            tokio::time::sleep(Duration::from_secs(50)).await;
+        }
+    };
+    let late = b.send(1000, late).await;
+    assert!(matches!(late, Err(FileError::Slow)));
+    gone(6);
+}
+
+/// The client goes away while the one thread for slow work has other work.
+#[test]
+fn a_cancelled_upload_keeps_its_space_until_its_file_is_gone() {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build();
+    runtime.unwrap().block_on(async {
+        let b = Bench::new();
+        let staged = || std::fs::read_dir(&b.files.stage).unwrap().count();
+        let (send, half) = tokio::sync::oneshot::channel();
+        let body = async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            let _ = send.send(());
+            std::future::pending::<()>().await;
+        };
+        let mut upload = Box::pin(b.send(1000, body));
+        tokio::select! {
+            _ = &mut upload => panic!("it has only half its bytes"),
+            half = half => half.unwrap(),
+        }
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || is_done.recv());
+        drop(upload);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((staged(), b.files.coming()), (1, (1, 1500)));
+        done.send(()).unwrap();
+        busy.await.unwrap().unwrap();
+        within_ten_seconds(|| b.files.coming() == (0, 0)).await;
+        assert_eq!(staged(), 0);
+    });
+}
+
+/// This runtime has one thread, which is this one.
+#[tokio::test]
 async fn nothing_slow_runs_on_the_async_threads() {
     let mut b = Bench::new();
     let worker = b.worker.take().unwrap().spawn();
@@ -889,6 +985,61 @@ async fn a_flood_of_looks_does_not_keep_others_waiting() {
     assert!(stopped.unwrap_err().is_panic());
     let looked = b.files.testing.looked.load(Ordering::Relaxed);
     assert!(looked < 1000, "{looked}");
+}
+
+/// How often this process has the file open.
+fn open_files(path: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter(|entry| {
+            let link = std::fs::read_link(entry.as_ref().unwrap().path());
+            link.is_ok_and(|link| link == path)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
+    use tokio_stream::StreamExt;
+    const SIZE: u64 = 4_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE as usize]);
+    let path = b.stand.path(&hash);
+    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    tokio::time::pause();
+    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let mut got = body.next().await.unwrap().unwrap().len() as u64;
+    tokio::time::sleep(open::time_for(SIZE) - Duration::from_secs(1)).await;
+    assert_eq!(open_files(&path), 1);
+    // Nobody polls the body now.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(open_files(&path), 0);
+    let end = loop {
+        match body.next().await {
+            Some(Ok(piece)) => got += piece.len() as u64,
+            end => break end,
+        }
+    };
+    assert!(matches!(end, Some(Err(_))), "{end:?}");
+    // Only a few pieces had been read ahead.
+    assert!(got <= 1 << 20, "{got}");
+    // 5 GiB at 64 KiB a second, and ten minutes.
+    assert_eq!(open::time_for(5 << 30), Duration::from_secs(81_920 + 600));
+}
+
+#[tokio::test]
+async fn a_download_whose_reader_leaves_closes_its_file_at_once() {
+    use tokio_stream::StreamExt;
+    const SIZE: u64 = 4_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE as usize]);
+    let path = b.stand.path(&hash);
+    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    body.next().await.unwrap().unwrap();
+    assert_eq!(open_files(&path), 1);
+    drop(body);
+    within_ten_seconds(|| open_files(&path) == 0).await;
 }
 
 #[tokio::test]

@@ -676,6 +676,79 @@ async fn an_account_without_a_chat_key_has_no_files() {
     assert_eq!(whole(s.upload(alice, ALICE, "a", b"a").await).await, absent);
 }
 
+/// The file is cut short while the client reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_fails_half_way_does_not_look_whole() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    // Far more than the socket buffers hold.
+    let bytes = vec![7; 40_000_000];
+    let sent = s.upload(alice, ALICE, "a", &bytes).await;
+    let file: Value = sent.json().await.unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let mut answer = s.download(alice, ALICE, blob).await;
+    assert_eq!(answer.status(), 200);
+    answer.chunk().await.unwrap().unwrap();
+    let path = s.stand.path(&blob[3..]);
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(0).unwrap();
+    let broken = loop {
+        match answer.chunk().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    assert!(broken);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_name_or_path_has_the_usual_answers() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let file = blob_id(&"0".repeat(64));
+    let ask = |method: Method, path: String| {
+        let sent = s.request(method, ALICE, &path).body("a").send();
+        async move { sent.await.unwrap() }
+    };
+    let absent = whole(s.download(alice, ALICE, &file).await).await;
+    let mut bad = Vec::new();
+    for (method, path) in [
+        (Method::POST, format!("/jmap/files/{alice}?name=a&name=b")),
+        (
+            Method::GET,
+            format!("/jmap/files/{alice}/{file}?name=a&name=b"),
+        ),
+    ] {
+        let (status, kind, text) = refusal(ask(method, path).await).await;
+        assert_eq!((status, kind.as_str()), (400, "invalidArguments"));
+        bad.push(text);
+    }
+    assert_eq!(bad[0], bad[1]);
+    for (method, path) in [
+        (Method::POST, "/jmap/files/%ff?name=a".to_owned()),
+        (Method::GET, format!("/jmap/files/%ff/{file}?name=a")),
+        (Method::GET, format!("/jmap/files/{alice}/%ff?name=a")),
+        (Method::GET, format!("/jmap/files/{alice}/%zz?name=a")),
+    ] {
+        assert_eq!(
+            whole(ask(method, path.clone()).await).await,
+            absent,
+            "{path}"
+        );
+    }
+    // This is odd but it is a name.
+    let odd = ask(Method::POST, format!("/jmap/files/{alice}?name=%zz")).await;
+    assert_eq!(odd.status(), 201);
+    assert_eq!(odd.json::<Value>().await.unwrap()["name"], "%zz");
+    // Someone who isn't signed in learns nothing about the path.
+    let stranger = s
+        .http
+        .get(format!("http://{}/jmap/files/%ff/x", s.at))
+        .send();
+    assert_eq!(refusal(stranger.await.unwrap()).await.0, 401);
+}
+
 fn memory() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));

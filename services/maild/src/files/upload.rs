@@ -7,7 +7,7 @@ use crate::mailstore::files::ChatFile;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 use tokio::io::AsyncWriteExt;
 use tokio_stream::{Stream, StreamExt};
 
@@ -36,17 +36,50 @@ pub(super) fn time_for(size: u64) -> Duration {
 }
 
 /// A staging file, gone when this is. Only then does its reservation end.
-struct Staged {
+struct OnDisk {
     path: PathBuf,
     reserved: Reserved,
 }
 
-impl Drop for Staged {
+impl Drop for OnDisk {
     fn drop(&mut self) {
+        self.reserved.files.slow("remove_file");
         if let Err(err) = std::fs::remove_file(&self.path)
             && err.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(%err, "a staged upload was not removed");
+        }
+    }
+}
+
+/// The staging file of one upload. To remove gigabytes can take a while, so
+/// that always has a thread of its own, also when the client goes away.
+struct Staged(Option<OnDisk>);
+
+impl Staged {
+    /// Returns when the file is gone.
+    async fn remove(mut self) {
+        let file = self.0.take();
+        let _ = tokio::task::spawn_blocking(move || drop(file)).await;
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_ref().map_or(Path::new(""), |file| &file.path)
+    }
+
+    fn wrote(&mut self, bytes: usize) {
+        if let Some(file) = &mut self.0 {
+            file.reserved.wrote(bytes);
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn_blocking(move || drop(file));
         }
     }
 }
@@ -193,31 +226,40 @@ impl Files {
         Ok(reserved)
     }
 
+    /// Make the staging file. One that comes too late for its client goes
+    /// again.
+    async fn staging_file(
+        &self,
+        reserved: Reserved,
+    ) -> Result<(tokio::fs::File, Staged), FileError> {
+        let path = self
+            .stage
+            .join(format!("{}{SUFFIX}", uuid::Uuid::new_v4().simple()));
+        let made = tokio::task::spawn_blocking(move || {
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.write(true).create_new(true).open(&path)?;
+            let staged = Staged(Some(OnDisk { path, reserved }));
+            // The directory's group is blobd's, whatever the umask says.
+            file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+            Ok::<_, std::io::Error>((tokio::fs::File::from_std(file), staged))
+        });
+        made.await
+            .map_err(|err| FileError::Other(err.into()))?
+            .map_err(write_error)
+    }
+
+    /// Returns the hash of the bytes, once the file has them all.
     async fn receive<B, E>(
         &self,
         size: u64,
-        reserved: Reserved,
+        file: tokio::fs::File,
+        staged: &mut Staged,
         mut body: impl Stream<Item = Result<B, E>> + Unpin,
-    ) -> Result<(Staged, String), FileError>
+    ) -> Result<String, FileError>
     where
         B: AsRef<[u8]>,
         E: std::fmt::Display,
     {
-        let path = self
-            .stage
-            .join(format!("{}{SUFFIX}", uuid::Uuid::new_v4().simple()));
-        let mut options = tokio::fs::OpenOptions::new();
-        let file = options
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-            .map_err(write_error)?;
-        let mut staged = Staged { path, reserved };
-        // The directory's group is blobd's, whatever the umask says.
-        file.set_permissions(std::fs::Permissions::from_mode(0o640))
-            .await
-            .map_err(write_error)?;
         let mut file = tokio::io::BufWriter::with_capacity(WRITE_SIZE, file);
         let mut hash = blake3::Hasher::new();
         let mut got = 0u64;
@@ -247,13 +289,13 @@ impl Files {
             }
             hash.update(chunk);
             file.write_all(chunk).await.map_err(write_error)?;
-            staged.reserved.wrote(chunk.len());
+            staged.wrote(chunk.len());
         }
         if got != size {
             return Err(FileError::Incomplete);
         }
         file.flush().await.map_err(write_error)?;
-        Ok((staged, hash.finalize().to_hex().to_string()))
+        Ok(hash.finalize().to_hex().to_string())
     }
 
     /// Take in one file for the account behind `set` and `owner`. Returns its
@@ -272,8 +314,17 @@ impl Files {
         E: std::fmt::Display,
     {
         let reserved = self.admit(&owner, size).await?;
-        let received = tokio::time::timeout(time_for(size), self.receive(size, reserved, body));
-        let (staged, hash) = received.await.map_err(|_| FileError::Slow)??;
+        let (file, mut staged) = self.staging_file(reserved).await?;
+        let received = self.receive(size, file, &mut staged, body);
+        let received = tokio::time::timeout(time_for(size), received).await;
+        let hash = match received.unwrap_or(Err(FileError::Slow)) {
+            Ok(hash) => hash,
+            Err(err) => {
+                // With the answer, the space is there for another try.
+                staged.remove().await;
+                return Err(err);
+            }
+        };
         let file = ChatFile {
             hash,
             name,
@@ -300,9 +351,9 @@ impl Files {
         let mut taken = self
             .hold(lane, set, owner, vec![file.hash.clone()], wait)
             .await?;
-        let put = taken.put(&staged.path, &file).await;
+        let put = taken.put(staged.path(), &file).await;
         // blobd counts and stores it now, or won't.
-        let _ = tokio::task::spawn_blocking(move || drop(staged)).await;
+        staged.remove().await;
         self.point("put");
         let filed = match put {
             Ok(()) => {

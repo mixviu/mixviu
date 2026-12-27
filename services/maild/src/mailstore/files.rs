@@ -71,8 +71,18 @@ pub(super) fn entries(files: &[ChatFile]) -> serde_json::Value {
         .collect()
 }
 
-/// The names in a message's record, for search. A record may come from a
-/// newer maild, so anything unknown in it is passed over.
+/// Several times the longest record that maild writes.
+const MAX_RECORD: usize = 64 * 1024;
+
+/// All that is read of a record's entry. Other fields, also those of a newer
+/// maild, are passed over without being kept.
+#[derive(serde::Deserialize)]
+struct Recorded {
+    name: Option<String>,
+}
+
+/// The names in a message's record, for search. Anyone may have written the
+/// message, so a longer record than maild's own is not read.
 pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String> {
     use mail_parser::MimeHeaders;
     let is_record = part.content_type().is_some_and(|kind| {
@@ -80,13 +90,11 @@ pub(super) fn recorded_names(part: &mail_parser::MessagePart<'_>) -> Vec<String>
             RECORD_TYPE.eq_ignore_ascii_case(&format!("{}/{subtype}", kind.ctype()))
         })
     });
-    if !is_record {
+    if !is_record || part.contents().len() > MAX_RECORD {
         return Vec::new();
     }
-    let entries: Vec<serde_json::Value> =
-        serde_json::from_slice(part.contents()).unwrap_or_default();
-    let names = entries.iter().filter_map(|entry| entry["name"].as_str());
-    names.map(str::to_owned).collect()
+    let entries: Vec<Recorded> = serde_json::from_slice(part.contents()).unwrap_or_default();
+    entries.into_iter().filter_map(|entry| entry.name).collect()
 }
 
 fn sql(error: rusqlite::Error) -> mds::Error {
@@ -376,4 +384,43 @@ pub(crate) fn needed(mds: &SqliteCasMds, set: &SetId, now: i64) -> Result<Vec<St
         .collect::<rusqlite::Result<_>>()
         .map_err(sql)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(record: &str) -> Vec<String> {
+        let message = format!("Content-Type: {RECORD_TYPE}\r\n\r\n{record}");
+        let message = mail_parser::MessageParser::default().parse(message.as_bytes());
+        recorded_names(&message.unwrap().parts[0])
+    }
+
+    #[test]
+    fn a_record_is_read_up_to_its_limit() {
+        // The most and longest that maild writes: a quote takes two bytes.
+        let files: Vec<_> = (0..crate::files::MAX)
+            .map(|n| ChatFile {
+                hash: "0".repeat(64),
+                name: format!("{n}{}", "\"".repeat(254)),
+                kind: "\"".repeat(255),
+                size: u64::MAX,
+            })
+            .collect();
+        let longest = record(&files);
+        let expected: Vec<_> = files.into_iter().map(|file| file.name).collect();
+        assert_eq!(names(&longest), expected);
+
+        // A stranger's may be any length.
+        let padded = |length: usize| {
+            let end = longest.strip_suffix(']').unwrap();
+            format!("{end}{}]", " ".repeat(length - longest.len()))
+        };
+        assert_eq!(names(&padded(64 * 1024)), expected);
+        assert!(names(&padded(64 * 1024 + 1)).is_empty());
+
+        let newer = r#"[{"name":"a","more":{"name":[1]}},{"other":2},{"name":"b"}]"#;
+        assert_eq!(names(newer), ["a", "b"]);
+        assert!(names("no list").is_empty());
+    }
 }
