@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A loopback broker stand-in for consumer tests. Send the broker's wire
+-- marker directly, without filling a real subscriber queue.
+fn accept_peer($listener)
+  $socket = tcp_accept($listener, {timeout: 5})
+  if $socket == nil then raise("GAP_PEER", "citizen did not connect") end
+  $key = nil
+  for $i = 1 to 32
+    $line = tcp_recv_line($socket, {timeout: 5})
+    if $line == "" then break end
+    if $line == nil then raise("GAP_PEER", "incomplete upgrade") end
+    if starts_with(lower($line), "sec-websocket-key:") then $key = trim(after($line, ":")) end
+  end
+  if $key == nil then raise("GAP_PEER", "missing upgrade key") end
+  $accept = base64_encode(hash_sha1($key .. "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", {raw: true}))
+  $_ = tcp_send($socket, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " .. $accept .. "\r\n\r\n")
+  return $socket
+end
+
+fn read_bytes($socket, $size, $wait)
+  $buf = buffer()
+  while bytes_len($buf) < $size
+    $part = tcp_recv($socket, {timeout: $wait, max: $size - bytes_len($buf)})
+    if $part == nil then raise("GAP_PEER", "timed out waiting for citizen") end
+    buffer_push($buf, $part)
+  end
+  return $buf
+end
+
+-- $wait: seconds of silence before the citizen counts as idle.
+fn read_message($socket, $wait = 5)
+  $frame = read_bytes($socket, 2, $wait)
+  if buffer_get($frame, 0) != 129 or buffer_get($frame, 1) < 128 then
+    raise("GAP_PEER", "expected a masked text frame")
+  end
+  $size = buffer_get($frame, 1) - 128
+  if $size == 126 then
+    $length = read_bytes($socket, 2, $wait)
+    $size = 256 * buffer_get($length, 0) + buffer_get($length, 1)
+  elif $size == 127 then
+    raise("GAP_PEER", "oversized fixture frame")
+  end
+  $mask = read_bytes($socket, 4, $wait)
+  $data = read_bytes($socket, $size, $wait)
+  for $i = 0 to $size - 1
+    buffer_set($data, $i, bxor(buffer_get($data, $i), buffer_get($mask, $i % 4)))
+  end
+  $wire = bytes_to_string($data)
+  $headers = {}
+  for $line in split(before(after($wire, "---\n"), "\n---\n"), "\n")
+    $headers[before($line, ": ")] = after($line, ": ")
+  end
+  $raw = trim(after($wire, "\n---\n"))
+  return {headers: $headers, body: starts_with($raw, "{") ? json_parse($raw) : $raw}
+end
+
+fn write_message($socket, $headers, $body)
+  $wire = "---\n"
+  for each $key, $value in $headers
+    $wire = $wire .. $key .. ": " .. $value .. "\n"
+  end
+  $wire = $wire .. "---\n" .. json_encode($body) .. "\n"
+  $size = byte_length($wire)
+  $frame = $size < 126 ? [129, $size] : [129, 126, floor($size / 256), $size % 256]
+  $_ = tcp_send($socket, bytes_from(concat($frame, [$wire])))
+end
+
+fn respond_to($socket, $request, $value, $rc = 0)
+  $h = $request.headers
+  write_message($socket, {type: "response", command: $h.command, id: $h.id, from: $h.to, to: $h.from, rc: to_string($rc)}, $value)
+end
+
+fn marker($socket, $topic, $command, $seq)
+  write_message($socket, {type: "event", topic: $topic, command: $command,
+    topic_seq: to_string($seq), gap: "true", from: "noded"}, {gap: true, lost_count: 1})
+end

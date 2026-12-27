@@ -108,6 +108,8 @@ pub struct ClientState {
     pub globals: Vec<(u32, String, u32)>,
     /// `wl_display.sync` callbacks that have come back.
     pub syncs: u64,
+    pub frame_callbacks: u64,
+    pub close_requests: Vec<u32>,
     /// `xdg_popup.popup_done` events received, on any popup.
     pub popup_dones: u64,
     /// Configures acked (xdg_surface and layer surface together).
@@ -128,6 +130,11 @@ pub struct ClientState {
     pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
+    pub pointer_enters: Vec<(u32, f64, f64)>,
+    pub pointer_leaves: Vec<u32>,
+    pub pointer_motions: usize,
+    /// Focus transitions and frame boundaries by seat, in wire order.
+    pub pointer_events: Vec<(usize, &'static str)>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -518,13 +525,22 @@ impl TestClient {
     /// `surface` becomes a 100x30 layer surface on the top layer, output left
     /// to the compositor.
     pub fn layer(&mut self, surface: &WlSurface, namespace: &str) -> ZwlrLayerSurfaceV1 {
+        self.layer_on_output(surface, namespace, None)
+    }
+
+    pub fn layer_on_output(
+        &self,
+        surface: &WlSurface,
+        namespace: &str,
+        output: Option<&WlOutput>,
+    ) -> ZwlrLayerSurfaceV1 {
         let layer = self
             .layer_shell
             .as_ref()
             .expect("globals bound")
             .get_layer_surface(
                 surface,
-                None,
+                output,
                 zwlr_layer_shell_v1::Layer::Top,
                 namespace.to_string(),
                 &self.qh,
@@ -532,6 +548,17 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    pub fn bind_output(&self, index: usize) -> WlOutput {
+        let &(name, _, version) = self
+            .state
+            .globals
+            .iter()
+            .filter(|(_, interface, _)| interface == "wl_output")
+            .nth(index)
+            .expect("advertised output");
+        self.registry.bind(name, version.min(4), &self.qh, ())
     }
 
     pub fn subsurface(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {
@@ -561,6 +588,11 @@ impl TestClient {
         surface.commit();
     }
 
+    pub fn request_frame(&self, surface: &WlSurface) {
+        surface.frame(&self.qh, Frame);
+        surface.commit();
+    }
+
     pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
         if let Some((x, y, width, height)) = rect {
             let region = self
@@ -573,6 +605,17 @@ impl TestClient {
             region.destroy();
         } else {
             surface.set_opaque_region(None);
+        }
+    }
+
+    pub fn set_empty_input_region(&self, surface: &WlSurface, empty: bool) {
+        let compositor = self.compositor.as_ref().unwrap();
+        if empty {
+            let region = compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_input_region(None);
         }
     }
 
@@ -894,6 +937,21 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
     }
 }
 
+struct Frame;
+
+impl Dispatch<WlCallback, Frame> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        _: &Frame,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.frame_callbacks += 1;
+    }
+}
+
 impl Dispatch<WlCallback, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -952,7 +1010,11 @@ impl Dispatch<XdgToplevel, ()> for ClientState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wayland_protocols::xdg::shell::client::xdg_toplevel::Event::Configure {
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::Event;
+        if let Event::Close = event {
+            state.close_requests.push(protocol_id(toplevel));
+        }
+        if let Event::Configure {
             width,
             height,
             states,
@@ -1008,7 +1070,24 @@ impl Dispatch<WlPointer, usize> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = Some(serial),
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                state.enter_serial = Some(serial);
+                state
+                    .pointer_enters
+                    .push((protocol_id(&surface), surface_x, surface_y));
+                state.pointer_events.push((*seat, "enter"));
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                state.pointer_leaves.push(protocol_id(&surface));
+                state.pointer_events.push((*seat, "leave"));
+            }
+            wl_pointer::Event::Motion { .. } => state.pointer_motions += 1,
+            wl_pointer::Event::Frame => state.pointer_events.push((*seat, "frame")),
             wl_pointer::Event::Button {
                 serial,
                 button,
