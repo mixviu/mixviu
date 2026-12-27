@@ -59,6 +59,8 @@ pub(crate) struct State {
     pub calls_left: Option<usize>,
     /// Do this command, then lose the answer.
     pub lose: Option<&'static str>,
+    /// Leave this command waiting in blobd, without an answer.
+    pub delay: Option<&'static str>,
     pub share: u64,
     pub total: u64,
     pub lane: String,
@@ -78,6 +80,7 @@ impl Stand {
                 down: false,
                 calls_left: None,
                 lose: None,
+                delay: None,
                 share: 1 << 40,
                 total: 1 << 40,
                 lane: String::new(),
@@ -149,6 +152,10 @@ impl Stand {
         }
         if state.down {
             return Err(CallError::Failed("blobd is down".into()));
+        }
+        if state.delay == Some(command) {
+            state.delay = None;
+            return Err(CallError::Failed("no answer yet".into()));
         }
         let owner = args["owner"].as_str().unwrap_or_default();
         let hash = args["blob"].as_str().map_or("", |id| &id[3..]);
@@ -536,6 +543,63 @@ async fn a_lost_answer_is_looked_up_and_an_unknown_one_waits() {
     assert_eq!(b.held(), 1);
     b.stand.state.lock().unwrap().down = false;
     assert!(b.files.release(b.set).await.0);
+    assert_eq!(b.held(), 0);
+}
+
+#[tokio::test]
+async fn one_holder_does_not_end_anothers_hold() {
+    let b = Bench::new();
+    let hash = b.stand.plant(b"bytes");
+    let mut first = b.hold(&hash).await.unwrap();
+    let mut second = b.hold(&hash).await.unwrap();
+    // The second pin is still on its way when the first send has failed.
+    b.stand.state.lock().unwrap().delay = Some("blob.pin");
+    assert!(second.pin(&hash, 5).await.is_err());
+    second.finish().await;
+    first.pin(&hash, 5).await.unwrap();
+    first.finish().await;
+    let (forgot, next) = b.files.release(b.set).await;
+    assert!(!forgot && next.is_some());
+    assert_eq!(b.held(), 1);
+    b.files.testing.pass(CALL_WAIT + LATE_CALL);
+    assert!(b.files.release(b.set).await.0);
+    assert_eq!(b.held(), 0);
+
+    // A holder that crashed counts until its own time, and then never again.
+    let crashed = b.hold(&hash).await.unwrap();
+    let mut good = b.hold(&hash).await.unwrap();
+    drop(crashed);
+    good.pin(&hash, 5).await.unwrap();
+    b.upload(&hash, b.files.now() + millis(DAY));
+    good.finish().await;
+    b.files.testing.pass(DAY - Duration::from_secs(1));
+    b.files.release(b.set).await;
+    let again = b.hold(&hash).await.unwrap();
+    b.files.testing.pass(Duration::from_secs(1));
+    again.finish().await;
+    assert!(b.files.release(b.set).await.0);
+    assert_eq!(b.held(), 0);
+}
+
+/// The first put has no answer, and by the second the share is used up. The
+/// first may still land, so its pin is not judged yet.
+#[tokio::test]
+async fn a_refused_second_put_does_not_settle_the_first() {
+    let b = Bench::new();
+    b.stand.state.lock().unwrap().delay = Some("blob.put");
+    let stand = b.stand.clone();
+    let sent = b.send(
+        1000,
+        async_stream::stream! {
+            stand.state.lock().unwrap().share = 999;
+            yield Ok(vec![7; 1000]);
+        },
+    );
+    assert!(matches!(sent.await, Err(FileError::Share)));
+    b.files.release(b.set).await;
+    assert_eq!(b.held(), 1);
+    b.files.testing.pass(Duration::from_secs(300));
+    b.files.release(b.set).await;
     assert_eq!(b.held(), 0);
 }
 

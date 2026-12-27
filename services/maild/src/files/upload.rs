@@ -257,6 +257,7 @@ impl Taken {
             match answer.await {
                 Ok(answer) => {
                     if answer["blob"] == blob_id(&file.hash) && answer["size"] == file.size {
+                        self.unknown = false;
                         return Ok(());
                     }
                     tracing::error!("blobd stored other bytes than the upload's");
@@ -270,13 +271,15 @@ impl Taken {
                 }
                 Err(CallError::Failed(text)) => {
                     if files.pinned(&self.owner, &file.hash).await {
+                        self.unknown = false;
                         return Ok(());
                     }
+                    // It may still take effect, also when the next is refused.
+                    self.unknown = true;
                     tracing::warn!(error = text, "no answer to an upload's blob.put");
                 }
             }
         }
-        self.unknown = true;
         Err(FileError::Unavailable)
     }
 }

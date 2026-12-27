@@ -31,9 +31,15 @@ CREATE INDEX IF NOT EXISTS mail_files_hash ON mail_files(hash);
 CREATE TABLE IF NOT EXISTS mail_file_pins (
     hash TEXT PRIMARY KEY,
     -- Kept here because the account's chat key goes with the account.
-    owner TEXT NOT NULL,
-    -- A pin whose call may still be running is not judged before this time.
-    check_at INTEGER NOT NULL
+    owner TEXT NOT NULL
+);
+-- Each send or upload that is taking a pin. Its call to blobd may still be
+-- running until then, so nobody judges the pin before that, also after a stop.
+CREATE TABLE IF NOT EXISTS mail_file_holds (
+    holder TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (holder, hash)
 );";
 
 /// One file of a line, or one upload. `hash` is 64 hex digits.
@@ -117,13 +123,15 @@ fn read<T>(
 }
 
 /// Note the pins before asking blobd for them, so that a stop at any later
-/// point leaves nothing in blobd that this account doesn't know of.
+/// point leaves nothing in blobd that this account doesn't know of. `holder`
+/// keeps them from being judged until it settles, or until this time.
 pub(crate) fn hold(
     mds: &SqliteCasMds,
     set: &SetId,
     owner: &str,
+    holder: &str,
     hashes: &[String],
-    check_at: i64,
+    until: i64,
 ) -> Result<()> {
     mds.with_set_tx(set, |tx| {
         if !has_tables(tx.tx())? {
@@ -133,9 +141,15 @@ pub(crate) fn hold(
         for hash in hashes {
             tx.tx()
                 .execute(
-                    "INSERT INTO mail_file_pins(hash,owner,check_at) VALUES(?1,?2,?3)
-                     ON CONFLICT(hash) DO UPDATE SET check_at=MAX(check_at,excluded.check_at)",
-                    params![hash, owner, check_at],
+                    "INSERT INTO mail_file_pins(hash,owner) VALUES(?1,?2)
+                     ON CONFLICT(hash) DO NOTHING",
+                    params![hash, owner],
+                )
+                .map_err(sql)?;
+            tx.tx()
+                .execute(
+                    "INSERT INTO mail_file_holds(holder,hash,until) VALUES(?1,?2,?3)",
+                    params![holder, hash, until],
                 )
                 .map_err(sql)?;
         }
@@ -143,14 +157,13 @@ pub(crate) fn hold(
     })
 }
 
-/// The outcome is known: these pins can be judged from now on.
-pub(crate) fn settle(mds: &SqliteCasMds, set: &SetId, hashes: &[String]) -> Result<()> {
+/// The outcome is known: this holder's pins can be judged from now on, unless
+/// someone else holds them too.
+pub(crate) fn settle(mds: &SqliteCasMds, set: &SetId, holder: &str) -> Result<()> {
     mds.with_set_tx(set, |tx| {
-        for hash in hashes {
-            tx.tx()
-                .execute("UPDATE mail_file_pins SET check_at=0 WHERE hash=?1", [hash])
-                .map_err(sql)?;
-        }
+        tx.tx()
+            .execute("DELETE FROM mail_file_holds WHERE holder=?1", [holder])
+            .map_err(sql)?;
         Ok(())
     })
 }
@@ -298,23 +311,26 @@ pub(crate) fn check(mds: &SqliteCasMds, set: &SetId, now: i64, removed: bool) ->
         }
         db.execute("DELETE FROM mail_file_uploads WHERE expires_at<=?1", [now])
             .map_err(sql)?;
+        db.execute("DELETE FROM mail_file_holds WHERE until<=?1", [now])
+            .map_err(sql)?;
         drop_dead_lines(db, false)?;
         let unneeded = db
             .prepare_cached(
-                "SELECT hash,owner FROM mail_file_pins p WHERE check_at<=?1
+                "SELECT hash,owner FROM mail_file_pins p
+                 WHERE NOT EXISTS(SELECT 1 FROM mail_file_holds h WHERE h.hash=p.hash)
                    AND NOT EXISTS(SELECT 1 FROM mail_file_uploads u WHERE u.hash=p.hash)
                    AND NOT EXISTS(SELECT 1 FROM mail_files f WHERE f.hash=p.hash)",
             )
             .map_err(sql)?
-            .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(sql)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql)?;
         let next = db
             .query_row(
                 "SELECT MIN(at) FROM (SELECT MIN(expires_at) at FROM mail_file_uploads
-                 UNION ALL SELECT MIN(check_at) FROM mail_file_pins WHERE check_at>?1)",
-                [now],
+                 UNION ALL SELECT MIN(until) FROM mail_file_holds)",
+                [],
                 |row| row.get(0),
             )
             .map_err(sql)?;

@@ -190,7 +190,9 @@ pub(crate) struct Taken {
     files: Arc<Files>,
     set: SetId,
     owner: String,
-    hashes: Vec<String>,
+    /// The name of its rows in the account's table of holds.
+    holder: String,
+    /// A call to blobd got no answer, and may still take effect.
     unknown: bool,
     lane: Option<OwnedRwLockReadGuard<()>>,
 }
@@ -276,14 +278,14 @@ impl Files {
             files: self.clone(),
             set,
             owner,
-            hashes,
+            holder: uuid::Uuid::new_v4().to_string(),
             unknown: false,
             lane: Some(lane),
         };
-        let (owner, hashes) = (taken.owner.clone(), taken.hashes.clone());
+        let (owner, holder) = (taken.owner.clone(), taken.holder.clone());
         self.blocking(move |files| {
-            let check_at = files.now() + millis(wait + LATE_CALL);
-            Ok(table::hold(&files.mds, &set, &owner, &hashes, check_at)?)
+            let until = files.now() + millis(wait + LATE_CALL);
+            Ok(table::hold(&files.mds, &set, &owner, &holder, &hashes, until)?)
         })
         .await?;
         self.point("held");
@@ -453,10 +455,10 @@ impl Taken {
         if self.unknown {
             return;
         }
-        let (set, hashes) = (self.set, self.hashes.clone());
+        let (set, holder) = (self.set, self.holder.clone());
         if let Err(err) = self
             .files
-            .blocking(move |files| Ok(table::settle(&files.mds, &set, &hashes)?))
+            .blocking(move |files| Ok(table::settle(&files.mds, &set, &holder)?))
             .await
         {
             tracing::warn!(%err, "file pins stay held for now");
