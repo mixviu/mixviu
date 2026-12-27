@@ -54,7 +54,7 @@ emails:{widget:"control",definition:"= $model.native_table",on_intent:"email.int
 "message-surface":{widget:"content",keyboard_scroll:{focus:"reader-focus",line:48,page_fraction:0.9},settings:"= $model.reader_content",children:["message-source-note","message-body","message-markdown","reader-previews"]},
 "reader-previews":{widget:"control",definition:"= $model.file_previews",on_intent:"email.intent",hidden:"= !$model.previews_visible"},
 "message-body":{widget:"control",definition:"= $model.message_body",hidden:"= $model.markdown"},
-"message-markdown":{widget:"control",definition:{id:"message-markdown",kind:"markdown",label:"",initial:"",properties:{}},hidden:"= !$model.markdown"},
+"message-markdown":{widget:"control",definition:{id:"message-markdown",kind:"markdown",label:"",initial:"",properties:{read_only:true,max_bytes:8388608}},hidden:"= !$model.markdown"},
 "legacy-core":{widget:"column",hidden:"= !$model.fixture",children:["title","status","account-label","accounts","account","connect","view","mail-pane","compose-pane"],gap:6},
 view:{widget:"control",definition:{id:"view",kind:"tabs",label:"View",initial:"Mail",properties:{choices:["Mail","Compose"]}},on_intent:"email.intent"},
 "mail-pane":{widget:"column",children:["mailbox-label","mailboxes","mailbox","paging","messages","reader","reader-body"],gap:6,hidden:"= $model.mail_hidden"},

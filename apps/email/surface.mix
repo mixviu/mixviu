@@ -109,6 +109,12 @@ fn navigation_selected()
   if $mode=="contacts" and $d.book!=nil then return $active.."/book/"..$d.book end
   return if $mode=="mail" and $box!="" then $active.."/mailbox/"..$box else $active end
 end
+-- The server sets no limit on a body. A control refuses a value that is too big
+-- for it, and with that every later change of the window.
+fn reader_shown($text)
+  if length($text)<=200000 then return $text end
+  return substr($text,0,200000).."\n\n[This email is too long to show in full. Print it to read all of it.]"
+end
 fn surface_model($m)
   $data=$wire_data[$active] ?? {};$state=$wire_views[$active] ?? {};$opened=$message ?? {}
   $m.panes_keyboard=$chrome.dialog==nil and $mail_form==nil and $chrome.search!=true;$m.places_ratio=$places_ratio;$m.list_ratio=$list_ratio;$m.pane=$pane;$m.ready=$state.state=="ready"
@@ -127,10 +133,10 @@ fn surface_model($m)
   $m.reader_actions=concat(slice($m.reader_actions,0,1),[{id:"reply-options",label:"",icon:"chevron-down",enabled:$can_read,children:map([{id:"mail.reply_quoted",label:"Reply with quote"},{id:"mail.reply_unquoted",label:"Reply without quote"},{id:"mail.reply_all_quoted",label:"Reply All with quote"},{id:"mail.reply_all_unquoted",label:"Reply All without quote"}],fn($a)=merge($a,{enabled:$can_read}))}],slice($m.reader_actions,1,3),[{separator:true}],slice($m.reader_actions,3))
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
   $m.no_message=$message==nil;$m.message_subject=$opened.subject ?? "";$m.message_from="From: "..address_display(($opened.from ?? [])[0]);$m.message_to="To: "..join(map($opened.to ?? [],fn($a)=$a.email),", ")
-  $m.values["message-body"]=$opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.";$m.values["message-markdown"]=$opened.text ?? ""
+  $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
   $m.html_source=$message!=nil and $opened.text==nil and $opened.html!=nil;$m.markdown=$reader_markdown and $opened.text!=nil
   $m.reader_content=$mail_settings.reader ?? {}
-  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
+  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,max_bytes:8388608,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
   $m.values["message-date"]=""
   if $opened.date!=nil or $opened.receivedAt!=nil then
     -- Like the list, use the session's local zone (including TZ).
