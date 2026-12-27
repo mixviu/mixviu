@@ -383,7 +383,7 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
         elif $case.answer != nil then
           rejected($call,"SETTINGS","no usable answer")
         else
-          $message = rejected($call,"SETTINGS",$rollback)
+          $message = rejected($call,"SETTINGS","sudo pct listsnapshot 246")
           expect(contains($message,"registry 12") and contains($message,"supports registry 10") and
             contains($message,"Nothing has changed") and contains($message,"takes the whole guest back"),$message)
         end

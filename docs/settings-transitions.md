@@ -122,7 +122,7 @@ start the new binary for rollback; it will migrate the restored copy again.
 
 Both `mixit install upgrade` and its dry run check the guest's highest stored
 registry version against the release manifest before stopping the session.
-`--force` still refuses a release that cannot read the store. If a guest has
+A release that cannot read the store is refused, with `--force` too. If a guest has
 a store and the manifest omits the registry version, the installer warns that
 settingsd may refuse the store and gives the snapshot rollback command.
 Restoring the older release with its matching settings takes the whole guest

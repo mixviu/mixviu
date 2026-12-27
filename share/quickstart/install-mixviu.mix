@@ -559,7 +559,7 @@ print(json_encode($highest))'
   if not $probe.ok then
     $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
     if $detail == "" then $detail = $probe.error ?? "guest Mix failed" end
-    refuse("SETTINGS","Cannot read guest settings under /etc/mix/settingsd. Nothing has changed.\n" .. $detail)
+    refuse("SETTINGS","Cannot read the settings of CT " .. $id .. ". Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR /etc/mix/settingsd\n" .. $detail)
   end
   $answer = trim($probe.stdout ?? "")
   if $answer == "null" then return end
@@ -577,9 +577,9 @@ print(json_encode($highest))'
     refuse("SETTINGS","The signed manifest has an invalid settings_registry. Nothing has changed.")
   end
   if $stored > $supported then
-    $rollback = install_upgrade_rollback($io,$node,$id)
     refuse("SETTINGS","CT " .. $id .. " has settings registry " .. $stored .. ", but MixViu " .. $manifest.version ..
-      " supports registry " .. $supported .. ". Nothing has changed. To go back with the older release's settings, restore its snapshot. A rollback takes the whole guest back.\n" .. $rollback)
+      " supports registry " .. $supported .. ". Nothing has changed. Install a release that supports registry " .. $stored ..
+      ", or first restore a snapshot from before the settings reached it, which takes the whole guest back. List them with sudo pct listsnapshot " .. $id)
   end
 end
 
