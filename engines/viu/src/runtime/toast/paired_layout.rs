@@ -362,8 +362,8 @@ fn check_pairs(scale: f32, text_scale: f64) {
             );
             let card = fixture.program.handovers["test"].card.as_ref().unwrap();
             if card.is_capped() {
-                // The scene's own cap (`h`) keeps the actions in view and lets
-                // the text scroll. The card in Notes has no cap.
+                // The scene's cap (`h`) allows scrolling. The card in Notes
+                // has no cap.
                 assert!(text_scale > 1.0, "{case}: capped");
                 assert_eq!(note.actions, 4, "{case}: capped");
                 assert_eq!(card.size.1, 240, "{case}");
@@ -475,7 +475,10 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
         let (toast, notes) = fixture.paired_layout(380, 1.);
         for surface in [toast, notes] {
             let ink = surface.ink["action 1"];
-            assert_eq!(surface.fonts["action 1"], 12.5 * scale as f32);
+            assert_eq!(
+                surface.fonts["action 1"],
+                design::family::button::LABEL_SIZE * scale as f32
+            );
             for role in ["action 1", "card"] {
                 let rect = surface.rects[role];
                 assert!(

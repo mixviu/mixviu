@@ -185,7 +185,15 @@ fn shell_button_labels_fit() {
                 };
                 assert_eq!(text.galley.job.sections[0].format.font_id.size, size, "{case}");
             }
-            assert!(seen > 0, "{name}");
+            let expected = match name {
+                "toast" | "notes" | "network" => 4,
+                "volume" => 6,
+                "calendar" => 1,
+                "workspace-rename" | "editor" => 2,
+                "installed" | "fork" => 11,
+                _ => unreachable!(),
+            };
+            assert_eq!(seen, expected, "{name} at {scale}");
         });
     assert!(failures.is_empty(), "{failures:#?}");
 }

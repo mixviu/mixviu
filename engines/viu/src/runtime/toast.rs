@@ -187,11 +187,13 @@ impl Card {
     // Keep the actions pinned while they fit. If even an empty text area
     // leaves no room for them, let the whole card scroll to the last action.
     fn scroll_target(&self) -> Option<&'static str> {
-        self.is_capped().then_some(if self.controls_height >= self.size.1 {
-            "card"
+        if !self.is_capped() {
+            None
+        } else if self.controls_height >= self.size.1 {
+            Some("card")
         } else {
-            "t_text"
-        })
+            Some("t_text")
+        }
     }
 
     fn is_capped(&self) -> bool {
@@ -349,10 +351,12 @@ struct Handover {
     input_passthrough: bool,
 }
 
+type ToastView = (String, SceneUi, u64, Option<&'static str>);
+
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64, Option<&'static str>)>,
+    views: BTreeMap<String, ToastView>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
