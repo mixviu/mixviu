@@ -9,6 +9,8 @@ Requires=seatd@%i.service
 After=noded@%i.service noded.service seatd@%i.service
 BindsTo=seatd@%i.service
 PartOf=session@%i.target
+# Closes the apps before this unit stops.
+Wants=apps-sweep@%i.service
 
 [Service]
 ExecStartPre=/usr/bin/install -d -m 0700 @{run}/session/%i/desktop

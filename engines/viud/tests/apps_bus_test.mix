@@ -216,10 +216,7 @@ fn sweep_unit_test()
   for $need in ["After=viud@%i.service", "BindsTo=viud@%i.service", "Before=apps@%i.service", "PartOf=session@%i.target", "RemainAfterExit=yes"]
     check(contains($sweep, $need), "the sweep unit needs " .. $need)
   end
-  $target = lines(read_file($units .. "../../../share/session/units/session@.target"))
-  for $key in ["Wants=", "Upholds="]
-    check(any($target, fn($l) = starts_with($l, $key) and contains($l, " apps-sweep@%i.service ")), "session@.target " .. $key .. " names the sweep")
-  end
+  check(contains($viud, "Wants=apps-sweep@%i.service"), "viud@ must bring the sweep with it")
 end
 
 try
