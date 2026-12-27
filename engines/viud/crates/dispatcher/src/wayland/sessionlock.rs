@@ -277,6 +277,12 @@ impl Dispatch {
         // a_lock_given_up_before_any_pass_commits_no_zone_for_a_super_drag
         // and a_lock_given_up_before_any_pass_commits_no_zone_for_a_client_move.
         crate::wayland::grab::interactive::abandon_move(self, time);
+        // Both pointers leave without a same-frame enter. Clients reset
+        // their buttons, even if the same window regains focus at unlock.
+        // Smithay still needs the physical releases.
+        for owner in self.button_clients.values_mut() {
+            *owner = None;
+        }
         for mut grab in [self.popup_grab.take(), self.agent_popup_grab.take()]
             .into_iter()
             .flatten()

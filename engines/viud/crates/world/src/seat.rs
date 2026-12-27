@@ -18,8 +18,8 @@ pub fn send_button(
     event: &ButtonEvent,
 ) -> bool {
     let key = (pointer.clone(), event.button);
-    let previous = dispatch.button_clients.remove(&key);
     if event.state == ButtonState::Released {
+        let previous = dispatch.button_clients.remove(&key);
         if !pointer.current_pressed().contains(&event.button) {
             return false;
         }
@@ -27,17 +27,18 @@ pub fn send_button(
         // connections, so a popup closing over its parent still works.
         if let Some(owner) = previous
             && let Some(target) = pointer.current_focus().and_then(|s| s.client())
-            && target.id() != owner
+            && Some(target.id()) != owner
             && release::consume(pointer, dispatch, event)
         {
             return false;
         }
     }
     pointer.button(dispatch, event);
-    if event.state == ButtonState::Pressed
-        && let Some(client) = pointer.current_focus().and_then(|s| s.client())
-    {
-        dispatch.button_clients.insert(key, client.id());
+    if event.state == ButtonState::Pressed {
+        // A focusless press still needs pairing if a lock transition
+        // breaks its grab before the release.
+        let owner = pointer.current_focus().and_then(|s| s.client());
+        dispatch.button_clients.insert(key, owner.map(|c| c.id()));
     }
     true
 }

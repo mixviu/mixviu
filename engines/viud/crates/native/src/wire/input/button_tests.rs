@@ -145,7 +145,12 @@ fn pause_releases_a_destroyed_target_before_the_next_click() {
     h.roundtrip();
     assert!(matches!(
         h.client.state.buttons.as_slice(),
-        [(_, LEFT, true, _), .., (_, LEFT, true, _), (_, LEFT, false, _)]
+        [
+            (_, LEFT, true, _),
+            ..,
+            (_, LEFT, true, _),
+            (_, LEFT, false, _)
+        ]
     ));
 }
 

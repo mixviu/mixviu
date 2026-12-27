@@ -88,8 +88,9 @@ pub struct PopupWindowBounds {
 pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
-    /// The Wayland connection that took each held press, even after its surface dies.
-    pub button_clients: HashMap<(PointerHandle<Dispatch>, u32), ClientId>,
+    /// A held press keeps its connection across surface destruction. None
+    /// means no client still owns the press, including after lock entry.
+    pub button_clients: HashMap<(PointerHandle<Dispatch>, u32), Option<ClientId>>,
     pub title_lower_pressed: bool,
     /// Presses the window shortcuts took, by device and button, until their releases.
     pub window_action_buttons: crate::window_actions::ShortcutPresses,
