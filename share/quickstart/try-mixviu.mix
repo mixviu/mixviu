@@ -463,11 +463,11 @@ fn version_dirs($p)
   $dir = trial_path($p.root,"/opt/mix.versions")
   $dirs = []
   for $name in ls($dir)
+    if not re_match($name,'^[0-9][A-Za-z0-9.+-]*-desktop-[0-9]+$') then continue end
     $path = $dir .. "/" .. $name
     if stat($path,{follow_symlinks:false}).is_symlink then
       refuse("PATH","A release entry is a symlink. Inspect with sudo readlink -- " .. shell_quote($path) .. " and remove only the link with sudo unlink -- " .. shell_quote($path))
     end
-    if not re_match($name,'^[0-9][A-Za-z0-9.+-]*-desktop-[0-9]+$') then continue end
     if is_dir($path) then push($dirs,$path) end
   end
   return $dirs
@@ -1767,6 +1767,12 @@ fn test_upgrade_resume($dir,$new,$cli)
     raise("TEST","Missing cleanup recovery command: " .. $unsafe.stderr)
   end
   remove($link)
+  -- A stray link that is not a release does not stop an upgrade.
+  $stray = $p.root .. "/opt/mix.versions/notes"
+  symlink($dir,$stray)
+  $ok = run_argv($argv,{timeout:5})
+  remove($stray)
+  if not $ok.ok then raise("TEST","A stray link stopped the upgrade: " .. $ok.stderr) end
   if which("fuser") != nil then
     $lock = $p.root .. "/var/lib/pacman/db.lck"
     mkdir(dirname($lock),{parents:true})
@@ -2924,7 +2930,8 @@ try
   print("Firefox is one click away under Applications, Other.")
 catch $message,$error
   $hint = mask_cleanup_hint($start_paths)
-  if $upgrade_retry != nil and not contains($message,$upgrade_retry) and not re_match($message,'^(CONFIRM|VERSION|RUNNING|UPGRADE|CLEANUP|DISK|SCALE):') then
+  -- Failed steps arrive as refusals. Anything else is a fault and keeps its report.
+  if $error.code == "QUICKSTART_REFUSAL" and $upgrade_retry != nil and not contains($message,$upgrade_retry) and not re_match($message,'^(CONFIRM|VERSION|RUNNING|UPGRADE|CLEANUP|DISK|SCALE):') then
     $hint = " After resolving this, retry " .. $upgrade_retry .. "." .. $hint
   end
   if $error.code == "QUICKSTART_REFUSAL" or $hint != "" then
