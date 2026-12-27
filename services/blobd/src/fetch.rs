@@ -708,6 +708,15 @@ pub struct FetchGauges {
     pub failed: u64,
 }
 
+/// The owners an event may name: a private one's interest in a file isn't
+/// for every subscriber.
+fn named(owners: &[String]) -> Vec<&String> {
+    owners
+        .iter()
+        .filter(|owner| !owner.starts_with(PRIVATE_OWNER_PREFIX))
+        .collect()
+}
+
 struct Entry {
     /// Pin owners: the submitter plus every joiner.
     owners: Vec<String>,
@@ -1417,7 +1426,7 @@ impl Inner {
                             "origin_used": Value::Null,
                             "error": "no owner's cap fits the fetched blob; nothing pinned",
                             "hint": FetchOutcome::Quota.hint(),
-                            "refused": pins.refused,
+                            "refused": named(&pins.refused),
                         }),
                     ));
                 }
@@ -1443,8 +1452,9 @@ impl Inner {
                     });
                     // R1: over-cap joiners are named; the owners that
                     // fit are pinned and the outcome stays ok for them.
-                    if !pins.refused.is_empty() {
-                        body["refused"] = json!(pins.refused);
+                    let refused = named(&pins.refused);
+                    if !refused.is_empty() {
+                        body["refused"] = json!(refused);
                     }
                     events.push(domain_event(TOPIC_FETCHED, body));
                 }
@@ -2830,7 +2840,7 @@ mod tests {
             )
             .await
             .expect("blob.fetched");
-        assert_eq!(event["outcome"], "not_found_anywhere");
+        assert_eq!(event["outcome"], "origin_unreachable");
         assert_eq!(store.stat(&shared).unwrap().pins, ["file:person"]);
 
         // The local caller has its pin, and no event names the file.

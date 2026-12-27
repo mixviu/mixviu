@@ -307,6 +307,9 @@ impl Citizen {
                     .store
                     .upload_list(owner)?
                     .iter()
+                    .filter(|s| {
+                        *caller == CallerId::Local || !s.owner.starts_with(PRIVATE_OWNER_PREFIX)
+                    })
                     .map(|s| s.to_json())
                     .collect::<Vec<_>>();
                 Ok((0, json!({"uploads": uploads}).to_string(), Vec::new()))
@@ -2297,6 +2300,29 @@ mod tests {
         assert_eq!(rc, 0);
         let list: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(list["uploads"][0]["upload"], s.id);
+        // Another node sees no private owner's session.
+        let (private, _) = c
+            .store
+            .upload_create(&crate::core::store::UploadCreate {
+                owner: "file:person".into(),
+                size: 1,
+                expected_hash: None,
+                mime: "application/octet-stream".into(),
+                name: None,
+                key: None,
+            })
+            .unwrap();
+        let away = CallerId::Remote {
+            node: "alpha".into(),
+            account: Some("operator".into()),
+        };
+        for (caller, count) in [(&CallerId::Local, 2), (&away, 1)] {
+            let (_, body, _) =
+                c.dispatch_from(&command("blob.upload.list", "tester", json!({})), caller);
+            let list: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(list["uploads"].as_array().unwrap().len(), count);
+        }
+        c.store.upload_abort(&private.id).unwrap();
         let (rc, _, _) = c.dispatch(&command("blob.upload.list", "tester", json!({"owner":42})));
         assert_eq!(rc, 10);
         let (rc, body, _) = c.dispatch(&command("blob.info", "tester", Value::Null));
