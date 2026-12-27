@@ -324,7 +324,7 @@ dp_start({app_dir:dirname(script_path()),profile:$profile,paths:$paths})
 $state.headless=$app_launch.headless ?? false
 $state.bindings=[]
 for $action in $contract.actions
-  for $chord in $action.keys $state.bindings=push($state.bindings,{id:$action.id,chord:$chord}) end
+  for $chord in $action.keys $state.bindings=push($state.bindings,$projection.dp_binding($action.id,$chord)) end
 end
 $row_cache=dp_publish($state,$contract,$row_cache)
 end
@@ -374,7 +374,7 @@ on viu.keymap.changed
     for $i=0 to len($contract.actions)-1
       $id=$contract.actions[$i].id
       $contract.actions[$i].keys=$reply.bindings[$id].keys
-      for $chord in $reply.bindings[$id].keys $state.bindings=push($state.bindings,{id:$id,chord:$chord}) end
+      for $chord in $reply.bindings[$id].keys $state.bindings=push($state.bindings,$projection.dp_binding($id,$chord)) end
     end
   end
   $row_cache=dp_publish($state,$contract,$row_cache)
