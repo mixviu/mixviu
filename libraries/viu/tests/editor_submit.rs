@@ -290,7 +290,14 @@ fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
         text.chars().enumerate().filter_map(|(index, c)| (c == '\n').then_some(index + 1)),
     );
     assert_eq!(line_starts.filter(|index| on_screen(*index)).count(), 8);
-    assert!(on_screen(editor.caret()), "the caret after the paste must be visible");
+    let caret = output.platform_output.ime.expect("focused editor caret").cursor_rect;
+    assert!(
+        drawn.1.expand(1.0).contains(caret.center()),
+        "caret {caret:?} is outside text clip {:?}; text starts at {:?}, editor bounds {:?}",
+        drawn.1,
+        drawn.0.pos,
+        editor.widgets.geometry["draft"]
+    );
     assert!(
         drawn.0.pos.y < drawn.1.top(),
         "the first lines must scroll out of view"
