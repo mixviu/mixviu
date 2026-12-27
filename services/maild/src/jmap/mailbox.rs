@@ -103,7 +103,8 @@ pub async fn get(
 
     let ms = mailstore.clone();
     let (all, chat_marks, state) =
-        tokio::task::spawn_blocking(move || ms.mailbox_snapshot(account_id, include_chat)).await??;
+        tokio::task::spawn_blocking(move || ms.mailbox_snapshot(account_id, include_chat))
+            .await??;
 
     let (mut list, not_found) = if let Some(ids) = requested_ids {
         let by_id: std::collections::HashMap<Uuid, &MailboxRecord> =

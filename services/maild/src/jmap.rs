@@ -310,10 +310,7 @@ fn session_document(
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    account_caps.insert(
-        chat::PROPERTY.into(),
-        serde_json::json!({"maySend":false}),
-    );
+    account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -1144,7 +1141,8 @@ pub async fn eventsource(
     let type_filter = push_filter(params.types.as_deref());
     let wants_chat = wants_chat(type_filter.as_deref());
     let credential = if wants_chat {
-        let credential = StreamCredential::new(auth::tokens::bearer(&headers).map(auth::tokens::hash_token));
+        let credential =
+            StreamCredential::new(auth::tokens::bearer(&headers).map(auth::tokens::hash_token));
         if !credential.valid(&state.db, account_id).await {
             return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
         }
@@ -1153,10 +1151,7 @@ pub async fn eventsource(
         None
     };
     state.jmap_activity.touch(account_id);
-    let Some(rx) = state
-        .state_tx
-        .subscribe_types(account_id, wants_chat)
-    else {
+    let Some(rx) = state.state_tx.subscribe_types(account_id, wants_chat) else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
@@ -1220,7 +1215,8 @@ async fn refresh_stream_credential(
         let now = tokio::time::Instant::now();
         if now >= *next_check {
             *next_check = now + STREAM_AUTH_INTERVAL;
-            return credential.valid(db, account).await && tokio::time::Instant::now() < *next_check;
+            return credential.valid(db, account).await
+                && tokio::time::Instant::now() < *next_check;
         }
     }
     true
@@ -1668,24 +1664,39 @@ mod push_tests {
         let state = built.app_state;
         let account = stream_account(&state, "burst@example.com");
         let hash = auth::tokens::hash_token("test-burst-token");
-        db::token::insert(&state.db.conn, account, &hash, None, 120).await.unwrap();
+        db::token::insert(&state.db.conn, account, &hash, None, 120)
+            .await
+            .unwrap();
         STREAM_AUTH_CHECKS.with(|checks| checks.set(0));
         let credential = StreamCredential::new(Some(hash.clone()));
         assert!(credential.valid(&state.db, account).await);
         tokio::time::pause();
         let feed = authenticated_state_stream(
-            state.clone(), account, state.state_tx.subscribe_types(account, true).unwrap(),
-            push_filter(Some("Chat")), 0, false, Some(credential),
+            state.clone(),
+            account,
+            state.state_tx.subscribe_types(account, true).unwrap(),
+            push_filter(Some("Chat")),
+            0,
+            false,
+            Some(credential),
         );
         tokio::pin!(feed);
         let send = |seq| {
-            state.state_tx.send(StateChange {
-                account_id: account, changed: HashMap::new(), only_chat: true,
-                chat: vec![crate::mailstore::chat::ChatEvent {
-                    account_id: account.to_string(), chat_id: "test".into(),
-                    seq, what: "line", notify: false,
-                }],
-            }).unwrap();
+            state
+                .state_tx
+                .send(StateChange {
+                    account_id: account,
+                    changed: HashMap::new(),
+                    only_chat: true,
+                    chat: vec![crate::mailstore::chat::ChatEvent {
+                        account_id: account.to_string(),
+                        chat_id: "test".into(),
+                        seq,
+                        what: "line",
+                        notify: false,
+                    }],
+                })
+                .unwrap();
         };
         for seq in 1..=20 {
             send(seq);
@@ -2133,8 +2144,15 @@ mod push_tests {
             assert_eq!(value["lines"][0]["seq"], 500);
             let start = Instant::now();
             let value = chat::call(
-                &state.db, store, &state.domains_runtime, account, "Chat/get", json!({"ids":null}),
-            ).await.unwrap();
+                &state.db,
+                store,
+                &state.domains_runtime,
+                account,
+                "Chat/get",
+                json!({"ids":null}),
+            )
+            .await
+            .unwrap();
             sample(&mut get, start, n);
             assert_eq!(value["list"].as_array().unwrap().len(), 200);
         }

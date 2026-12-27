@@ -996,22 +996,28 @@ async fn chat_review_expiry_matches_full_recount() {
     assert_eq!(get().await.unwrap(), before);
     assert_recount(&f, f.alice, 1);
 
-    let report = f.store.retention_sweep_account(
-        f.alice,
-        &RetentionParams {
-            junk_retention_days: 1,
-            trash_retention_days: 1,
-            max_deletes_per_sweep: 10,
-            dry_run: false,
-        },
-        datetime::Utc::now().timestamp_millis() + 2 * 86_400_000,
-    ).unwrap();
+    let report = f
+        .store
+        .retention_sweep_account(
+            f.alice,
+            &RetentionParams {
+                junk_retention_days: 1,
+                trash_retention_days: 1,
+                max_deletes_per_sweep: 10,
+                dry_run: false,
+            },
+            datetime::Utc::now().timestamp_millis() + 2 * 86_400_000,
+        )
+        .unwrap();
     assert_eq!((report.junk_removed, report.trash_removed), (1, 1));
     let after = get().await.unwrap();
     assert_ne!(before["state"], after["state"]);
     assert_eq!(after["list"][0]["unread"], 1);
     assert_eq!(after["list"][0]["newestSeq"], 1);
-    assert_eq!(f.store.get_email(f.alice, kept).unwrap().mailbox_ids, [inbox]);
+    assert_eq!(
+        f.store.get_email(f.alice, kept).unwrap().mailbox_ids,
+        [inbox]
+    );
     assert_recount(&f, f.alice, 2);
 }
 
@@ -1028,19 +1034,35 @@ async fn chat_review_trash_membership_changes_emit_line() {
     let assert_line = |change: crate::jmap::StateChange| {
         assert_eq!(change.chat.len(), 1);
         let event = &change.chat[0];
-        assert_eq!((event.what, event.seq, event.chat_id.as_str()), ("line", 1, id));
+        assert_eq!(
+            (event.what, event.seq, event.chat_id.as_str()),
+            ("line", 1, id)
+        );
     };
 
-    f.store.copy_message(f.alice, line, chat_box, trash, "copy", false).unwrap();
+    f.store
+        .copy_message(f.alice, line, chat_box, trash, "copy", false)
+        .unwrap();
     assert_line(changes.try_recv().unwrap());
-    assert_eq!(f.store.get_email(f.alice, line).unwrap().mailbox_ids.len(), 2);
+    assert_eq!(
+        f.store.get_email(f.alice, line).unwrap().mailbox_ids.len(),
+        2
+    );
     assert_eq!(lines().await.unwrap()["lines"], json!([]));
 
-    assert_eq!(f.store.expunge_memberships(f.alice, trash, &[line]).unwrap(), 1);
+    assert_eq!(
+        f.store
+            .expunge_memberships(f.alice, trash, &[line])
+            .unwrap(),
+        1
+    );
     assert_line(changes.try_recv().unwrap());
     assert_eq!(lines().await.unwrap()["lines"][0]["seq"], 1);
 
-    let result = f.chat_call(f.alice, "Chat/set", json!({"update":{(id):{"trashTo":1}}})).await.unwrap();
+    let result = f
+        .chat_call(f.alice, "Chat/set", json!({"update":{(id):{"trashTo":1}}}))
+        .await
+        .unwrap();
     assert!(result["updated"].get(id).is_some(), "{result}");
     assert_line(changes.try_recv().unwrap());
     assert_eq!(lines().await.unwrap()["lines"], json!([]));
@@ -1052,16 +1074,30 @@ async fn chat_review_large_updates_emit_one_chat_event() {
     let first = f.send(f.bob, start(ALICE, "one")).await;
     let id = first["chatId"].as_str().unwrap();
     for _ in 1..40 {
-        f.send(f.bob, json!({"id":id,"lineId":Uuid::new_v4(),"text":"line"})).await;
+        f.send(
+            f.bob,
+            json!({"id":id,"lineId":Uuid::new_v4(),"text":"line"}),
+        )
+        .await;
     }
     let mut changes = f.push.subscribe_types(f.alice, true).unwrap();
     for property in ["readTo", "trashTo"] {
-        let result = f.chat_call(f.alice, "Chat/set", json!({"update":{(id):{(property):40}}})).await.unwrap();
+        let result = f
+            .chat_call(
+                f.alice,
+                "Chat/set",
+                json!({"update":{(id):{(property):40}}}),
+            )
+            .await
+            .unwrap();
         assert_eq!(result["updated"][id]["unread"], 0);
         let change = changes.try_recv().unwrap();
         assert_eq!(change.chat.len(), 1, "{property}");
         let event = &change.chat[0];
-        assert_eq!((event.what, event.seq, event.chat_id.as_str()), ("chat", 40, id));
+        assert_eq!(
+            (event.what, event.seq, event.chat_id.as_str()),
+            ("chat", 40, id)
+        );
         assert!(changes.try_recv().is_err());
     }
     assert_recount(&f, f.alice, 0);
@@ -1082,10 +1118,15 @@ async fn chat_review_object_limits_reject_the_whole_call() {
         ("Chat/set", json!({"update":updates})),
     ] {
         let err = f.chat_call(f.alice, method, args).await.unwrap_err();
-        let err = err.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap();
+        let err = err
+            .downcast_ref::<crate::jmap::types::JmapMethodError>()
+            .unwrap();
         assert_eq!(err.error_type, "requestTooLarge");
     }
-    let view = f.chat_call(f.alice, "Chat/get", json!({"ids":[id]})).await.unwrap();
+    let view = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[id]}))
+        .await
+        .unwrap();
     assert_eq!(view["list"][0]["unread"], 1);
 }
 
@@ -1104,7 +1145,10 @@ async fn chat_review_mailbox_counts_share_the_membership_snapshot() {
         store.move_email(account, line, inbox).unwrap();
         started.send(()).unwrap();
         let mut dest = chat_box;
-        while matches!(running.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)) {
+        while matches!(
+            running.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
             store.move_email(account, line, dest).unwrap();
             dest = if dest == inbox { chat_box } else { inbox };
             std::thread::yield_now();
@@ -1112,7 +1156,9 @@ async fn chat_review_mailbox_counts_share_the_membership_snapshot() {
     });
     ready.await.unwrap();
     for _ in 0..150 {
-        let result = crate::jmap::mailbox::get(&f.db, &f.store, account, json!({(PROPERTY):{}})).await.unwrap();
+        let result = crate::jmap::mailbox::get(&f.db, &f.store, account, json!({(PROPERTY):{}}))
+            .await
+            .unwrap();
         let list = result["list"].as_array().unwrap();
         let inbox_reply = list.iter().find(|row| row["role"] == "inbox").unwrap();
         assert_eq!(inbox_reply[PROPERTY]["unreadChats"], 1);
@@ -1131,7 +1177,10 @@ async fn chat_review_get_reads_each_domain_once() {
         f.send(f.alice, args).await;
     }
     GROUP_READS.with(|reads| reads.set(0));
-    let result = f.chat_call(f.alice, "Chat/get", json!({"ids":null})).await.unwrap();
+    let result = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":null}))
+        .await
+        .unwrap();
     assert_eq!(result["list"].as_array().unwrap().len(), 3);
     GROUP_READS.with(|reads| assert_eq!(reads.get(), 1));
 }
@@ -1143,17 +1192,34 @@ async fn chat_review_get_state_tracks_peer_projection() {
     let id = first["chatId"].as_str().unwrap();
     let get = || f.chat_call(f.alice, "Chat/get", json!({"ids":[id]}));
     let original = get().await.unwrap();
-    let select_all = f.chat_call(f.alice, "Chat/get", json!({"ids":null})).await.unwrap();
-    let select_none = f.chat_call(f.alice, "Chat/get", json!({"ids":[]})).await.unwrap();
+    let select_all = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":null}))
+        .await
+        .unwrap();
+    let select_none = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[]}))
+        .await
+        .unwrap();
     assert_eq!(original["state"], select_all["state"]);
     assert_eq!(original["state"], select_none["state"]);
 
-    f.db.conn.lock().unwrap().execute("UPDATE accounts SET name='Robert' WHERE id=?1", [f.bob]).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET name='Robert' WHERE id=?1", [f.bob])
+        .unwrap();
     let renamed = get().await.unwrap();
     assert_ne!(renamed["state"], original["state"]);
     assert_eq!(renamed["list"][0]["peer"]["name"], "Robert");
 
-    f.db.conn.lock().unwrap().execute("UPDATE accounts SET email='robert@example.com' WHERE id=?1", [f.bob]).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET email='robert@example.com' WHERE id=?1",
+            [f.bob],
+        )
+        .unwrap();
     let moved = get().await.unwrap();
     assert_ne!(moved["state"], renamed["state"]);
     assert_eq!(moved["list"][0]["peer"]["email"], "robert@example.com");
@@ -1162,9 +1228,28 @@ async fn chat_review_get_state_tracks_peer_projection() {
     let disabled = get().await.unwrap();
     assert_ne!(disabled["state"], moved["state"]);
     assert_eq!(disabled["list"][0]["peer"]["available"], false);
-    let err = f.chat_call(f.alice, "Chat/set", json!({"ifInState":moved["state"],"update":{(id):{"starred":true}}})).await.unwrap_err();
-    assert_eq!(err.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap().error_type, "stateMismatch");
-    let current = f.chat_call(f.alice, "Chat/set", json!({"ifInState":disabled["state"],"update":{(id):{"starred":true}}})).await.unwrap();
+    let err = f
+        .chat_call(
+            f.alice,
+            "Chat/set",
+            json!({"ifInState":moved["state"],"update":{(id):{"starred":true}}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<crate::jmap::types::JmapMethodError>()
+            .unwrap()
+            .error_type,
+        "stateMismatch"
+    );
+    let current = f
+        .chat_call(
+            f.alice,
+            "Chat/set",
+            json!({"ifInState":disabled["state"],"update":{(id):{"starred":true}}}),
+        )
+        .await
+        .unwrap();
     assert_eq!(current["oldState"], disabled["state"]);
     assert_eq!(current["newState"], get().await.unwrap()["state"]);
 

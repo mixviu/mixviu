@@ -233,61 +233,61 @@ impl SqliteMailStore {
     }
 
     fn chat_mailbox_marks_at(db: &rusqlite::Connection) -> mds::Result<MailboxMarks> {
-            let chat_box = db
-                .query_row(
-                    "SELECT container_id FROM mail_chat_box WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql)?;
-            let mut stmt = db
-                .prepare_cached(
-                    "SELECT chat_id,newest_seq,unread FROM mail_chats c
+        let chat_box = db
+            .query_row(
+                "SELECT container_id FROM mail_chat_box WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT chat_id,newest_seq,unread FROM mail_chats c
                  WHERE c.muted=0 AND (c.archived_seq=0 OR c.last_seq>c.archived_seq)",
-                )
-                .map_err(sql)?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })
-                .map_err(sql)?;
-            let mut unread_chats = 0;
-            for row in rows {
-                let (id, stored_seq, stored_unread) = row.map_err(sql)?;
-                let newest = newest_visible(db, &id, stored_seq)?.map_or(0, |(_, seq, _)| seq);
-                let unread = if newest == stored_seq {
-                    stored_unread
-                } else {
-                    visible_tally(db, &id)?.1
-                };
-                if unread > 0 && newest > 0 {
-                    unread_chats += 1;
-                }
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(sql)?;
+        let mut unread_chats = 0;
+        for row in rows {
+            let (id, stored_seq, stored_unread) = row.map_err(sql)?;
+            let newest = newest_visible(db, &id, stored_seq)?.map_or(0, |(_, seq, _)| seq);
+            let unread = if newest == stored_seq {
+                stored_unread
+            } else {
+                visible_tally(db, &id)?.1
+            };
+            if unread > 0 && newest > 0 {
+                unread_chats += 1;
             }
-            let mut stmt = db
-                .prepare_cached(
-                    "SELECT c.id,COUNT(*) FROM container c
+        }
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT c.id,COUNT(*) FROM container c
                  CROSS JOIN membership m ON m.container_id=c.id
                  JOIN mail_chat_lines l ON l.item_id=m.item_id
                  WHERE c.id<>COALESCE(?1,'') AND m.flags & ?2=0 GROUP BY c.id",
-                )
-                .map_err(sql)?;
-            let counts = stmt
-                .query_map(params![chat_box, Flags::SEEN], |r| {
-                    Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
-                })
-                .map_err(sql)?
-                .collect::<rusqlite::Result<HashMap<_, _>>>()
-                .map_err(sql)?;
-            Ok(MailboxMarks {
-                chat_box,
-                unread_chats,
-                unread_lines: counts,
+            )
+            .map_err(sql)?;
+        let counts = stmt
+            .query_map(params![chat_box, Flags::SEEN], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
             })
+            .map_err(sql)?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()
+            .map_err(sql)?;
+        Ok(MailboxMarks {
+            chat_box,
+            unread_chats,
+            unread_lines: counts,
+        })
     }
 }

@@ -50,7 +50,10 @@ async fn get(
 ) -> Result<Value> {
     let ids: Option<Vec<String>> = serde_json::from_value(args["ids"].clone())
         .map_err(|_| arguments("ids must be null or a list of chat IDs."))?;
-    if ids.as_ref().is_some_and(|ids| ids.len() > MAX_OBJECTS_PER_CALL) {
+    if ids
+        .as_ref()
+        .is_some_and(|ids| ids.len() > MAX_OBJECTS_PER_CALL)
+    {
         return Err(error("requestTooLarge", "Too many chat IDs."));
     }
     let store = store.clone();
@@ -60,13 +63,15 @@ async fn get(
         let keys = serde_json::to_string(&view.peer_keys)?;
         let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
         let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
-        let peers = conn.prepare_cached(
-            "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
+        let peers = conn
+            .prepare_cached(
+                "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                     substr(password,1,1)='!' FROM accounts
              WHERE chat_key IN (SELECT value FROM json_each(?1))",
-        )?.query_map([keys], member_row)?
-            .map(|row| row.map(|peer| (peer.key.clone(),peer)))
-            .collect::<rusqlite::Result<HashMap<_,_>>>()?;
+            )?
+            .query_map([keys], member_row)?
+            .map(|row| row.map(|peer| (peer.key.clone(), peer)))
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
         Ok::<_, anyhow::Error>((view, viewer, peers))
     })
     .await??;
@@ -74,12 +79,13 @@ async fn get(
     let own = domain(&viewer.address).to_ascii_lowercase();
     let mut groups = HashMap::new();
     if !peers.is_empty() {
-        let names: BTreeSet<_> = peers.values()
+        let names: BTreeSet<_> = peers
+            .values()
             .map(|peer| domain(&peer.address).to_ascii_lowercase())
             .chain([own.clone()])
             .collect();
         for name in names {
-            groups.insert(name.clone(), group(domains,&name).await?);
+            groups.insert(name.clone(), group(domains, &name).await?);
         }
     }
 
@@ -91,14 +97,21 @@ async fn get(
         let peer = peers.get(key);
         let can_chat = if let Some(peer) = peer {
             let peer_domain = domain(&peer.address).to_ascii_lowercase();
-            admitted_for_groups(&viewer,&peer.address,Some(peer),&groups[&own],&groups[&peer_domain])?
+            admitted_for_groups(
+                &viewer,
+                &peer.address,
+                Some(peer),
+                &groups[&own],
+                &groups[&peer_domain],
+            )?
         } else {
             false
         };
-        peer.map(|peer| (&peer.address,&peer.name,can_chat)).hash(&mut digest);
-        available.insert(key.as_str(),can_chat);
+        peer.map(|peer| (&peer.address, &peer.name, can_chat))
+            .hash(&mut digest);
+        available.insert(key.as_str(), can_chat);
     }
-    let state = format!("{}:{}",view.revision,digest.finish());
+    let state = format!("{}:{}", view.revision, digest.finish());
 
     let mut list = Vec::new();
     for mut row in view.rows {
@@ -110,7 +123,9 @@ async fn get(
         });
         list.push(row.row);
     }
-    Ok(json!({"accountId":account.to_string(), "state":state, "list":list, "notFound":view.missing}))
+    Ok(
+        json!({"accountId":account.to_string(), "state":state, "list":list, "notFound":view.missing}),
+    )
 }
 
 async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Result<Value> {

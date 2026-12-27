@@ -248,7 +248,12 @@ impl SqliteMailStore {
         } else {
             missing
         };
-        Ok(ChatRows { revision:revision.unwrap_or(0), rows, missing, peer_keys })
+        Ok(ChatRows {
+            revision: revision.unwrap_or(0),
+            rows,
+            missing,
+            peer_keys,
+        })
     }
 
     pub(crate) fn standing_chat(

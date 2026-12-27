@@ -3665,7 +3665,10 @@ impl MailStore for SqliteMailStore {
     }
 
     fn list_mailboxes(&self, account: AccountId) -> Result<Vec<MailboxRecord>> {
-        match self.mds.with_set_read(&account_id_to_setid(account), Self::mailboxes_at) {
+        match self
+            .mds
+            .with_set_read(&account_id_to_setid(account), Self::mailboxes_at)
+        {
             Err(mds::Error::SetNotFound(_)) => Ok(Vec::new()),
             result => Ok(result?),
         }

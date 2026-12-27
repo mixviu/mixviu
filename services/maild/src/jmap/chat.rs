@@ -76,7 +76,10 @@ fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Op
         "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                 substr(password,1,1)='!' FROM accounts WHERE {lookup}=?1"
     );
-    Ok(db.prepare_cached(&query)?.query_row([key], member_row).optional()?)
+    Ok(db
+        .prepare_cached(&query)?
+        .query_row([key], member_row)
+        .optional()?)
 }
 
 fn member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
