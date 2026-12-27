@@ -524,13 +524,12 @@ fn inject_key_event(
     let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
         return;
     };
-    let ((keysym, modifiers), mods_changed) = keyboard.input_intercept(
+    let ((keysym, _modifiers), mods_changed) = keyboard.input_intercept(
         &mut _loop.state,
         key_code,
         key_state,
         |_d, modifiers, handle| (handle.modified_sym(), *modifiers),
     );
-    _loop.state.seat.alt_chord_told &= modifiers.alt;
     if seat == surfaces::SeatKind::Human
         && world::comp::tiling::key(
             &mut _loop.inner.comp,

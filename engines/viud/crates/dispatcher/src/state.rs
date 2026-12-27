@@ -312,7 +312,8 @@ impl Dispatch {
     /// and take that for a bare tap, which opens its menu bar. So its view of
     /// the keyboard is kept true with the one core event that ends a key
     /// sequence: a leave, then an enter that lists the held keys, at once and
-    /// once for each hold of Alt.
+    /// once for each hold of Alt. A lock surface has no menu bar and could
+    /// clear its password field on the leave: under a session lock it gets none.
     ///
     /// On the wire only. The keyboard focus does not move, so nothing here
     /// calls `focus_changed`: no focus event, no Bus traffic.
@@ -329,6 +330,7 @@ impl Dispatch {
         let modifiers = keyboard.modifier_state();
         if self.seat.alt_chord_told
             || !modifiers.alt
+            || self.session_lock.phase().active()
             || keyboard.is_grabbed()
             || seat.input_method().keyboard_grabbed()
         {
@@ -367,7 +369,8 @@ impl Dispatch {
             KeyboardTarget::leave(&surface, &seat, self, serial);
             // The leave ends the client's selection offers, and Smithay sends
             // new ones only when the focused client changes. Without these a
-            // toolkit that drops them could not paste until the next copy.
+            // toolkit that drops them could not paste until the next copy. The
+            // protocol puts them immediately before the enter.
             let display = self.output.display_handle.clone();
             let client = display.get_client(surface.id()).ok();
             set_data_device_focus(&display, &seat, None);
