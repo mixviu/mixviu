@@ -433,6 +433,17 @@ fn check_wider_replies(extra: i32, settle: usize) {
 
 #[test]
 fn client_split_stops_chasing_alternating_sizes() {
+    check_alternating_sizes(1);
+}
+
+/// The second frame of each size matches the configure that the first one
+/// caused. That agreement must not buy the client another round.
+#[test]
+fn client_split_stops_chasing_alternating_sizes_with_repeated_frames() {
+    check_alternating_sizes(2);
+}
+
+fn check_alternating_sizes(frames: usize) {
     let (mut h, right, generation, phone, surface, _) = fixture();
     let (left, other_generation, term, _) = second_window(&mut h);
     let windows = [(right, phone.clone()), (left, term.clone())];
@@ -461,10 +472,12 @@ fn client_split_stops_chasing_alternating_sizes() {
         .take(10)
         .enumerate()
     {
-        h.client.attach(&surface, w, hgt);
-        h.roundtrip();
-        refresh_tiles(&mut h, &windows);
-        h.roundtrip();
+        for _ in 0..frames {
+            h.client.attach(&surface, w, hgt);
+            h.roundtrip();
+            refresh_tiles(&mut h, &windows);
+            h.roundtrip();
+        }
         let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
         if reply < 4 {
             resting = view["split"].clone();
@@ -526,10 +539,13 @@ fn check_unconfirmed_shapes(slot: &str, axis: &str, shapes: [[(i32, i32); 2]; 2]
     );
     let windows = [(id, phone.clone())];
     for [(w, hgt), fitted] in shapes.into_iter().cycle().take(8) {
-        h.client.attach(&surface, w, hgt);
-        h.roundtrip();
-        refresh_tiles(&mut h, &windows);
-        h.roundtrip();
+        // A video repeats frames of one size between two turns.
+        for _ in 0..2 {
+            h.client.attach(&surface, w, hgt);
+            h.roundtrip();
+            refresh_tiles(&mut h, &windows);
+            h.roundtrip();
+        }
         assert_eq!(slot::decided_size(&phone), Some(fitted.into()));
         let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
         let seam = if axis == "x" {
