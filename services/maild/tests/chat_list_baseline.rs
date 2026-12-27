@@ -30,7 +30,7 @@ async fn plain_query_mailbox_and_stream_wire_match_main() {
         [bcrypt::hash("fixture-password",4).unwrap()],
     ).unwrap();
     let store = &state.mailstore;
-    let inbox = store.create_mailbox(1,"Inbox",None,&ContainerAttrs {
+    let inbox = store.create_mailbox(1,"Inbox",None,ContainerAttrs {
         special_use:Some("\\Inbox".into()),subscribed:false,extra:json!({}),
     }).unwrap();
     let mut headers = HeaderMap::new();
@@ -81,7 +81,7 @@ async fn chat_plain_inbox_baseline() {
     let db = Db::connect(root.path().join("db").to_str().unwrap(),root.path().join("blobs").to_str().unwrap()).await.unwrap();
     db.migrate().await.unwrap();
     let store = Arc::new(SqliteMailStore::new(Arc::new(SqliteCasMds::open(root.path().join("mds")).unwrap()),"example.com"));
-    let inbox = store.create_mailbox(1,"Inbox",None,&ContainerAttrs {
+    let inbox = store.create_mailbox(1,"Inbox",None,ContainerAttrs {
         special_use:Some("\\Inbox".into()),subscribed:false,extra:json!({}),
     }).unwrap();
     let blob = store.put_blob(b"From: sender@example.com\r\nTo: reader@example.com\r\nSubject: fixture\r\n\r\ncommon word").unwrap();

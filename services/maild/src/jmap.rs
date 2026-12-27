@@ -1443,7 +1443,7 @@ mod push_tests {
 
         let store = &state.mailstore;
         let chat_box = store.list_mailboxes(receiver).unwrap().into_iter().find(|b| b.name=="Chat").unwrap().id;
-        let trash = store.create_mailbox(receiver,"Trash",None,&ContainerAttrs {
+        let trash = store.create_mailbox(receiver,"Trash",None,ContainerAttrs {
             special_use:Some(MailboxRole::Trash.as_special_use().into()), subscribed:false, extra:json!({}),
         }).unwrap();
         let (client,server) = tokio::io::duplex(16 * 1024);
@@ -1564,8 +1564,8 @@ mod push_tests {
         let empty = |special_use: Option<&str>| ContainerAttrs {
             special_use:special_use.map(str::to_owned),subscribed:false,extra:json!({}),
         };
-        let inbox = store.create_mailbox(account,"Inbox",None,&empty(Some("\\Inbox"))).unwrap();
-        let box_id = store.create_mailbox(account,"Chat",None,&empty(None)).unwrap();
+        let inbox = store.create_mailbox(account,"Inbox",None,empty(Some("\\Inbox"))).unwrap();
+        let box_id = store.create_mailbox(account,"Chat",None,empty(None)).unwrap();
         let raw = b"From: sender@example.com\r\nTo: reader@example.com\r\nSubject: fixture\r\n\r\ncommon word";
         let message = mail_parser::MessageParser::default().parse(raw).unwrap();
         let blob = store.put_blob(raw).unwrap();
