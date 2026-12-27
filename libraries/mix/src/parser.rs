@@ -760,8 +760,8 @@ impl Parser {
         let expr = self.parse_expression()?;
         if !self.at_end_of_statement()
             && let Some(error) = self
-                .foreign_elif_error(start)
-                .or_else(|| self.foreign_elif_error(self.pos))
+                .foreign_elif_error(self.pos)
+                .or_else(|| self.foreign_elif_error(start))
         {
             return Err(error);
         }

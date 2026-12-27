@@ -46,9 +46,21 @@ fn both_spellings_name_elif_at_the_word_itself() {
 }
 
 #[test]
+fn after_a_call_to_such_a_function_the_second_word_is_named() {
+    let source = "if false then elseif(1) elsif true then print(2) end\n";
+    let error = parse(source).expect_err(source);
+    assert!(error.contains("no `elsif`"), "{error}");
+    assert!(error.contains("line 1:25"), "{error}");
+}
+
+#[test]
 fn a_function_with_the_name_and_a_quoted_word_still_work() {
     for source in [
         "fn elseif($x) return $x end\nelseif(1)\n",
+        "elseif(true) && false\n",
+        "elsif(true) || false\n",
+        "elseif(true) | cat\n",
+        "if true then elsif(1) elif true then print(2) end\n",
         "if true then print(\"elseif\") elif false then print(2) end\n",
         "$elsif = 1\nprint($elsif)\n",
         "if false then print(1) else if true then print(2) end\n",
