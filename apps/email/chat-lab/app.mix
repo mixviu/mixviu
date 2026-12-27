@@ -18,7 +18,7 @@ $page=$config.page ?? $hold
 
 fn block_for($line)
   $mark=if $line.mine then "  ·  "..$line.state else "" end
-  return {id:$line.lineId,space:3,text:(if $line.mine then "You" else $config.peer_name end)..$mark.."\n"..$line.text,
+  return {id:$line.lineId,kind:"text",space:3,text:(if $line.mine then "You" else $config.peer_name end)..$mark.."\n"..$line.text,
     error:$line.state=="Failed" or $line.state=="Outcome unknown",weak:$line.state=="Waiting"}
 end
 fn button($id,$text,$enabled=true)
