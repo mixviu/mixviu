@@ -92,13 +92,14 @@ default bounds are 480×80 (card 480×160); large defaults are 960×160
 (card 960×320). Explicit width is 32–2048 and height 24–1024. All sizes are
 logical pixels and follow output scale. Large text is intended for 4K outputs.
 
-Text wraps or clips within the box inset by 12 pixels on each side. A card
+Text wraps or clips to the width of the box inset by 12 pixels on each side. A card
 given `width` or `height` fills the whole box, using the default for any
 omitted side. `osd.list` reports this as `scene.fill`. Callers cannot set it.
 Other cards, captions and titles hug the visible text plus 12 pixels, using
-the whole box if no text is visible. For these items the dimensions only
-limit layout, except that a window title centres its text within the box.
-Titles omit the optional card heading.
+the whole box if no text is visible. A caller-supplied height is a minimum
+for these text boxes. The box grows vertically if needed to fit the text.
+Captions centre the text vertically. A window title centres its text within
+the box. Titles and empty headings omit the heading line.
 
 `backing:"none"` keeps the same text position as a visible backing.
 `osd.update` anchors the new backing in the first frame with the new text.

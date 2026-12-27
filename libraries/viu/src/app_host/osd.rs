@@ -274,16 +274,20 @@ fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
 fn show_text_item(
     ui: &mut egui::Ui,
     view: &mut SceneView,
-    bounds: egui::Rect,
+    mut bounds: egui::Rect,
     backing: Option<egui::Color32>,
     fill_box: bool,
 ) -> egui::Rect {
     const PADDING: f32 = 12.;
     // Reserve the backing's place in the paint list before laying out the text.
     let index = ui.painter().add(egui::Shape::Noop);
-    let content = bounds.shrink(PADDING).intersect(bounds);
+    let mut content = bounds.shrink(PADDING).intersect(bounds);
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
-    content_ui.set_clip_rect(content);
+    // Let the label emit all its rows so the backing can fit their ink.
+    content_ui.set_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(content.left(), f32::NEG_INFINITY),
+        egui::pos2(content.right(), f32::INFINITY),
+    ));
     let _ = view.show(&mut content_ui);
 
     let text_rect = ui.ctx().graphics_mut(|graphics| {
@@ -298,32 +302,41 @@ fn show_text_item(
             .fold(egui::Rect::NOTHING, |rect, paint| {
                 rect.union(paint.shape.visual_bounding_rect())
             });
-        // Fit the full glyphs vertically before applying the scene limit.
-        // The empty heading in a caption can put its sole line too low.
-        let mut shift = egui::Vec2::ZERO;
-        if ink.is_positive() && ink.height() <= content.height() {
-            shift.y = (content.bottom() - ink.bottom())
+        if !ink.is_positive() {
+            return egui::Rect::NOTHING;
+        }
+        bounds.max.y = bounds
+            .bottom()
+            .max(bounds.top() + ink.height() + 2. * PADDING);
+        content = bounds.shrink(PADDING).intersect(bounds);
+        let dy = if view.model()["kind"] == "caption" {
+            content.center().y - ink.center().y
+        } else {
+            (content.bottom() - ink.bottom())
                 .min(0.)
-                .max(content.top() - ink.top());
-            if shift.y != 0. {
-                for i in start..list.next_idx().0 {
-                    list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
-                        if matches!(paint.shape, egui::Shape::Text(_)) {
-                            paint.shape.translate(shift);
-                        }
-                    });
-                }
-            }
+                .max(content.top() - ink.top())
+        };
+        let shift = egui::vec2(0., dy);
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
+                paint.shape.translate(shift);
+                paint.clip_rect = content;
+            });
         }
         ink.translate(shift).intersect(content)
     });
-    // A card given a size covers its whole box; anything else hugs its text.
-    let rect = if text_rect.is_positive() && !fill_box {
+    // A sized card fills both axes. Other backings hug the ink on unsized axes.
+    let mut rect = if text_rect.is_positive() && !fill_box {
         text_rect.expand(PADDING)
     } else {
         bounds
     };
+    if view.model()["fill_height"] == true {
+        rect.min.y = bounds.top();
+        rect.max.y = bounds.bottom();
+    }
     if let Some(fill) = backing {
+        ui.set_clip_rect(bounds);
         ui.painter()
             .set(index, egui::Shape::rect_filled(rect, 8., fill));
     }
@@ -702,6 +715,7 @@ impl LayerProgram for Program {
             if let Some(items) = &mut self.painted_layout {
                 let (foreground, text, scrim) =
                     paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
+                let layout_box = rect.union(plate.unwrap_or(rect));
                 let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
                 let rect_json =
                     |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
@@ -717,7 +731,7 @@ impl LayerProgram for Program {
                 items.insert(
                     id,
                     json!({
-                        "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
+                        "kind":kind, "rect":rect_json(transform.mul_rect(layout_box)),
                         "drawn_bounds":bounds(foreground.union(scrim)),
                         "foreground_bounds":bounds(foreground),
                         "text_rect":bounds(text), "dim_bounds":bounds(scrim),
@@ -1273,7 +1287,11 @@ mod tests {
         #[test]
         fn captions_fit_when_shown_or_resized_at_each_text_scale() {
             let mut failures = Vec::new();
-            for words in ["Notifications grow, too", "Notifications grow\nKeep every line"] {
+            for words in [
+                "Notifications grow",
+                "Notifications grow, too",
+                "Notifications grow\nKeep every line",
+            ] {
                 for height in [None, Some(80), Some(160)] {
                     let mut scene = json!({"kind":"caption","text":words});
                     if let Some(height) = height {
@@ -1289,6 +1307,11 @@ mod tests {
                         );
                         live.draw_with_shapes();
                         Frame::install_text_scale(&mut live.program, scale);
+                        let rows = if words == "Notifications grow, too" && scale == 2. {
+                            2
+                        } else {
+                            words.lines().count()
+                        };
                         let mut measurements = Vec::new();
                         for (mode, frame) in [("fresh", &mut fresh), ("live", &mut live)] {
                             assert_eq!(toolkit::ui_scale::of(&frame.ctx).text_scale, scale);
@@ -1301,26 +1324,35 @@ mod tests {
                                 _ => None,
                             });
                             let ink = text.map(|(_, paint)| paint.shape.visual_bounding_rect());
-                            let case = format!("{words:?}, height {height:?}, scale {scale}, {mode}");
+                            let case =
+                                format!("{words:?}, height {height:?}, scale {scale}, {mode}");
                             let fits = text.is_some_and(|(text, paint)| {
                                 let ink = paint.shape.visual_bounding_rect();
-                                text.galley.rows.len() == words.lines().count()
+                                text.galley.rows.len() == rows
                                     && f64::from(text.galley.job.sections[0].format.font_id.size)
                                         == 22. * scale
                                     && ink.is_positive()
                                     && paint.clip_rect.contains_rect(ink)
                                     && plate.expand(0.5).contains_rect(ink)
+                                    && (ink.center().y - plate.center().y).abs() <= 0.5
                             });
-                            if item["text_rect"].is_null() || !fits {
+                            if item["text_rect"].is_null()
+                                || !fits
+                                || (plate.bottom() - 802.).abs() > 0.5
+                            {
                                 failures.push(format!("{case}: ink {ink:?}, layout {item}"));
                             }
                             if let Some(height) = height
                                 && (plate.height() < height as f32 - 0.5
-                                    || (height == 160 && (plate.height() - 160.).abs() > 0.5))
+                                    || ink.is_some_and(|ink| {
+                                        (plate.height() - (height as f32).max(ink.height() + 24.))
+                                            .abs()
+                                            > 0.5
+                                    }))
                             {
                                 failures.push(format!("{case}: backing {plate:?}"));
                             }
-                            if scale == 1. && words.lines().count() == 1 && mode == "fresh" {
+                            if scale == 1. && words == "Notifications grow, too" && mode == "fresh" {
                                 eprintln!("{case}: ink {ink:?}, backing {plate:?}");
                             }
                             measurements.push((ink, item["text_rect"].clone()));
