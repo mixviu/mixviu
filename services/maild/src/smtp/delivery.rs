@@ -552,6 +552,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         queue::fetch_ready_for_delivery(&state.db.conn, DELIVERY_BATCH, local_domains.clone())
             .await?;
     let full_batch = entries.len() as i64 == DELIVERY_BATCH;
+    let nothing_ready = entries.is_empty();
     let mut delivered = 0;
 
     for entry in entries {
@@ -592,19 +593,25 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                     delivered += 1;
                 }
                 Err(error) if is_permanent(&error) || entry.attempts >= 9 => {
-                    notify_failure(state, &entry, &local_pending, &error.to_string()).await?;
-                    queue::local_result(&state.db.conn, entry.id, "bounced", &error.to_string())
-                        .await?;
+                    let reply = if is_permanent(&error) {
+                        error.to_string()
+                    } else {
+                        tracing::error!(queue_id=entry.id,%error,"Local delivery failed after its last retry");
+                        queue::LOCAL_FAILED_REPLY.to_string()
+                    };
+                    notify_failure(state, &entry, &local_pending, &reply).await?;
+                    queue::local_result(&state.db.conn, entry.id, "bounced", &reply).await?;
                     if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                         queue::mark_delivered(&state.db.conn, entry.id).await?;
                     }
                 }
                 Err(error) => {
+                    tracing::error!(queue_id=entry.id,%error,"Local delivery deferred for retry");
                     queue::local_result(
                         &state.db.conn,
                         entry.id,
                         "deferred",
-                        &format!("451 4.3.0 Local delivery deferred: {error}"),
+                        queue::LOCAL_DEFERRED_REPLY,
                     )
                     .await?;
                     queue::retry_pending(&state.db.conn, entry.id).await?;
@@ -874,6 +881,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             .await?
             .unwrap_or(MAINTENANCE_INTERVAL)
             .min(MAINTENANCE_INTERVAL)
+    };
+    // A row can look due and still not be fetched, for example with a retry
+    // time edited by hand. Never spin on it; new work still wakes the worker.
+    let delay = if nothing_ready {
+        delay.max(Duration::from_secs(1))
+    } else {
+        delay
     };
     Ok((delivered, delay))
 }

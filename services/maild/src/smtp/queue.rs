@@ -654,7 +654,12 @@ pub(crate) fn record_local(
     Ok(())
 }
 
-pub(crate) const LOCAL_FILED_REPLY: &str = "250 2.0.0 Filed in local mailbox";
+/// One reply for every completed local delivery: the sender must not learn
+/// whether the recipient's filter filed, moved or discarded the message.
+const LOCAL_DELIVERED_REPLY: &str = "250 2.0.0 Local delivery completed";
+/// The cause of a local failure goes to the log, never to the sender.
+pub(crate) const LOCAL_DEFERRED_REPLY: &str = "451 4.3.0 Local delivery deferred";
+pub(crate) const LOCAL_FAILED_REPLY: &str = "554 5.3.0 Local delivery failed";
 
 /// The same local delivery operation serves initial submission and queue retries.
 pub(crate) async fn deliver_local(
@@ -674,7 +679,7 @@ pub(crate) async fn deliver_local(
     let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
     let target =
         super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
-    let filed = crate::sieve::delivery::deliver(
+    crate::sieve::delivery::deliver(
         db,
         store,
         crate::sieve::delivery::Delivery {
@@ -692,11 +697,7 @@ pub(crate) async fn deliver_local(
         },
     )
     .await?;
-    Ok(if filed.is_some() {
-        LOCAL_FILED_REPLY
-    } else {
-        "250 2.0.0 Local processing completed without filing"
-    })
+    Ok(LOCAL_DELIVERED_REPLY)
 }
 
 pub(crate) async fn local_result(

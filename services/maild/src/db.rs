@@ -322,8 +322,9 @@ impl Db {
                  WHEN OLD.status IN ('queued','deferred') AND NEW.status IN ('delivered','bounced')
                  BEGIN
                      INSERT INTO changelog (account_id,object_type,object_id,change_type)
-                     SELECT account_id,'EmailSubmission',id,'updated'
-                     FROM email_submissions WHERE id=NEW.submission_id;
+                     SELECT s.account_id,'EmailSubmission',s.id,'updated'
+                     FROM email_submissions s JOIN accounts a ON a.id=s.account_id
+                     WHERE s.id=NEW.submission_id;
                  END;",
             )?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {

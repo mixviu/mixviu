@@ -291,7 +291,7 @@ async fn create_submission(
             let (status, reply) = match result {
                 Ok(reply) => ("delivered", reply.to_string()),
                 Err(error) => {
-                    let reply = format!("451 4.3.0 Local delivery deferred: {error}");
+                    let reply = queue::LOCAL_DEFERRED_REPLY.to_string();
                     if queue_id.is_none() {
                         tracing::error!(recipient=%addr,target=%account.email,error=%error,"Local delivery deferred for retry");
                         *queue_id = Some(queue::enqueue_local(
@@ -453,19 +453,20 @@ fn delivery_status(
 ) -> rusqlite::Result<Option<serde_json::Map<String, serde_json::Value>>> {
     // For an alias, expose failure first, then a pending target, then an
     // unconfirmed delivery. All targets must be confirmed to report yes.
-    // Older local success replies also covered filtering without filing.
+    // A completed local delivery is always yes: whether the recipient's
+    // filter filed the message is theirs to know.
     let mut stmt = conn.prepare_cached(
         "SELECT recipient, COALESCE(rcpt_reply, last_reply), CASE
              WHEN status='bounced' THEN 'no'
              WHEN status IN ('queued','deferred') THEN 'queued'
-             WHEN status='delivered' AND target<>'' AND last_reply=?2 THEN 'yes'
+             WHEN status='delivered' AND target<>'' THEN 'yes'
              ELSE 'unknown' END AS delivered
          FROM smtp_delivery WHERE submission_id=?1
          ORDER BY CASE delivered WHEN 'no' THEN 0 WHEN 'queued' THEN 1
                                  WHEN 'unknown' THEN 2 ELSE 3 END,
                   updated_at DESC, rowid DESC",
     )?;
-    let mut rows = stmt.query(rusqlite::params![submission_id, queue::LOCAL_FILED_REPLY])?;
+    let mut rows = stmt.query([submission_id])?;
     let mut statuses = serde_json::Map::new();
     while let Some(row) = rows.next()? {
         let recipient: String = row.get(0)?;

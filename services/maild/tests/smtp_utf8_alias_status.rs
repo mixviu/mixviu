@@ -188,12 +188,6 @@ async fn jmap_submission_delivery_status() -> Result<()> {
                 "local@example.org",
                 "mailbox@example.org",
                 "delivered",
-                Some("250 2.0.0 Filed in local mailbox"),
-            ),
-            (
-                "old-local@example.org",
-                "mailbox@example.org",
-                "delivered",
                 Some("250 2.0.0 Local delivery completed"),
             ),
             (
@@ -206,7 +200,7 @@ async fn jmap_submission_delivery_status() -> Result<()> {
                 "alias@example.org",
                 "mailbox@example.org",
                 "delivered",
-                Some("250 2.0.0 Filed in local mailbox"),
+                Some("250 2.0.0 Local delivery completed"),
             ),
             (
                 "alias@example.org",
@@ -225,8 +219,7 @@ async fn jmap_submission_delivery_status() -> Result<()> {
     let expected = json!({
         "queued@example.org": {"smtpReply":"","delivered":"queued","displayed":"unknown"},
         "deferred@example.org": {"smtpReply":"451 4.2.0 Try later","delivered":"queued","displayed":"unknown"},
-        "local@example.org": {"smtpReply":"250 2.0.0 Filed in local mailbox","delivered":"yes","displayed":"unknown"},
-        "old-local@example.org": {"smtpReply":"250 2.0.0 Local delivery completed","delivered":"unknown","displayed":"unknown"},
+        "local@example.org": {"smtpReply":"250 2.0.0 Local delivery completed","delivered":"yes","displayed":"unknown"},
         "remote@example.net": {"smtpReply":"250 2.1.5 Accepted","delivered":"unknown","displayed":"unknown"},
         "alias@example.org": {"smtpReply":"550 5.1.1 Unknown user","delivered":"no","displayed":"unknown"},
     });
@@ -245,6 +238,43 @@ async fn jmap_submission_delivery_status() -> Result<()> {
         let refused = maild::jmap::submission::get(db, other, args).await?;
         assert_eq!(refused["list"], json!([]));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn submission_status_hides_what_the_recipients_filter_did() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let files = account(&built, "files@example.com").await?;
+    let discards = account(&built, "discards@example.com").await?;
+    let db = &built.app_state.db;
+    maild::sieve::store::put(db, discards, "main", "discard;", None).await?;
+    maild::sieve::store::activate(db, discards, "main").await?;
+    let id = submit_native(
+        &built,
+        json!({"operation_id":"filter-privacy","account":"alice@example.com",
+            "to":["files@example.com","discards@example.com"],"subject":"Same answer","text":"body"}),
+    )
+    .await?;
+    assert_eq!(inbox_count(&built, files)?, 1);
+    assert_eq!(inbox_count(&built, discards)?, 0, "the filter ran");
+
+    let response = maild::jmap::submission::get(db, alice, json!({"ids":[id]})).await?;
+    let delivery = &response["list"][0]["deliveryStatus"];
+    assert_eq!(delivery["files@example.com"]["delivered"], "yes");
+    assert_eq!(delivery["files@example.com"], delivery["discards@example.com"]);
+
+    // The Bus reply too, apart from the names.
+    let bus = status(&built, id).await?;
+    let mut rows = bus["recipients"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 2);
+    for row in &mut rows {
+        let row = row.as_object_mut().unwrap();
+        row.remove("recipient");
+        row.remove("target");
+    }
+    assert_eq!(rows[0], rows[1]);
     Ok(())
 }
 
