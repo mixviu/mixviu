@@ -42,11 +42,14 @@ impl List {
                     ..Default::default()
                 },
                 |ui| {
+                    let mut scope = egui::UiBuilder::new();
                     if self.measuring {
-                        ui.set_sizing_pass();
+                        scope = scope.sizing_pass();
                     }
                     self.widgets.begin_frame();
-                    intents.extend(self.widgets.widget(ui, &self.widget, &model));
+                    ui.scope_builder(scope, |ui| {
+                        intents.extend(self.widgets.widget(ui, &self.widget, &model));
+                    });
                     self.widgets.finish_frame().unwrap();
                 },
             )
