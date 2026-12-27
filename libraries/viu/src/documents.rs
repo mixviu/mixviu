@@ -833,7 +833,10 @@ impl Documents {
         let origin_key = ui.make_persistent_id((&widget.id, "document-input-origin"));
         if context_changed && !ui.is_sizing_pass() {
             let end = doc.mirror.text().len();
-            doc.model.sel = Selection { anchor: end, head: end };
+            doc.model.sel = Selection {
+                anchor: end,
+                head: end,
+            };
             doc.model.preferred_cells = None;
             doc.model.composition = None;
             doc.model.scroll = editor_model::model::Scroll {

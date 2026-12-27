@@ -77,7 +77,10 @@ impl Editors {
         let doc = self.documents.get_mut(&key).unwrap();
         if context_changed && !ui.is_sizing_pass() {
             let model = doc.local.model_mut();
-            model.sel = editor::Selection { anchor: text.len(), head: text.len() };
+            model.sel = editor::Selection {
+                anchor: text.len(),
+                head: text.len(),
+            };
             model.scroll.first_line = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
         }
         // A Mix echo acknowledges typing without reconstructing the model or

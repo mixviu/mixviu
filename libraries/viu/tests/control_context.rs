@@ -74,8 +74,11 @@ fn context_tags_pointer_keyboard_accessibility_and_drive_intents() {
     };
     draw(&ctx, &mut view, vec![Event::PointerMoved(pos), click(true)]);
     let a = draw(&ctx, &mut view, vec![click(false)]);
-    assert_eq!(a, [json!({"id":"root","action":"activate","value":null,
-        "scene":"context-test","node":"root","context":"alpha"})]);
+    assert_eq!(
+        a,
+        [json!({"id":"root","action":"activate","value":null,
+        "scene":"context-test","node":"root","context":"alpha"})]
+    );
 
     view.apply_model(model("button", "", Some("beta"))).unwrap();
     view.request_focus("root").unwrap();
@@ -104,8 +107,11 @@ fn context_tags_pointer_keyboard_accessibility_and_drive_intents() {
 
     view.apply_model(model("button", "", None)).unwrap();
     let old = draw(&ctx, &mut view, key(Key::Enter, Modifiers::NONE));
-    assert_eq!(old, [json!({"id":"root","action":"activate","value":null,
-        "scene":"context-test","node":"root"})]);
+    assert_eq!(
+        old,
+        [json!({"id":"root","action":"activate","value":null,
+        "scene":"context-test","node":"root"})]
+    );
 }
 
 #[test]
@@ -115,7 +121,8 @@ fn text_context_switch_discards_pending_edits_selection_and_undo() {
         viu::appearance::install(&ctx);
         let mut view = SceneView::with_model(scene(), model(kind, "same", Some("a"))).unwrap();
         draw(&ctx, &mut view, vec![]);
-        view.request_focus_value(&json!({"id":"root","selection":[0,4]})).unwrap();
+        view.request_focus_value(&json!({"id":"root","selection":[0,4]}))
+            .unwrap();
         draw(&ctx, &mut view, vec![]);
         let a = draw(&ctx, &mut view, vec![Event::Text("unacknowledged".into())]);
         assert_eq!(a[0]["value"], "unacknowledged");
@@ -123,13 +130,18 @@ fn text_context_switch_discards_pending_edits_selection_and_undo() {
         let focus = ctx.memory(|mem| mem.focused()).unwrap();
 
         for context in ["b", "a"] {
-            view.apply_model(model(kind, "same", Some(context))).unwrap();
+            view.apply_model(model(kind, "same", Some(context)))
+                .unwrap();
             assert!(draw(&ctx, &mut view, vec![]).is_empty());
             assert_eq!(ctx.memory(|mem| mem.focused()), Some(focus));
             let state = egui::TextEdit::load_state(&ctx, focus).unwrap();
             let caret = state.cursor.char_range().unwrap();
             assert_eq!((caret.primary.index.0, caret.secondary.index.0), (4, 4));
-            let undo = draw(&ctx, &mut view, key(Key::Z, Modifiers::CTRL.plus(Modifiers::COMMAND)));
+            let undo = draw(
+                &ctx,
+                &mut view,
+                key(Key::Z, Modifiers::CTRL.plus(Modifiers::COMMAND)),
+            );
             assert!(undo.is_empty(), "{kind}: {undo:?}");
             let entered = draw(&ctx, &mut view, vec![Event::Text("!".into())]);
             assert_eq!(entered[0]["value"], "same!");
@@ -146,11 +158,21 @@ fn text_context_switch_discards_pending_edits_selection_and_undo() {
 
 #[test]
 fn context_validation_counts_utf8_bytes() {
-    for bad in [json!(null), json!(false), json!(1), json!(""), json!("é".repeat(65))] {
+    for bad in [
+        json!(null),
+        json!(false),
+        json!(1),
+        json!(""),
+        json!("é".repeat(65)),
+    ] {
         let definition = model("button", "", Some("a"));
         let mut widget = definition["control"].clone();
         widget["properties"]["context"] = bad;
-        assert!(Widget::decode(&widget).unwrap_err().contains("1 to 128 bytes"));
+        assert!(
+            Widget::decode(&widget)
+                .unwrap_err()
+                .contains("1 to 128 bytes")
+        );
     }
     let limit = model("button", "", Some(&"é".repeat(64)));
     assert!(Widget::decode(&limit["control"]).is_ok());

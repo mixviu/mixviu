@@ -785,7 +785,11 @@ impl SceneView {
                                 node.ports.get("on_intent").and_then(Value::as_str)
                             {
                                 events.push(Event::from_control_intent(
-                                    command, &self.tree.name, &widget, &self.tree.model, &intent,
+                                    command,
+                                    &self.tree.name,
+                                    &widget,
+                                    &self.tree.model,
+                                    &intent,
                                 ));
                             }
                         }
@@ -3228,8 +3232,19 @@ impl Event {
         Self::with_intent_body(command, scene, &intent.id, intent.encode())
     }
 
-    fn from_control_intent(command: &str, scene: &str, widget: &Widget, model: &Value, intent: &Intent) -> Self {
-        Self::with_intent_body(command, scene, &intent.id, widget.encode_intent(intent, model))
+    fn from_control_intent(
+        command: &str,
+        scene: &str,
+        widget: &Widget,
+        model: &Value,
+        intent: &Intent,
+    ) -> Self {
+        Self::with_intent_body(
+            command,
+            scene,
+            &intent.id,
+            widget.encode_intent(intent, model),
+        )
     }
 
     fn with_intent_body(command: &str, scene: &str, id: &str, mut body: Value) -> Self {

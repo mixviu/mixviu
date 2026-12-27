@@ -656,7 +656,9 @@ impl Widget {
     }
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         if self.properties.get("context").is_some_and(|context| {
-            context.as_str().is_none_or(|text| text.is_empty() || text.len() > 128)
+            context
+                .as_str()
+                .is_none_or(|text| text.is_empty() || text.len() > 128)
         }) {
             return Err("control context must be a string of 1 to 128 bytes".into());
         }
@@ -2197,7 +2199,9 @@ impl Widgets {
                         context_changed,
                     )
                 } else {
-                    let response = self.editors.draw(ui, widget, value, selection, events, context_changed);
+                    let response =
+                        self.editors
+                            .draw(ui, widget, value, selection, events, context_changed);
                     self.text_input_active |= response.has_focus();
                     response
                 }
@@ -2287,7 +2291,8 @@ impl Widgets {
                 if context_changed && !sizing {
                     reset_text_edit(ui, edit_id, owner);
                     if widget.properties.get("max_rows").is_some() {
-                        let scroll_id = ui.make_persistent_id(egui::IdSalt::new((edit_id, "editor-scroll")));
+                        let scroll_id =
+                            ui.make_persistent_id(egui::IdSalt::new((edit_id, "editor-scroll")));
                         ui.data_mut(|data| {
                             data.remove::<egui::scroll_area::State>(scroll_id);
                             data.insert_temp(edit_id.with("editor-follow-caret"), true);
@@ -3115,12 +3120,18 @@ impl Widgets {
 
 fn reset_text_edit(ui: &egui::Ui, id: Id, text: &str) {
     let mut state = egui::text_edit::TextEditState::default();
-    state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
     state.store(ui.ctx(), id);
     ui.data_mut(|data| data.remove::<EditorEnter>(id.with("editor-enter")));
     if ui.memory(|memory| memory.has_focus(id)) {
         ui.memory_mut(|memory| memory.interrupt_ime());
-        ui.input_mut(|input| input.events.retain(|event| !matches!(event, egui::Event::Ime(_))));
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Ime(_)))
+        });
     }
 }
 
