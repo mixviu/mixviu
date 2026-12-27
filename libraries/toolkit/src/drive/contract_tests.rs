@@ -144,6 +144,7 @@ fn alt_space_is_refused_with_the_command_that_works() {
         let answer = answer.expect("refused at once");
         assert_ne!(answer.rc, 0);
         assert_eq!(answer.body["error_code"], "COMPOSITOR_KEY");
+        assert!(!answer.body["message"].as_str().unwrap().is_empty());
         let hint = answer.body["hint"].as_str().unwrap();
         assert!(hint.contains("comp.window.menu {id, generation}"), "{hint}");
         assert!(!queued, "nothing may reach the app");

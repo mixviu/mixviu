@@ -94,9 +94,9 @@ fn refusal(id: u64, code: &str, message: &str) -> Answer {
 
 /// Alt+Space belongs to the compositor, except in a fullscreen window, and the
 /// drive only reaches the app. `None` is a host that reports no window state.
-fn compositor_chord(job: &Job, fullscreen: Option<bool>) -> bool {
+fn compositor_chord(job: &Job, fullscreen: impl FnOnce() -> Option<bool>) -> bool {
     matches!(job, Job::Key { key: Key::Space, modifiers } if *modifiers == Modifiers::ALT)
-        && fullscreen == Some(false)
+        && fullscreen() == Some(false)
 }
 
 fn not_shown(id: u64, quiet: Duration) -> Answer {
@@ -1146,7 +1146,7 @@ impl Drive {
             Ok(job) => job,
             Err(message) => return Some(refusal(id, "ARGUMENT", &message)),
         };
-        if compositor_chord(&job, ctx.input(|i| i.viewport().fullscreen)) {
+        if compositor_chord(&job, || ctx.input(|i| i.viewport().fullscreen)) {
             let mut answer = refusal(
                 id,
                 "COMPOSITOR_KEY",
