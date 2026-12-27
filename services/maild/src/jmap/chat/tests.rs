@@ -767,7 +767,7 @@ async fn mixed_list_gives_up_when_new_chats_never_stop() {
         create_account(&f.db, &format!("new{n}@example.com"));
     }
     let (page, lookups) = mixed_page_while_chats_arrive(&f, usize::MAX).await;
-    assert!(page.unwrap_err().to_string().contains("Try again"));
+    assert!(page.err().unwrap().to_string().contains("Try again"));
     assert_eq!(lookups, PEER_LOOKUPS);
 }
 
