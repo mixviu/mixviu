@@ -128,11 +128,23 @@ impl Prefs {
         );
     }
 
-    fn finish(&mut self, rc: u8, body: Value) -> Value {
+    fn finish(&mut self, rc: u8, mut body: Value) -> Value {
         let job = self.jobs.try_recv().unwrap();
         assert_eq!(job["id"], "prefs-work");
         assert_eq!(job["args"]["op"], body["op"]);
         assert!(self.jobs.try_recv().is_err(), "duplicate job");
+        if rc == 0 && body["op"] == "write" {
+            let request = &job["args"]["request"];
+            let revision: u64 = request["expected_revision"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            body["answer"]["receipt"] = json!({
+                "operation_id":request["operation_id"], "incarnation":request["expected_incarnation"],
+                "revision":(revision + 1).to_string(), "outcome":"changed"
+            });
+        }
         self.send(
             "viu.job.completed",
             json!({"tag":{"id":job["id"],"owner":job["owner"]},"rc":rc,"body":body}),
@@ -157,17 +169,20 @@ impl Prefs {
         self.finish(0, body)
     }
 
-    fn accepted(&mut self, changes: Value) {
+    fn accepted(&mut self, changes: Value) -> Value {
         let args = self.finish(0, json!({"op":"write","answer":{}}));
         assert_eq!(args["request"]["changes"], changes);
         assert_eq!(args["request"]["reset"], json!([]));
+        args["request"]["expected_revision"].clone()
     }
 
     fn idle(&mut self) {
+        if let Ok(job) = self.jobs.try_recv() {
+            panic!("unexpected trailing job: {}", job["args"]);
+        }
         let info = self.send("prefs.info", json!({}));
         assert_eq!(info["store"]["waiting"], json!([]));
         assert_eq!(info["store"]["writing"], false);
-        assert!(self.jobs.try_recv().is_err(), "unexpected trailing job");
     }
 
     fn row(&self, row: &str) -> &Value {
@@ -291,7 +306,7 @@ fn slider_steps_from_accepted_value_after_failed_readback() {
     app.finish(10, json!({"op":"read","answer":{"message":"timeout"}}));
     ui.frame(&app, &json!(105));
     ui.press(&mut app, Key::ArrowRight, &json!(110));
-    app.accepted(json!({(SIZE):110}));
+    assert_eq!(app.accepted(json!({(SIZE):110})), "2");
     ui.frame(&app, &json!(110));
     app.read(3, json!({(SIZE):110}));
     ui.frame(&app, &json!(110));
@@ -306,8 +321,9 @@ fn queued_write_does_not_hide_a_different_accepted_value() {
     app.accepted(json!({(SIZE):105}));
     app.edit(SWITCH, json!(false));
     app.finish(10, json!({"op":"read","answer":{"message":"timeout"}}));
-    assert_eq!(app.row(SIZE)["value"], 105);
-    app.accepted(json!({(SWITCH):false}));
+    let shown = app.row(SIZE)["value"].clone();
+    assert_eq!(app.accepted(json!({(SWITCH):false})), "2");
+    assert_eq!(shown, 105);
     assert_eq!(app.row(SIZE)["value"], 105);
     // A subsequent successful read supersedes both accepted values.
     app.read(4, json!({(SIZE):125,(SWITCH):true}));
