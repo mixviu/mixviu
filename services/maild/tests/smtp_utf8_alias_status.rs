@@ -133,6 +133,116 @@ async fn guard_message<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+#[tokio::test]
+async fn queue_wake_during_delivery_pass() -> Result<()> {
+    use maild::smtp::queue;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, Some(listener.local_addr()?)).await?;
+    let db = &built.app_state.db;
+    let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
+    let to = ["recipient@remote.example.net".into()];
+    queue::enqueue(&db.conn, "", &to, hash).await?;
+    let (first, _) = timeout(Duration::from_secs(40), listener.accept()).await??;
+
+    // The pass has fetched its batch and is waiting for the peer greeting.
+    queue::enqueue(&db.conn, "", &to, hash).await?;
+    drop(first);
+    timeout(Duration::from_secs(1), listener.accept()).await??;
+    Ok(())
+}
+
+fn submission_fixture(built: &BuiltMaild, owner: i32) -> Result<uuid::Uuid> {
+    let id = uuid::Uuid::new_v4();
+    built.app_state.db.conn.lock().unwrap().execute(
+        "INSERT INTO email_submissions(id,account_id,email_id,envelope_from) VALUES(?1,?2,?1,'sender@example.org')",
+        rusqlite::params![id.to_string(), owner],
+    )?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn jmap_submission_delivery_status() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let owner = account(&built, "owner@example.com").await?;
+    let other = account(&built, "other@example.com").await?;
+    let id = submission_fixture(&built, owner)?;
+    let legacy = submission_fixture(&built, owner)?;
+    let db = &built.app_state.db;
+    {
+        let conn = db.conn.lock().unwrap();
+        for (recipient, target, status, reply) in [
+            ("queued@example.org", "", "queued", None),
+            ("deferred@example.org", "", "deferred", Some("451 4.2.0 Try later")),
+            ("local@example.org", "mailbox@example.org", "delivered", Some("250 2.0.0 Local delivery completed")),
+            ("remote@example.net", "", "delivered", Some("250 2.1.5 Accepted")),
+            ("alias@example.org", "mailbox@example.org", "delivered", Some("250 2.0.0 Local delivery completed")),
+            ("alias@example.org", "absent@example.org", "bounced", Some("550-5.1.1 Unknown\r\n550 5.1.1 user")),
+            ("alias@example.org", "pending@example.org", "queued", None),
+        ] {
+            conn.execute(
+                "INSERT INTO smtp_delivery(submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5)",
+                rusqlite::params![id.to_string(),recipient,target,status,reply],
+            )?;
+        }
+    }
+    let expected = json!({
+        "queued@example.org": {"smtpReply":"","delivered":"queued","displayed":"unknown"},
+        "deferred@example.org": {"smtpReply":"451 4.2.0 Try later","delivered":"queued","displayed":"unknown"},
+        "local@example.org": {"smtpReply":"250 2.0.0 Local delivery completed","delivered":"yes","displayed":"unknown"},
+        "remote@example.net": {"smtpReply":"250 2.1.5 Accepted","delivered":"unknown","displayed":"unknown"},
+        "alias@example.org": {"smtpReply":"550 5.1.1 Unknown user","delivered":"no","displayed":"unknown"},
+    });
+    for args in [json!({"ids":[id,legacy]}), json!({})] {
+        let response = maild::jmap::submission::get(db, owner, args.clone()).await?;
+        let submissions = response["list"].as_array().unwrap();
+        assert_eq!(submissions.len(), 2);
+        for submission in submissions {
+            if submission["id"] == id.to_string() {
+                assert_eq!(submission["deliveryStatus"], expected);
+            } else {
+                assert_eq!(submission["id"], legacy.to_string());
+                assert_eq!(submission["deliveryStatus"], Value::Null);
+            }
+        }
+        let refused = maild::jmap::submission::get(db, other, args).await?;
+        assert_eq!(refused["list"], json!([]));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn jmap_submission_settled_changes() -> Result<()> {
+    use maild::{db::changelog, jmap::submission, smtp::queue};
+
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let owner = account(&built, "owner@example.com").await?;
+    let id = submission_fixture(&built, owner)?;
+    let db = &built.app_state.db;
+    let start = changelog::record(&db.conn, owner, "EmailSubmission", id, "created").await?;
+    let to = ["first@example.net".into(), "second@example.net".into()];
+    let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
+    let queued = queue::enqueue_submission(&db.conn, "", &to, hash, id).await?;
+    queue::recipient_result(&db.conn, queued, &to[0], "delivered", "250 Accepted").await?;
+    let response = submission::changes(db, owner, json!({"sinceState":start.to_string()})).await?;
+    assert_eq!(response["updated"], json!([id]));
+    let first_state = response["newState"].as_str().unwrap();
+    assert_eq!(first_state, (start + 1).to_string());
+    queue::recipient_result(&db.conn, queued, &to[0], "delivered", "250 Accepted").await?;
+    queue::retry_pending(&db.conn, queued).await?;
+    let response = submission::changes(db, owner, json!({"sinceState":first_state})).await?;
+    assert_eq!(response["newState"], first_state);
+    assert_eq!(response["updated"], json!([]));
+    queue::mark_permanent_failure(&db.conn, queued, "550 Failed").await?;
+    let response = submission::changes(db, owner, json!({"sinceState":first_state})).await?;
+    assert_eq!(response["updated"], json!([id]));
+    assert_eq!(response["newState"], (start + 2).to_string());
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn doorway_replace_preserves_omitted_guards_and_explicit_null_clears() -> Result<()> {
     let tmp = tempfile::tempdir()?;
