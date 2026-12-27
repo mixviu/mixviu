@@ -681,6 +681,12 @@ impl Lane {
         body: Body,
     ) -> Response {
         let owner = lane_owner(headers, peer);
+        if owner.starts_with(crate::core::store::PRIVATE_OWNER_PREFIX) {
+            return lane_error(
+                StatusCode::BAD_REQUEST,
+                crate::core::store::PRIVATE_OWNER_HINT,
+            );
+        }
         let name = match string_header(headers, "x-mix-name") {
             Ok(name) => name,
             Err(error) => return lane_error(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -1002,7 +1008,6 @@ fn lane_owner(headers: &HeaderMap, peer: SocketAddr) -> String {
         .flatten()
         .and_then(|v| v.to_str().ok())
         .filter(|s| !s.is_empty() && s.len() <= MAX_OWNER_HEADER)
-        .filter(|s| !s.starts_with(crate::core::store::PRIVATE_OWNER_PREFIX))
         .map(str::to_string)
         .unwrap_or_else(|| format!("lane:{}", peer.ip()))
 }
@@ -1479,9 +1484,9 @@ mod tests {
             &[("x-mix-owner", "file:x")],
             other,
         );
-        assert_eq!(status, 201);
-        let (status, _, body) = request(addr, "GET", &other_path, &[], b"");
-        assert_eq!((status, body.as_slice()), (200, other.as_slice()));
+        assert_eq!(status, 400);
+        let (status, _, _) = request(addr, "GET", &other_path, &[], b"");
+        assert_eq!(status, 404);
 
         assert!(store.unpin(&hash, "file:person").unwrap());
         let (status, _, _) = request(addr, "GET", &path, &[], b"");
@@ -2062,6 +2067,7 @@ mod tests {
         let (_dir, store, addr) = test_lane(options).await;
         let bytes = pseudo_random(100, 0x7C4F);
         let hash = blob::put(&store.blobs_root(), &bytes).unwrap();
+        store.pin(&hash, "web").unwrap();
         let (status, _, body) = request(
             addr,
             "PUT",
@@ -2500,7 +2506,8 @@ mod lane_auth_tests {
     async fn reads_are_unchanged_for_a_remote_peer() {
         let rig = rig(options(), LaneAuth::LocalWrites, ELSEWHERE).await;
         let bytes = pseudo_random(4096, 3);
-        blob::put(&rig.store.blobs_root(), &bytes).unwrap();
+        let hash = blob::put(&rig.store.blobs_root(), &bytes).unwrap();
+        rig.store.pin(&hash, "web").unwrap();
         let path = blob_path(&bytes);
         let whole = request(rig.addr, "GET", &path, &[], b"").await;
         assert_eq!((whole.status, whole.body), (200, bytes.clone()));

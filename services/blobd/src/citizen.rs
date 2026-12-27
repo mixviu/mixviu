@@ -1639,14 +1639,18 @@ mod tests {
 
         // An allowed remote caller may read more, and still learns nothing.
         for name in ["blob.path", "blob.url"] {
-            let never = json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"never stored"))});
+            let never =
+                json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"never stored"))});
             let (absent, hidden) = (ask(name, never, &away), ask(name, one.clone(), &away));
             assert_eq!(hidden.0, absent.0, "{name}");
             assert_eq!(hidden.1["hint"], absent.1["hint"], "{name}");
         }
         assert_eq!(ask("blob.stat", one.clone(), &away).1["present"], false);
         assert_eq!(ask("blob.stat", one.clone(), &away).1["pins"], json!([]));
-        assert_eq!(ask("blob.stat", one.clone(), &CallerId::Local).1["present"], true);
+        assert_eq!(
+            ask("blob.stat", one.clone(), &CallerId::Local).1["present"],
+            true
+        );
         let open = [b"open one", b"open two"].map(|bytes| {
             let hash = mds::blob::hash_bytes(bytes);
             mds::blob::put(&c.store.blobs_root(), bytes).unwrap();

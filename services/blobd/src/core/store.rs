@@ -241,6 +241,8 @@ pub struct StartupReport {
 /// Pin owners that start with this hold private files: see
 /// [`Store::offered`].
 pub const PRIVATE_OWNER_PREFIX: &str = "file:";
+/// The lane's answer to an upload that names such an owner.
+pub const PRIVATE_OWNER_HINT: &str = "X-Mix-Owner: names that start with file: are for private files, which don't use the byte lane. Send your service's own name.";
 
 /// One `blob.list` row: a reference plus its pin owners.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -967,29 +969,33 @@ impl Store {
     }
 
     /// Whether this node may hand the bytes to anyone who names the hash:
-    /// they are present, somebody pins them, and no `file:` owner does. A
-    /// file sent to one person is read through the service that holds its
-    /// pin, which knows who may; the byte lane and other nodes are told it
-    /// isn't here. Bytes nobody pins wait for the sweep: a private file whose
-    /// last pin has gone must not open up until then.
+    /// they are present, no `file:` owner pins them, and the sweep would keep
+    /// them (another pin, or a reference in the catalogue). A file sent to one
+    /// person is read through the service that holds its pin, which knows who
+    /// may; the byte lane and other nodes are told it isn't here. Without the
+    /// last condition a private file would open up when its last pin goes,
+    /// until the sweep takes it.
     pub fn offered(&self, hash: &BlobHash) -> Result<bool> {
-        if !blob::exists(&self.blobs_root(), hash)? {
-            return Ok(false);
-        }
-        self.db
+        // Every question is always asked, so the time taken says nothing.
+        let present = blob::exists(&self.blobs_root(), hash)?;
+        let referenced = blob_index::blob_row(&self.index.lock().unwrap(), hash)?
+            .is_some_and(|row| row.refcount > 0);
+        let (pinned, private): (bool, bool) = self
+            .db
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) > 0 AND COALESCE(SUM(substr(owner, 1, ?2) = ?3), 0) = 0 \
+                "SELECT COUNT(*) > 0, COALESCE(SUM(substr(owner, 1, ?2) = ?3), 0) > 0 \
                  FROM pins WHERE hash = ?1",
                 params![
                     blob::hex(hash),
                     PRIVATE_OWNER_PREFIX.len() as i64,
                     PRIVATE_OWNER_PREFIX
                 ],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .map_err(db_err)
+            .map_err(db_err)?;
+        Ok(present && !private && (pinned || referenced))
     }
 
     // ---- Pins ----
@@ -2300,6 +2306,27 @@ mod tests {
         age_file(&store.path(&hash).unwrap());
         let dry = store.gc(true).unwrap();
         assert_eq!(dry.swept, vec![blob::hex(&hash)]);
+    }
+
+    #[test]
+    fn a_catalogue_file_is_offered_without_a_pin() {
+        let (dir, store) = store();
+        let bytes = b"in the catalogue";
+        let hash = mds::blob::put(&store.blobs_root(), bytes).unwrap();
+        assert!(!store.offered(&hash).unwrap());
+        Connection::open(dir.path().join("store").join("blobs.sqlite"))
+            .unwrap()
+            .execute(
+                "INSERT INTO blob (hash, size_bytes, first_seen, last_seen, refcount) \
+                 VALUES (?1, ?2, 0, 0, 1)",
+                params![blob::hex(&hash), i64::try_from(bytes.len()).unwrap()],
+            )
+            .unwrap();
+        assert!(store.offered(&hash).unwrap());
+        store.pin(&hash, "file:person").unwrap();
+        assert!(!store.offered(&hash).unwrap());
+        store.unpin(&hash, "file:person").unwrap();
+        assert!(store.offered(&hash).unwrap());
     }
 
     // ---- M1: GC may never delete bytes a pin just acknowledged ----
