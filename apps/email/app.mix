@@ -29,7 +29,7 @@ fn publish_email()
   push_sync(if $fixture then nil else $active end,push_eligible(),time())
   $app_mode.save("email",$chrome.theme_choice.mode)
   composer_launch()
-  if not $fixture then previews_sync() end
+  if not $fixture then chat_owner_shown();previews_sync() end
   if not $fixture then config_schedule() end
   $m=email_scene_model()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}

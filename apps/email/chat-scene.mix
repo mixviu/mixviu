@@ -28,19 +28,21 @@ fn choice($id,$label,$value)
 end
 fn message_rows($line,$name,$enabled,$match)
   $id=$line.lineId
+  -- The other person chooses their line IDs, so each row says whose and what it is.
+  $row=(if $line.mine then "mine:" else "theirs:" end)..$id
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
   $title=if $line.mine then "You · "..$status[$line.state] else $name end
   $rows=[
-    {id:$id,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6},
-    {id:$id..":text",kind:"text",text:$line.text}
+    {id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6},
+    {id:"text:"..$row,kind:"text",text:$line.text}
   ]
   $i=0
   for $file in $line.files ?? []
-    $key=$id..":file:"..to_string($i)
-    push($rows,{id:$key,kind:"text",text:file_label($file)})
+    $key=to_string($i)..":"..$row
+    push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)})
     if $enabled then
       $value={lineId:$id,index:$i}
-      push($rows,{id:$key..":actions",kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
+      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
     end
     $i=$i+1
   end
@@ -59,8 +61,9 @@ fn draft_rows($files)
   end
   return $rows
 end
-fn pane_context($slot)
-  return hash_blake3($slot ?? "")
+fn pane_context($state)
+  $slot=$state.active ?? ""
+  return hash_blake3(json_encode([$slot,($state.panes[$slot] ?? {}).visit ?? 0]))
 end
 fn form_context($form)
   return hash_blake3(json_encode(["new-chat",($form ?? {}).account,($form ?? {}).instance]))
@@ -101,6 +104,7 @@ fn model($state)
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
   $reason=if not $has_pane or $p.available or not $p.loaded then "" else "You can’t reach this person by chat." end
+  if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
   $file_count=len($p.files ?? [])
@@ -108,9 +112,9 @@ fn model($state)
   $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
-  $generation=pane_context($state.active)
+  $generation=pane_context($state)
   $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
-  $email=$notice=="This line is too long for chat." or $reason!="" or $f.note=="You can’t reach this person by chat."
+  $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
@@ -120,7 +124,7 @@ fn model($state)
     lines:control("chat-lines","block-list","Chat lines",$rows,$scroll),
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer,
     editor:control("chat-editor","editor","Message",editor_text($text),{
-      enabled:$p.available==true and $p.capable==true,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
+      enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
     send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
     show_blocked:$why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
@@ -167,7 +171,7 @@ fn intent($state,$input,$line_id=nil)
     return nil
   end
   $p=$state.panes[$slot ?? ""]
-  if $p==nil or $input.context!=pane_context($slot) then return nil end
+  if $p==nil or $input.context!=pane_context($state) then return nil end
   if $id=="chat-editor" and type($value)=="string" then
     if $action=="set" then return {kind:"draft",slot:$slot,text:$value} end
     -- The editor can show only a prefix of an oversized draft.

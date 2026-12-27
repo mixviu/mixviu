@@ -212,6 +212,12 @@ for $input in $intents
   check($chat_scene.intent($pane_b,$input)==nil,"intent without context was accepted: "..$input.id)
 end
 
+$again=$chat.update_pane($chat.update_pane($pane_a,{kind:"close"},0).state,{kind:"open",account:"a",chatId:"chat-a"},0).state
+check($again.active==$pane_a.active,"the same chat should be open again")
+for $input in $intents
+  check($chat_scene.intent($again,merge($input,{context:$context_a}))==nil,"an intent from an earlier visit was accepted: "..$input.id)
+end
+
 $chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
 verify_scene("New Chat form")
 $form_context=$chat_scene.model($chat_state).address.properties.context

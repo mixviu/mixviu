@@ -23,6 +23,10 @@ fn open_pane($s,$e)
   $address=key($e.account,$e.chatId)
   $slot=$s.routes[$address] ?? $address
   $p=$s.panes[$slot] ?? pane($e.account,$e.chatId)
+  if $s.active!=$slot then
+    $p.capable=true
+    $p.refusals=0
+  end
   if $e.matchSeq!=nil then
     $p.match=$e.matchSeq
     $p.detached=true
@@ -139,6 +143,7 @@ end
 fn blocked($p,$enabled,$text)
   if byte_length($text)>65536 then return "This line is too long for chat." end
   if not $p.capable then return "Chat is unavailable." end
+  if $p.sendable==false then return "This account can’t send chats." end
   if not $p.available then return "You can’t reach this person by chat." end
   if $p.pending!=nil then return "Wait for the previous line." end
   if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
@@ -350,7 +355,7 @@ fn discarded($p,$body)
     if $line.seq!=nil then
       $line.state="delivered"
       $p=exact($p,$line.seq,$line)
-    elif $p.window==nil then
+    elif $p.window==nil or $p.window.purpose=="before" then
       $p.reload=true
     end
   else
@@ -400,7 +405,10 @@ fn refused($p,$q,$code)
     $p.note="Couldn’t load the chat."
   end
   if $code=="ROUTE" then $p.available=false end
-  if $code=="CAPABILITY_CHANGED" then $p.capable=false end
+  if $code=="CAPABILITY_CHANGED" then
+    $p.capable=false
+    $p.refusals=($p.refusals ?? 0)+1
+  end
   return $p
 end
 fn answer($p,$e)
@@ -416,7 +424,9 @@ fn answer($p,$e)
     return refused($p,$q,$code)
   end
   try
-    return trim_tail(succeeded($p,$e.result.body,$q))
+    $p=trim_tail(succeeded($p,$e.result.body,$q))
+    if $q.op=="lines" then $p.refusals=0 end
+    return $p
   catch $invalid
     return refused($p,$q,if $q.purpose=="send" then "OUTCOME_UNKNOWN" else "CHAT_REPLY" end)
   end
@@ -454,6 +464,14 @@ fn form_step($s,$e,$effects)
         $s.form.note="You can’t reach this person by chat."
       elif trim($form.topic)=="" and $r.chatId!=nil then
         $s=open_pane($s,{account:$form.account,chatId:$r.chatId})
+        $draft_key=json_encode([$form.account,lower(trim($form.to)),""])
+        $early=$s.provisional[$draft_key]
+        $prior=$s.panes[$early ?? ""]
+        if $prior!=nil and $prior.id==nil then
+          $s.provisional=delete($s.provisional,$draft_key)
+          $prior.id=$r.chatId
+          $s=bind_pane($s,$early,$prior).state
+        end
       else
         $to=trim($form.to)
         $topic=if trim($form.topic)=="" then "" else $form.topic end
@@ -647,9 +665,18 @@ fn update_pane($s,$e,$now)
       $p=answer($p,$e)
       if not $p.capable then push($effects,{kind:"request",op:"refresh-session",account:$p.account}) end
     elif $kind=="capability" then
-      $p.capable=$e.read==true
-      $p.available=$p.available and $e.send==true
-      $p.meta_due=$p.id!=nil and $p.capable
+      -- A server that offers chat and still refuses it gets three tries.
+      if not $p.capable and $e.read==true and ($p.refusals ?? 0)<3 then
+        $p.capable=true
+        $p.meta_due=$p.id!=nil
+        if $p.id!=nil and $p.loaded then $p.reload=true
+        elif $p.id!=nil and $p.window==nil then
+          $p.window=if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
+        end
+      elif $e.read!=true then
+        $p.capable=false
+      end
+      $p.sendable=$e.send==true
     elif $kind=="attached" or ($s.files_enabled and $slot==$s.active and contains(["add_file","retry_file","remove_file"],$kind)) then
       $next=attachment($p,$e,$s.serial+1,$slot,$effects)
       $p=$next.pane
@@ -685,6 +712,9 @@ fn update_pane($s,$e,$now)
     $next=schedule($s,$slot,$effects,$now)
     $s=$next.state
     $effects=$next.effects
+  end
+  if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
+    $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
   end
   $after=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
   if not deep_eq($before,$after) then push($effects,{kind:"publish"}) end

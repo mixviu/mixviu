@@ -9,7 +9,7 @@ $policy=require("chat-view.mix")
 $live=require("chat-live.mix")
 $cap="https://mixviu.ai/jmap/chat"
 $active="local";$box="inbox";$fixture=false;$mode="mail";$rows=[];$revision=0;$status="";$total=0
-$message={id:"mail-1",text:"The open email"};$mail_selection=["mail-1"];$mail_focus="mail-1";$mail_emails=[]
+$offset=0;$message={id:"mail-1",text:"The open email"};$mail_selection=["mail-1"];$mail_focus="mail-1";$mail_emails=[]
 $wire_running={w1:true,w2:true,w3:true,w4:true}
 $wire_sessions.local={account:"server",api:"https://example.com/jmap",token:"example-token",
   raw:{eventSourceUrl:"https://example.com/events?types={types}",capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
@@ -173,6 +173,42 @@ $pane_job=$wire_pending[$wire_waiting[len($wire_waiting)-1]]
 equal($pane_job.args.request.purpose,"meta")
 chat_owner_answer($pane_job.args.request,{rc:0,body:{list:[row("chat-1",100)]}})
 equal($chat_state.panes[$slot].running.purpose,"sync")
+
+-- Behind the Calendar the open chat still takes its lines, and reads none.
+$chat_state.panes[$slot]=merge($chat.pane("local","chat-1"),{available:true,loaded:true,meta_due:false,bottom:true})
+$mode="calendar"
+tick_chat("server","chat-1",101)
+equal($chat_state.panes[$slot].running.args.seqs,[101])
+$seen={seq:101,lineId:"hidden",id:"hidden-copy",state:"delivered",mine:false,at:"2026-12-27T00:00:30Z",text:"Hidden"}
+chat_owner_answer($chat_state.panes[$slot].running,{rc:0,body:{chatId:"chat-1",pages:[{chatId:"chat-1",lines:[$seen],lastSeq:101,more:false}]}})
+equal(map($chat_state.panes[$slot].lines,fn($line)=$line.text),["Hidden"])
+if ($chat_state.panes[$slot].running ?? {}).purpose=="read" then
+  equal(chat_owner_read_current($chat_state.panes[$slot].running),false)
+  chat_owner_answer($chat_state.panes[$slot].running,{rc:10,body:{error_code:"NOT_FOCUSED"}})
+end
+equal($chat_state.panes[$slot].running,nil)
+chat_owner_shown()
+$mode="mail"
+chat_owner_shown()
+equal($chat_state.panes[$slot].running.purpose,"read")
+equal(chat_owner_read_current($chat_state.panes[$slot].running),true)
+$before=$wire_sequence
+chat_owner_shown()
+equal($wire_sequence,$before)
+
+-- A failed batch reads the list again once, and doesn’t repeat by itself.
+populate(20)
+$chat_live.queued={};$chat_live.armed=false;$chat_live.running=nil
+tick_chat("server","chat-2",102)
+chat_live_timer($timers["email-chat-events"])
+$id=$wire_waiting[len($wire_waiting)-1]
+wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:10,body:{error_code:"CHAT_TRANSPORT"}}})
+equal([$chat_live.refresh,$chat_live.armed],[true,true])
+$before=$wire_sequence
+chat_live_timer($timers["email-chat-events"])
+equal([$chat_live.refresh,$chat_live.armed,$chat_live.queued],[false,false,{}])
+equal(contains(map(values($wire_pending),fn($job)=$job.purpose),"refresh-list"),true)
+equal($wire_sequence-$before<=2,true)
 
 fn ready_pane($account)
   $s=$chat.new()

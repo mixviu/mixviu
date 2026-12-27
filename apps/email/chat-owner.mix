@@ -9,12 +9,28 @@ $owned_chat_view=require("chat-view.mix")
 $owned_chat_live=require("chat-live.mix")
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true
-$chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil}
+$chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil,refresh:false}
+$chat_shown=false
 
 fn chat_owner_visible()
   $slot=$chat_state.active ?? ""
   $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
   return $account!=nil and $account==$active and $mode=="mail" and $owned_chat_view.availability($wire_sessions[$active]).read
+end
+
+-- Called before each publish. A chat that comes back into view marks its lines read.
+fn chat_owner_shown()
+  global $chat_shown
+  $now=chat_owner_visible()
+  if $now and not $chat_shown and $chat_state.form==nil then chat_owner_update({kind:"focus",focused:true}) end
+  $chat_shown=$now
+end
+-- The session is new or was read again: say what it allows to the open chat.
+fn chat_owner_session($account)
+  $pane=$chat_state.panes[$chat_state.active ?? ""]
+  if $pane==nil or $pane.account!=$account then return end
+  $support=$owned_chat_view.availability($wire_sessions[$account])
+  chat_owner_update({kind:"capability",read:$support.read,send:$support.send})
 end
 
 fn chat_owner_update($event)
@@ -61,12 +77,12 @@ end
 fn chat_live_scope($account,$epoch)
   global $chat_live
   if $chat_live.account!=$account or $chat_live.epoch!=$epoch then
-    $chat_live={account:$account,epoch:$epoch,queued:{},armed:false,running:nil}
+    $chat_live={account:$account,epoch:$epoch,queued:{},armed:false,running:nil,refresh:false}
   end
 end
 fn push_chat_reconnected($account,$epoch)
   chat_live_scope($account,$epoch)
-  if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account and chat_owner_visible()) then
+  if ($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account then
     chat_owner_update({kind:"reconnect",account:$account,pane_only:true})
   end
 end
@@ -75,7 +91,8 @@ fn push_chat_event($account,$epoch,$event)
   if $account!=$active then return end
   chat_live_scope($account,$epoch)
   $pane=$chat_state.panes[$chat_state.active ?? ""] ?? {}
-  if $pane.id==$event.chatId and $pane.account==$account and $chat_state.form==nil and chat_owner_visible() then
+  -- Also behind the Calendar or the New Chat form, or a line would be missing later.
+  if $pane.id==$event.chatId and $pane.account==$account then
     chat_owner_update(merge($event,{kind:"event",account:$account}))
   end
   $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,$event)
@@ -84,10 +101,10 @@ end
 fn chat_live_ready()
   global $chat_live
   if ($chat_live.account!=$active or $chat_live.epoch!=$push.epoch or $chat_live.armed or $chat_live.running!=nil or
-      len(keys($chat_live.queued))==0) then return end
+      (len(keys($chat_live.queued))==0 and not $chat_live.refresh)) then return end
   if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil then return end
   $chat_live.armed=true
-  viu_timer("email-chat-events",35,{kind:"chat-events",account:$active,epoch:$chat_live.epoch})
+  viu_timer("email-chat-events",if $chat_live.refresh then 1000 else 35 end,{kind:"chat-events",account:$active,epoch:$chat_live.epoch})
 end
 fn chat_live_timer($event)
   global $chat_live
@@ -96,6 +113,13 @@ fn chat_live_timer($event)
   if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil or $chat_live.running!=nil then return end
   $session=$wire_sessions[$active]
   if not $owned_chat_view.availability($session).read then return end
+  if $chat_live.refresh then
+    $chat_live.refresh=false
+    $chat_live.queued={}
+    wire_refresh_list($active)
+    wire_refresh_boxes($active)
+    return
+  end
   $core=(($session.raw ?? {}).capabilities ?? {})["urn:ietf:params:jmap:core"] ?? {}
   $limit=min(100,max(1,$core.maxObjectsInGet ?? 100))
   $ids=slice(keys($chat_live.queued),0,$limit)
@@ -137,6 +161,9 @@ fn chat_live_finished($request,$answer,$sequence)
     end
   elif ($answer ?? {}).body!=nil and $answer.body.error_code=="CAPABILITY_CHANGED" then
     wire_start("email.account.connect",{id:$active},nil,"connect")
+  else
+    -- These rows are out of date now, and nothing would ask for them again.
+    $chat_live.refresh=true
   end
   chat_live_ready()
 end
@@ -168,6 +195,7 @@ fn chat_owner_open($id,$match=nil)
   $known[$owned_chat.key($active,$id)]=true
   $wire_data[$active]=merge($wire_data[$active] ?? {},{chat_ids:$known})
   chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match})
+  chat_owner_session($active)
   chat_owner_update({kind:"focus",focused:true})
   return {rc:0,body:{chatId:$id}}
 end
@@ -200,7 +228,7 @@ fn chat_owner_actions()
   $support=$owned_chat_view.availability($wire_sessions[$active])
   $p=chat_owner_pane()
   $ready=$p!=nil and $p.mutation==nil and $owned_chat.ready($p.pending)
-  return {read:$support.read,send:$support.send,compose:$p!=nil and $p.available and $p.capable and $p.pending==nil,
+  return {read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
     retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
 end
 fn chat_owner_new($args)
