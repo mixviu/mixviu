@@ -121,6 +121,10 @@ try
   end
   equal(exists(path_join($root,"escape.txt")),false)
   equal($files.execute($entry,$session,"chat.file.open",{file:merge($added.body,{name:"photo\u{202e}gpj.exe"})}).body.error_code,"REFUSED")
+  if which("xdg-open")==nil then
+    equal($files.execute($entry,$session,"chat.file.open",{file:$added.body}).body.message,"Nothing on this computer can open files. Save it instead.")
+    equal(exists($root.."/cache/chat-files"),false)
+  end
 
   -- Damaged, gone, refused, a folder, missing, and a server that isn't there.
   $damaged={blob:"b3:"..repeat("d",64),name:"x.txt",type:"text/plain",size:16}
