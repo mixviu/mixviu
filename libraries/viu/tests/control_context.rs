@@ -157,6 +157,38 @@ fn text_context_switch_discards_pending_edits_selection_and_undo() {
 }
 
 #[test]
+fn a_rows_context_resets_the_text_fields_in_it() {
+    let model = |context: &str| {
+        json!({"control":{"id":"root","kind":"widget-row","label":"Row","properties":{"context":context},
+            "initial":{"left":[{"id":"note","kind":"field","label":"Note","initial":"same","properties":{}}],"right":[]}}})
+    };
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    let mut view = SceneView::with_model(scene(), model("a")).unwrap();
+    draw(&ctx, &mut view, vec![]);
+    let pos = view.geometry["note"].center();
+    for pressed in [true, false] {
+        let click = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(&ctx, &mut view, vec![Event::PointerMoved(pos), click]);
+    }
+    draw(&ctx, &mut view, key(Key::End, Modifiers::NONE));
+    let typed = draw(&ctx, &mut view, vec![Event::Text(" one".into())]);
+    assert_eq!(typed[0]["value"], "same one");
+    assert_eq!(typed[0]["context"], "a");
+
+    view.apply_model(model("b")).unwrap();
+    draw(&ctx, &mut view, vec![]);
+    let typed = draw(&ctx, &mut view, vec![Event::Text("!".into())]);
+    assert_eq!(typed[0]["value"], "same!");
+    assert_eq!(typed[0]["context"], "b");
+}
+
+#[test]
 fn context_validation_counts_utf8_bytes() {
     for bad in [
         json!(null),

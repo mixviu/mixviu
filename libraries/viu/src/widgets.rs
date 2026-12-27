@@ -102,10 +102,12 @@ fn bounded_editor(
         .show_viewport(ui, |ui, viewport| {
             let (output, text) = edit.show_returning_text(ui);
             let response = &output.response.response;
-            let follow = ui
-                .data_mut(|data| data.remove_temp::<bool>(follow_key))
-                .unwrap_or(false);
-            if !ui.is_sizing_pass()
+            let measuring = ui.is_sizing_pass();
+            let follow = !measuring
+                && ui
+                    .data_mut(|data| data.remove_temp::<bool>(follow_key))
+                    .unwrap_or(false);
+            if !measuring
                 && (response.has_focus() || follow)
                 && let Some(caret) = output.state.cursor.char_range().map(|range| range.primary)
             {
@@ -296,6 +298,16 @@ impl Widget {
     }
     pub fn encode(&self) -> Value {
         json!({"id":self.id,"kind":self.kind,"label":self.label,"initial":self.initial,"properties":self.properties})
+    }
+    /// A child of a validated `widget-row`, with the row's context unless it
+    /// has its own, so a text control starts fresh when the row's changes.
+    fn row_child(&self, item: &Value) -> Widget {
+        let mut child = Widget::decode(item).expect("validated row child");
+        let context = &self.properties["context"];
+        if context.is_string() && child.properties["context"].is_null() {
+            child.properties["context"] = context.clone();
+        }
+        child
     }
     pub(crate) fn encode_intent(&self, intent: &Intent, model: &Value) -> Value {
         let mut body = intent.encode();
@@ -1159,6 +1171,9 @@ impl Widget {
             return crate::dashboard::admit(self.value(model), action, value);
         }
         self.validate_action(action, value)?;
+        if self.kind == "block-list" && action == "set" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
+        }
         if self.kind == "navigation-list" {
             return crate::navigation_list::admit(self.value(model), value);
         }
@@ -1656,7 +1671,7 @@ impl Widgets {
             "widget-row" => {
                 let mut row = |ui: &mut egui::Ui| {
                     for item in value["left"].as_array().unwrap() {
-                        let child = Widget::decode(item).expect("validated row child");
+                        let child = widget.row_child(item);
                         if child.kind == "tabs" {
                             let selected = model["values"].get(&child.id).unwrap_or(&child.initial);
                             for option in child.choices() {
@@ -1672,7 +1687,7 @@ impl Widgets {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for item in value["right"].as_array().unwrap() {
-                            let child = Widget::decode(item).expect("validated row child");
+                            let child = widget.row_child(item);
                             events.extend(self.widget(ui, &child, model));
                         }
                     });

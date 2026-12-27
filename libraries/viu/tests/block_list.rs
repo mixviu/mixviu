@@ -9,6 +9,7 @@ struct List {
     widget: Widget,
     rows: Vec<Value>,
     time: f64,
+    measuring: bool,
 }
 
 fn row(id: &str, lines: usize) -> Value {
@@ -24,6 +25,7 @@ impl List {
             widget: Widget::new("blocks", "block-list", "", json!([])).with_properties(properties),
             rows: (0..count).map(|i| row(&i.to_string(), i % 7 + 1)).collect(),
             time: 0.0,
+            measuring: false,
         }
     }
 
@@ -40,6 +42,9 @@ impl List {
                     ..Default::default()
                 },
                 |ui| {
+                    if self.measuring {
+                        ui.set_sizing_pass();
+                    }
                     self.widgets.begin_frame();
                     intents.extend(self.widgets.widget(ui, &self.widget, &model));
                     self.widgets.finish_frame().unwrap();
@@ -192,6 +197,43 @@ fn block_list_anchors_variable_height_rows() {
     list.rows.remove(index);
     list.frame(vec![]);
     close_to(list.rect(&next).top(), next_top);
+}
+
+#[test]
+fn block_list_keeps_its_place_through_a_measuring_pass() {
+    let mut list = List::new(100, json!({"anchor":true}));
+    list.frame(vec![]);
+    list.wheel(-900.0);
+    let id = list.rows[list.first_visible()]["id"].clone();
+    let top = list.rect(&id).top();
+    list.measuring = true;
+    list.frame(vec![]);
+    list.measuring = false;
+    list.rows.splice(0..0, [row("a", 11), row("b", 3)]);
+    list.frame(vec![]);
+    close_to(list.rect(&id).top(), top);
+}
+
+#[test]
+fn block_list_keeps_its_place_at_an_end_it_does_not_follow() {
+    let mut list = List::new(30, json!({"anchor":true}));
+    list.frame(vec![]);
+    list.wheel(-100_000.0);
+    list.last_is_visible();
+    let id = list.rows[list.first_visible()]["id"].clone();
+    let top = list.rect(&id).top();
+    list.rows.splice(0..0, [row("a", 11), row("b", 3)]);
+    list.frame(vec![]);
+    close_to(list.rect(&id).top(), top);
+}
+
+#[test]
+fn block_list_refuses_repeated_ids_in_a_set() {
+    let list = List::new(2, json!({"anchor":true}));
+    let model = json!({"values":{"blocks":list.rows}});
+    let repeated = json!([row("same", 1), row("same", 2)]);
+    let error = list.widget.admit(&model, "set", &repeated).unwrap_err();
+    assert!(error.contains("unique row ids"), "{error}");
 }
 
 #[test]

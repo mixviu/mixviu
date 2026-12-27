@@ -85,12 +85,12 @@ struct BlockPosition {
 struct BlockViewport {
     rows: Vec<BlockPosition>,
     offset: f32,
-    at_bottom: bool,
+    following: bool,
 }
 
 impl BlockViewport {
     fn correction(&self, rows: &[BlockPosition]) -> f32 {
-        if self.at_bottom {
+        if self.following {
             return 0.0;
         }
         let tops: BTreeMap<_, _> = rows.iter().map(|row| (row.id.as_str(), row.top)).collect();
@@ -492,6 +492,7 @@ pub fn draw(
     }
     let report = widget.properties["report_scroll"] == true;
     let report_pass = !ui.is_sizing_pass() && !ui.ctx().will_discard();
+    let measuring = ui.is_sizing_pass();
     ui.data_mut(|data| {
         if anchor {
             data.insert_temp(
@@ -499,10 +500,10 @@ pub fn draw(
                 BlockViewport {
                     rows: positions,
                     offset,
-                    at_bottom,
+                    following: stick && at_bottom,
                 },
             );
-        } else {
+        } else if !measuring {
             data.remove::<BlockViewport>(anchor_key);
         }
         if report && report_pass {
