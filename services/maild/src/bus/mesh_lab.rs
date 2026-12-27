@@ -106,27 +106,46 @@ async fn next(db:&Db,conn:&VerifiedConnection,node:&str)->Result<bool>{
         let status=if result.starts_with('2'){"delivered"}else{"bounced"};
         tx.execute("UPDATE smtp_delivery SET status=?,last_reply=?,updated_at=datetime('now') WHERE submission_id=? AND recipient=? AND target=?",params![status,result,id,addr,node])?;
     }
-    db::changelog::record_tx(&tx,batch.account,"EmailSubmission",id.parse()?,"updated")?;
+    if !id.starts_with("auto/"){
+        db::changelog::record_tx(&tx,batch.account,"EmailSubmission",id.parse()?,"updated")?;
+    }
     tx.execute("DELETE FROM peer_jobs WHERE seq=?",[seq])?;
     tx.commit()?;
     Ok(true)
 }
 
-pub(crate) struct Receipt{key:String,digest:String,result:String}
+pub(crate) struct Receipt{key:String,digest:String,result:String,auto:Option<String>}
 fn sql(e:rusqlite::Error)->mds::Error{mds::Error::Other(e.to_string())}
 impl Receipt{
     pub fn insert(&self,c:&rusqlite::Connection)->mds::Result<()>{
-        c.execute_batch("CREATE TABLE IF NOT EXISTS lab_receipts(k TEXT PRIMARY KEY,digest TEXT,result TEXT)").map_err(sql)?;
-        c.execute("INSERT INTO lab_receipts VALUES(?,?,?)",params![self.key,self.digest,self.result]).map_err(sql)?;
+        c.execute_batch("CREATE TABLE IF NOT EXISTS lab_receipts(k TEXT PRIMARY KEY,digest TEXT,result TEXT,auto TEXT)").map_err(sql)?;
+        c.execute("INSERT INTO lab_receipts VALUES(?,?,?,?)",params![self.key,self.digest,self.result,self.auto]).map_err(sql)?;
         Ok(())
     }
-    fn prior(&self,ms:&SqliteMailStore,account:i32)->Result<Option<String>>{
+    fn prior(&self,ms:&SqliteMailStore,account:i32)->Result<Option<(String,Option<String>)>>{
         Ok(ms.mds().with_set_read(&account_id_to_setid(account),|c|{
             if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='lab_receipts')",[],|r|r.get::<_,bool>(0)).map_err(sql)? {return Ok(None)}
-            c.query_row("SELECT CASE WHEN digest=? THEN result ELSE '550 content differs' END FROM lab_receipts WHERE k=?",
-                params![self.digest,self.key],|r|r.get(0)).optional().map_err(sql)
+            c.query_row("SELECT CASE WHEN digest=?1 THEN result ELSE '550 content differs' END,CASE WHEN digest=?1 THEN auto END FROM lab_receipts WHERE k=?2",
+                params![self.digest,self.key],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(sql)
         })?)
     }
+}
+// The recipient commits the reply intent with the filing. Before acknowledging,
+// import it once into the reverse lane. A lost acknowledgement repeats the import.
+fn import_reply(db:&Db,node:&str,auto:Option<String>)->Result<()>{
+    let Some(payload)=auto else{return Ok(())};
+    let batch:Batch=serde_json::from_str(&payload)?;
+    let id=format!("auto/{}",batch.email);
+    let mut c=db.conn.lock().unwrap();
+    let tx=c.transaction()?;
+    setup(&tx)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS imported_reply(id TEXT PRIMARY KEY)")?;
+    if tx.execute("INSERT OR IGNORE INTO imported_reply VALUES(?)",[&id])?==1{
+        tx.execute("INSERT INTO peer_jobs(peer,submission,payload) VALUES(?,?,?)",params![node,id,payload])?;
+    }
+    tx.commit()?;
+    wake(node);
+    Ok(())
 }
 
 pub async fn receive(db:&Db,ms:&Arc<SqliteMailStore>,cmd:&IncomingCommand,caller:Caller<'_>)->Result<Value>{
@@ -159,9 +178,12 @@ fn matches_from(from:&str,data:&[u8])->bool{
 }
 async fn file(db:&Db,ms:&Arc<SqliteMailStore>,node:&str,b:&Batch,addr:&str,data:&[u8])->Result<String>{
     let Some(a)=db::account::get_by_email(&db.conn,addr).await? else{return Ok("550 not local".into())};
-    let mut r=Receipt{key:json!([node,b.account,b.email,addr]).to_string(),
+    let mut r=Receipt{key:json!([node,b.account,b.email,addr]).to_string(),auto:None,
         digest:blake3::hash(&serde_json::to_vec(&(&b.from,&b.data))?).to_hex().to_string(),result:"250 filed".into()};
-    if let Some(previous)=r.prior(ms,a.id)? {return Ok(previous)}
+    if let Some((previous,auto))=r.prior(ms,a.id)? {
+        import_reply(db,node,auto)?;
+        return Ok(previous)
+    }
     let data=delivery::stamp_spam(data,"UNKNOWN",0.0);
     let target=crate::smtp::inbound::local_filter_target(db,ms,a.id,&b.from,addr,&data).await?;
     let plan=delivery::plan(db,ms,&delivery::Delivery{account:&a,from:&b.from,to:addr,data:&data,default_mailbox:target,
@@ -171,6 +193,13 @@ async fn file(db:&Db,ms:&Arc<SqliteMailStore>,node:&str,b:&Batch,addr:&str,data:
         if !p.redirects.is_empty(){r.result="550 redirect refused".into()}
         else if p.reject.is_some(){r.result="550 filter refused".into()}
         else {
+            if let Some(v)=p.vacation && !data.windows(15).any(|s|s.eq_ignore_ascii_case(b"Auto-Submitted:")) {
+                let email=Uuid::new_v4();
+                let bytes=mail_builder::MessageBuilder::new().from(addr).to(b.from.as_str())
+                    .subject("Away").header("Auto-Submitted",mail_builder::headers::raw::Raw::new("auto-replied"))
+                    .text_body(v.reason).write_to_vec()?;
+                r.auto=Some(serde_json::to_string(&Batch{account:a.id,email,from:addr.into(),to:vec![b.from.clone()],data:STANDARD.encode(bytes)})?);
+            }
             for f in p.filings{
                 let dest=match f.mailbox{Some(name)=>ms.mailbox_by_name(a.id,&name)?.ok_or_else(||anyhow::anyhow!("folder"))?,None=>target};
                 if !boxes.contains(&dest){boxes.push(dest)}
@@ -187,5 +216,6 @@ async fn file(db:&Db,ms:&Arc<SqliteMailStore>,node:&str,b:&Batch,addr:&str,data:
             &crate::jmap::email::extract_in_reply_to(&message),mds::Flags(0),mds::Tags::new(),
             datetime::Utc::now().timestamp_millis(),false,a.quota.max(0) as u64,Some(&r))?;
     }
+    import_reply(db,node,r.auto)?;
     Ok(r.result)
 }

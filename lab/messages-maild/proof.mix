@@ -237,6 +237,11 @@ fn filters($a,$b)
     $row=release_call($a,$b,$id,$case[2])
     sleep(0.3)
     print(json_encode({rule:$name,reply:total_in($a)-$initial,inbox:total_in($b)-$before,one:len($j.messages($b.client,$one)),two:len($j.messages($b.client,$two)),status:$row.deliveryStatus}))
+    $f.require_ok(total_in($a)-$initial==($name=="away" ? 1 : 0),"reply count")
+    $f.require_ok(total_in($b)-$before==($name=="away" ? 1 : 0),"inbox count")
+    for $box in [$one,$two]
+      $f.require_ok(len($j.messages($b.client,$box))==($name=="drop" ? 0 : 1),"folder count")
+    end
   end
 end
 fn routes($a,$b)
