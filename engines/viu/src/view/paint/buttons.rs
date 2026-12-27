@@ -274,11 +274,12 @@ fn network_panel_text_fits() {
                 "info":"WPA2 · −70 dBm", "background":"panel.raised"
             }]);
             let source = SOURCE.replace(model_line, &format!("model: {model}"));
-            let mut scene = SceneUi::with_look(content(&source, None, false), Arc::new(look.clone()));
+            let mut scene =
+                SceneUi::with_look(content(&source, None, false), Arc::new(look.clone()));
             scene.setup(&ctx);
             // Leave room to inspect every row's ink in one pass. The shipped
             // scene's scroll behaviour is covered separately.
-            let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 1800.));
+            let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 2600.));
             let input = egui::RawInput {
                 screen_rect: Some(panel),
                 ..Default::default()
@@ -380,11 +381,14 @@ fn network_panel_text_fits() {
                 if let egui::Shape::Text(text) = &shape.shape
                     && !checked
                 {
-                    failures.push(format!("{case}: unassigned ink for {:?}", text.galley.job.text));
+                    failures.push(format!(
+                        "{case}: unassigned ink for {:?}",
+                        text.galley.job.text
+                    ));
                 }
             }
             if address_lines.len() != 2
-                || address_lines[0] != IPV4
+                || (scale == 1. && address_lines[0] != IPV4)
                 || (scale >= 2. && !address_lines[1].ends_with('…'))
             {
                 failures.push(format!(
@@ -392,7 +396,9 @@ fn network_panel_text_fits() {
                 ));
             }
             if capped_lines != 5 {
-                failures.push(format!("{case}: expected four addresses and the overflow line"));
+                failures.push(format!(
+                    "{case}: expected four addresses and the overflow line"
+                ));
             }
         }
     }

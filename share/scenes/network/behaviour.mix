@@ -46,7 +46,7 @@ end
 
 -- Shape the display model without changing the identifiers or editor inputs.
 fn panel_model()
-  $model = delete($m.network($state.snap, ui()), "row_height")
+  $model = $m.network($state.snap, ui())
   $rows = []
   for each $row in $model.rows
     $addresses = split($row.addresses, "\n")
