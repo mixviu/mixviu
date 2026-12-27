@@ -463,6 +463,27 @@ $again=new_topic("Lunch")
 answer_to($again,ok({available:true,chatId:"standing"}))
 equal(current().id,nil)
 
+-- A new chat that turns out to be an open one doesn't take that one's refresh.
+for $bad in [false,true]
+  start()
+  open_chat([line(1)],1)
+  notice(1,"lines")
+  answer_ok({list:[row("c",1,1)]})
+  $late=running()
+  equal($late.purpose,"sync")
+  $lookup=new_topic("Lunch")
+  answer_to($lookup,ok({available:true,chatId:nil}))
+  go({kind:"submit",text:"Two",lineId:"two"})
+  answer_ok({id:"email",chatId:"c",lineId:"two",seq:2,state:"delivered"})
+  equal([len(keys($s.panes)),running().ticket],[1,$late.ticket])
+  answer_to($late,if $bad then {rc:10,body:{error_code:"SERVER"}} else ok(page("c",[line(1)],1)) end)
+  equal([current().note,running().purpose],["","meta"])
+  answer_ok({list:[row("c",2,2)]})
+  equal(running().args,{chatId:"c",limit:100})
+  answer_ok(page("c",[line(1),merge(line(2),{lineId:"two",mine:true,text:"Two"})],2))
+  equal([map(current().lines,fn($line)=$line.seq),current().note],[[1,2],""])
+end
+
 -- A list row opened while its first send is in flight joins the same pane.
 start()
 $lookup=new_topic("Lunch")
