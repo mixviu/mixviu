@@ -404,7 +404,7 @@ try
     fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart")
   ]
     $message = rejected($call,"TRUST","--revoked-file /path/to/revoked_signers")
-    expect(contains($message,"copy " .. shell_quote(realpath($inside[1]) .. "/revoked_signers")) and
+    expect(contains($message,"save the current one from " .. published_revocations_url()) and
       len(split($message,$install_command)) == 2 and not contains($message,"Retry with"),"Expected one install command: " .. $message)
   end
   expect(len($fixture.steps) == 0,"A refused revocation list reached the guest")
