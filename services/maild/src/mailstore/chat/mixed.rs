@@ -11,6 +11,10 @@ pub(crate) struct PeerSummary {
     pub name: Option<String>,
 }
 
+/// Most peer lookups for one page. A lookup is only repeated when a chat with a
+/// new peer came in during the last one, so the first is nearly always enough.
+pub(crate) const PEER_LOOKUPS: usize = 8;
+
 pub(crate) struct MixedQuery {
     pub inbox: Option<ContainerId>,
     pub text: Option<String>,
@@ -79,6 +83,7 @@ impl SqliteMailStore {
         let set = account_id_to_setid(account);
         let mut asked = HashSet::new();
         let mut known = HashMap::new();
+        let mut lookups = 0;
         loop {
             match self.mixed_page_at(&set, &query, &asked, &known) {
                 Err(mds::Error::SetNotFound(_)) if query.inbox.is_none() => {
@@ -98,9 +103,16 @@ impl SqliteMailStore {
                     Ok(page) => return Ok(page),
                     // The accounts DB is read with the mail set free: contact
                     // media holds the accounts DB while it opens the set.
-                    Err(keys) => {
-                        known = peers(&keys)?;
-                        asked = keys;
+                    Err(mut keys) => {
+                        if lookups == PEER_LOOKUPS {
+                            return Err(anyhow!(
+                                "New chats keep arriving while the list is read. Try again."
+                            ));
+                        }
+                        lookups += 1;
+                        keys.retain(|key| !asked.contains(key));
+                        known.extend(peers(&keys)?);
+                        asked.extend(keys);
                     }
                 },
             }

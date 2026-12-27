@@ -703,13 +703,15 @@ async fn mixed_query_state_is_shared_across_views_and_tracks_peer_changes() {
     assert_eq!(plain().await.unwrap()["queryState"], plain_state);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn mixed_list_reads_peers_with_the_mail_set_free() {
-    let f = Arc::new(Fixture::new().await);
-    f.send(f.alice, start(BOB, "one")).await;
-    create_account(&f.db, "zoe@example.com");
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let (reader, runtime) = (f.clone(), tokio::runtime::Handle::current());
+/// Reads the chat list while another request adds a chat with a new peer during
+/// each of the first `during` lookups. Returns the page and how many were made.
+async fn mixed_page_while_chats_arrive(
+    f: &Arc<Fixture>,
+    during: usize,
+) -> (anyhow::Result<crate::mailstore::chat::MixedPage>, usize) {
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (reader, count) = (f.clone(), lookups.clone());
+    let runtime = tokio::runtime::Handle::current();
     let page = tokio::task::spawn_blocking(move || {
         reader.store.mixed_page(
             reader.alice,
@@ -721,16 +723,14 @@ async fn mixed_list_reads_peers_with_the_mail_set_free() {
                 mode: crate::mailstore::chat::MixedMode::Chats,
             },
             |keys| {
-                let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                assert_eq!(keys.len(), call + 1);
-                if call == 0 {
-                    // Another request writes to the set, and its peer is new.
+                let lookup = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(keys.len(), 1, "only the new peer is looked up");
+                if lookup < during {
                     let (done, wait) = std::sync::mpsc::channel();
                     let writer = reader.clone();
                     runtime.spawn(async move {
-                        writer
-                            .send(writer.alice, start("zoe@example.com", "two"))
-                            .await;
+                        let peer = format!("new{lookup}@example.com");
+                        writer.send(writer.alice, start(&peer, "hello")).await;
                         done.send(()).unwrap();
                     });
                     wait.recv_timeout(std::time::Duration::from_secs(20))
@@ -741,9 +741,34 @@ async fn mixed_list_reads_peers_with_the_mail_set_free() {
         )
     })
     .await
-    .unwrap()
     .unwrap();
-    assert_eq!((page.total, page.chats.len()), (2, 2));
+    (page, lookups.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_list_reads_peers_with_the_mail_set_free() {
+    use crate::mailstore::chat::PEER_LOOKUPS;
+    let f = Arc::new(Fixture::new().await);
+    f.send(f.alice, start(BOB, "one")).await;
+    for n in 0..=PEER_LOOKUPS {
+        create_account(&f.db, &format!("new{n}@example.com"));
+    }
+    let (page, lookups) = mixed_page_while_chats_arrive(&f, 1).await;
+    let page = page.unwrap();
+    assert_eq!((page.total, page.chats.len(), lookups), (2, 2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_list_gives_up_when_new_chats_never_stop() {
+    use crate::mailstore::chat::PEER_LOOKUPS;
+    let f = Arc::new(Fixture::new().await);
+    f.send(f.alice, start(BOB, "one")).await;
+    for n in 0..=PEER_LOOKUPS {
+        create_account(&f.db, &format!("new{n}@example.com"));
+    }
+    let (page, lookups) = mixed_page_while_chats_arrive(&f, usize::MAX).await;
+    assert!(page.unwrap_err().to_string().contains("Try again"));
+    assert_eq!(lookups, PEER_LOOKUPS);
 }
 
 #[tokio::test]
