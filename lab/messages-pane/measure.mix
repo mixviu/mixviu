@@ -19,7 +19,13 @@ print(join(slice(lines(run_argv_must(["ps","-eo","pid,comm,pcpu","--sort=-pcpu"]
 $chat=$f.jmap_call($n.alex,"Chat/lines").id
 if $group!="cold" and $size>0 then
   $started=monotonic()
-  $f.seed_history($n,$chat,$size)
+  if $group=="states" then
+    for $i=1 to $size
+      $f.line(if $i%2==0 then $n.alex else $n.sam end,$chat,"Fixture history "..$i)
+    end
+  else
+    $f.seed_history($n,$chat,$size)
+  end
   print("CHAT_SEED "..json_encode({count:$size,seconds:monotonic()-$started}))
 end
 $long=contains(["full","append"],$group)
