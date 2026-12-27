@@ -9,6 +9,9 @@ Requires=noded@%i.service maild-prepare@%i.service
 
 [Service]
 ReadWritePaths=@{var}/maild/%i @{run}/maild/%i
+ReadWritePaths=-@{var}/maild-stage/%i
+Environment=MAILD_STAGE_DIRECTORY=@{var}/maild-stage/%i
+ExecStartPre=-/usr/bin/find @{var}/maild-stage/%i -maxdepth 1 -type f -delete
 ExecStartPre=/usr/bin/install -d -m 0750 @{var}/maild/%i
 Environment=STATE_DIRECTORY=@{var}/maild/%i
 ExecStartPre=/usr/bin/install -d -m 0750 @{run}/maild/%i

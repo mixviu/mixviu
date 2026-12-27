@@ -14,7 +14,7 @@ fn rows($text, $accounts)
   $kept = []
   for $line in split($text, "\n")
     if not re_match($line, '^[ \t]*(#.*)?$') then
-      if not re_match($line, '^d[ \t]+[A-Za-z0-9@{}/._-]+[ \t]+0[0-7]{3}[ \t]+[a-z_][a-z0-9_-]*[ \t]+[a-z_][a-z0-9_-]*[ \t]+-$') then
+      if not re_match($line, '^d[ \t]+[A-Za-z0-9@{}/._-]+[ \t]+[02][0-7]{3}[ \t]+[a-z_][a-z0-9_-]*[ \t]+[a-z_][a-z0-9_-]*[ \t]+-$') then
         raise("LAYOUT", "share/layout/host.tmpfiles.conf: expected `d PATH MODE USER GROUP -`, not: " .. $line)
       end
       $fields = re_split($line, '[ \t]+')

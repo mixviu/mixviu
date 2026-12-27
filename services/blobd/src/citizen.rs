@@ -262,7 +262,7 @@ impl Citizen {
             "blob.stat" => self.command_stat(args.as_ref()),
             "blob.path" => self.command_path(args.as_ref()),
             "blob.url" => self.command_url(args.as_ref()),
-            "blob.has" => self.command_has(args.as_ref()),
+            "blob.has" => self.command_has(args.as_ref(), caller),
             "blob.lane.get" => self.command_lane_get(args.as_ref()),
             "blob.pin" => self.command_pin(command, args.as_ref(), true, caller),
             "blob.unpin" => self.command_pin(command, args.as_ref(), false, caller),
@@ -391,13 +391,24 @@ impl Citizen {
                 "This blobd has no byte lane (lane_bind is unset), so it has no URL to give. On this node, read the bytes at the path from blob.path; from another node, blob.fetch the blob there.",
             ));
         };
-        // The URL is only truthful while this node holds the bytes.
+        // The URL is only truthful while this node holds the bytes and
+        // the lane gives them out.
         self.store.path(&hash)?;
+        if !self.store.offered(&hash)? {
+            return Ok(refusal(
+                "private",
+                "This is a private file, so the byte lane doesn't serve it. Ask the service that holds it for a download; on this node, blob.path gives its path.",
+            ));
+        }
         let url = format!("http://{lane}/blob/{}", blob::hex(&hash));
         Ok((0, json!({"url": url}).to_string(), Vec::new()))
     }
 
-    fn command_has(&self, args: Option<&Value>) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
+    fn command_has(
+        &self,
+        args: Option<&Value>,
+        caller: &CallerId,
+    ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let args =
             args.ok_or_else(|| StoreError::BadRequest("blob.has requires a JSON body".into()))?;
         let ids = args
@@ -420,7 +431,18 @@ impl Citizen {
             })?;
             hashes.push(parse_id(id)?);
         }
-        let (present, missing) = self.store.has(&hashes)?;
+        let (mut present, mut missing) = self.store.has(&hashes)?;
+        if *caller != CallerId::Local {
+            // Private files are missing to everyone outside this node.
+            (present, missing) = (Vec::new(), Vec::new());
+            for hash in hashes {
+                if self.store.offered(&hash)? {
+                    present.push(hash);
+                } else {
+                    missing.push(hash);
+                }
+            }
+        }
         let body = json!({
             "present": present.iter().map(reference::blob_id).collect::<Vec<_>>(),
             "missing": missing.iter().map(reference::blob_id).collect::<Vec<_>>(),
@@ -443,14 +465,23 @@ impl Citizen {
                 "This blobd has no byte lane (lane_bind is unset). Ask the other members with blob.has, then blob.lane.get a holder.",
             ));
         };
-        let (present, _) = self.store.has(&[hash])?;
-        if present.is_empty() {
+        if !self.store.offered(&hash)? {
             return Ok(refusal(
                 "not_held",
                 "This node does not hold the blob. Ask the other members with blob.has, then blob.lane.get a holder.",
             ));
         }
         Ok((0, json!({"port": lane.port()}).to_string(), Vec::new()))
+    }
+
+    /// Another node can't pin a private file by its hash: that pin would
+    /// outlive the file's own and then open it to the lane. It reads as a
+    /// blob this node doesn't hold.
+    fn refuse_private(&self, hash: &BlobHash, caller: &CallerId) -> Result<(), StoreError> {
+        if *caller == CallerId::Local || self.store.offered(hash)? {
+            return Ok(());
+        }
+        Err(StoreError::NotPresent(blob::hex(hash)))
     }
 
     fn command_pin(
@@ -468,6 +499,9 @@ impl Citizen {
         })?;
         let hash = blob_arg(Some(args))?;
         let owner = owner_for(command, args, caller);
+        if pin {
+            self.refuse_private(&hash, caller)?;
+        }
 
         let before = self.props_input()?;
         let changed = if pin {
@@ -636,6 +670,7 @@ impl Citizen {
         // If the CAS already has it, pin to the caller and done — the
         // reply is the completion.
         if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true)) {
+            self.refuse_private(&hash, caller)?;
             let before = self.props_input()?;
             let changed = self.store.pin(&hash, &owner)?;
             let mut events = Vec::new();
@@ -1528,6 +1563,41 @@ mod tests {
                 Arc::new(fetcher),
             ),
         )
+    }
+
+    #[test]
+    fn private_files_are_missing_to_other_nodes() {
+        let (_dir, c) = citizen();
+        let hash = mds::blob::hash_bytes(b"private");
+        mds::blob::put(&c.store.blobs_root(), b"private").unwrap();
+        c.store.pin(&hash, "file:person").unwrap();
+        let id = reference::blob_id(&hash);
+        let away = CallerId::Remote {
+            node: "alpha".into(),
+            account: Some("operator".into()),
+        };
+        let ask = |name: &str, body: Value, caller: &CallerId| {
+            let (rc, body, _) = c.dispatch_from(&command(name, "tester", body), caller);
+            (rc, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let many = json!({"blobs": [id]});
+        let one = json!({"blob": id});
+        assert_eq!(ask("blob.has", many.clone(), &CallerId::Local).1["present"], json!([id]));
+        assert_eq!(ask("blob.has", many, &away).1["missing"], json!([id]));
+        assert_eq!(ask("blob.lane.get", one.clone(), &away).1["error"], "not_held");
+        assert_eq!(ask("blob.url", one.clone(), &CallerId::Local).1["error"], "private");
+
+        let never = json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"never stored"))});
+        let absent = ask("blob.pin", never, &away);
+        for name in ["blob.pin", "blob.fetch"] {
+            let (rc, body) = ask(name, one.clone(), &away);
+            assert_eq!(rc, absent.0, "{name}: {body}");
+            assert_eq!(body["hint"], absent.1["hint"], "{name}");
+        }
+        assert_eq!(c.store.stat(&hash).unwrap().pins, ["file:person"]);
+
+        c.store.unpin(&hash, "file:person").unwrap();
+        assert_eq!(ask("blob.pin", one, &away).0, 0);
     }
 
     /// Verified Unix connect options for a socket this test owns.

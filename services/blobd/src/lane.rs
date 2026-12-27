@@ -410,7 +410,7 @@ async fn get_blob(
         return lane_error(StatusCode::BAD_REQUEST, "invalid blob id");
     };
     let root = lane.store.blobs_root();
-    if !matches!(blob::exists(&root, &hash), Ok(true)) {
+    if !matches!(lane.store.offered(&hash), Ok(true)) {
         debug!(blob = hex, method = %method, "lane request: not present");
         return lane_error(StatusCode::NOT_FOUND, "not_present");
     }
@@ -701,9 +701,10 @@ impl Lane {
 
         // Before the first byte: the hash is the identity. If the CAS
         // already holds verified bytes, pin them and answer 200 without
-        // reading the body at all.
+        // reading the body at all. A private file is not such a shortcut:
+        // the uploader has to send the bytes.
         if let Some(expected) = expected
-            && matches!(blob::exists(&self.store.blobs_root(), &expected), Ok(true))
+            && matches!(self.store.offered(&expected), Ok(true))
         {
             return match self.finish_present(&expected, &mime, name.as_deref(), &owner) {
                 Ok(outcome) => {
@@ -1001,6 +1002,7 @@ fn lane_owner(headers: &HeaderMap, peer: SocketAddr) -> String {
         .flatten()
         .and_then(|v| v.to_str().ok())
         .filter(|s| !s.is_empty() && s.len() <= MAX_OWNER_HEADER)
+        .filter(|s| !s.starts_with(crate::core::store::PRIVATE_OWNER_PREFIX))
         .map(str::to_string)
         .unwrap_or_else(|| format!("lane:{}", peer.ip()))
 }
@@ -1441,6 +1443,44 @@ mod tests {
     }
 
     // ---- Gate arm 1: size-forced lane ----
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_private_file_is_absent_from_the_lane() {
+        let (_dir, store, addr) = test_lane(options()).await;
+        let bytes = b"sent to one person";
+        let hash = blob::hash_bytes(bytes);
+        let path = format!("/blob/{}", blob::hex(&hash));
+        let (status, _, _) = request(addr, "PUT", &path, &[("x-mix-owner", "web")], bytes);
+        assert_eq!(status, 201);
+        let (status, _, _) = request(addr, "GET", &path, &[], b"");
+        assert_eq!(status, 200);
+
+        assert!(store.pin(&hash, "file:person").unwrap());
+        let absent = format!("/blob/{}", blob::hex(&blob::hash_bytes(b"never stored")));
+        for method in ["GET", "HEAD"] {
+            let (status, _, body) = request(addr, method, &path, &[], b"");
+            let (other, _, other_body) = request(addr, method, &absent, &[], b"");
+            assert_eq!((status, body), (other, other_body), "{method}");
+            assert_eq!(status, 404, "{method}");
+        }
+
+        // Naming the hash is no way to a pin: only the bytes are.
+        let (status, _, _) = request(addr, "PUT", &path, &[("x-mix-owner", "guess")], b"wrong");
+        assert!(status >= 400, "{status}");
+        let pins = store.stat(&hash).unwrap().pins;
+        assert_eq!(pins, ["file:person", "web"]);
+        // Nor can a lane client make a file private under a reserved name.
+        let other = b"open to all";
+        let other_path = format!("/blob/{}", blob::hex(&blob::hash_bytes(other)));
+        let (status, _, _) = request(addr, "PUT", &other_path, &[("x-mix-owner", "file:x")], other);
+        assert_eq!(status, 201);
+        let (status, _, body) = request(addr, "GET", &other_path, &[], b"");
+        assert_eq!((status, body.as_slice()), (200, other.as_slice()));
+
+        assert!(store.unpin(&hash, "file:person").unwrap());
+        let (status, _, _) = request(addr, "GET", &path, &[], b"");
+        assert_eq!(status, 200);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn arm1_put_32mib_get_back_whole_and_via_two_ranges() {

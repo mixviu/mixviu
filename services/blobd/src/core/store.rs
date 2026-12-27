@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -237,6 +237,10 @@ pub struct StartupReport {
     /// owns deletion.
     pub orphans: Vec<String>,
 }
+
+/// Pin owners that start with this hold private files: see
+/// [`Store::offered`].
+pub const PRIVATE_OWNER_PREFIX: &str = "file:";
 
 /// One `blob.list` row: a reference plus its pin owners.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -962,6 +966,31 @@ impl Store {
         Ok((present, missing))
     }
 
+    /// Whether this node may hand the bytes to anyone who names the hash:
+    /// they are present and no `file:` owner pins them. A file sent to one
+    /// person is read through the service that holds its pin, which knows
+    /// who may; the byte lane and other nodes are told it isn't here.
+    pub fn offered(&self, hash: &BlobHash) -> Result<bool> {
+        if !blob::exists(&self.blobs_root(), hash)? {
+            return Ok(false);
+        }
+        let private: bool = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pins WHERE hash = ?1 AND substr(owner, 1, ?2) = ?3)",
+                params![
+                    blob::hex(hash),
+                    PRIVATE_OWNER_PREFIX.len() as i64,
+                    PRIVATE_OWNER_PREFIX
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(!private)
+    }
+
     // ---- Pins ----
 
     /// Pin `hash` to `owner`. Idempotent; returns whether a pin row
@@ -1678,6 +1707,10 @@ fn shrink_owner_used(tx: &rusqlite::Transaction<'_>, owner: &str, delta: u64) ->
 /// member; the unit's `SupplementaryGroups=blob` is what grants
 /// it), a refused chmod. Never fatal: a private CAS still serves
 /// commands, it just has no same-node zero-copy readers.
+///
+/// The shipped unit sets `RestrictSUIDSGID=yes`, which refuses that chmod,
+/// so there the host layout makes both directories as root and this finds
+/// them right and touches nothing.
 fn apply_cas_group(state_root: &Path, blobs_root: &Path, group: &str) {
     let Some(gid) = group_gid(group) else {
         tracing::warn!(
@@ -1688,7 +1721,10 @@ fn apply_cas_group(state_root: &Path, blobs_root: &Path, group: &str) {
         return;
     };
     for dir in [state_root, blobs_root] {
-        if !dir.is_dir() {
+        let Ok(meta) = fs::metadata(dir) else {
+            continue;
+        };
+        if !meta.is_dir() || (meta.gid() == gid && meta.mode() & 0o7777 == 0o2750) {
             continue;
         }
         let cpath = match std::ffi::CString::new(dir.as_os_str().as_bytes()) {
@@ -1988,7 +2024,6 @@ mod tests {
             Err(StoreError::CorruptInteger { value: -1, .. })
         ));
     }
-    use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
     use tempfile::TempDir;
 
