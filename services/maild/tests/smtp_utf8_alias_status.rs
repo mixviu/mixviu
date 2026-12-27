@@ -143,11 +143,11 @@ async fn queue_wake_during_delivery_pass() -> Result<()> {
     let db = &built.app_state.db;
     let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
     let to = ["recipient@remote.example.net".into()];
-    queue::enqueue(&db.conn, "", &to, hash).await?;
+    queue::enqueue(db, "", &to, hash).await?;
     let (first, _) = timeout(Duration::from_secs(40), listener.accept()).await??;
 
     // The pass has fetched its batch and is waiting for the peer greeting.
-    queue::enqueue(&db.conn, "", &to, hash).await?;
+    queue::enqueue(db, "", &to, hash).await?;
     drop(first);
     timeout(Duration::from_secs(1), listener.accept()).await??;
     Ok(())
@@ -225,7 +225,7 @@ async fn jmap_submission_settled_changes() -> Result<()> {
     let start = changelog::record(&db.conn, owner, "EmailSubmission", id, "created").await?;
     let to = ["first@example.net".into(), "second@example.net".into()];
     let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
-    let queued = queue::enqueue_submission(&db.conn, "", &to, hash, id).await?;
+    let queued = queue::enqueue_submission(db, "", &to, hash, id).await?;
     queue::recipient_result(&db.conn, queued, &to[0], "delivered", "250 Accepted").await?;
     let response = submission::changes(db, owner, json!({"sinceState":start.to_string()})).await?;
     assert_eq!(response["updated"], json!([id]));
@@ -240,6 +240,9 @@ async fn jmap_submission_settled_changes() -> Result<()> {
     let response = submission::changes(db, owner, json!({"sinceState":first_state})).await?;
     assert_eq!(response["updated"], json!([id]));
     assert_eq!(response["newState"], (start + 2).to_string());
+    let response = submission::changes(db, owner, json!({"sinceState":"0"})).await?;
+    assert_eq!(response["created"], json!([id]));
+    assert_eq!(response["updated"], json!([]));
     Ok(())
 }
 
@@ -1699,7 +1702,7 @@ async fn slow_nightly_local_fanout_defers_only_failed_targets_and_retries_withou
             None,
             None,
         )?;
-        maild::smtp::queue::flush(&built.app_state.db.conn).await?;
+        maild::smtp::queue::flush(&built.app_state.db).await?;
         wait_delivered(&built, id).await?;
         assert_eq!(inbox_count(&built, alice)?, before_alice + 1);
         assert_eq!(inbox_count(&built, bob)?, if native { 1 } else { 2 });
@@ -1739,7 +1742,7 @@ async fn slow_nightly_local_fanout_defers_only_failed_targets_and_retries_withou
         .lock()
         .unwrap()
         .execute("DELETE FROM accounts WHERE id=?1", [bob])?;
-    maild::smtp::queue::flush(&built.app_state.db.conn).await?;
+    maild::smtp::queue::flush(&built.app_state.db).await?;
     timeout(Duration::from_secs(65), async {
         loop {
             let results = status(&built, deleted).await?;
@@ -1833,7 +1836,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         None,
         None,
     )?;
-    maild::smtp::queue::flush(&db.conn).await?;
+    maild::smtp::queue::flush(db).await?;
     wait_delivered(&built, first).await?;
     let filed = ms
         .mailbox_by_name(bob, "Filed")?
@@ -1876,8 +1879,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
     Ok(())
 }
 
-// The worker polls every 30s. Give each persisted delivery transition two
-// polls plus scheduling margin, rather than timing the whole SMTP exchange.
+// Allow time for persisted delivery transitions, including maintenance.
 async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) -> Result<T> {
     let mut previous = Vec::new();
     let absolute_deadline = tokio::time::Instant::now() + Duration::from_secs(300);
@@ -1913,8 +1915,8 @@ async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) 
 }
 
 async fn wait_queue_empty(built: &BuiltMaild) -> Result<()> {
-    // delivery_worker polls every 30 seconds. Allow two polls plus a scheduling
-    // margin, as a local retry can enqueue a vacation reply for the next pass.
+    // Allow one maintenance interval plus a scheduling margin. A local retry
+    // can enqueue a vacation reply for the next pass.
     // A terminal receipt (and even a stored DSN) precedes mark_delivered, so
     // neither is a barrier for retiring the queue payload.
     timeout(Duration::from_secs(65), async {
@@ -2064,7 +2066,7 @@ async fn receipt_retention_expires_terminal_submissions_and_cleans_unlinked_outc
     }
     for permanent in [false, true] {
         let id = maild::smtp::queue::enqueue(
-            &built.app_state.db.conn,
+            &built.app_state.db,
             "alice@example.com",
             &["x@remote.example.net".into()],
             hash,

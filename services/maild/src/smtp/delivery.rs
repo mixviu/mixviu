@@ -5,6 +5,7 @@
 
 use std::io::Read;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use hickory_resolver::{Resolver, TokioResolver};
@@ -336,7 +337,12 @@ pub(crate) fn sender_domain_of(addr: &str, default_domain: &str) -> String {
     }
 }
 
-/// Background delivery worker — polls the queue every 30 seconds.
+const DELIVERY_BATCH: i64 = 50;
+// Bound the wait for terminal recovery, cancelled payloads, NDR retries and
+// receipt expiry even when there is no deliverable queue work.
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Background delivery worker — waits for enqueue, a retry or maintenance.
 pub async fn delivery_worker(state: Arc<SmtpState>) {
     tracing::info!("SMTP delivery worker started");
 
@@ -349,26 +355,93 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
     };
 
     loop {
-        match process_queue(&state, &resolver).await {
-            Ok(count) => {
+        let delay = match process_queue(&state, &resolver).await {
+            Ok((count, delay)) => {
                 if count > 0 {
                     tracing::info!(
                         delivered = count,
                         "Queue processing complete: {count} delivered"
                     );
                 }
+                delay
             }
             Err(e) => {
                 tracing::error!(error = %e, "Queue processing error");
+                MAINTENANCE_INTERVAL
             }
-        }
-
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        };
+        wait_for_queue(&state.db, delay).await;
     }
 }
 
-/// Process all ready queue entries.
-async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
+async fn wait_for_queue(db: &db::Db, delay: Duration) {
+    if !delay.is_zero() {
+        // notify_one keeps a permit if enqueue commits while the pass is busy.
+        tokio::select! {
+            _ = db.queue_wake.notified() => {}
+            _ = tokio::time::sleep(delay) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod queue_wait_tests {
+    use super::*;
+
+    async fn queue_db() -> Result<db::Db> {
+        let tmp = tempfile::tempdir()?;
+        let db = db::Db::connect(":memory:", tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        Ok(db)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_queue_waits_until_earliest_retry() -> Result<()> {
+        let db = queue_db().await?;
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO smtp_queue(from_addr,next_retry)
+             VALUES ('',datetime('now','+55 seconds')), ('',datetime('now','+45 seconds'));",
+        )?;
+        let delay = queue::next_retry_delay(&db.conn, None).await?.unwrap();
+        assert!((Duration::from_secs(43)..=Duration::from_secs(45)).contains(&delay));
+        let start = tokio::time::Instant::now();
+        let wait = wait_for_queue(&db, delay);
+        tokio::pin!(wait);
+        assert!(tokio::time::timeout(Duration::from_secs(42), &mut wait).await.is_err());
+        wait.await;
+        assert!(start.elapsed() >= delay);
+        assert!(start.elapsed() < delay + Duration::from_secs(1));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overdue_held_row_waits_for_maintenance() -> Result<()> {
+        let db = queue_db().await?;
+        let id = queue::enqueue(
+            &db,
+            "",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+        ).await?;
+        db.queue_wake.notified().await;
+        db.conn.lock().unwrap().execute(
+            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1", [id],
+        )?;
+        let domains = Some(Vec::new());
+        assert!(queue::fetch_ready_for_delivery(&db.conn, 50, domains.clone()).await?.is_empty());
+        let delay = queue::next_retry_delay(&db.conn, domains).await?;
+        assert_eq!(delay, None);
+        let wait = wait_for_queue(&db, delay.unwrap_or(MAINTENANCE_INTERVAL));
+        tokio::pin!(wait);
+        assert!(tokio::time::timeout(MAINTENANCE_INTERVAL - Duration::from_secs(1), &mut wait).await.is_err());
+        wait.await;
+        assert_eq!(queue::list(&db.conn, 1).await?[0].attempts, 0);
+        Ok(())
+    }
+}
+
+/// Process one batch of ready queue entries and calculate the next wait.
+async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(usize, Duration)> {
     if let Err(error) = queue::retire_terminal(&state.db, &state.mailstore).await {
         tracing::error!(%error, "Terminal queue retirement pending; continuing delivery");
     }
@@ -409,7 +482,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
         Some(domains)
     };
-    let entries = queue::fetch_ready_for_delivery(&state.db.conn, 50, local_domains).await?;
+    let entries =
+        queue::fetch_ready_for_delivery(&state.db.conn, DELIVERY_BATCH, local_domains.clone()).await?;
+    let full_batch = entries.len() as i64 == DELIVERY_BATCH;
     let mut delivered = 0;
 
     for entry in entries {
@@ -442,12 +517,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                 None => Err(anyhow::anyhow!("local retry has no blob hash")),
             };
             match result {
-                Ok(()) => {
+                Ok(reply) => {
                     queue::local_result(
                         &state.db.conn,
                         entry.id,
                         "delivered",
-                        "250 2.0.0 Local delivery completed",
+                        reply,
                     )
                     .await?;
                     if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
@@ -731,7 +806,15 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
     {
         tracing::error!(%error,"NDR retry pass failed; continuing delivery");
     }
-    Ok(delivered)
+    let delay = if full_batch {
+        Duration::ZERO
+    } else {
+        queue::next_retry_delay(&state.db.conn, local_domains)
+            .await?
+            .unwrap_or(MAINTENANCE_INTERVAL)
+            .min(MAINTENANCE_INTERVAL)
+    };
+    Ok((delivered, delay))
 }
 
 /// Commit terminal failure and independent notification ownership together.
@@ -1286,14 +1369,14 @@ where
     // behind a protocol error of our own making, and turned a permanent
     // rejection into something the queue retried for hours. Found by inter-node
     // smoke testing on the WG mesh, 2026-07-14.
-    let mut accepted = 0usize;
+    let mut accepted_reply = None;
     let mut last_reject: Option<String> = None;
     let mut all_rejects_permanent = true;
     for rcpt in recipients {
         send_cmd(writer, &format!("RCPT TO:<{rcpt}>")).await?;
         let resp = read_response(reader).await?;
         if resp.starts_with('2') {
-            accepted += 1;
+            accepted_reply = Some(resp);
         } else {
             // A 4xx is transient (greylisting, over quota, temp DNS): the
             // message should be retried. Only an all-5xx set is a permanent
@@ -1316,7 +1399,7 @@ where
         }
     }
 
-    if accepted == 0 {
+    let Some(accepted_reply) = accepted_reply else {
         // No envelope survived — DATA would be meaningless. Close the
         // transaction cleanly and surface the peer's OWN reason.
         let reason = last_reject.unwrap_or_else(|| "no recipients accepted".to_string());
@@ -1328,7 +1411,7 @@ where
             );
         }
         anyhow::bail!("all recipients rejected by {host}: {reason}");
-    }
+    };
 
     // DATA
     send_cmd(writer, "DATA").await?;
@@ -1365,7 +1448,7 @@ where
     // QUIT
     let _ = send_cmd(writer, "QUIT").await;
 
-    Ok(resp)
+    Ok(accepted_reply)
 }
 
 /// Send an SMTP command.

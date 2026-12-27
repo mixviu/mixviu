@@ -502,7 +502,7 @@ pub async fn deliver(
                     }
                 };
                 let queue_id = crate::smtp::queue::enqueue(
-                    &state.db.conn,
+                    &state.db,
                     mail_from,
                     &remote_addrs,
                     blob_hash,
