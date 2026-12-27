@@ -213,7 +213,7 @@ fn network_panel_text_fits() {
         .find(|line| line.starts_with("model:"))
         .unwrap();
     let mut model: Value = serde_json::from_str(&model_line["model:".len()..]).unwrap();
-    model["count"] = json!("4 interfaces");
+    model["count"] = json!("5 interfaces");
     model["summary"] = json!("Connected via example0 (Ethernet)");
     model["gateway"] = json!("192.0.2.1 on example0");
     model["has_gateway"] = json!(true);
@@ -228,26 +228,31 @@ fn network_panel_text_fits() {
     }]);
     model["has_new_tunnels"] = json!(true);
     model["empty"] = json!(false);
-    model["row_height"] = json!(100);
     model["rows"] = json!([
-        {"id":"one", "cells":[], "name":"example1", "display_name":"example1", "sub":"Ethernet · up",
-         "addresses": IPV4, "address_height":16, "address_lines":[IPV4],
+        {"id":"one", "cells":[], "display_name":"example1", "sub":"Ethernet · up",
+         "address_lines":[IPV4],
          "editable":false, "has_detail":false, "background":"panel.raised"},
-        {"id":"two", "cells":[], "name":"example2", "display_name":"example2", "sub":"Virtual · up",
-         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+        {"id":"two", "cells":[], "display_name":"example2", "sub":"Virtual · up",
          "address_lines":[IPV4, IPV6], "editable":true, "cta":"Configure",
          "has_detail":true, "detail":"default route · networkd: configured",
          "background":"panel.raised"},
-        {"id":"three", "cells":[], "name":"example3", "display_name":"example3", "sub":"Ethernet · down",
-         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+        {"id":"three", "cells":[], "display_name":"example3", "sub":"Ethernet · down",
          "address_lines":[IPV4, IPV6], "editable":false, "has_detail":false,
          "background":"panel.raised"},
-        {"id":"four", "cells":[], "name":"example4", "display_name":"example4", "sub":"Ethernet · up",
-         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+        {"id":"four", "cells":[], "display_name":"example4", "sub":"Ethernet · up",
          "address_lines":[IPV4, "192.0.2.11/24", IPV6, "2001:db8::7/64"], "address_more":"+2 more",
+         "editable":false, "has_detail":false, "background":"panel.raised"},
+        {"id":"no-address", "cells":[], "display_name":"example5", "sub":"Ethernet · down",
+         "address_lines":[],
          "editable":false, "has_detail":false, "background":"panel.raised"}
     ]);
-    let cases = ["link", "wg", "wifi"].map(|editor| {
+    let mut cases = vec![("default", content(SOURCE, None, false))];
+    for (case, editor) in [
+        ("link", "link"),
+        ("wg", "wg"),
+        ("wifi", "wifi"),
+        ("empty wifi", "wifi"),
+    ] {
         let edit = &mut model["edit"];
         for kind in ["link", "wg", "wifi"] {
             edit[format!("is_{kind}")] = json!(editor == kind);
@@ -257,19 +262,44 @@ fn network_panel_text_fits() {
         edit["is_static"] = json!(editor == "link");
         edit["has_pubkey"] = json!(editor == "wg");
         edit["wg_pubkey"] = json!("abcdefghijklmnopqrstuvwxyz0123456789ABCDEF=");
-        edit["has_networks"] = json!(editor == "wifi");
-        edit["show_pass"] = json!(editor == "wifi");
+        edit["has_networks"] = json!(case == "wifi");
+        edit["show_pass"] = json!(case == "wifi");
         edit["pass_value"] = json!("");
         edit["has_undo"] = json!(editor != "wifi");
         edit["has_note"] = json!(true);
         edit["note"] = json!("Configuration will be kept once the link has come up.");
-        edit["networks"] = json!([{
-            "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
-            "info":"WPA2 · −70 dBm", "background":"panel.raised"
-        }]);
+        if case == "wifi" {
+            edit["networks"] = json!([{
+                "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
+                "info":"WPA2 · −70 dBm", "background":"panel.raised"
+            }]);
+        }
+        if case == "empty wifi" {
+            edit["networks"] = json!([]);
+            edit["has_no_networks"] = json!(true);
+            edit["no_networks"] =
+                json!("No wireless networks were found. Scan again to refresh the list.");
+            model["rows"] = json!([]);
+            model["empty"] = json!(true);
+            model["empty_text"] = json!("No network interfaces are available on this system right now.");
+        }
         let source = SOURCE.replace(model_line, &format!("model: {model}"));
-        (editor, content(&source, None, false))
-    });
+        cases.push((case, content(&source, None, false)));
+    }
+    let matches_text = |label: &str, painted: &str, wraps: bool| {
+        let prefix = painted.strip_suffix('…').unwrap_or(painted);
+        painted == label
+            || (!matches!(label, "DNS" | "Default route" | "Close" | "Configure")
+                && !prefix.is_empty()
+                && ((painted != prefix && label.starts_with(prefix))
+                    || (wraps && label.contains(prefix))))
+    };
+    assert!(!matches_text("Network", "…", false));
+    assert!(!matches_text("Network", "…", true));
+    for label in ["DNS", "Default route", "Close", "Configure"] {
+        assert!(!matches_text(label, &format!("{}…", &label[..1]), false));
+    }
+    assert!(matches_text("Network", "Net…", false));
     let base = crate::appearance::fixture("dark", 1.);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
@@ -294,11 +324,23 @@ fn network_panel_text_fits() {
             });
             output.textures_delta.clear();
             let placed = &scene.layout().placed;
-            let nodes = &scene.layout().nodes;
-            assert_eq!(nodes["n_route_v"].left(), nodes["n_dns_v"].left(), "{case}");
-            assert_eq!(nodes["n_route_v"].top(), nodes["n_route_l"].top(), "{case}");
-            assert_eq!(nodes["n_dns_v"].top(), nodes["n_dns_l"].top(), "{case}");
-            if scale == 1. {
+            let populated = matches!(*editor, "link" | "wg" | "wifi");
+            if populated {
+                let nodes = &scene.layout().nodes;
+                assert_eq!(nodes["n_route_v"].left(), nodes["n_dns_v"].left(), "{case}");
+                assert_eq!(nodes["n_route_v"].top(), nodes["n_route_l"].top(), "{case}");
+                assert_eq!(nodes["n_dns_v"].top(), nodes["n_dns_l"].top(), "{case}");
+                let no_address = placed
+                    .iter()
+                    .find(|item| item.id == "n_row" && item.key.contains("#no-address/"))
+                    .expect("no-address card is placed");
+                if placed.iter().any(|item| {
+                    item.key.starts_with(&no_address.key) && item.id.starts_with("n_addr")
+                }) {
+                    failures.push(format!("{case}: no-address card has an address slot"));
+                }
+            }
+            if populated && scale == 1. {
                 eprintln!(
                     "{case}: {:?}",
                     placed
@@ -313,6 +355,8 @@ fn network_panel_text_fits() {
             }
             let mut address_lines = Vec::new();
             let mut capped_lines = 0;
+            let mut empty_lines = 0;
+            let mut no_network_lines = 0;
             let mut checked = vec![false; output.shapes.len()];
             let mut ink_rects = Vec::new();
             for (i, item) in placed.iter().enumerate() {
@@ -346,11 +390,9 @@ fn network_panel_text_fits() {
                         continue;
                     }
                     let painted = text.galley.job.text.as_str();
-                    let prefix = painted.strip_suffix('…').unwrap_or(painted);
-                    let matches = painted == label
-                        || (painted != prefix && label.starts_with(prefix))
-                        || (flag(node, "wrap") && label.contains(prefix));
-                    if !matches || !item.rect.contains(text.pos + text.galley.size() * 0.5) {
+                    if !matches_text(label, painted, flag(node, "wrap"))
+                        || !item.rect.contains(text.pos + text.galley.size() * 0.5)
+                    {
                         continue;
                     }
                     *checked = true;
@@ -397,6 +439,12 @@ fn network_panel_text_fits() {
                     if item.key.contains("#four/") && item.id.starts_with("n_addr_") {
                         capped_lines += 1;
                     }
+                    if item.id == "n_empty" {
+                        empty_lines += 1;
+                    }
+                    if item.id == "f_none" {
+                        no_network_lines += 1;
+                    }
                 }
                 if !found {
                     failures.push(format!("{case}: missing {label:?} in {}", item.key));
@@ -413,18 +461,28 @@ fn network_panel_text_fits() {
                     ));
                 }
             }
-            if address_lines.len() != 2
-                || (scale == 1. && address_lines[0] != IPV4)
-                || (scale >= 2. && !address_lines[1].ends_with('…'))
+            if populated
+                && (address_lines.len() != 2
+                    || (scale <= 1.5 && address_lines[0] != IPV4)
+                    || (scale >= 2. && !address_lines[1].ends_with('…')))
             {
                 failures.push(format!(
                     "{case}: expected two address lines, got {address_lines:?}"
                 ));
             }
-            if capped_lines != 5 {
+            if populated && capped_lines != 5 {
                 failures.push(format!(
                     "{case}: expected four addresses and the overflow line"
                 ));
+            }
+            if *editor == "empty wifi" {
+                let minimum_lines = if scale >= 2. { 2 } else { 1 };
+                if empty_lines < minimum_lines {
+                    failures.push(format!("{case}: empty panel message did not fit"));
+                }
+                if no_network_lines < minimum_lines {
+                    failures.push(format!("{case}: no-networks message did not fit"));
+                }
             }
         }
     }

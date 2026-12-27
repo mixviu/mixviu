@@ -50,7 +50,7 @@ w_pub_l: {"color":"panel.muted","hidden":"= not $model.edit.has_pubkey","size":1
 w_pub: {"color":"panel.foreground","hidden":"= not $model.edit.has_pubkey","size":11,"text":"= $model.edit.wg_pubkey","widget":"text","wrap":true}
 e_wifi: {"children":["f_scan","f_none","f_list","f_pass_l","f_pass"],"gap":6,"hidden":"= not $model.edit.is_wifi","widget":"column"}
 f_scan: {"button_style":"panel","label":"= $model.edit.scan_label","on_click":"net_wifi_scan","widget":"button"}
-f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","size":12,"text":"= $model.edit.no_networks","widget":"text"}
+f_none: {"color":"panel.muted","hidden":"= not $model.edit.has_no_networks","size":12,"text":"= $model.edit.no_networks","widget":"text","wrap":true}
 f_list: {"gap":"design.panel_card_gap","hidden":"= not $model.edit.has_networks","on_click":"net_wifi_pick","row":"f_row","row_fit":true,"row_height":1,"rows":"= $model.edit.networks","scroll":false,"widget":"list"}
 f_row: {"align":"center","background":"= $item.background","children":["f_col"],"hover":"panel.hover","padding_x":8,"padding_y":7,"radius":6,"widget":"row"}
 f_col: {"children":["f_ssid","f_info"],"fill":true,"gap":2,"widget":"column"}
@@ -75,15 +75,15 @@ e_undo: {"button_style":"panel","hidden":"= not $model.edit.has_undo","label":"=
 e_btn_fill: {"widget":"spacer"}
 e_close: {"button_style":"panel","label":"= $model.edit.close_label","on_click":"net_close","widget":"button"}
 e_note: {"color":"panel.foreground","hidden":"= not $model.edit.has_note","size":12,"text":"= $model.edit.note","widget":"text","wrap":true}
-n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"= $model.empty_text","widget":"text"}
+n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"= $model.empty_text","widget":"text","wrap":true}
 n_list: {"fill":true,"gap":"design.panel_card_gap","hidden":"= $model.empty","on_click":"net_row","context_menu":[{"label":"Connection details…","id":"net_row"}],"row":"n_row","row_fit":true,"row_height":1,"rows":"= $model.rows","scroll":false,"widget":"list"}
 n_row: {"align":"center","background":"= $item.background","children":["n_dot","n_col","n_cta"],"gap":10,"hover":"panel.hover","padding_x":12,"padding_y":"= $item.has_detail ? 9 : 16","radius":10,"widget":"row"}
 n_dot: {"color":"= $item.dot","size":12,"text":"●","widget":"text"}
 n_col: {"children":["n_name","n_sub","n_addr","n_detail"],"fill":true,"gap":2,"widget":"column"}
 n_name: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"= $item.display_name","widget":"text"}
 n_sub: {"color":"panel.muted","elide":true,"size":12,"text":"= $item.sub","widget":"text"}
-n_addr: {"align_self":"stretch","children":["n_addr_1","n_addr_2","n_addr_3","n_addr_4","n_addr_more"],"shrink":0,"widget":"column"}
-n_addr_1: {"color":"panel.foreground","elide":true,"min_height":16,"size":12,"text":"= $item.address_lines[0]","widget":"text"}
+n_addr: {"align_self":"stretch","children":["n_addr_1","n_addr_2","n_addr_3","n_addr_4","n_addr_more"],"hidden":"= $item.address_lines[0] == nil","shrink":0,"widget":"column"}
+n_addr_1: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[0] == nil","min_height":16,"size":12,"text":"= $item.address_lines[0] ?? ''","widget":"text"}
 n_addr_2: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[1] == nil","min_height":16,"size":12,"text":"= $item.address_lines[1] ?? ''","widget":"text"}
 n_addr_3: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[2] == nil","min_height":16,"size":12,"text":"= $item.address_lines[2] ?? ''","widget":"text"}
 n_addr_4: {"color":"panel.foreground","elide":true,"hidden":"= $item.address_lines[3] == nil","min_height":16,"size":12,"text":"= $item.address_lines[3] ?? ''","widget":"text"}

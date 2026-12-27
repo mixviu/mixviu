@@ -46,7 +46,8 @@ $SNAP = {
     {ifname: "eth0", index: 2, loopback: false, up: true, wireless: false},
     {ifname: "hd0", index: 3, loopback: false, up: true, wireless: false},
     {ifname: "wlan0", index: 4, loopback: false, up: true, wireless: true},
-    {ifname: "wg0", index: 5, loopback: false, up: true, wireless: false}],
+    {ifname: "wg0", index: 5, loopback: false, up: true, wireless: false},
+    {ifname: "example\nlink", index: 6, loopback: false, up: true, wireless: true}],
   addresses: [
     {ifname: "eth0", family: "inet6", address: "2001:db8::7", prefix: 64},
     {ifname: "eth0", family: "inet", address: "198.51.100.7", prefix: 24},
@@ -55,7 +56,8 @@ $SNAP = {
     {ifname: "eth0", family: "inet6", address: "2001:db8::9", prefix: 64},
     {ifname: "eth0", family: "inet6", address: "2001:db8::a", prefix: 64},
     {ifname: "wlan0", family: "inet", address: "192.0.2.10", prefix: 24}],
-  kinds: {lo: "virtual", eth0: "ether", hd0: "ether", wlan0: "wlan", wg0: "wireguard"},
+  kinds: {lo: "virtual", eth0: "ether", hd0: "ether", wlan0: "wlan", wg0: "wireguard", "example\nlink": "wlan"},
+  networkd: {"example\nlink": {admin: "configured", ssid: "Example\r\nNet"}},
   routes: []
 }
 
@@ -296,14 +298,18 @@ try
     NET_FIXTURE_DIR: $tmp, HOSTD_FIXTURE_DIR: $tmp .. "/hostd"})
 
   -- Setup: every link offers its action without a grant.
-  $m = wait_rows("the first published model", 4)
+  $m = wait_rows("the first published model", 5)
   $actions = {}
   for each $row in $m.rows
     $actions[$row.id] = $row.action
   end
-  check(deep_eq($actions, {"if_eth0": "link", "if_hd0": "link", "if_wlan0": "wifi", "if_wg0": "wg"}), "row actions: " .. json_encode($actions))
+  check(deep_eq($actions, {"if_eth0": "link", "if_hd0": "link", "if_wlan0": "wifi", "if_wg0": "wg", "if_example\nlink": "wifi"}), "row actions: " .. json_encode($actions))
+  $display = filter($m.rows, fn($row) = $row.id == "if_example\nlink")[0]
+  check($display.display_name == "example link" and $display.sub == "Wireless · up · Example Net", "published link name and state stay on one line")
   $eth = filter($m.rows, fn($row) = $row.id == "if_eth0")[0]
   check(deep_eq($eth.address_lines, ["198.51.100.7/24", "198.51.100.8/24", "2001:db8::7/64", "2001:db8::8/64"]) and $eth.address_more == "+2 more", "eth0 shows four addresses in display order and the remaining count")
+  $dhcp = filter($m.rows, fn($row) = $row.id == "if_hd0")[0]
+  check(deep_eq($dhcp.address_lines, []) and $dhcp.address_more == "", "hd0 has no address lines")
 
   -- A: a UI row opens its editor; static; a typed address; Apply; receipt.
   reply_for("net.link.apply", {ok: true, body: {receipt: "rc-1"}})
@@ -426,6 +432,12 @@ try
   wait_edit("connected", "note", "Connected: hostd kept the change.")
   $w = calls("net.wifi.connect")
   check(length($w) == 1 and $w[0].body.passphrase == "s3cret-passphrase" and $w[0].body.device == "wlan0" and $w[0].body.ssid == "home", "the Wi-Fi write hostd received: " .. json_encode($w))
+  expect_rc(panel_event("net_wifi_pick", "f_list", "click", {id: "ssid_1"}), 0, "pick the multiline SSID")
+  expect_rc(panel_event("net_apply", "e_apply", "click"), 0, "connect to the open network")
+  wait_calls("net.wifi.connect", 2)
+  wait_edit("open network connected", "note", "Connected: hostd kept the change.")
+  $w = calls("net.wifi.connect")
+  check($w[1].body.ssid == "cafe\nannex" and $w[1].body.passphrase == nil, "the Wi-Fi write retains the raw SSID")
   for each $pub in published()
     check(not contains(json_encode($pub), "s3cret-passphrase"), "the passphrase reached a published model")
   end

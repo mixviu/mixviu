@@ -49,7 +49,7 @@ fn panel_model()
   $model = $m.network($state.snap, ui())
   $rows = []
   for each $row in $model.rows
-    $addresses = split($row.addresses, "\n")
+    $addresses = ($row.addresses == "" or $row.addresses == $m.text("net_no_addresses")) ? [] : split($row.addresses, "\n")
     $row.address_lines = slice($addresses, 0, min(4, length($addresses)))
     $row.address_more = length($addresses) > 4 ? "+" .. to_string(length($addresses) - 4) .. " more" : ""
     $row.display_name = single_line($row.name)
