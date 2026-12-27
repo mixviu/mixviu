@@ -269,8 +269,10 @@ fn stationary_right_press_after_left_target_dies() {
     let events = &h.extra_clients[b].state.buttons;
     assert!(
         matches!(events.as_slice(), [(_, BTN_RIGHT, true, _)]),
-        "{events:?}"
+        "A {:?}, B {events:?}",
+        h.client.state.buttons
     );
+    assert_eq!(h.client.state.buttons.len(), 1);
     route(&mut h, |lp| {
         let pointer = lp.state.seat.seat.get_pointer().unwrap();
         let serial = pointer.with_grab(|serial, _| serial).unwrap();
@@ -353,10 +355,14 @@ fn lock_cycle(press_before_lock: bool, release_before_unlock: bool) {
     h.roundtrip();
     assert!(pointer.current_focus().is_none());
     // wl_pointer.leave without a same-frame enter resets client button state.
-    assert!(h.client.state.pointer_events.starts_with(&[(0, "leave"), (0, "frame")]));
+    let events = &h.client.state.pointer_events;
+    assert!(events.starts_with(&[(0, "leave"), (0, "frame")]));
     if !press_before_lock {
         // Between acceptance and policy entry there is no lock surface.
+        // Press over bare canvas, outside the window hidden by the lock.
+        pointer.set_location((1700.0, 900.0).into());
         route(&mut h, |lp| button(lp, BTN_LEFT, true, 2));
+        assert!(pointer.current_focus().is_none());
     }
     assert_eq!(pointer.current_pressed(), [BTN_LEFT]);
     let output = h.wire.inner.output.name();
@@ -425,7 +431,8 @@ fn agent_pointer_off_after_destruction_allows_a_fresh_click() {
     let mut h = close_while_pressed(Agent, &[BTN_LEFT]);
     let b = map_other_client(&mut h);
     route(&mut h, policy_host::input::pointer_off);
-    let agent = h.wire.state.seat.agent.as_ref().unwrap().get_pointer().unwrap();
+    let seats = &h.wire.state.seat;
+    let agent = seats.agent.as_ref().unwrap().get_pointer().unwrap();
     assert!(agent.current_focus().is_none());
     assert!(agent.current_pressed().is_empty());
     over_window(&mut h, Agent, |_| {});
@@ -473,6 +480,9 @@ fn destroying_a_move_resize_or_drag_origin_does_not_target_the_next_window() {
         assert!(!h.wire.state.dnd.for_seat(Human).active);
         assert!(h.comp().interactive.is_none_or(|grab| grab.ended));
         assert_eq!(h.extra_clients[b].state.clipboard.drag_events, 0);
+        // The explicit grab started on A and there was never motion to B.
+        // A synthetic pointer crossing here would target B during teardown.
+        assert!(h.extra_clients[b].state.enter_serial.is_none(), "{kind}");
         assert_eq!(h.extra_clients[b].state.buttons, []);
         next_click(&mut h, Human);
         assert_click(&h.extra_clients[b].state.buttons);
