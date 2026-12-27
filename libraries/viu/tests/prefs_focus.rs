@@ -109,14 +109,21 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
     };
     done(&runtime);
     let mut send = |command: &str, body| {
-        runtime.event(command.into(), body).unwrap();
+        if command == "prefs.intent" {
+            runtime.event(command.into(), body).unwrap();
+        } else {
+            runtime.notify(command.into(), body).unwrap();
+        }
         done(&runtime)
     };
     send("prefs.notice", json!({"command":"bus.connected"}));
-    let complete = |body: Value| {
+    let complete = |body: Value, expected_change: &Value| {
         let job = pending.try_recv().unwrap();
         assert_eq!(job["id"], "prefs-work");
         assert_eq!(job["args"]["op"], body["op"]);
+        if body["op"] == "write" {
+            assert_eq!(job["args"]["request"]["changes"][row], *expected_change);
+        }
         json!({"tag":{"id":job["id"],"owner":job["owner"]},"rc":0,"body":body})
     };
     let read = |revision: usize, value: &Value| {
@@ -125,7 +132,7 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
     };
     let mut first = read(1, &initial);
     first["catalog"] = settings::registry::describe(Some("email"));
-    let model = send("viu.job.completed", complete(first));
+    let model = send("viu.job.completed", complete(first, &Value::Null));
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
@@ -148,8 +155,16 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
         .unwrap_or_else(|| panic!("Tab did not reach {row}"));
     let apply = |view: &mut SceneView, model, phase| {
         view.apply_model(model).unwrap();
-        frame(&ctx, view, key, false);
-        assert_eq!(focus(), Some(id), "{row} lost focus during {phase}");
+        let (current, _) = frame(&ctx, view, key, false);
+        let item = view.model()["values"]["browser"]["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["rows"].as_array().unwrap())
+            .find(|r| r["id"] == row)
+            .unwrap();
+        assert_eq!(focus(), Some(id), "{phase} frame: {item}");
+        assert_eq!(current, Some(role));
     };
     for value in expected {
         let (_, events) = frame(&ctx, &mut view, key, true);
@@ -160,9 +175,9 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
         apply(&mut view, model, "edit");
     }
     for (i, value) in expected.iter().enumerate() {
-        let accepted = complete(json!({"op":"write","answer":{}}));
+        let accepted = complete(json!({"op":"write","answer":{}}), value);
         apply(&mut view, send("viu.job.completed", accepted), "write");
-        let reply = complete(read(i + 2, value));
+        let reply = complete(read(i + 2, value), &Value::Null);
         apply(&mut view, send("viu.job.completed", reply), "read");
     }
 }
