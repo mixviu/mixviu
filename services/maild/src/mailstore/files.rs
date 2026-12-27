@@ -49,7 +49,12 @@ pub(crate) struct ChatFile {
 pub(crate) const RECORD_TYPE: &str = "application/vnd.mixviu.files+json";
 
 pub(crate) fn record(files: &[ChatFile]) -> String {
-    let entries: Vec<_> = files
+    entries(files).to_string()
+}
+
+/// Files as clients and records name them.
+pub(super) fn entries(files: &[ChatFile]) -> serde_json::Value {
+    files
         .iter()
         .map(|file| {
             serde_json::json!({
@@ -57,8 +62,7 @@ pub(crate) fn record(files: &[ChatFile]) -> String {
                 "type": file.kind, "size": file.size,
             })
         })
-        .collect();
-    serde_json::Value::from(entries).to_string()
+        .collect()
 }
 
 /// The names in a message's record, for search. A record may come from a

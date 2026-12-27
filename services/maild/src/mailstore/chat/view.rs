@@ -331,13 +331,17 @@ impl SqliteMailStore {
                     .body_text(0)
                     .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
-                let line = json!({
+                let mut line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
                     "id": row.get::<_, String>(2).map_err(sql)?,
                     "mine": row.get::<_, bool>(3).map_err(sql)?,
                     "state": row.get::<_, LineState>(4).map_err(sql)?,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
+                let files = files::of_line(db, id, seq)?;
+                if !files.is_empty() {
+                    line["files"] = files::entries(&files);
+                }
                 bytes += serde_json::to_vec(&line)
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()

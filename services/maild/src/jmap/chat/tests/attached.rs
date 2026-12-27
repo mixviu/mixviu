@@ -101,7 +101,7 @@ async fn a_line_with_a_file_and_no_text_is_sent_and_found_by_its_name() {
 
     for account in [f.alice, f.bob] {
         let copy = f.copies(account)[0];
-        let blob = f.store.get_email(account, copy).unwrap().unwrap().blob;
+        let blob = f.store.get_email(account, copy).unwrap().blob_hash;
         let raw = f.store.mds().get_blob(&blob).unwrap();
         let message = parse(&raw).unwrap();
         assert_eq!(message.body_text(0).unwrap(), "");
@@ -113,10 +113,24 @@ async fn a_line_with_a_file_and_no_text_is_sent_and_found_by_its_name() {
         );
         assert_eq!(message.attachment_count(), 1);
     }
+    for account in [f.alice, f.bob] {
+        let args = json!({"chatId": line["chatId"], "after": 0});
+        let page = f.chat_call(account, "Chat/lines", args).await.unwrap();
+        assert_eq!(page["lines"][0]["text"], "");
+        assert_eq!(
+            page["lines"][0]["files"],
+            json!([{"blob": file["blob"], "name": "Käse holiday.pdf", "type": "text/plain", "size": 5}])
+        );
+    }
+    f.send(f.alice, start(BOB, "no files")).await;
+    let args = json!({"chatId": line["chatId"], "after": 1});
+    let page = f.chat_call(f.bob, "Chat/lines", args).await.unwrap();
+    assert_eq!(page["lines"][0]["text"], "no files");
+    assert!(page["lines"][0].get("files").is_none());
     let find = |text: &'static str| {
         let f = &s.f;
         async move {
-            let args = json!({"filter":{"text":text},(PROPERTY):{"show":"all"}});
+            let args = json!({"filter":{"text":text},(PROPERTY):{"show":"chats"}});
             let page = email::query(&f.db, &f.store, f.bob, args).await.unwrap();
             page["ids"].as_array().unwrap().len()
         }
@@ -181,7 +195,7 @@ async fn a_line_in_the_trash_gives_no_right_but_keeps_its_file() {
     let f = &s.f;
     let file = s.upload(f.bob, "a", b"bytes").await;
     let line = f.send(f.bob, with_files(ALICE, "", &[&file])).await;
-    let patch = json!({"update":{line["chatId"].as_str().unwrap(): {"trashTo": 1}}});
+    let patch = json!({"update":{(line["chatId"].as_str().unwrap()): {"trashTo": 1}}});
     let set = f.chat_call(f.alice, "Chat/set", patch).await.unwrap();
     assert!(set["updated"].is_object(), "{set}");
     f.refuse(f.alice, with_files(BOB, "", &[&file])).await;
