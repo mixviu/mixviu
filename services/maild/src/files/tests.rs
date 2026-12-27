@@ -22,6 +22,10 @@ pub(crate) struct Testing {
     pub slow: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     /// Pretend that the disk has this much free space.
     pub free: Mutex<Option<u64>>,
+    /// Each removal of a staging file takes this much longer.
+    pub removal: Mutex<Duration>,
+    /// Pretend that a new staging file can't have its permissions.
+    pub no_mode: AtomicBool,
     /// Pretend that the disk is full after this many bytes of an upload.
     pub full_after: Mutex<Option<u64>>,
 }
@@ -42,6 +46,10 @@ impl Testing {
     pub fn slow(&self, name: &'static str) {
         let thread = std::thread::current().id();
         self.slow.lock().unwrap().push((name, thread));
+        if name == "remove_file" {
+            let longer = *self.removal.lock().unwrap();
+            std::thread::sleep(longer);
+        }
     }
 
     /// Stop there once, or with None no more.
@@ -914,6 +922,33 @@ async fn a_staging_file_is_never_removed_on_an_async_thread() {
     let late = b.send(1000, late).await;
     assert!(matches!(late, Err(FileError::Slow)));
     gone(6);
+}
+
+/// So a retry never meets what is left of its first try.
+#[tokio::test]
+async fn a_failed_upload_is_answered_after_its_file_is_gone() {
+    let b = Bench::new();
+    *b.files.testing.removal.lock().unwrap() = Duration::from_millis(200);
+    let nothing_left = || {
+        assert_eq!(std::fs::read_dir(&b.files.stage).unwrap().count(), 0);
+        assert_eq!(b.files.coming(), (0, 0));
+    };
+    let short = b.send(1000, chunks(&[500])).await;
+    assert!(matches!(short, Err(FileError::Incomplete)));
+    nothing_left();
+
+    // An account without a store has no table of holds.
+    let nobody = SetId(uuid::Uuid::new_v4());
+    let (owner, name, kind) = (b.owner.clone(), "a".into(), "text/plain".into());
+    let all = chunks(&[1000]);
+    let not_held = b.files.upload(nobody, owner, name, kind, 1000, all);
+    assert!(matches!(not_held.await, Err(FileError::Other(_))));
+    nothing_left();
+
+    b.files.testing.no_mode.store(true, Ordering::Relaxed);
+    let no_mode = b.send(1000, chunks(&[1000])).await;
+    assert!(matches!(no_mode, Err(FileError::Other(_))));
+    nothing_left();
 }
 
 /// The client goes away while the one thread for slow work has other work.
