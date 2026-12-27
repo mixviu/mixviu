@@ -337,7 +337,7 @@ fn a_fault_while_opening_names_the_line_that_failed() {
             let _ = tx.send(());
         }),
         // Success with a body that is not a map: no service sends it.
-        Some(Box::new(|| std::rc::Rc::new(Editor(0, json!("odd"))))),
+        Some(Box::new(|| std::rc::Rc::new(Answering(0, json!("odd"), ("edit", "edit.open"))))),
     );
     runtime
         .load(viu::runtime::Program {
