@@ -268,30 +268,41 @@ fn the_bar_of_a_list_stays_clear_of_the_bar_of_the_text_above_it() {
 #[test]
 fn a_list_below_more_text_than_fits_can_still_be_reached() {
     let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
-    for layout in ["inline", "selectable", "grid"] {
+    for layout in ["inline", "selectable", "grid", "shortcuts"] {
         let mut h = fixture("gold", "", Value::Null, choices());
         h.state_mut().widget.initial["body"] = json!(text);
-        h.state_mut().widget.initial["row_layout"] = json!(layout);
-        h.state_mut().widget.initial["items"] = (0..60)
-            .map(|i| {
-                json!({"label":format!("Item {i}"),"choices":[
-                    {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
-            })
-            .collect();
+        if layout == "shortcuts" {
+            h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+        } else {
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+            h.state_mut().widget.initial["items"] = (0..60)
+                .map(|i| {
+                    json!({"label":format!("Item {i}"),"choices":[
+                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                })
+                .collect();
+        }
+        let row = |h: &Harness<'static, Fixture>, i: usize| {
+            if layout == "shortcuts" {
+                h.get_by_label(&format!("Command {i}")).rect()
+            } else {
+                h.state().widgets.geometry[&format!("dialog.choice.open-{i}")]
+            }
+        };
         h.run_steps(4);
         let save = h.get_by_label("Save").rect();
         let dialog = h.state().widgets.geometry["dialog"];
         // Over the text the wheel brings up the list, then over the list its rows.
         wheel_down(&mut h, dialog.center());
         if layout != "inline" {
-            let first = h.state().widgets.geometry["dialog.choice.open-0"];
+            let first = row(&h, 0);
             assert!(
                 first.bottom() <= save.top(),
                 "{layout}: {first:?} below {save:?}"
             );
             wheel_down(&mut h, first.center());
         }
-        let last = h.state().widgets.geometry["dialog.choice.open-59"];
+        let last = row(&h, 59);
         assert!(
             last.bottom() <= save.top(),
             "{layout}: {last:?} below {save:?}"
@@ -379,11 +390,19 @@ fn a_short_dialog_keeps_the_footer_below_a_single_shortcut_list() {
     h.state_mut().widget.initial["footer"] = json!("The end");
     reopen(&mut h);
     h.run_steps(4);
+    let bars = h
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .count();
     let row = h.get_by_label("Command 3").rect();
     let footer = h.get_by_label("The end").rect();
+    let save_before = h.get_by_label("Save").rect();
     wheel_down(&mut h, row.center());
     let last = h.get_by_label("Command 59").rect();
     let save = h.get_by_label("Save").rect();
+    let dialog = h.state().widgets.geometry["dialog"];
+    assert!(dialog.contains_rect(footer));
+    assert_eq!(save, save_before);
+    assert_eq!(bars, 1);
     assert_eq!(h.get_by_label("The end").rect(), footer);
     assert!(
         last.bottom() <= footer.top() && footer.bottom() <= save.top(),
