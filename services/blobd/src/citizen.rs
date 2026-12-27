@@ -371,11 +371,11 @@ impl Citizen {
         caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let hash = blob_arg(args)?;
-        let stat = if *caller == CallerId::Local || self.store.offered(&hash)? {
-            self.store.stat(&hash)?
-        } else {
-            StatInfo::default()
-        };
+        // Read, then ask: a file that turns private between the two is hidden.
+        let mut stat = self.store.stat(&hash)?;
+        if *caller != CallerId::Local && !self.store.offered(&hash)? {
+            stat = StatInfo::default();
+        }
         let body = json!({
             "present": stat.present,
             "size": stat.size,
