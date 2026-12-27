@@ -25,6 +25,10 @@ end
 fn file_fields($file)
   return {blob:$file.blob,name:$file.name,type:$file.type,size:$file.size}
 end
+-- The other person chooses their own line IDs, and may choose one of mine.
+fn line_key($line)
+  return (if $line.mine then "mine:" else "theirs:" end)..$line.lineId
+end
 fn row($r,$detail)
   need(type($r)=="map" and id_ok($r.id) and id_ok($r.kind) and string_ok($r.topic,65536))
   need(seq_ok($r.lastSeq) and seq_ok($r.newestSeq) and $r.newestSeq<=$r.lastSeq and seq_ok($r.unread))
@@ -54,8 +58,8 @@ fn page($r,$args)
     need(id_ok($line.lineId) and id_ok($line.id) and type($line.mine)=="bool" and state_ok($line.state))
     need(string_ok($line.text,65536) and id_ok($line.at) and byte_length($line.at)<=64)
     need(files_ok($line.files ?? []))
-    need($ids[$line.lineId]==nil)
-    $ids[$line.lineId]=true
+    need($ids[line_key($line)]==nil)
+    $ids[line_key($line)]=true
     $lower=$line.seq
   end
   need(not $r.more or $args.limit==0 or len($r.lines)>0)

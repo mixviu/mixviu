@@ -164,6 +164,9 @@ finally
   kill($server)
   remove_dir($root)
 end
+-- Shown as saved: no folders, control or direction marks.
+$shown=require("chat-scene.mix")
+equal(map(["../../plan.pdf","/etc/passwd","C:\\tmp\\x.txt","a\u{202e}b.txt","///"],fn($name)=$shown.file_name($name)),["plan.pdf","passwd","x.txt","ab.txt","File"])
 print("chat files: transfers, names, refusals and leftovers pass")
 
 -- The owner's queue.
@@ -222,7 +225,9 @@ chat_owner_session("local")
 equal(chat_owner_actions().files,true)
 equal(chat_owner_command("email.chat.attach",{paths:["relative"]}).rc,10)
 equal(chat_owner_command("email.chat.attach",{paths:map([1,2,3,4,5,6,7,8,9,10,11],fn($n)="/tmp/"..to_string($n))}).rc,10)
+equal(chat_owner_actions().detach,false)
 equal(chat_owner_command("email.chat.attach",{paths:["/tmp/a","/tmp/b","/tmp/c","/tmp/a"]}).rc,0)
+equal(chat_owner_actions().detach,true)
 -- Two at a time, each job told a path and never the content.
 equal(map($started,fn($job)=delete($job.args.args,"part")),[{path:"/tmp/a",file:nil,dir:nil},{path:"/tmp/b",file:nil,dir:nil}])
 equal(states(),["adding","adding","adding"])
@@ -284,6 +289,8 @@ $before=$chat_state
 $offer=$wire_sessions.local
 $wire_sessions.local.raw.accounts.server.accountCapabilities=delete($offer.raw.accounts.server.accountCapabilities,$owned_chat_files.capability())
 chat_owner_session("local")
+equal([chat_owner_actions().files,chat_owner_actions().detach],[false,true])
+equal([chat_owner_info().files,chat_owner_info().transfers],[["ready","ready"],["saved"]])
 equal(chat_owner_command("email.chat.send",{text:"See these"}).body.message,"This account can’t use files in chats. Remove them first.")
 chat_owner_update({kind:"submit",text:"See these",lineId:"without"})
 equal(pane().pending,nil)
@@ -301,6 +308,16 @@ chat_owner_command("email.chat.attach",{paths:["/tmp/later"]})
 chat_owner_forget("local")
 equal($stopped[len($stopped)-1],$started[6].id)
 equal([$chat_moves.running,$chat_moves.waiting],[{},[]])
+-- One file opened from two lines: the second waits and finds it in the cache.
+$from=len($started)
+for $n=1 to 2
+  $chat_moves.waiting=push($chat_moves.waiting,{kind:"file_open",account:"local",ticket:"same"..to_string($n),file:$file})
+end
+chat_moves_pump()
+equal([len($started)-$from,len($chat_moves.waiting)],[1,1])
+finish($started[$from].id,{rc:0,body:{path:"/tmp/x"}})
+equal([len($started)-$from,len($chat_moves.waiting)],[2,0])
+finish($started[$from+1].id,{rc:0,body:{path:"/tmp/x"}})
 -- Two for each account and four in all; one account’s big files hold up nobody.
 $wire_sessions.other=$offer;$wire_sessions.third=$offer
 $from=len($started)

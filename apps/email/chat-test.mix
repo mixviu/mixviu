@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$shape_test=require("chat-shape.mix")
 $chat=require("chat.mix")
 $scene=require("chat-scene.mix")
 $epoch=1798329600000
@@ -335,6 +336,17 @@ equal([running().purpose,current().window.purpose],["discard","fill"])
 answer_ok(merge(row("c",61,61),{discard:"delivered"}))
 -- The older page goes first, then the new line is read from the end.
 equal([current().note,running().purpose,current().reload],["The line had arrived.","fill",true])
+
+-- The other person uses my line ID again: both lines show, sent, read back or waiting.
+start()
+go({kind:"open",account:"a",chatId:"c"})
+answer_ok({list:[row("c",60,60)]})
+answer_ok(page("c",[merge(line(59),{lineId:"twin",mine:false}),line(60)],60))
+go({kind:"submit",text:"Mine",lineId:"twin"})
+equal(len(filter(shown().lines.initial,fn($r)=ends_with($r.id,":twin") and starts_with($r.id,"who:"))),2)
+answer_ok({id:"email",chatId:"c",lineId:"twin",seq:61,state:"delivered"})
+equal([current().pending,map(current().lines,fn($l)=$l.seq)],[nil,[59,60,61]])
+equal($shape_test.page({chatId:"c",lines:[merge(line(59),{lineId:"twin",mine:false}),merge(line(60),{lineId:"twin",mine:true})],lastSeq:60,more:false},{chatId:"c",limit:100}).lastSeq,60)
 
 -- Refused three times: opening the same chat again asks again.
 start()

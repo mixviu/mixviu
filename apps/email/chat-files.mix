@@ -34,6 +34,7 @@ fn trouble($answer,$words)
   if $answer.status==404 then return "This file is no longer available." end
   if $answer.status==413 then return "There’s no room for this file." end
   if $answer.status==503 then return "Files are unavailable just now." end
+  if $answer.error_code=="NO_ROOM" then return "There isn’t enough room on the disk for this file." end
   if $answer.error_code=="HTTP_HASH_MISMATCH" then return "The file arrived damaged. Try again." end
   return $words
 end
@@ -48,7 +49,11 @@ fn move($request)
   -- A job stopped between two steps leaves its answer behind.
   for $old in ls($dir)
     $path=path_join($dir,$old)
-    if re_match($old,"^[0-9a-f-]{36}\\.told(\\.part)?$") and exists($path) and time()-stat($path).mtime>172800 then remove($path) end
+    -- Another transfer may drop it first.
+    try
+      if re_match($old,"^[0-9a-f-]{36}\\.told(\\.part)?$") and time()-stat($path).mtime>172800 then remove($path) end
+    catch $gone
+    end
   end
   $id=uuid()
   $told=path_join($dir,$id..".told")
@@ -57,7 +62,16 @@ fn move($request)
   if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
   try
     $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
-    while process_alive($pid) and not is_file($told) sleep(0.1) end
+    $turn=0
+    while process_alive($pid) and not is_file($told)
+      sleep(0.1)
+      $turn=$turn+1
+      -- Other downloads and programs use the disk too, so keep looking.
+      if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 then
+        kill($pid,9)
+        return {status:0,error_code:"NO_ROOM",body:""}
+      end
+    end
     if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end
     return json_parse(read_file($told))
   finally
@@ -169,7 +183,11 @@ fn open($e,$s,$a)
   $dir=path_join($root,$hash)
   viu_private_directory($dir)
   $path=path_join($dir,$name)
-  if not is_file($path) or hash_file($path,"blake3")!=$hash then $path=fetch($e,$s,$a.file,$dir,$name,$a.part ?? uuid()) end
+  if not is_file($path) or hash_file($path,"blake3")!=$hash then
+    -- A damaged copy would keep its name, and every Open would fetch again.
+    if is_file($path) then viu_files("remove",{path:$path}) end
+    $path=fetch($e,$s,$a.file,$dir,$name,$a.part ?? uuid())
+  end
   spawn(["xdg-open",$path],{detach:true})
   return {path:$path}
 end

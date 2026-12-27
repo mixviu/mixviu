@@ -108,12 +108,14 @@ fn chat_moves_stop($id)
   send "viu-local" "jobs.cancel" body={id:$id}
   if $rc!=0 then $status="Couldn’t stop the file." end
 end
--- The first one waiting whose account has a place, or nil.
+-- The first one waiting whose account has a place, or nil. Two Opens of one
+-- file go one after the other, so the second finds it in the cache.
 fn chat_moves_next()
   $running=values($chat_moves.running)
   if len($running)>=4 then return nil end
   for $effect in $chat_moves.waiting
-    if len(filter($running,fn($item)=$item.account==$effect.account))<2 then return $effect end
+    $same=$effect.kind=="file_open" and any($running,fn($item)=$item.kind=="file_open" and $item.file.blob==$effect.file.blob)
+    if not $same and len(filter($running,fn($item)=$item.account==$effect.account))<2 then return $effect end
   end
   return nil
 end
@@ -329,7 +331,8 @@ fn chat_owner_info()
   $info={id:$pane.id,state:if not $pane.loaded then "loading" elif not $pane.available or not $pane.capable then "unavailable" else "open" end,
     lines:len($pane.lines),at_end:$pane.bottom and not $pane.detached,new_lines:len(keys($pane.arrivals)),
     unsent:($pane.pending ?? {}).state}
-  if $chat_state.files_enabled then
+  -- What is here still shows when the account stops offering files.
+  if $chat_state.files_enabled or len($pane.files)>0 or len(keys($pane.transfers ?? {}))>0 then
     $info.files=map($pane.files,fn($file)=$file.state)
     $info.transfers=map(values($pane.transfers ?? {}),fn($transfer)=$transfer.state)
   end
@@ -342,7 +345,7 @@ fn chat_owner_actions()
   -- With a chat account the menus keep one layout, whichever account is selected.
   $offered=any(values($wire_sessions),fn($session)=$owned_chat_view.availability($session).read)
   return {offered:$offered,read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
-    files:$p!=nil and $chat_state.files_enabled,retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+    files:$p!=nil and $chat_state.files_enabled,detach:$p!=nil and len($p.files)>0,retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
 end
 fn chat_owner_new($args)
   global $mode,$mail_selection,$mail_focus,$mail_everything
