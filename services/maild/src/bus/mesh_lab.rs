@@ -95,7 +95,7 @@ async fn next(db:&Db,conn:&VerifiedConnection,node:&str)->Result<bool>{
             while std::path::Path::new(&path).exists(){tokio::time::sleep(Duration::from_millis(10)).await;}
         }
     }
-    let reply=conn.client().call(&destination,"maild.mesh.deliver",serde_json::to_value(&batch)?).await?;
+    let reply=tokio::time::timeout(Duration::from_secs(2),conn.client().call(&destination,"maild.mesh.deliver",serde_json::to_value(&batch)?)).await??;
     eprintln!("LAB call {node} seq={seq} us={} bytes={} result={reply}",before.elapsed().as_micros(),payload.len());
     stop("before-status");
     let mut c=db.conn.lock().unwrap();

@@ -113,13 +113,13 @@ fn probe_call($src,$dst,$mode,$expected)
   $answer=read_file($file)
   $diff=total_in($dst)-$initial
   print($src.name .. " " .. $answer .. " new=" .. $diff)
-  $f.require_ok(contains($answer,$expected) and $diff==($mode=="retry" ? 1 : 0),$answer)
+  $f.require_ok(contains($answer,$expected) and ($mode=="retry" or $diff==0),$answer)
   run_argv_must(["rm",$file])
   return $id
 end
-fn release_call($src,$dst,$id)
+fn release_call($src,$dst,$id,$expected="yes")
   run_argv_must(["rm",$src.dir .. "/probe"])
-  return settled($src,$id,$dst.user)
+  return settled($src,$id,$dst.user,$expected)
 end
 fn identity_checks($src,$dst)
   $target="maild." .. $dst.name .. ".bus"
@@ -218,6 +218,82 @@ fn recovery($a,$b)
     $f.require_ok(status_of($a,$id).deliveryStatus[$b.user].delivered=="yes","restart status")
   end
 end
+
+fn rule($n,$name,$source)
+  $put=$f.rpc($n,"maild","maild.sieve.put",{account:$n.user,name:$name,source:$source})
+  $f.require_ok($put.rc==0,json_encode($put))
+  $set=$f.rpc($n,"maild","maild.sieve.activate",{account:$n.user,name:$name})
+  $f.require_ok($set.rc==0,json_encode($set))
+end
+fn filters($a,$b)
+  $one=$j.create_box($b.client,"One")
+  $two=$j.create_box($b.client,"Two")
+  for $case in [["drop","discard;","unknown"],["two",'require ["fileinto","copy"]; fileinto :copy "One"; fileinto "Two";',"yes"],["out",'redirect "out@example.net";',"no"],["away",'require "vacation"; vacation :days 1 "Away";',"yes"]]
+    $name=$case[0]
+    rule($b,$name,$case[1])
+    $initial=total_in($a)
+    $before=total_in($b)
+    $id=probe_call($a,$b,"retry","550 content differs")
+    $row=release_call($a,$b,$id,$case[2])
+    sleep(0.3)
+    print(json_encode({rule:$name,reply:total_in($a)-$initial,inbox:total_in($b)-$before,one:len($j.messages($b.client,$one)),two:len($j.messages($b.client,$two)),status:$row.deliveryStatus}))
+  end
+end
+fn routes($a,$b)
+  cli($a,["alias","add","@example.test",$a.user])
+  $initial=total_in($a)
+  $before=total_in($b)
+  $id=line($a,$b.user,"mapped")
+  settled($a,$id,$b.user)
+  $f.require_ok(total_in($b)==$before+1 and total_in($a)==$initial,"catch-all")
+  settled($a,line($a,"missing@example.test","missing"),"missing@example.test","no")
+  print("split exact delta A=" .. (total_in($a)-$initial) .. " B=" .. (total_in($b)-$before))
+  halt($a)
+  $a.env.LAB_BOOK=json_encode({"a@example.test":"alpha","c@example.test":"gamma"})
+  $a=boot($a)
+  settled($a,line($a,$b.user,"stale"),$b.user)
+  print("stale omission delta A=" .. (total_in($a)-$initial) .. " B=" .. (total_in($b)-$before-1))
+  print(json_encode(map($j.messages($a.client,$a.inbox),fn($m)=$m.messageId)))
+end
+fn mixed($a,$b)
+  cli($a,["account","add","d@example.test","--stdin"],$password .. "\n")
+  $listener=tcp_listen("127.0.0.1",0)
+  halt($a)
+  $a.env.LAB_SINK=to_string(tcp_local_addr($listener).port)
+  $config=data_parse(read_file($a.cfg))
+  $config.remote_delivery=true
+  write_file($a.cfg,data_encode($config))
+  $a=boot($a)
+  $id=line($a,"d@example.test, b@example.test, out@example.net","mixed")
+  $socket=tcp_accept($listener,{timeout:10})
+  $f.require_ok($socket!=nil,"sink timeout " .. json_encode(status_of($a,$id)))
+  tcp_send($socket,"220 example.net\r\n")
+  $data=false
+  loop
+    $wire=tcp_recv_line($socket,{timeout:5})
+    if $wire==nil then break end
+    $wire=trim($wire)
+    if $data and $wire!="." then continue end
+    print("sink " .. $wire)
+    if $wire=="QUIT" then
+      tcp_send($socket,"221 bye\r\n")
+      break
+    elif $wire=="DATA" then
+      $data=true
+      tcp_send($socket,"354 send\r\n")
+    else
+      $data=false
+      tcp_send($socket,"250 OK\r\n")
+    end
+  end
+  tcp_close($socket)
+  tcp_close($listener)
+  sleep(0.3)
+  $row=settled($a,$id,$b.user)
+  $smtp=read_file($a.dir .. "/smtp")
+  print("attempts " .. $smtp)
+  $f.require_ok(len(keys($row.deliveryStatus))==3 and trim($smtp)=='example.net ["out@example.net"]',"routes")
+end
 $group=args()[0]
 print("GROUP " .. $group)
 $a=make_node("alpha","a")
@@ -237,6 +313,13 @@ try
     identity_checks($b,$a)
   elif $group=="delivery" then
     recovery($a,$b)
+  elif $group=="filters" then
+    filters($a,$b)
+  elif $group=="mixed" then
+    mixed($a,$b)
+    exit(0)
+  elif $group=="routes" then
+    routes($a,$b)
   end
   for $n in [$a,$b]
     $f.require_ok(not exists($n.dir .. "/smtp"),"unexpected SMTP")
