@@ -119,18 +119,21 @@ impl ClientLayout {
 }
 
 // Follow new sizes immediately. A matching reply rearms the two-change budget
-// before the fit pins. A third consecutive mismatch pins the fit until the
-// client's shape, the area, gap, rule, source or minimums change.
+// before the fit pins: it ends the exchange, since no configure follows it, so
+// the next new size is the client's own doing. A third consecutive mismatch
+// pins the fit until the client's shape, the area, gap, rule, source or
+// minimums change.
 const MAX_FIT_CHANGES: u8 = 2;
 
 /// Whether the ratio moved by more than 1/32, such as a rotated phone or
 /// another video. The seam follows the ratio, so a client that only rounds or
 /// overshoots its size stays below this and cannot rearm its budget. In a tiny
-/// window one pixel is more than 1/32, so a pixel in each dimension is allowed.
+/// window one pixel is more than 1/32, so two pixels are never a new shape.
 fn reshaped(from: Size<i32, Logical>, to: Size<i32, Logical>) -> bool {
-    let [fw, fh, tw, th] = [from.w, from.h, to.w, to.h].map(i64::from);
-    let (before, after) = (fw * th, tw * fh);
-    (before - after).abs() > (before.min(after) / 32).max(fw + fh + tw + th)
+    let before = i64::from(from.w) * i64::from(to.h);
+    let after = i64::from(to.w) * i64::from(from.h);
+    (before - after).abs() > before.min(after) / 32
+        && ((from.w - to.w).abs() > 2 || (from.h - to.h).abs() > 2)
 }
 
 /// The first buffer supplies a ratio. Once the client answers the resulting
@@ -833,6 +836,8 @@ mod tests {
         for (from, to, expected) in [
             ((31, 40), (32, 40), false),
             ((32, 16), (31, 15), false),
+            ((62, 40), (64, 40), false),
+            ((30, 40), (30, 36), true),
             ((814, 1080), (818, 1080), false),
             ((450, 1000), (486, 1080), false),
             ((30, 40), (40, 30), true),
