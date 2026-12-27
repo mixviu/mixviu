@@ -123,7 +123,181 @@ fn line_count($n)
   return len(split(trim($log),"\n"))
 end
 
+
+fn token_for($client,$label)
+  $issued=$j.http($client,"POST","/auth/tokens/issue",json_encode({label:$label}))
+  return {base:$client.base,ca:$client.ca,user:$client.user,account:$client.account,token:$issued.token}
+end
+fn register_reader($member,$name)
+  $key=uuid()
+  $acl=json_parse(read_file($member.dir .. "/readers.json"))
+  $acl[$name]={key:$key,account:to_number($member.client.account)}
+  write_file($member.dir .. "/readers.json",json_encode($acl))
+  $reader=watch($member,$member,$name,$member.chat,$key)
+  checked($reader.result)
+  return merge($reader,{host:$member,key:$key})
+end
+fn history_count($member)
+  return len($j.method($member.client,"Email/query",{filter:{inMailbox:$member.chat},limit:100}).ids)
+end
+fn post_channel($a,$archive,$layout,$members,$ordinal)
+  $addresses=[$archive.user]
+  if $layout=="b" then
+    for $member in $members
+      push($addresses,$member.user)
+    end
+  end
+  $name="post-" .. $ordinal
+  return {draft:draft_line($a,join($addresses,", "),$name,$ordinal>0 ? "post-" .. ($ordinal-1) : "chat-0"),label:$name}
+end
+fn channel($group,$a,$b,$pw,$exe)
+  $parts=split($group,"-")
+  $layout=$parts[1]
+  $size=to_number($parts[2])
+  $archive=add($a,"d@example.test",$pw,$exe)
+  $archive.chat=$j.create_box($archive.client,"Chat")
+  $dm=add($a,"quiet@example.test",$pw,$exe)
+  $dm.chat=$j.create_box($dm.client,"Chat")
+  for $host in [$a,$b]
+    write_new($host.dir .. "/readers.json","{}",0o600)
+  end
+  $members=[]
+  for $i=0 to $size
+    $member=$archive
+    if $layout=="b" then
+      $host=$i%2==0 ? $a : $b
+      $member=add($host,"member" .. $i .. "@example.test",$pw,$exe)
+      $member.chat=$j.create_box($member.client,"Chat")
+    end
+    push($members,$member)
+  end
+  $a.client=token_for($a.client,"channel-writer")
+  $a.client.identity=$j.method($a.client,"Identity/get").list[0].id
+  $dm.client=token_for($dm.client,"quiet-reader")
+  $dm_watch=register_reader($dm,"reader")
+  $readers=[]
+  for $i=0 to $size-1
+    $member=$members[$i]
+    $member.client=token_for($member.client,"member-" .. $i)
+    push($readers,register_reader($member,"reader" .. $i))
+  end
+  $idle_dm=[]
+  $busy_dm=[]
+  for $i=0 to 4
+    $label="quiet-" .. $i
+    push($idle_dm,send_one($a,draft_line($a,$dm.user,$label,"chat-0"),$label))
+  end
+  summary($dm,$idle_dm,$dm_watch,$group .. "-quiet")
+  $active=slice($members,0,$size)
+  $half=floor($size/2)
+  for $i=$half to $size-1
+    checked($f.rpc($readers[$i].host,$readers[$i].name,"reader.stop"))
+  end
+  $a_base=line_count($a)
+  $b_base=line_count($b)
+  $sent=[]
+  for $chunk=0 to 2
+    $drafts=[]
+    for $i=0 to 9
+      push($drafts,post_channel($a,$archive,$layout,$active,$chunk*10+$i))
+    end
+    $label="busy-" .. $chunk
+    $quiet=draft_line($a,$dm.user,$label,"chat-0")
+    for $i=0 to 9
+      $d=$drafts[$i]
+      push($sent,send_one($a,$d.draft,$d.label))
+      if $i==0 then push($busy_dm,send_one($a,$quiet,$label)) end
+    end
+    for $i=0 to ($chunk==0 ? $half : $size)-1
+      received($readers[$i],($chunk+1)*10,90)
+    end
+    if $chunk==0 then
+      for $i=$half to $size-1
+        $r=$readers[$i]
+        $f.require_ok(len(samples($r.path))==0,"offline received event")
+        checked($f.rpc($r.host,$r.name,"reader.resume",{key:$r.key}))
+        $recovered=received($r,10,15)
+        $f.require_ok(len(filter($recovered,fn($row)=$row.reason=="recovery"))==10,"offline history")
+      end
+    end
+  end
+  $max_events=[]
+  $max_visible=[]
+  $all=[]
+  for $r in $readers
+    push($all,received($r,30,60))
+  end
+  for $i=0 to 29
+    $event_max=0
+    $visible_max=0
+    for $index=0 to ($i<10 ? $half : $size)-1
+      $hits=filter($all[$index],fn($row)=$row.line==$sent[$i].label)
+      $f.require_ok(len($hits)==1 and $hits[0].reason=="event","live member post")
+      $event_max=max($event_max,1000*($hits[0].at-$sent[$i].at))
+      $visible_max=max($visible_max,1000*($hits[0].visible-$sent[$i].at))
+    end
+    push($max_events,$event_max)
+    push($max_visible,$visible_max)
+  end
+  print(json_encode({case:$group,offline:$size-$half,initial_posts:30,ack_ms:pct(map($sent,fn($row)=$row.ms)),last_event_ms:pct($max_events),last_visible_ms:pct($max_visible),raw_event_ms:$max_events,raw_visible_ms:$max_visible}))
+  summary($dm,$busy_dm,$dm_watch,$group .. "-busy")
+  stage_summary($a,$a_base)
+  stage_summary($b,$b_base)
+  memory($a)
+  memory($b)
+  $removed=$readers[0]
+  checked($f.rpc($removed.host,$removed.name,"reader.stop"))
+  $acl=json_parse(read_file($removed.host.dir .. "/readers.json"))
+  remove($acl,$removed.name)
+  write_file($removed.host.dir .. "/readers.json",json_encode($acl))
+  $resume=$f.rpc($removed.host,$removed.name,"reader.resume",{key:$removed.key})
+  $f.require_ok($resume.rc!=0,"removed subscribed")
+  if $layout=="a" then
+    $status=http_request("POST",$removed.host.base .. "/auth/tokens/revoke",nil,{Authorization:$j.authorization($removed.host.client)},{ca_file:$removed.host.cert}).status
+    $f.require_ok($status==204,"shared token revoke")
+    $read=http_request("GET",$removed.host.base .. "/.well-known/jmap",nil,{Authorization:$j.authorization($removed.host.client)},{ca_file:$removed.host.cert}).status
+    $f.require_ok($read==401,"removed can read shared")
+  end
+  $new=$members[$size]
+  $before=history_count($new)
+  if $layout=="b" then
+    for $n=25 to 29
+      $label="post-" .. $n
+      send_one($a,draft_line($a,$new.user,$label,"post-" .. ($n-1)),$label)
+    end
+  end
+  $new.client=token_for($new.client,"join")
+  $joined=register_reader($new,"reader" .. $size)
+  if $layout=="b" then
+    checked($f.rpc($joined.host,$joined.name,"reader.recover"))
+  end
+  $next=slice($active,1)
+  push($next,$new)
+  $added=post_channel($a,$archive,$layout,$next,30)
+  send_one($a,$added.draft,$added.label)
+  received($joined,1,45)
+  $after=history_count($new)
+  $f.require_ok($after==($layout=="a" ? 31 : 6),"join history")
+  $f.require_ok(len(filter(samples($removed.path),fn($row)=$row.line=="post-30@example.test"))==0,"removed still receiving")
+  if $layout=="b" then $f.require_ok(history_count($removed.host)==30,"removed copy count") end
+  $f.require_ok(kill($a.pid,9),"stop channel home")
+  $readable=0
+  if $layout=="b" then
+    $readable=history_count($readers[1].host)
+    $f.require_ok($readable==31,"offline home remote copy")
+  else
+    $down=http_request("GET",$archive.base .. "/.well-known/jmap",nil,{Authorization:$j.authorization($archive.client)},{ca_file:$archive.cert,timeout:1})
+    $f.require_ok($down.status==0 or $down.status==nil,"home readable unexpectedly")
+  end
+  $blocked=http_request("GET",$a.base .. "/.well-known/jmap",nil,{Authorization:$j.authorization($a.client)},{ca_file:$a.cert,timeout:1})
+  $f.require_ok($blocked.status==0 or $blocked.status==nil,"home live")
+  print(json_encode({case:$group,join_before:$before,join_after:$after,removed_events:0,home_down_readable:$readable,home_down_post_endpoint:$blocked.status,archive_posts:31}))
+end
 fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
+  if starts_with($group,"channel-") then
+    channel($group,$a,$b,$pw,$exe)
+    return
+  end
   $a.client.identity=$j.method($a.client,"Identity/get").list[0].id
   $dst=$b ?? add($a,"d@example.test",$pw,$exe)
   if $group=="time-dead" then $dst=add($a,"d@example.test",$pw,$exe) end

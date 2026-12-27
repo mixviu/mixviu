@@ -74,6 +74,10 @@ fn nodes($root,$count=2,$hub="alpha")
     for $service in ["maild","chat","chat-home","owner","reader","helper","outsider","gateway","wire-watch"]
       $owners[$service]=trim(run_argv_must(["id","-un"]))
     end
+    $account=trim(run_argv_must(["id","-un"]))
+    for $i=0 to 50
+      $owners["reader" .. $i]=$account
+    end
     write_new($cfg,data_encode({node:$name,wg_ip:$node.mesh_ip,noded:{port:$node.noded_port,
       unix_socket:$socket,admission:"enforce",remote_policy:"enforce",frame_policy:"enforce",name_owners:$owners}}),0o600)
     write_file($dir .. "/etc/mesh.conf.mix",data_encode({node_name:$name,peers:[]}))

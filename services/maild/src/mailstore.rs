@@ -1779,7 +1779,7 @@ impl SqliteMailStore {
             if timing && delivery && let (Ok((start,_)),Ok((end,_))) = (&before,&after) {
                 let rows = || -> rusqlite::Result<Vec<String>> {
                     let mut stmt=tx.tx().prepare_cached("SELECT DISTINCT item_id FROM set_change WHERE set_change_seq > ?1 AND set_change_seq <= ?2 AND kind='ADDED'")?;
-                    stmt.query_map(params![*start,*end],|r|r.get(0))?.collect()
+                    stmt.query_map(params![*start as i64,*end as i64],|r|r.get(0))?.collect()
                 };
                 lab_added = rows().map_err(|e|mds::Error::Other(e.to_string()))?;
             }

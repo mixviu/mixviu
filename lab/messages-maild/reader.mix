@@ -37,6 +37,16 @@ on reader.start
   send maild "maild.lab.watch" body=json_encode({account:to_number($client.account),key:$a.key})
   reply($rc,json_encode($result))
 end
+on reader.resume
+  $a=json_parse($event.body)
+  send maild "maild.lab.watch" body=json_encode({account:to_number($client.account),key:$a.key})
+  if $rc==0 then
+    recover_lines(monotonic(),"recovery")
+    reply(0,"{}")
+  else
+    reply($rc,json_encode($result))
+  end
+end
 on reader.stats
   reply(0,json_encode({reads:$read_count,cursor:$cursor}))
 end
