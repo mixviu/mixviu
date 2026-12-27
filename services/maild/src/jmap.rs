@@ -1736,8 +1736,7 @@ mod push_tests {
         tokio::time::pause();
         let mut due = tokio::time::Instant::now();
         {
-            let check =
-                refresh_stream_credential(Some(&credential), &state.db, account, &mut due);
+            let check = refresh_stream_credential(Some(&credential), &state.db, account, &mut due);
             tokio::pin!(check);
             tokio::select! {
                 biased;
