@@ -3,7 +3,7 @@
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Device, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
-use smithay::utils::{Physical, Point, SERIAL_COUNTER, Serial};
+use smithay::utils::{IsAlive, Physical, Point, SERIAL_COUNTER, Serial};
 use world::state::CoordinateTrait;
 use world::state::{Loop, Transform};
 use world::surface::interface::hit::surface_under_filtered;
@@ -55,6 +55,17 @@ pub fn button_on<I: InputBackend>(
     // focused this seat's pointer.
     if let Some(handle) = world::comp::injection::seat(_loop, seat) {
         _loop.state.keep_seat_off_clients(&handle);
+        // No motion since destruction: discard the dead grab and hit-test
+        // the stationary pointer through the normal lock-aware path.
+        if event.state() == ButtonState::Released
+            && let Some(pointer) = handle.get_pointer()
+            && pointer.current_focus().is_some_and(|s| !s.alive())
+        {
+            let location = pointer.current_location();
+            super::native_motion::dispatch::dispatch_on(
+                _loop, event.time_msec(), None, pointer, location, None, false, seat, None,
+            );
+        }
     }
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);

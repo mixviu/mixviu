@@ -15,9 +15,11 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::input::dnd::DndGrabHandler;
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::CursorImageStatus;
+use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::Weak;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
@@ -86,6 +88,8 @@ pub struct PopupWindowBounds {
 pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
+    /// The Wayland connection that took each held press, even after its surface dies.
+    pub button_clients: HashMap<(PointerHandle<Dispatch>, u32), ClientId>,
     pub title_lower_pressed: bool,
     /// Presses the window shortcuts took, by device and button, until their releases.
     pub window_action_buttons: crate::window_actions::ShortcutPresses,

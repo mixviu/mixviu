@@ -140,6 +140,7 @@ pub fn new_dispatch(
     Dispatch {
         hover: Default::default(),
         last_menu_press: None,
+        button_clients: Default::default(),
         title_lower_pressed: false,
         window_action_buttons: Default::default(),
         primary_selection,

@@ -237,7 +237,8 @@ pub fn pointer_off(lp: &mut Loop) {
         }
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
-            pointer.button(
+            world::seat::send_button(
+                &pointer,
                 &mut lp.state,
                 &ButtonEvent {
                     serial: SERIAL_COUNTER.next_serial(),
