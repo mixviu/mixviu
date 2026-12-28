@@ -394,9 +394,9 @@ impl Home {
             routes.insert(route.clone(), sender);
             rx
         };
-        let (waiting, _) = self.drain(&route).unwrap_or_else(|error| {
+        let waiting = self.drain(&route).unwrap_or_else(|error| {
             tracing::warn!(%error, "group delivery will be retried");
-            (true, false)
+            true
         });
         let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
         if rx.is_empty() {
@@ -437,11 +437,11 @@ impl Home {
                 waiting
             })
             .await;
-            let (waiting, arrived) = match result {
-                Ok(Ok(pass)) => pass,
+            let waiting = match result {
+                Ok(Ok(waiting)) => waiting,
                 error => {
                     tracing::warn!(?error, "group delivery will be retried");
-                    (true, false)
+                    true
                 }
             };
             for done in callers.drain(..) {
@@ -462,11 +462,6 @@ impl Home {
                     return;
                 }
                 continue;
-            }
-            // Lines that arrived show the way is open. Ask again at once, not
-            // after a wait that doubled while nothing came.
-            if arrived {
-                delay = 1;
             }
             #[cfg(test)]
             self.store
@@ -518,16 +513,13 @@ impl Home {
         })?)
     }
 
-    /// Passes the waiting lines on in order. Returns whether the route still
-    /// waits, and whether a line reached the other end in this pass.
-    fn drain(&self, route: &Route) -> Result<(bool, bool)> {
+    fn drain(&self, route: &Route) -> Result<bool> {
         let (account, id, key) = route;
         if key.contains('@') {
-            // True once a line has arrived in this pass; the lines after it are quiet.
             let mut quiet = false;
             while let Some(p) = self.oldest(route)? {
                 if self.park(route) {
-                    return Ok((false, quiet));
+                    return Ok(false);
                 }
                 let (waiting, filed) = self.forward(
                     *account,
@@ -540,11 +532,11 @@ impl Home {
                     quiet,
                 )?;
                 if waiting {
-                    return Ok((!self.park(route), quiet));
+                    return Ok(!self.park(route));
                 }
                 quiet |= filed;
             }
-            return Ok((false, quiet));
+            return Ok(false);
         }
         loop {
             let _delivery = self
@@ -554,13 +546,13 @@ impl Home {
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(parcel) = self.oldest(route)? else {
-                return Ok((false, false));
+                return Ok(false);
             };
             let outcome = self.receive(key, &parcel)?;
             checkpoint("receipt");
             let state = match outcome {
                 Outcome::Filed => None,
-                Outcome::Later => return Ok((true, false)),
+                Outcome::Later => return Ok(true),
                 Outcome::Dropped => Some("dropped"),
                 Outcome::Gone => Some("gone"),
             };
