@@ -59,8 +59,6 @@ impl Evaluator {
     ) -> BusFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             self.check_capability(name)?;
-            let handler = { self.globals.borrow().bus_handler.clone() }
-                .ok_or_else(|| self.runtime_err("clipboard requires a local Bus connection"))?;
             let mut params = IndexMap::new();
             let command = if name == "clip_get" {
                 if let Some(first) = eval_args.first() {
@@ -108,8 +106,18 @@ impl Evaluator {
             let body = crate::json::mix_to_json_ordered(&Value::map(params), false)
                 .map_err(|error| self.runtime_err(error.to_string()))?;
             let args = Value::map(IndexMap::from([("body".into(), Value::String(body))]));
-            let future = handler.send_with_reply("clipd", command, &args);
-            let (rc, result, reply) = self.await_with_class_c_yield(future).await??;
+            let (rc, result, reply) =
+                match self.provided_send(name, "clipd", command, &args).await? {
+                    Some(answer) => answer,
+                    None => {
+                        let handler =
+                            { self.globals.borrow().bus_handler.clone() }.ok_or_else(|| {
+                                self.runtime_err("clipboard requires a local Bus connection")
+                            })?;
+                        let future = handler.send_with_reply("clipd", command, &args);
+                        self.await_with_class_c_yield(future).await??
+                    }
+                };
             if rc != 0 {
                 return Err(self.runtime_err(format!(
                     "{name}: clipboard unavailable (rc {rc}): {}",
@@ -16929,13 +16937,16 @@ impl Evaluator {
             let Some(stack) = self.ctx.provides.clone() else {
                 return Ok(None);
             };
-            let (depth, func) = match stack.decide(name, name, Some(args), self.is_extension(name))
-            {
+            let found = match stack.decide(name, name, Some(args), self.is_extension(name)) {
                 Verdict::Real => return Ok(None),
                 Verdict::Refused(owner, msg) => {
                     return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
                 }
-                Verdict::Fake(depth, func) => (depth, func),
+                // `publish` or the clipboard, answered by the fake `send`:
+                // the builtin checks its arguments and makes the message,
+                // then hands it over in `provided_send`.
+                Verdict::Fake(found) if found.key != name => return Ok(None),
+                Verdict::Fake(found) => found,
             };
             // The real builtin would have checked these itself; the fake
             // must not let a bad call pass, whatever the arity mode.
@@ -16944,18 +16955,60 @@ impl Evaluator {
             if let Some(msg) = crate::provide::reserved_bus_count_fault(name, args.len()) {
                 return Err(self.coded_err("ARITY_MISMATCH", msg));
             }
-            let (min, max) = crate::scope::param_arity(&func.params);
+            let (min, max) = crate::scope::param_arity(&found.func.params);
             if let Some(msg) = crate::provide::count_fault(name, args.len(), min, max) {
-                return Err(self.provide_refusal(Some(depth), "PROVIDE_ARITY", msg));
+                return Err(self.provide_refusal(Some(found.depth), "PROVIDE_ARITY", msg));
             }
-            let _running = stack.enter_fake(depth, name);
-            self.call_function(&func, args).await.map(Some)
+            let _running = stack.enter_fake(&found);
+            self.call_function(&found.func, args).await.map(Some)
+        })
+    }
+
+    /// The one place where a prepared Bus message can go to a fake: `send`,
+    /// `address` lines, `emit`, `publish` and the clipboard. Called ahead of
+    /// each route's "no Bus here" check, so a test needs no Bus. `None`: carry
+    /// on with the real thing. An error raised by the fake is the test's own
+    /// failure, never a failed send.
+    #[inline(never)]
+    fn provided_send<'a>(
+        &'a mut self,
+        route: &'a str,
+        target: &'a str,
+        command: &'a str,
+        args: &'a Value,
+    ) -> BusFuture<'a, MixResult<Option<(i32, Value, Value)>>> {
+        use crate::provide::Verdict;
+        Box::pin(async move {
+            let Some(stack) = self.ctx.provides.clone() else {
+                return Ok(None);
+            };
+            let found = match stack.decide(route, route, None, false) {
+                Verdict::Real => return Ok(None),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
+                Verdict::Fake(found) => found,
+            };
+            let message = [
+                Value::String(target.to_string()),
+                Value::String(command.to_string()),
+                args.clone(),
+            ];
+            let _running = stack.enter_fake(&found);
+            let answer = self.call_function(&found.func, &message).await?;
+            if route == "emit" {
+                return Ok(Some((RC_OK, Value::Nil, Value::Nil)));
+            }
+            crate::provide::read_answer(&answer)
+                .map(Some)
+                .map_err(|msg| self.provide_refusal(Some(found.depth), "PROVIDE_REPLY", msg))
         })
     }
 
     /// The backstop behind [`Self::provide_call`]: every real route passes a
     /// capability gate, and the gate refuses what an open block closed. A
-    /// faked name that still gets here took a route that can't run a fake.
+    /// faked name that still gets here took a route that can't run a fake,
+    /// except the Bus messages on their way to [`Self::provided_send`].
     #[inline(never)]
     fn provide_guard(&self, name: &str, shown: &str) -> MixResult<()> {
         use crate::provide::Verdict;
@@ -16965,8 +17018,9 @@ impl Evaluator {
         let (owner, msg) = match stack.decide(name, shown, None, self.is_extension(name)) {
             Verdict::Real => return Ok(()),
             Verdict::Refused(owner, msg) => (owner, msg),
-            Verdict::Fake(depth, _) => (
-                Some(depth),
+            Verdict::Fake(found) if matches!(found.key.as_str(), "send" | "emit") => return Ok(()),
+            Verdict::Fake(found) => (
+                Some(found.depth),
                 format!(
                     "{shown}: '{name}' is faked in this provide block, and this call can't reach \
                      the fake (see: mix man provide)"
@@ -18090,6 +18144,11 @@ impl Evaluator {
         }
         let args_map = Value::map(map);
         self.check_collection_size(&args_map)?; // Knob D
+        if let Some((rc, result, reply)) =
+            self.provided_send("send", &target, name, &args_map).await?
+        {
+            return Ok(self.set_send_status(rc, result, reply));
+        }
         // SPEC 18 Phase 2 WS3-C.5 — clone-out before await.
         let handler_opt = self.globals.borrow().bus_handler.clone();
         let handler = match handler_opt {
@@ -18110,12 +18169,7 @@ impl Evaluator {
         // mapped to the rc bands, never aborts.
         let send_fut = handler.send_with_reply(&target, name, &args_map);
         match self.await_with_class_c_yield(send_fut).await? {
-            Ok((rc, result, reply)) => {
-                self.scope.update_or_set("rc", Value::Number(rc as f64));
-                self.scope.update_or_set("result", result.clone());
-                self.scope.update_or_set("reply", reply);
-                Ok(result)
-            }
+            Ok((rc, result, reply)) => Ok(self.set_send_status(rc, result, reply)),
             Err(e) => {
                 self.scope
                     .update_or_set("rc", Value::Number(RC_TRANSPORT as f64));
@@ -18384,6 +18438,15 @@ impl Evaluator {
         args_map.insert("body".to_string(), Value::String(frame));
         let args_value = Value::map(args_map);
 
+        // `$reply` is cleared here as it is below.
+        if let Some((rc, result, _)) = self
+            .provided_send("publish", "noded", "topic.publish", &args_value)
+            .await?
+        {
+            self.set_send_status(rc, result, Value::Nil);
+            return Ok(Value::Number(rc as f64));
+        }
+
         // Same degrade/transport contract as exec_send, without the
         // per-send timeout leg (publish is fire-to-broker; add a
         // timeout option if a real caller ever needs one).
@@ -18456,6 +18519,13 @@ impl Evaluator {
             // [`Self::eval_send_args_and_timeout`].
             let (timeout, args_map) = self.eval_send_args_and_timeout(args).await?;
 
+            if let Some((rc, result, reply)) = self
+                .provided_send("send", &target_str, &command_str, &args_map)
+                .await?
+            {
+                return Ok(self.set_send_status(rc, result, reply));
+            }
+
             // SPEC 18 Phase 2 WS3-C.5 — clone-out so the `Ref` is dropped
             // at end of the `let` statement, before any `.await`.
             let bus_handler = self.globals.borrow().bus_handler.clone();
@@ -18522,10 +18592,7 @@ impl Evaluator {
                     // error, or RC_UNAVAILABLE (-3) for its own no-broker
                     // degrade. Always numeric. `$reply` is the whole parsed
                     // reply body, success or refusal (0.92.0).
-                    self.scope.update_or_set("rc", Value::Number(rc as f64));
-                    self.scope.update_or_set("result", result.clone());
-                    self.scope.update_or_set("reply", reply);
-                    Ok(result)
+                    Ok(self.set_send_status(rc, result, reply))
                 }
                 Err(e) => {
                     // A route/handler existed but the transport failed (lost
@@ -18540,6 +18607,15 @@ impl Evaluator {
                 }
             }
         })
+    }
+
+    /// An answered send binds `$rc`, `$result` and `$reply`; its value is the
+    /// result.
+    fn set_send_status(&mut self, rc: i32, result: Value, reply: Value) -> Value {
+        self.scope.update_or_set("rc", Value::Number(rc as f64));
+        self.scope.update_or_set("result", result.clone());
+        self.scope.update_or_set("reply", reply);
+        result
     }
 
     /// SPEC 18 Phase 2 WS4 — single-pass evaluation of `send` args that
@@ -18646,6 +18722,13 @@ impl Evaluator {
                 });
             }
             let args_map = self.eval_send_args(args).await?;
+            if self
+                .provided_send("emit", &target_str, &command_str, &args_map)
+                .await?
+                .is_some()
+            {
+                return Ok(Value::Nil);
+            }
 
             // FIRE-AND-FORGET is non-fatal on EVERY delivery failure
             // (2026-07-02 audit, Codex-ruled): NO handler registered, a

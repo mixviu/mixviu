@@ -36,6 +36,9 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   real, and fails the block even if the code under test catches it. Test files
   only: `PROVIDE_TEST_ONLY` elsewhere, and MIX-E1590 to
   MIX-E1592 in lint. `provide` is now a reserved word. See `mix man provide`.
+- A fake `send` or `emit` gets `($target, $command, $args)`, with no Bus
+  needed. A fake `send` returns `{rc, result, reply}`, and `address` lines,
+  `publish`, `clip_get` and `clip_set` go to it as well.
 
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
