@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+#[cfg(test)]
+use std::sync::atomic::Ordering::Relaxed;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::{mpsc, oneshot};
 
 type Route = (i32, String, String);
 type Done = oneshot::Sender<()>;
+const SWEEP_SECONDS: u64 = 300;
 
 impl Queues {
     pub(super) fn membership(&self, id: &str) -> &std::sync::RwLock<()> {
@@ -40,6 +43,9 @@ pub(crate) struct Queues {
     #[cfg(test)]
     pub(crate) fail_policy: std::sync::atomic::AtomicBool,
     retrying: Mutex<HashSet<(i32, String)>>,
+    // A handoff during a pass can be behind its cursor. Remember it
+    // until the sweep decides whether to sleep again or exit.
+    sweeping: Mutex<HashMap<i32, bool>>,
     active: Mutex<HashMap<Route, mpsc::UnboundedSender<Done>>>,
 }
 
@@ -88,13 +94,17 @@ pub(crate) fn resume(
     domains: &::props::Runtime,
     pending: Vec<(i32, String)>,
 ) {
+    let mut accounts = HashMap::<_, Vec<_>>::new();
     for (account, id) in pending {
+        accounts.entry(account).or_default().push(id);
+    }
+    for (account, chats) in accounts {
         let home = Home {
             db: db.conn.clone(),
             store: store.clone(),
             domains: domains.clone(),
         };
-        tokio::task::spawn_blocking(move || home.wake(account, &id));
+        home.start_sweep(account, Some(chats));
     }
 }
 
@@ -242,6 +252,116 @@ impl Home {
         wait
     }
 
+    fn start_sweep(&self, account: i32, initial: Option<Vec<String>>) {
+        let mut sweeping = self
+            .store
+            .groups
+            .sweeping
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if sweeping.insert(account, true).is_none() {
+            tokio::spawn(self.clone().sweep(account, initial));
+        }
+    }
+
+    async fn sweep(self, account: i32, mut initial: Option<Vec<String>>) {
+        let queues = &self.store.groups;
+        loop {
+            if initial.is_none() {
+                #[cfg(test)]
+                queues.timers.fetch_add(1, Relaxed);
+                tokio::time::sleep(Duration::from_secs(SWEEP_SECONDS)).await;
+                #[cfg(test)]
+                queues.timers.fetch_sub(1, Relaxed);
+            }
+            queues
+                .sweeping
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(account, false);
+            let home = self.clone();
+            let chats = initial.take();
+            let pass = tokio::task::spawn_blocking(move || home.sweep_pass(account, chats)).await;
+            match pass {
+                Ok(Ok(false)) => {
+                    let mut sweeping = queues
+                        .sweeping
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if !sweeping[&account] {
+                        sweeping.remove(&account);
+                        return;
+                    }
+                }
+                Ok(Ok(true)) => {}
+                error => tracing::warn!(?error, "group sweep will be retried"),
+            }
+        }
+    }
+
+    fn sweep_pass(&self, account: i32, initial: Option<Vec<String>>) -> Result<bool> {
+        let chats = match initial {
+            Some(chats) => chats,
+            None => self.store.read_chat(account, |db| {
+                db.prepare_cached(
+                    "SELECT DISTINCT i.chat_id FROM mail_chat_line_info i
+                     JOIN mail_chat_lines l USING(chat_id,seq)
+                     WHERE l.mine=1 AND l.state='waiting' AND json_extract(i.sender,'$.account')=?1",
+                )
+                .map_err(sql)?
+                .query_map([account], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .map_err(sql)
+            })?,
+        };
+        let mut waiting = false;
+        for id in chats {
+            let lane = self.store.groups.lane(account);
+            let result = self.routes_in_lane(account, &id);
+            drop(lane);
+            match result {
+                Ok(keys) => {
+                    for key in keys {
+                        waiting |= self.sweep_route((account, id.clone(), key));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "group change will be retried");
+                    waiting = true;
+                }
+            }
+        }
+        Ok(waiting)
+    }
+
+    fn sweep_route(&self, route: Route) -> bool {
+        let active = &self.store.groups.active;
+        let rx = {
+            let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
+            if routes.contains_key(&route) {
+                return false;
+            }
+            let (sender, rx) = mpsc::unbounded_channel();
+            routes.insert(route.clone(), sender);
+            rx
+        };
+        let waiting = self.drain(&route).unwrap_or_else(|error| {
+            tracing::warn!(%error, "group delivery will be retried");
+            true
+        });
+        let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
+        if rx.is_empty() {
+            routes.remove(&route);
+            waiting
+        } else {
+            // A send arrived during the drain. Give it its own immediate try.
+            let home = self.clone();
+            tokio::spawn(async move { home.run(route, rx).await });
+            false
+        }
+    }
+
     async fn run(&self, route: Route, mut rx: mpsc::UnboundedReceiver<Done>) {
         let mut delay = 1;
         let mut callers = Vec::new();
@@ -261,7 +381,7 @@ impl Home {
             for done in callers.drain(..) {
                 let _ = done.send(());
             }
-            if !waiting {
+            if !waiting || delay >= SWEEP_SECONDS {
                 let mut active = self
                     .store
                     .groups
@@ -270,8 +390,12 @@ impl Home {
                     .unwrap_or_else(PoisonError::into_inner);
                 if rx.is_empty() {
                     active.remove(&route);
+                    if waiting {
+                        self.start_sweep(route.0, None);
+                    }
                     return;
                 }
+                delay = 1;
                 continue;
             }
             #[cfg(test)]
@@ -284,7 +408,7 @@ impl Home {
                     delay=1;
                     callers.push(done);
                 }
-                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(300)
+                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay*=2
             }
             #[cfg(test)]
             self.store

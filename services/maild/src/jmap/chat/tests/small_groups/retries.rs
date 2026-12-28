@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[tokio::test]
 async fn former_member_gets_the_same_refusal_for_every_target() {
@@ -120,4 +121,100 @@ async fn replay_notifies_the_original_audience() {
         assert_eq!(frame.chat[0].what, "chat");
         assert_eq!(frame.chat[0].chat_id, id);
     }
+}
+
+async fn until(ready: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ready() {
+        assert!(started.elapsed() < Duration::from_secs(90));
+        tokio::task::yield_now().await;
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn backlog() -> (Fixture, Vec<Value>) {
+    let f = Fixture::new().await;
+    create_account(&f.db, C);
+    let parent = filled(&f).await;
+    tokio::time::pause();
+    let mut chats = Vec::new();
+    for n in 0..200 {
+        if n % 25 == 0 {
+            f.clear_rate();
+        }
+        let mut first = first(&[BOB]);
+        first["parentId"] = parent.clone();
+        let line = f.send(f.alice, first).await;
+        assert_eq!(line["state"], "waiting");
+        let id = &line["chatId"];
+        let second = f.send(f.alice, say(id, "second")).await;
+        assert_eq!(second["state"], "waiting");
+        chats.push(id.clone());
+    }
+    (f, chats)
+}
+
+async fn drain_backlog(f: &Fixture, chats: &[Value]) {
+    let q = &f.store.groups;
+    let metrics = tokio::runtime::Handle::current().metrics();
+    assert_eq!(q.timers.load(Relaxed), 1);
+    assert_eq!(metrics.num_alive_tasks(), 1);
+    f.update_quota(f.bob, 0);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    until(|| metrics.num_alive_tasks() == 0).await;
+    assert_eq!(q.timers.load(Relaxed), 0);
+    let reads = q.passes.load(Relaxed);
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert_eq!(q.passes.load(Relaxed), reads);
+    for id in chats {
+        let lines = f.history(f.bob, id).await;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["text"], "first");
+        assert_eq!(lines[1]["text"], "second");
+    }
+}
+
+#[tokio::test]
+async fn two_hundred_routes_share_one_timer() {
+    let (f, chats) = backlog().await;
+    let q = &f.store.groups;
+    assert_eq!(q.timers.load(Relaxed), 200);
+    for delay in [1, 2, 4, 8, 16, 32, 64, 128, 256] {
+        let reads = q.passes.load(Relaxed);
+        tokio::time::advance(Duration::from_secs(delay)).await;
+        until(|| {
+            let timers = q.timers.load(Relaxed);
+            q.passes.load(Relaxed) == reads + 200
+                && (timers == 200 || (delay == 256 && timers == 1))
+                && tokio::runtime::Handle::current().metrics().num_alive_tasks() == timers
+        })
+        .await;
+    }
+    tokio::time::advance(Duration::from_secs(89)).await;
+    drain_backlog(&f, &chats).await;
+}
+
+#[test]
+fn two_hundred_routes_restart_in_one_sweep() {
+    let (mut f, chats) = runtime().block_on(backlog());
+    runtime().block_on(async {
+        tokio::time::pause();
+        let root = f.root.path().to_owned();
+        reopen(&mut f, &root).await;
+        let q = &f.store.groups;
+        for pass in 1..=3 {
+            if pass > 1 {
+                tokio::time::advance(Duration::from_secs(300)).await;
+            }
+            until(|| q.passes.load(Relaxed) == pass * 200 && q.timers.load(Relaxed) > 0).await;
+            assert_eq!(q.timers.load(Relaxed), 1);
+        }
+        drain_backlog(&f, &chats).await;
+    });
 }
