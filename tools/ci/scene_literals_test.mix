@@ -68,6 +68,12 @@ for $case in [
   ["$x.n -3 > 2 ? 9 : 16",[9,16],"a sign without a space inside a condition"],
   ["$x.n and 9 or 16",[9,16],"logic can hand its operand on"],
   ["$x.h",[],"no number"],
+  ["$x..24",[24],"a joined number, without spaces"],
+  ["$x.h>=3?9:16",[9,16],"no spaces at all"],
+  ["$x.0",[0],"a field that is no name"],
+  ["$x . 24",[24],"nor is a number after a dot"],
+  ["if $x.n > 2 then\\n 9\\nelse\\n 16\\nend",[9,16],"line breaks"],
+  ["[8,12,][$x.i]",[8,12],"a list with a last comma"],
   ["min(4,$x.h)",[4],"a binding the grammar refuses counts every number"],
   ["$x.n > 3 ? 9",[3,9],"so does one that stops half-way"]
 ]

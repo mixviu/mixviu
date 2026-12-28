@@ -32,7 +32,7 @@ fn numeric($t)
 end
 
 fn tokenize($source,$json)
-  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
+  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|\.\.|\?\?|\*\*|[=!<>]=|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
   $out = []; $lines=[]; $line=0
   for $m in re_find($source,$pattern)
     if $m.match=="\n" then $line=$line+1; continue end
@@ -109,16 +109,15 @@ end
 -- it. What only decides something (a condition, a comparison, an index, `not`)
 -- adds none.
 fn binding_operator($ts,$i)
-  $t=$ts[$i] ?? ""; $two=$t .. ($ts[$i+1] ?? "")
-  if contains(["==","!=",">=","<="],$two) then return {prec:3,width:2} end
-  if $two=="??" then return {prec:4,width:2} end
-  if $two==".." then return {prec:5,width:2} end
-  if $two=="**" then return {prec:8,width:2} end
+  $t=$ts[$i] ?? ""
   if $t=="or" then return {prec:1,width:1} end
   if $t=="and" then return {prec:2,width:1} end
-  if contains([">","<","eq","ne"],$t) then return {prec:3,width:1} end
+  if contains(["==","!=",">=","<=",">","<","eq","ne"],$t) then return {prec:3,width:1} end
+  if $t=="??" then return {prec:4,width:1} end
+  if $t==".." then return {prec:5,width:1} end
   if contains(["+","-"],$t) then return {prec:6,width:1} end
   if contains(["*","/","%"],$t) then return {prec:7,width:1} end
+  if $t=="**" then return {prec:8,width:1} end
   -- The tokenizer keeps a sign with its number: `$x -24` is a subtraction.
   if numeric($t) and re_match($t,'^[+-]') then return {prec:6,width:0} end
   return nil
@@ -126,6 +125,11 @@ end
 
 fn binding_expect($ts,$i,$t)
   if ($ts[$i] ?? "")!=$t then raise("SCENE_BINDING","expected " .. $t) end
+  return $i+1
+end
+
+fn binding_name($ts,$i)
+  if not re_match($ts[$i] ?? "",'^[a-zA-Z_"\x27]') then raise("SCENE_BINDING","expected a name") end
   return $i+1
 end
 
@@ -192,7 +196,7 @@ end
 fn binding_primary($ts,$i)
   $t=$ts[$i] ?? ""; $r={at:$i+1,numbers:[]}
   if numeric($t) then $r.numbers=[$i]
-  elif $t=="$" then $r.at=$i+2
+  elif $t=="$" then $r.at=binding_name($ts,$i+1)
   elif $t=="(" then $r=binding_value($ts,$i+1); $r.at=binding_expect($ts,$r.at,")")
   elif $t=="[" then $r=binding_items($ts,$i+1,"]")
   elif $t=="{" then $r=binding_items($ts,$i+1,"}")
@@ -200,7 +204,7 @@ fn binding_primary($ts,$i)
   elif not quoted($t) and not re_match($t,'^[a-zA-Z_]') then raise("SCENE_BINDING","unexpected " .. $t) end
   while true
     $next=$ts[$r.at] ?? ""
-    if $next=="." and ($ts[$r.at+1] ?? "")!="." then $r.at=$r.at+2
+    if $next=="." then $r.at=binding_name($ts,$r.at+1)
     elif $next=="[" then $r.at=binding_expect($ts,binding_value($ts,$r.at+1).at,"]")
     else return $r end
   end
