@@ -374,6 +374,9 @@ impl History {
         let mut bytes = 0;
         let mut more = false;
         'segments: for path in self.files()? {
+            if self.covered_prunes.contains(&path) {
+                continue;
+            }
             for row in self.read(&path)?.0 {
                 let ts = DateTime::parse_from_rfc3339(&row.ts_utc)
                     .map_err(|_| io::ErrorKind::InvalidData)?

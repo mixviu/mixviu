@@ -226,7 +226,7 @@ fn failed_prune_gap_preserves_rows_and_reports_degradation() {
 #[test]
 fn covered_prune_retries_on_later_appends_without_a_second_gap() {
     let (_temp, mut history) = fixture();
-    operation(&mut history, "expired");
+    let expired_through = operation(&mut history, "expired");
     let old = history.segment.clone();
     private(&old, false)
         .unwrap()
@@ -242,6 +242,7 @@ fn covered_prune_retries_on_later_appends_without_a_second_gap() {
     operation(&mut history, "retry at rotation");
     let page = history.query(Query::default()).unwrap();
     assert_eq!(page.history, "ok");
+    assert!(page.rows.iter().all(|row| row.seq > expired_through));
     let gaps: Vec<_> = page
         .rows
         .iter()

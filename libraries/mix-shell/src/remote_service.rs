@@ -1222,6 +1222,16 @@ mod tests {
         let second = dispatch(&native, request).unwrap();
         assert_eq!(second["entries"][0]["name"], json!({"b64": "/w=="}));
         assert!(second["next"].is_null());
+        assert!(
+            native
+                .slot("session")
+                .unwrap()
+                .browse
+                .lock()
+                .unwrap()
+                .listings
+                .is_empty()
+        );
         let path = json!({"b64": "L3ZpZGVvL/8="});
         let stat = dispatch(
             &native,
@@ -1252,6 +1262,62 @@ mod tests {
             ),
             Err(ErrorCode::Provider(ProviderError::Disconnected))
         ));
+    }
+
+    #[test]
+    fn failed_browse_page_reports_the_error_and_disconnects_later_pulls() {
+        struct FailingListing;
+
+        impl Listing for FailingListing {
+            fn next_page(
+                &mut self,
+                _: PageBudget,
+                _: &Step<'_>,
+            ) -> remote::Result<remote::ListingPage> {
+                Err(ProviderError::Protocol)
+            }
+        }
+
+        let (native, _, _) = fixture();
+        dispatch(
+            &native,
+            json!({
+                "op": "connect", "challenge": "question", "session": "session",
+                "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                    "port": 21, "user": "viewer", "kind": "password", "profile_ref": null,
+                    "pin": CertificateRecord::from(&FakeProvider::certificate().identity), "review": false}
+            }),
+        )
+        .unwrap();
+        dispatch(
+            &native,
+            json!({"op":"mkdir","session":"session","path":{"utf8":"/video/extra"}}),
+        )
+        .unwrap();
+        let mut request = json!({
+            "op": "list", "session": "session", "path": {"utf8": "/video"}, "limit": 1,
+            "cursor": null, "next": "cursor", "pane_generation": 1,
+        });
+        request["cursor"] = dispatch(&native, request.clone()).unwrap()["next"].clone();
+        assert_eq!(request["cursor"], "cursor");
+        native
+            .slot("session")
+            .unwrap()
+            .browse
+            .lock()
+            .unwrap()
+            .listings
+            .get_mut("cursor")
+            .unwrap()
+            .listing = Box::new(FailingListing);
+        assert_eq!(
+            dispatch(&native, request.clone()),
+            Err(ProviderError::Protocol.into())
+        );
+        assert_eq!(
+            dispatch(&native, request),
+            Err(ProviderError::Disconnected.into())
+        );
     }
 
     #[test]
