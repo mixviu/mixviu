@@ -369,6 +369,8 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
         state.corner_radius = CornerRadius::same(t.radius_sm);
         state.expansion = 0.0;
     }
+    // No separators: the role keeps its colour and paints nothing.
+    v.widgets.noninteractive.bg_stroke.width = 0.0;
     v.window_corner_radius = CornerRadius::same(t.radius_lg);
     v.menu_corner_radius = CornerRadius::same(t.radius);
     v.window_shadow = egui::Shadow {

@@ -2401,7 +2401,6 @@ impl Widgets {
                             column == 1,
                             (column == 0).then_some(reversed),
                             metrics,
-                            column == 0,
                         );
                         if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
@@ -2447,7 +2446,7 @@ impl Widgets {
                         false,
                     );
                     if header.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
                     if toolkit::toggle::flipped(&header) {
@@ -2543,7 +2542,7 @@ impl Widgets {
                                     );
                                 }
                                 if r.has_focus() {
-                                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                    collection::row_focus(ui, rect);
                                 }
                                 row_motion.painted(ui, capture, r.rect);
                                 self.remember(ui, &format!("{id}.{row}"), &r);

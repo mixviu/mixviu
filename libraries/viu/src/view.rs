@@ -2763,12 +2763,7 @@ impl SceneView {
                 self.layout_change(node, key, json!(ratio), events);
             }
         }
-        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        if horizontal {
-            ui.painter().vline(grip.center().x, grip.y_range(), stroke);
-        } else {
-            ui.painter().hline(grip.x_range(), grip.center().y, stroke);
-        }
+        // The grip is the gap between the panes; the resize cursor shows it.
         self.child_rect(ui, child[0], a, nodes, route, depth, events);
         self.child_rect(ui, child[1], b, nodes, route, depth, events);
         ui.allocate_rect(area, Sense::hover());
@@ -3242,19 +3237,6 @@ impl SceneView {
                         placement["fraction"].clone(),
                         Some(json!({"child":child,"fraction":fraction})),
                         events,
-                    );
-                }
-                if horizontal {
-                    ui.painter().vline(
-                        line.center().x,
-                        line.y_range(),
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                } else {
-                    ui.painter().hline(
-                        line.x_range(),
-                        line.center().y,
-                        ui.visuals().widgets.noninteractive.bg_stroke,
                     );
                 }
             }

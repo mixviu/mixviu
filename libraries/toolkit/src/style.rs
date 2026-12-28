@@ -150,6 +150,9 @@ pub fn pair_style(theme: &Theme) -> Style {
         widget.bg_stroke.width = tokens.hairline_width as f32;
     }
     style.visuals.window_stroke.width = tokens.hairline_width as f32;
+    // Regions are told apart by space, weight and fill, never by a rule. The
+    // colour stays for the few painters that need it (chart grids).
+    style.visuals.widgets.noninteractive.bg_stroke.width = 0.0;
     style
 }
 

@@ -663,7 +663,7 @@ mod numeric_state_tests {
                         )
                         .size()
                         .x
-                        + 2.0 * metrics.gap
+                        + 2.0 * metrics.pad
                         + metrics.sort_icon
                         + metrics.sort_gap;
                     if index > 0 {
@@ -1186,7 +1186,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                     WIDTH_LAYOUTS.set(WIDTH_LAYOUTS.get() + 1);
                     layout(text)
                         + if header {
-                            2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap
+                            2.0 * metrics.pad + metrics.sort_icon + metrics.sort_gap
                         } else {
                             2.0 * metrics.pad
                         }
@@ -1375,7 +1375,7 @@ pub(crate) fn draw(
             response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,text(column,"label")));
             geometry.insert(format!("{id}.column.{}",text(column,"id")),cell);
             let descending = (value["sort"] == column["id"]).then(|| value["ascending"] != true);
-            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics, i + 1 < visible);
+            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics);
             if response.clicked(){emit(events,id,"sort",json!({"column":column["id"]}));}
         }
         }
@@ -1387,6 +1387,8 @@ pub(crate) fn draw(
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         let active=value["active"]==true;
+        // One table of a pair says so: its selection steps back.
+        let inactive=value["active"]==false;
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1405,16 +1407,21 @@ pub(crate) fn draw(
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
                 let is_selected=selected(value,row);
-                let colour=collection::row_ink(ui, is_selected, false);
-                let secondary=collection::row_ink(ui, is_selected, true);
+                let lit=is_selected&&!inactive;
+                let colour=collection::row_ink(ui, lit, false);
+                let secondary=collection::row_ink(ui, lit, true);
                 let painter=ui.painter_at(rect);
-                collection::row_surface(ui, rect, is_selected, response.hovered());
+                if is_selected&&inactive {
+                    collection::row_surface_inactive(ui, rect);
+                } else {
+                    collection::row_surface(ui, rect, is_selected, response.hovered());
+                }
                 if row["branch"]==true && response.dnd_hover_payload::<DragRows>().is_some_and(|drag|drag.source!=*id) {
                     let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
                 if focus_ring_shown(active,focused(value,row),is_selected,||lone_selection(value,rows)){
-                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                    collection::row_focus(ui, rect);
                 }
                 let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
                 let chevron=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
@@ -1575,7 +1582,6 @@ fn draw_grid(
                             column["align"] == "right",
                             descending,
                             metrics,
-                            i + 1 < columns.len(),
                         );
                         geometry.insert(format!("{id}.column.{}", text(column, "id")), rect);
                         if sortable && response.clicked() {
@@ -1961,7 +1967,8 @@ fn paint_outline_row(
     if mono {
         font.family = TextStyle::Monospace.resolve(ui.style()).family;
     }
-    if row["bold"] == true || row["strong"] == true {
+    // A counted outline is a sidebar (mail folders): its place is semibold.
+    if row["bold"] == true || row["strong"] == true || (counted && selected) {
         font = toolkit::fonts::bound_or(
             ui.ctx(),
             if mono {
@@ -1998,7 +2005,7 @@ fn paint_outline_row(
     };
     collection::label(ui, content, label, font, ink, false);
     if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
-        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+        collection::row_focus(ui, rect);
     }
     (response, toggle)
 }
@@ -2083,11 +2090,7 @@ fn draw_counted_outline(
                         if focused(value, row)
                             && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
                         {
-                            toolkit::collection::focus(
-                                ui,
-                                response.rect,
-                                design::collection::ROW_RADIUS,
-                            );
+                            toolkit::collection::row_focus(ui, response.rect);
                         }
                     });
                 }

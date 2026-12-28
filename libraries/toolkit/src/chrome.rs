@@ -449,6 +449,8 @@ pub struct Chrome {
     /// The installed design mode. egui's contrast base can differ (Pro Light
     /// has grey chrome), so it cannot identify the window's mode choice.
     pub mode: Mode,
+    /// High contrast keeps the outlines that the house look leaves out.
+    pub high_contrast: bool,
     /// Interface font ratio; at 1.0 controls retain their authored geometry.
     pub interface_size_scale: f32,
     /// The forms the chrome takes (the theme's style).
@@ -509,6 +511,7 @@ impl Chrome {
         let metrics = Metrics::of(&style);
         Self {
             mode: theme.mode(),
+            high_contrast: theme.contrast() == design::Contrast::High,
             interface_size_scale: theme.interface_size_scale(),
             style,
             palette,
@@ -550,6 +553,7 @@ impl Chrome {
                 } else {
                     Mode::Light
                 },
+                high_contrast: false,
                 interface_size_scale: 1.0,
                 style: tokens,
                 palette: Palette::from_visuals(&style.visuals),
@@ -678,7 +682,8 @@ pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
         (
             &mut w.noninteractive,
             p.card,
-            Stroke::new(style.hairline_width as f32, p.separator),
+            // No separators: the role keeps its colour and paints nothing.
+            Stroke::new(0.0, p.separator),
             p.text,
         ),
         (&mut w.inactive, p.field, stroke(p.field_border), p.text),

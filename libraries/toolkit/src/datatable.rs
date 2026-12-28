@@ -589,10 +589,7 @@ impl<'a> DataTable<'a> {
                         column.align == Align::End,
                         sorted.map(|order| order == Order::Descending),
                         metrics,
-                        collection::HeaderSurface {
-                            rect: surface,
-                            divider: n < last,
-                        },
+                        surface,
                     );
                     if column.sortable && response.clicked() {
                         events.extend(self.state.header_clicked(
@@ -727,7 +724,8 @@ impl<'a> DataTable<'a> {
                         collection::focus_at(
                             &painter,
                             whole,
-                            design::collection::ROW_RADIUS,
+                            // TableBuilder's own row fill is square.
+                            f32::from(chrome.style.square_radius),
                             &chrome,
                         );
                     }
