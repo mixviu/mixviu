@@ -1474,7 +1474,12 @@ fn exercise(root: &Path) {
     )
     .unwrap();
     check_error(
-        connect(&provider, port, "jump-target.example.org", CredentialKind::KeyFile),
+        connect(
+            &provider,
+            port,
+            "jump-target.example.org",
+            CredentialKind::KeyFile,
+        ),
         ProviderError::TrustInvalid,
     );
     fs::write(&cfg, checked_route).unwrap();
