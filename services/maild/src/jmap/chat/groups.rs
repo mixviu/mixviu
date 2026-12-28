@@ -4,7 +4,7 @@ use super::*;
 use serde::Serialize;
 use serde_json::json;
 
-const LIMIT: usize = 6;
+pub(crate) const LIMIT: usize = 6;
 
 #[derive(Clone)]
 struct Home {
