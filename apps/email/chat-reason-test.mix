@@ -120,6 +120,13 @@ event(line(2))
 check("it stays while another line waits",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
 event(line(3))
 check("it goes",$scene.model($s).show_notice,false)
+-- maild tries only the oldest waiting line, and shows the later ones with its reason.
+open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed")),line(4,"waiting",why("notAllowed"),false)])
+event(line(2,"waiting",why("away")))
+check("allowed now, but away",[title("line-2"),title("line-3"),$scene.model($s).show_notice],["You · Waiting: beta is away","You · Waiting: beta is away",false])
+check("not the other person’s line",filter(current().lines,fn($l)=$l.lineId=="line-4")[0].reason.code,"notAllowed")
+event(line(3,"waiting",why("notAllowed")))
+check("an older line keeps its own",[title("line-2"),title("line-3")],["You · Waiting: beta is away","You · Waiting: beta doesn’t accept chat from this desk"])
 open_chat([line(1),line(2,"waiting",why("notAllowed"))],false)
 $m=$scene.model($s)
 check("in place of the other sentence",[$m.notice.initial,$m.show_blocked],[$sentence,false])
@@ -132,11 +139,15 @@ answer({list:[merge(row(120),{stuck:{lineId:"line-5",seq:5,state:"waiting",reaso
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
 check("an old line, not allowed",[$scene.model($s).notice.initial,current().running],[$sentence,nil])
 $refused=$s
-for $now in [line(5),line(5,"failed",why("gone")),line(5,"waiting",why("away"))]
+for $news in [line(5),line(5,"failed",why("gone")),line(5,"waiting",why("away"))]
   $s=$refused
-  event($now)
-  check("an old line is "..$now.state.." now",$scene.model($s).show_notice,false)
+  event($news)
+  check("an old line is "..$news.state.." now",$scene.model($s).show_notice,false)
 end
+$s=$refused
+go({kind:"event",account:"a",chatId:"c",seq:5,what:"state"})
+answer({chatId:"c",pages:[{chatId:"c",lines:[],lastSeq:120,more:false}]})
+check("an old line is gone",[$scene.model($s).show_notice,current().meta.stuck],[false,nil])
 $s=$refused
 event(line(5,"waiting",why("notAllowed")))
 check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
