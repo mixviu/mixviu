@@ -94,7 +94,7 @@ fn stop_terminal($row, $verified_publication)
 end
 
 fn move_can_delete($facts)
-  return ($facts.kind == "move" and $facts.publication_verified and $facts.same_attempt_bytes
+  return ($facts.kind == "move" and $facts.publication_verified and $facts.created_temporary == true
     and not $facts.settled and not $facts.resumed_after_begin and not $facts.stopping
     and not $facts.cancelled and $facts.history_ok)
 end

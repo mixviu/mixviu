@@ -157,22 +157,22 @@ impl Entry {
     pub fn mkdir(&self) -> Result<()> {
         match fs::mkdirat(&*self.parent, &self.name, Mode::RWXU) {
             Ok(()) => self.sync_parent(),
-            Err(Errno::EXIST) if self.stat()?.kind == "directory" => Ok(()),
+            Err(Errno::EXIST) if self.stat()?.kind == "directory" => self.sync_parent(),
             Err(error) => Err(errno_code(error)),
         }
     }
 
-    pub fn list(&self) -> Result<Vec<Vec<u8>>> {
+    pub fn visit_names(&self, mut visit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         let child =
             fs::openat(&*self.parent, &self.name, DIR, Mode::empty()).map_err(errno_code)?;
-        fs::Dir::read_from(&child)
-            .map_err(errno_code)?
-            .filter_map(|entry| match entry {
-                Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..") => None,
-                Ok(entry) => Some(Ok(entry.file_name().to_bytes().to_vec())),
-                Err(error) => Some(Err(errno_code(error))),
-            })
-            .collect()
+        for entry in fs::Dir::read_from(&child).map_err(errno_code)? {
+            let entry = entry.map_err(errno_code)?;
+            let name = entry.file_name().to_bytes();
+            if !matches!(name, b"." | b"..") {
+                visit(name)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn delete(&self, directory: bool) -> Result<DeleteOutcome> {
@@ -232,5 +232,29 @@ impl SplitByte for [u8] {
         let (parent, suffix) = self.split_at(split);
         let name = &suffix[1..];
         (!name.is_empty()).then_some((parent, name))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mkdir_retry_syncs_an_existing_directory() {
+        struct TempDirectory(std::path::PathBuf);
+        impl Drop for TempDirectory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("remote-mkdir-retry-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let root = TempDirectory(path);
+        // A Linux O_PATH descriptor permits mkdirat and statat but refuses fsync.
+        let parent = fs::openat(CWD, &root.0, OFlags::PATH | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        let entry = Entry { parent: Arc::new(parent), name: "folder".into() };
+        assert_eq!(entry.mkdir(), Err(ProviderError::Io));
+        assert!(root.0.join("folder").is_dir());
+        assert_eq!(entry.mkdir(), Err(ProviderError::Io));
     }
 }

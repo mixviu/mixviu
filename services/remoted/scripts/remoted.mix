@@ -23,9 +23,9 @@ end
 
 on timer.tick
   if $event.args.tag == "remote-housekeeping" then
+    timer_once(1, "remote-housekeeping")
     $state = $s.expire($state)
     $state = $transfer.tick($state)
-    timer_once(1, "remote-housekeeping")
   end
 end
 

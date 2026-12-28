@@ -84,6 +84,7 @@ enum Operation {
         item: String,
         paths: Box<Paths>,
         nonce: String,
+        unbound_partial: Option<BytePath>,
     },
     Copy {
         session: String,
@@ -312,11 +313,14 @@ fn argument() -> MixError {
 }
 
 #[cfg(test)]
+fn fixture_enabled(point: &str) -> bool {
+    std::env::var("REMOTED_PROOF_FAULT")
+        .is_ok_and(|points| points.split(',').any(|choice| choice == point))
+}
+
+#[cfg(test)]
 pub(super) fn fixture_fault(point: &str) {
-    let Ok(points) = std::env::var("REMOTED_PROOF_FAULT") else {
-        return;
-    };
-    if !points.split(',').any(|choice| choice == point) {
+    if !fixture_enabled(point) {
         return;
     }
     let root = std::env::var_os("XDG_STATE_HOME").unwrap();
@@ -387,7 +391,7 @@ impl Worker<'_> {
                 return Err(ProviderError::Cancelled);
             }
             if Instant::now() >= deadline {
-                return Err(ProviderError::Io);
+                return Err(ProviderError::Timeout);
             }
             thread::sleep(Duration::from_millis(5));
         }
@@ -445,8 +449,9 @@ impl Runtime {
                 item,
                 paths,
                 nonce,
+                unbound_partial,
             } => native.with_session(&session, step, |peer, step| {
-                self.probe(&item, &paths, &nonce, peer, step)
+                self.probe(&item, &paths, &nonce, unbound_partial.as_ref(), peer, step)
             }),
             Operation::Copy {
                 session,
@@ -617,6 +622,7 @@ impl Runtime {
         item: &str,
         paths: &Paths,
         nonce: &str,
+        unbound_partial: Option<&BytePath>,
         peer: &mut dyn Session,
         step: &Step<'_>,
     ) -> Result<Json> {
@@ -651,6 +657,15 @@ impl Runtime {
         } else {
             None
         };
+        let partial = unbound_partial
+            .map(|path| -> remote::Result<Json> {
+                if upload {
+                    Ok(remote_stat(peer, path, step))
+                } else {
+                    Ok(local_stat(&entry.sibling(path)?))
+                }
+            })
+            .transpose()?;
         self.files.lock().unwrap().insert(
             item.into(),
             Arc::new(Handles {
@@ -665,7 +680,8 @@ impl Runtime {
             None
         };
         Ok(
-            json!({"source": source, "target": target, "temporary": temporary, "caps": capabilities}),
+            json!({"source": source, "target": target, "temporary": temporary, "caps": capabilities,
+                "unbound_partial": partial}),
         )
     }
 }
@@ -825,6 +841,12 @@ impl Runtime {
                     }
                 }
             }
+            if let Some(sibling) = sibling {
+                let seen = local_stat(&entry.sibling(&sibling.path)?);
+                if !verified(&seen, &sibling.expected) {
+                    return Ok(json!({"guard":"temporary","temporary":seen}));
+                }
+            }
             step.check()?;
             return Ok(json!({"outcome":format!("{:?}", entry.delete(directory)?)}));
         }
@@ -869,6 +891,9 @@ fn scan(
     worker: &Worker<'_>,
     step: &Step<'_>,
 ) -> Result<Json> {
+    let limit = 100_000;
+    #[cfg(test)]
+    let limit = if fixture_enabled("small_scan_limit") { 2 } else { limit };
     let mut pending = vec![(
         paths.source.path.clone(),
         paths.destination.path.clone(),
@@ -877,18 +902,32 @@ fn scan(
     let mut entries = Vec::new();
     while let Some((source, destination, relative)) = pending.pop() {
         step.check()?;
-        let children = if paths.source.local() {
-            Entry::open(&source)?
-                .list()?
-                .into_iter()
-                .map(|name| {
-                    let stamp = Entry::open(&child_path(&source, &name)?)?.stat()?;
-                    Ok((name, stamp.kind == "directory"))
-                })
-                .collect::<remote::Result<Vec<_>>>()?
+        let mut child = |name: &[u8], kind: Option<remote::EntryType>| {
+            step.check()?;
+            worker.touched();
+            if entries.len() == limit {
+                return Err(ProviderError::Unsupported);
+            }
+            let from = child_path(&source, name)?;
+            let directory = match kind {
+                Some(kind) => kind == remote::EntryType::Directory,
+                None => Entry::open(&from)?.stat()?.kind == "directory",
+            };
+            let to = child_path(&destination, name)?;
+            let mut key: Vec<ByteName> = relative.clone();
+            key.push(ByteName::new(name.to_vec())?);
+            entries.push(json!({"from": from, "to": to, "key": key, "directory": directory}));
+            #[cfg(test)]
+            fixture_fault("scan_child");
+            if directory {
+                pending.push((from, to, key));
+            }
+            Ok(())
+        };
+        if paths.source.local() {
+            Entry::open(&source)?.visit_names(|name| child(name, None))?;
         } else {
             let mut listing = peer.list(&source, step)?;
-            let mut children = Vec::new();
             loop {
                 let page = listing.next_page(
                     PageBudget {
@@ -899,32 +938,12 @@ fn scan(
                 )?;
                 let more = page.more();
                 for entry in page.into_entries() {
-                    children.push((
-                        entry.name.as_bytes().to_vec(),
-                        entry.meta.kind == Some(remote::EntryType::Directory),
-                    ));
-                    if entries.len() + children.len() > 100_000 {
-                        return Err(ProviderError::Unsupported.into());
-                    }
+                    child(entry.name.as_bytes(), Some(entry.meta.kind.unwrap_or(remote::EntryType::Other)))?;
                 }
                 if !more {
                     break;
                 }
                 worker.touched();
-            }
-            children
-        };
-        for (name, directory) in children {
-            if entries.len() == 100_000 {
-                return Err(ProviderError::Unsupported.into());
-            }
-            let from = child_path(&source, &name)?;
-            let to = child_path(&destination, &name)?;
-            let mut key: Vec<ByteName> = relative.clone();
-            key.push(ByteName::new(name)?);
-            entries.push(json!({"from": from, "to": to, "key": key, "directory": directory}));
-            if directory {
-                pending.push((from, to, key));
             }
         }
         worker.touched();
@@ -969,18 +988,24 @@ fn upload(
         },
         step,
     )?;
+    #[cfg(test)]
+    let written = if fixture_enabled("short_completion") {
+        remote::WriteCompletion { confirmed_size: written.bytes.saturating_sub(1), ..written }
+    } else {
+        written
+    };
     if observe(Stamp::file(file)) != *source || local_stat(&handles.local) != *source {
         return Err(ProviderError::SourceChanged.into());
     }
     let expected = source["size"]
         .as_str()
         .and_then(|size| size.parse::<u64>().ok());
-    if expected != Some(written.bytes) {
+    if expected != Some(written.bytes) || written.confirmed_size != written.bytes {
         return Err(ProviderError::Integrity.into());
     }
     Ok(
         json!({"verified": {"present":true,"size":written.confirmed_size.to_string(),"mtime_utc":written.mtime_utc},
-        "bytes":written.bytes.to_string()}),
+        "bytes":written.bytes.to_string(),"created_temporary":true}),
     )
 }
 
@@ -992,6 +1017,7 @@ struct Download<'a> {
     interval: u64,
     overlap: Vec<u8>,
     checked: usize,
+    checkpoint_error: Option<ProviderError>,
     mismatch: bool,
 }
 
@@ -1021,9 +1047,10 @@ impl Write for Download<'_> {
                 fixture_fault("first_byte");
             }
             if self.offset >= self.next_checkpoint {
-                self.worker
-                    .checkpoint(&self.file, self.offset)
-                    .map_err(|_| io::Error::other("could not checkpoint download"))?;
+                if let Err(error) = self.worker.checkpoint(&self.file, self.offset) {
+                    self.checkpoint_error = Some(error);
+                    return Err(io::Error::other("could not checkpoint download"));
+                }
                 self.next_checkpoint = self.offset.saturating_add(self.interval);
             }
         }
@@ -1047,6 +1074,7 @@ fn download(
     worker: &Worker<'_>,
     step: &Step<'_>,
 ) -> Result<Json> {
+    let created_temporary = resume.is_none();
     let (mut file, offset) = if let Some(resume) = resume {
         let file = part.open_partial()?;
         let known = Stamp::file(&file)?;
@@ -1059,6 +1087,8 @@ fn download(
         (file, offset)
     } else {
         let file = part.create_partial()?;
+        #[cfg(test)]
+        fixture_fault("partial_created");
         part.sync_parent()?;
         (file, 0)
     };
@@ -1076,6 +1106,7 @@ fn download(
         interval,
         overlap,
         checked: 0,
+        checkpoint_error: None,
         mismatch: false,
     };
     let extent = if start == 0 {
@@ -1084,6 +1115,9 @@ fn download(
         ReadExtent::OffsetToEof(start)
     };
     let read = peer.read(path, extent, &mut sink, step);
+    if let Some(error) = sink.checkpoint_error {
+        return Err(error.into());
+    }
     if sink.mismatch {
         return Ok(json!({"code":"INTEGRITY","restart":true,"offset":"0"}));
     }
@@ -1110,5 +1144,40 @@ fn download(
     if seen != *source {
         return Err(ProviderError::SourceChanged.into());
     }
-    Ok(json!({"verified":observe(Ok(file)),"bytes":bytes}))
+    Ok(json!({"verified":observe(Ok(file)),"bytes":bytes,"created_temporary":created_temporary}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn local_replacement_delete_requires_the_recorded_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let temporary = root.path().join("target.part");
+        std::fs::write(&target, b"agreed target").unwrap();
+        std::fs::write(&temporary, b"new content").unwrap();
+        let byte_path = |path: &std::path::Path| BytePath::new(path.as_os_str().as_bytes().to_vec()).unwrap();
+        let location = Operand { scheme: "file".into(), _site_id: None, path: byte_path(&target) };
+        let path = byte_path(&temporary);
+        let expected = local_stat(&Entry::open(&location.path).unwrap());
+        let temporary_stamp = local_stat(&Entry::open(&path).unwrap());
+        let native = Native::new(Registry::default(), Box::new(FixtureCredentials::default()), HandleLimits::default());
+        let step = Step { deadline: Instant::now() + Duration::from_secs(5), cancelled: &|| false };
+        let runtime = Runtime::default();
+        for bytes in [Some(b"short".as_slice()), None] {
+            if let Some(bytes) = bytes {
+                std::fs::write(&temporary, bytes).unwrap();
+            } else {
+                std::fs::remove_file(&temporary).unwrap();
+            }
+            let result = runtime.delete(&native, None, "fixture", &location, Some(expected.clone()),
+                Some(SiblingCheck { path: path.clone(), expected: temporary_stamp.clone() }),
+                false, false, &step).unwrap();
+            assert_eq!(result["guard"], "temporary");
+            assert_eq!(std::fs::read(&target).unwrap(), b"agreed target");
+        }
+    }
 }

@@ -27,7 +27,7 @@ fn initialise()
     ops: {}, completed: [], jobs: {}, receipts: {}, receipt_ops: {}, receipt_limit: 20000, sessions: {},
     questions: {}, pages: {}, refusals: {}, publish: remote_event_stream(),
     queue_enabled: false, queue_initialised: false, queue_active: {}, queue_jobs: {}, queue_work: {},
-    queue_connections: {}, queue_deferred: {}, watermark: "0"
+    queue_connections: {}, queue_deferred: {}, queue_recovery: {}, watermark: "0"
   }
 end
 

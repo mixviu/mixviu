@@ -28,6 +28,15 @@ $add_args = {request_id: "00000000-0000-0000-0000-000000000001", kind: "copy", e
 check($contract.matches_args($add_args, $add, {}), "queue schema supports one local and one remote operand")
 $add_args.entries[0].destination.site_id = "foreign"
 check(not $contract.matches_args($add_args, $add, {}), "a local queue operand cannot carry a site authority")
+$entries = []
+while len($entries) < 500
+  push($entries, $pair)
+end
+$add_args.entries = $entries
+check($contract.matches_args($add_args, $add, {}), "queue.add accepts 500 entries")
+push($entries, $pair)
+$add_args.entries = $entries
+check(not $contract.matches_args($add_args, $add, {}), "queue.add refuses 501 entries")
 
 $desktop = {assurance: "local-unix", uid: 1000, service: "dopus"}
 check($policy.allowed("stat", $desktop, 1000), "verified session client browses")
@@ -315,11 +324,11 @@ check($queue.settle_source($complete_file, true, 0).source_deleted == false, "so
 check($queue.settle_source($opaque, true, 2).next == "done", "source check exhausts proof attempts")
 check($queue.settle_source($opaque, true, 1).next == "deleting_source", "uncertain source keeps delete intent")
 check(not $queue.settle_source($opaque, false, 2).pass, "unreachable peer is not a pass")
-$move = {kind: "move", publication_verified: true, same_attempt_bytes: true, settled: false,
+$move = {kind: "move", publication_verified: true, created_temporary: true, settled: false,
   resumed_after_begin: false, stopping: false, cancelled: false, history_ok: true}
 check($queue.move_can_delete($move), "move can delete after an unbroken publication")
 check($queue.advance({state: "publishing"}, "verified_publication", $move) == "deleting_source", "move enters source deletion")
-for $fence in [{kind: "copy"}, {publication_verified: false}, {same_attempt_bytes: false},
+for $fence in [{kind: "copy"}, {publication_verified: false}, {created_temporary: false}, {created_temporary: nil},
   {settled: true}, {resumed_after_begin: true}, {stopping: true}, {cancelled: true}, {history_ok: false}]
   check(not $queue.move_can_delete(merge($move, $fence)), "source delete fenced")
   check($queue.advance({state: "publishing"}, "verified_publication", merge($move, $fence)) == "done",
