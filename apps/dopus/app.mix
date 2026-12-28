@@ -85,6 +85,13 @@ on dopus.initialise
   dp_start($event.args)
   reply(0,json_encode({ready:true}))
 end
+fn dp_validate_open($a)
+  $form="Send {\"paths\":[\"/home/user\"]}, with \"pane\" to choose a side"
+  if type($a)!="map" then raise("INVALID_ARGUMENT","body must be an object. "..$form) end
+  for $key in keys($a)
+    if not contains(["paths","pane"],$key) then raise("INVALID_ARGUMENT","Unknown field: "..$key..". "..$form) end
+  end
+end
 fn dp_validate_select($a)
   if type($a)!="map" then raise("INVALID_ARGUMENT","body must be an object") end
   for $key in keys($a)
@@ -118,6 +125,7 @@ fn dp_request($request)
         end
       elif $name=="dopus.intent" then $candidate=$app.dp_intent($candidate,$contract,$a)
       elif $name=="dopus.open" then
+        dp_validate_open($a)
         $paths=$a.paths ?? []
         if type($paths)!="list" or any($paths,fn($path)=type($path)!="string") then raise("INVALID_ARGUMENT","paths must contain text") end
         if $a.pane!=nil then
