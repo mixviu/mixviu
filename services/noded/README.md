@@ -319,10 +319,17 @@ taken. The journal and Bus refusal record use the same reason. No config
 can turn this off. Configured account checks still apply. Other names,
 including `portald`, keep their existing rules.
 
-Outside the instanced system unit the flag is false. Consumers that require
-binding should also treat an absent flag as false. This protects Bus name
-registration only. D-Bus name ownership and privileged processes able to
-move tasks between system units are outside its scope.
+Binding requires cgroup v2. The flag is false outside the instanced system
+unit or when its membership is visible only in a legacy hierarchy. Noded
+warns at startup when it finds the unit only in a cgroup v1 or hybrid layout.
+On a kernel without `SO_PEERPIDFD`, the flag is still true if binding is
+active, and every registration of either bound name is refused.
+
+Consumers that require binding should treat an absent flag as false. The
+flag is the listener's own report. Until clients verify the broker itself,
+a user program that replaces the whole broker can claim that binding is
+active. D-Bus name ownership and privileged processes able to move tasks
+between system units are also outside the scope of this check.
 
 ## Remote delivery policy
 

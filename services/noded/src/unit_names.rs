@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Fixed Bus names for per-instance system services.
+use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 
@@ -12,26 +13,61 @@ const BOUND: [&str; 2] = ["secret", "portald-secrets"];
 #[derive(Clone, Default)]
 pub(super) struct UnitNames {
     instance: Option<Arc<str>>,
+    #[cfg(test)]
+    pub(super) peer_cgroup_fixture: Option<&'static str>,
 }
 
 fn unified(text: &str) -> Option<&str> {
     text.split('\n').find_map(|line| line.strip_prefix("0::"))
 }
 
+fn noded_instance(unit: &str) -> Option<&str> {
+    unit.strip_prefix("noded@")?
+        .strip_suffix(".service")
+        .filter(|instance| !instance.is_empty() && !instance.contains('/'))
+}
+
 impl UnitNames {
-    pub(super) fn detect() -> std::io::Result<Self> {
+    pub(super) fn detect() -> io::Result<Self> {
         // Don't silently disable binding on a failed read at startup.
         let text = std::fs::read_to_string("/proc/self/cgroup")?;
-        Ok(Self::from_broker(unified(&text)))
+        Ok(Self::from_cgroups(&text))
+    }
+
+    pub(super) fn from_cgroups(text: &str) -> Self {
+        let path = unified(text);
+        if matches!(path, None | Some("/"))
+            && text.split('\n').any(|line| {
+                let path = line.splitn(3, ':').nth(2);
+                !line.starts_with("0::")
+                    && path.is_some_and(|path| {
+                        path.split('/').any(|unit| noded_instance(unit).is_some())
+                    })
+            })
+        {
+            let reason = if path.is_none() {
+                "cgroup v1 has no unified entry"
+            } else {
+                "hybrid cgroup layout puts noded at the unified root"
+            };
+            tracing::warn!(
+                reason,
+                "secret and portald-secrets are unprotected by unit binding"
+            );
+        }
+        Self::from_broker(path)
     }
 
     pub(super) fn from_broker(path: Option<&str>) -> Self {
         let instance = path
-            .and_then(|p| p.strip_prefix("/system.slice/system-noded.slice/noded@"))
-            .and_then(|s| s.strip_suffix(".service"))
-            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .and_then(|p| p.strip_prefix("/system.slice/system-noded.slice/"))
+            .and_then(noded_instance)
             .map(Arc::from);
-        Self { instance }
+        Self {
+            instance,
+            #[cfg(test)]
+            peer_cgroup_fixture: None,
+        }
     }
 
     pub(super) fn active(&self) -> bool {
@@ -66,10 +102,13 @@ impl UnitNames {
             return true;
         };
         let text = std::fs::read_to_string(format!("/proc/{peer_pid}/cgroup")).ok();
+        let path = text.as_deref().and_then(unified);
+        #[cfg(test)]
+        let path = self.peer_cgroup_fixture.or(path);
         // Check AFTER the read. If the PID was recycled, the original peer's
         // pidfd will already report exit, even if a child kept the socket.
         let alive = pidfd.map(still_alive);
-        !self.allows(name, text.as_deref().and_then(unified), alive)
+        !self.allows(name, path, alive)
     }
 }
 
@@ -79,9 +118,23 @@ fn still_alive(pidfd: &OwnedFd) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: one valid pollfd, borrowed descriptor, zero timeout. Only a
-    // timeout proves liveness. Exit (including zombie) and errors fail closed.
-    unsafe { libc::poll(&mut poll, 1, 0) == 0 }
+    poll_liveness(|| {
+        // SAFETY: one valid pollfd, a borrowed descriptor and zero timeout.
+        match unsafe { libc::poll(&mut poll, 1, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            ready => Ok(ready == 0),
+        }
+    })
+}
+
+fn poll_liveness(mut poll: impl FnMut() -> io::Result<bool>) -> bool {
+    loop {
+        match poll() {
+            Ok(alive) => return alive,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +143,25 @@ mod tests {
 
     const BROKER: &str = "/system.slice/system-noded.slice/noded@5.service";
     const STORE: &str = "/system.slice/system-secret.slice/secret@5.service";
+
+    #[test]
+    fn pidfd_poll_retries_only_interrupts() {
+        for result in [
+            Ok(true),
+            Ok(false),
+            Err(io::Error::from_raw_os_error(libc::EIO)),
+        ] {
+            let expected = matches!(result, Ok(true));
+            let mut results = [
+                Err(io::Error::from_raw_os_error(libc::EINTR)),
+                Err(io::Error::from_raw_os_error(libc::EINTR)),
+                result,
+            ]
+            .into_iter();
+            assert_eq!(poll_liveness(|| results.next().unwrap()), expected);
+            assert!(results.next().is_none());
+        }
+    }
 
     #[test]
     fn exact_system_unit_and_live_connector_required() {

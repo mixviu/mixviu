@@ -12347,6 +12347,84 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn legacy_cgroup_layouts_warn_once_without_binding() {
+        if log_capture_subprocess("legacy_cgroup_layouts_warn_once_without_binding") {
+            return;
+        }
+        let capture = RegistrationLogs::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let system_unit = "/system.slice/system-noded.slice/noded@5.service";
+        let legacy = format!("1:name=systemd:{system_unit}\n2:memory:{system_unit}\n");
+        let hybrid = format!("0::/\n{legacy}");
+        for (text, reason) in [
+            (legacy.as_str(), "cgroup v1 has no unified entry"),
+            (&hybrid, "hybrid cgroup layout puts noded at the unified root"),
+        ] {
+            let names = super::unit_names::UnitNames::from_cgroups(text);
+            assert!(!names.active());
+            assert!(names.required_instance("secret").is_none());
+            let mut output = capture.0.lock().unwrap();
+            let logs = std::str::from_utf8(&output).unwrap();
+            assert_eq!(logs.lines().count(), 1, "{logs}");
+            assert!(logs.contains("secret and portald-secrets are unprotected"));
+            assert!(logs.contains(reason));
+            output.clear();
+        }
+        let names = super::unit_names::UnitNames::from_cgroups(&format!("0::{system_unit}\n"));
+        assert!(names.active());
+        let names = super::unit_names::UnitNames::from_cgroups("0::/\n1:name=systemd:/\n");
+        assert!(!names.active());
+        assert!(capture.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unix_websocket_keeps_the_pidfd_for_bound_registration() {
+        let mut state = mesh_delivery_test_state().await;
+        state.unit_names = super::unit_names::UnitNames::from_broker(Some(
+            "/system.slice/system-noded.slice/noded@5.service",
+        ));
+        // CBC runs outside the service unit. Supply only the peer cgroup
+        // path so registration still requires the real connector's pidfd.
+        state.unit_names.peer_cgroup_fixture =
+            Some("/system.slice/system-secret.slice/secret@5.service");
+
+        let root = std::env::temp_dir().join(format!("noded-pidfd-{:016x}", rand::random::<u64>()));
+        let (listener, guard) = crate::native_ingress::bind(&root.join("bus.sock"))
+            .await
+            .unwrap();
+        let endpoint = format!("unix://{}", guard.endpoint().display());
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(super::unix_ws_handler))
+            .with_state(state);
+        let server = tokio::spawn(async move {
+            let _guard = guard;
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>(),
+            )
+            .await
+            .unwrap();
+        });
+        let (mut sink, mut stream) = raw_connect(&endpoint).await;
+        let request = BusMessage::new()
+            .with_header("command", "noded.register")
+            .with_header("from", "secret")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "register");
+        let reply = raw_call(&mut sink, &mut stream, request, "register").await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        std::fs::remove_dir(root).unwrap();
+        assert_eq!(reply.rc(), Some(0), "{reply:?}");
+    }
+
     #[tokio::test]
     async fn unit_binding_precedes_collisions_and_preserves_both_names() {
         use bus::native_session::{PeerContext, TransportIdentity};
