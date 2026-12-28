@@ -499,13 +499,29 @@ impl Home {
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
         for (seq, sender, line, event) in pending {
-            let actor = serde_json::from_str(&sender)?;
-            let change = serde_json::from_str(&event)?;
-            let result = self.audience(id, &actor, &line, Some(&change), true);
-            let outcome = match result {
-                Ok(to) => Ok(to),
-                Err(e) if e.is::<Refusal>() => Err(e.to_string()),
-                Err(e) => return Err(e),
+            #[cfg(test)]
+            self.store.groups.checkpoint("pending", account);
+            // The line survives a permanent delete. Only its item tells us
+            // whether to finish the change, including from Trash.
+            let exists = self.store.read_chat(account, |db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mail_chat_lines l JOIN item b ON b.id=l.item_id
+                     WHERE l.chat_id=?1 AND l.seq=?2)",
+                    params![id, seq],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(sql)
+            })?;
+            let outcome = if exists {
+                let actor = serde_json::from_str(&sender)?;
+                let change = serde_json::from_str(&event)?;
+                match self.audience(id, &actor, &line, Some(&change), true) {
+                    Ok(to) => Ok(to),
+                    Err(e) if e.is::<Refusal>() => Err(e.to_string()),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                Err("The line was deleted before the change was made.".to_owned())
             };
             checkpoint("list");
             self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{

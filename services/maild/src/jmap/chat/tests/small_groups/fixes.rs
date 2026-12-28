@@ -3,6 +3,48 @@
 use super::*;
 use crate::jmap::types::JmapMethodError;
 
+#[tokio::test]
+async fn pending_change_needs_an_item_even_in_trash() {
+    for delete in [true, false] {
+        let f = Fixture::new().await;
+        f.six();
+        let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+        let before = f.store_items(f.alice);
+        let (wait, go) = f.store.groups.pause_at("pending", f.alice);
+        let edit = async {
+            wait.await.unwrap();
+            let pending = f
+                .store_items(f.alice)
+                .into_iter()
+                .find(|item| !before.contains(item))
+                .unwrap();
+            if delete {
+                f.store.delete_email(f.alice, pending).unwrap();
+            } else {
+                let key = id.as_str().unwrap();
+                let result = f
+                    .chat_call(f.alice, "Chat/set", json!({"update":{(key):{"trashTo":2}}}))
+                    .await
+                    .unwrap();
+                assert!(result["updated"].get(key).is_some());
+            }
+            go.send(()).unwrap();
+        };
+        let (line, ()) = tokio::join!(f.send(f.alice, change(&id, "add", &json!(D))), edit);
+        let row = f.group_row(f.bob, &id).await;
+        if delete {
+            assert_eq!(line["state"], "failed");
+            assert!(line["reason"].is_string());
+            assert_eq!(line["copies"]["of"], 0);
+            assert_eq!(row["members"].as_array().unwrap().len(), 3);
+            assert_eq!(f.history(f.bob, &id).await.len(), 1);
+        } else {
+            assert_eq!(line["state"], "delivered");
+            assert_eq!(row["members"].as_array().unwrap().len(), 4);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_policy_leaves_accounts_free() {
     let f = Fixture::new().await;
