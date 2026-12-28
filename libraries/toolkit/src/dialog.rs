@@ -170,6 +170,16 @@ pub fn rewind(ui: &Ui, salt: impl egui::AsIdSalt) {
     egui::scroll_area::State::default().store(ui.ctx(), id);
 }
 
+/// Makes contents that scroll fill `width`, so the wheel works beside short
+/// rows and the bar sits at the edge. `available` is the width outside the
+/// scroll area. Call it after drawing the contents.
+pub fn fill_scrolled(ui: &mut Ui, viewport: egui::Rect, available: f32, width: f32) {
+    if ui.min_size().y > viewport.height() {
+        let bar = available - viewport.width();
+        ui.set_min_width((width - bar).max(0.0));
+    }
+}
+
 /// A modal dialog.
 pub struct Dialog {
     id: Id,
