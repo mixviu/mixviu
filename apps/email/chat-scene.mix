@@ -211,15 +211,17 @@ fn model($state)
     else "" end
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
-  -- Only the details say whether anybody can be reached, and they come before the page.
-  $reason=if not $has_pane or $p.available or ($p.meta==nil and $p.gone!=true) then "" else $why end
+  $early=$why=="The chat isn’t loaded yet."
+  $reason=if not $has_pane or $p.available or $early then "" else $why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
   -- What came of a Discard, or of the page, is said nowhere else.
   if $reason!="" and $p.gone!=true and not $p.loaded and $p.note=="Couldn’t load the chat." then $reason=$p.note.." "..$reason end
   if $reason!="" and $p.gone!=true and contains(["The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
-  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim(($p.note ?? "").." "..$reasons.note($p)) end
+  -- What fails while the page is there is no more than a refresh.
+  $note=if $p.loaded and $p.note=="Couldn’t load the chat." then "Couldn’t refresh the chat." else $p.note ?? "" end
+  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim($note.." "..$reasons.note($p)) end
   if $people then
     $notice=$p.people_note ?? ""
   end
@@ -255,7 +257,7 @@ fn model($state)
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
     send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
-    show_blocked:not $people and $why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
+    show_blocked:not $people and $why!="" and not $early and not contains($notice,$why) and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
     retry:button("chat-retry","Retry",($p.available==true or $pending.membership==true) and $p.mutation==nil),
