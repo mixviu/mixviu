@@ -4301,6 +4301,10 @@ mod tests {
 
     impl HostedApp {
         fn dopus() -> Self {
+            Self::dopus_with_handler(false)
+        }
+
+        fn dopus_with_handler(receive: bool) -> Self {
             let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
             let left = fixture.path().join("left");
             let right = fixture.path().join("right");
@@ -4317,7 +4321,11 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
+            if receive {
+                bundle.program.source.push_str("\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n");
+            }
+            Self::new(bundle, fixture)
         }
 
         fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {

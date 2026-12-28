@@ -3,6 +3,7 @@
 //! Set MIX_TEST_DRAG_EXE to the toolkit --lib test executable built with
 //! feature layer and run this lib-viu test with --ignored.
 use super::HostedApp;
+mod relay;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };

@@ -6,18 +6,15 @@ use toolkit::file_drag::Source;
 impl super::Host {
     /// Bind before the first press, only in windows with an opted-in row.
     pub(super) fn bind_file_drag(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if self.file_drag.is_none()
-            && crate::tree_table::offers_files(ctx)
-            && let (Ok(display), Ok(window)) = (frame.display_handle(), frame.window_handle())
-        {
+        if let (Ok(display), Ok(window)) = (frame.display_handle(), frame.window_handle()) {
             // SAFETY: the host joins the worker before eframe drops its root window.
-            self.file_drag = unsafe {
-                Source::new(
-                    display.as_raw(),
-                    window.as_raw(),
-                    super::owner_wake(ctx.clone()),
-                )
-            };
+            unsafe {self.connect_file_drag(ctx,display.as_raw(),window.as_raw(),super::owner_wake(ctx.clone()))}
+        }
+    }
+
+    pub(super) unsafe fn connect_file_drag(&mut self,ctx:&egui::Context,display:raw_window_handle::RawDisplayHandle,window:raw_window_handle::RawWindowHandle,wake:std::sync::Arc<dyn Fn()+Send+Sync>){
+        if self.file_drag.is_none() && crate::tree_table::offers_files(ctx) {
+            self.file_drag=unsafe{Source::new(display,window,wake)};
         }
     }
 

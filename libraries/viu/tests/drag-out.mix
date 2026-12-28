@@ -14,4 +14,4 @@ for $line in split($build.stdout,"\n")
 end
 $opts={timeout:60,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_DRAG_EXE:$exe.toolkit}}
 run_argv_must([$exe.toolkit,"file_drag::tests::"],$opts)
-run_argv_must([$exe.viu,"dopus_drag_to_another_wayland_client","--ignored","--nocapture"],$opts)
+run_argv_must([$exe.viu,"app_host::tests::drag_test::","--ignored","--nocapture"],$opts)
