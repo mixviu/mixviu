@@ -1051,7 +1051,10 @@ fn remote_path(path: &Path) -> BytePath {
 }
 
 fn exercise(root: &Path) {
-    assert_eq!(std::env::var("MIXD_FIXTURE_SERVICE_ONLY").as_deref(), Ok("fixture-value"));
+    assert_eq!(
+        std::env::var("MIXD_FIXTURE_SERVICE_ONLY").as_deref(),
+        Ok("fixture-value")
+    );
     assert_eq!(
         Command::new("/usr/bin/id")
             .arg("-un")

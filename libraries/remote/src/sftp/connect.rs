@@ -29,7 +29,14 @@ const SOCKET: &str = "MIXD_SFTP_ASKPASS_SOCKET";
 const ASKPASS_MODE: &str = "MIXD_SFTP_ASKPASS";
 const MAX_CONFIG: usize = 64 * 1024;
 const MAX_PROMPT: usize = 2048;
-const INHERITED_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "PATH", "SHELL", "XDG_RUNTIME_DIR"];
+const INHERITED_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "XDG_RUNTIME_DIR",
+];
 const MANAGED: &[&str] = &[
     "-oControlPath=none",
     "-oControlMaster=no",

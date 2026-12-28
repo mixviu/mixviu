@@ -234,8 +234,12 @@ fn reply_error(reply: Reply<'_>) -> ProviderError {
 fn settled_status(status: Status) -> bool {
     matches!(
         status,
-        Status::Ok | Status::Eof | Status::NoSuchFile | Status::PermissionDenied
-            | Status::Failure | Status::Unsupported
+        Status::Ok
+            | Status::Eof
+            | Status::NoSuchFile
+            | Status::PermissionDenied
+            | Status::Failure
+            | Status::Unsupported
     )
 }
 
@@ -249,7 +253,10 @@ impl Slot {
     fn restore(&mut self, wire: Box<Wire>) {
         // prepare records the id before the first write and receive removes
         // it only after the entire, matching reply is validated.
-        *self = if !wire.retired && wire.requests.pending.is_empty() && wire.consumed == wire.buffer.len() {
+        *self = if !wire.retired
+            && wire.requests.pending.is_empty()
+            && wire.consumed == wire.buffer.len()
+        {
             Self::Ready(wire)
         } else {
             Self::Gone
@@ -331,12 +338,18 @@ impl SftpSession {
     ) -> Result<T> {
         self.run(step, |wire| {
             step.check()?;
-            let packet = wire.requests.prepare(request, 0, wire.limits.packet_limit())?;
+            let packet = wire
+                .requests
+                .prepare(request, 0, wire.limits.packet_limit())?;
             wire.compact();
-            let reply = wire.process.write(&packet, &mut wire.buffer, INBOX_LIMIT, step)
+            let reply = wire
+                .process
+                .write(&packet, &mut wire.buffer, INBOX_LIMIT, step)
                 .and_then(|()| wire.receive(step));
             match reply {
-                Ok((_, Payload::Status(status))) if settled_status(status) => status_to_outcome(status),
+                Ok((_, Payload::Status(status))) if settled_status(status) => {
+                    status_to_outcome(status)
+                }
                 _ => Ok(unknown),
             }
         })
@@ -489,11 +502,15 @@ impl Session for SftpSession {
                 Err(ProviderError::NotFound) => (),
                 Err(error) => return Err(error),
             }
-            wire.transfer(Request::OpenTemporary(path.as_bytes()), step, |wire, handle| {
-                let bytes = upload(wire, handle, source, step)?;
-                wire.status(Request::Close(handle), step)?;
-                WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
-            })
+            wire.transfer(
+                Request::OpenTemporary(path.as_bytes()),
+                step,
+                |wire, handle| {
+                    let bytes = upload(wire, handle, source, step)?;
+                    wire.status(Request::Close(handle), step)?;
+                    WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
+                },
+            )
         })
     }
 
@@ -753,14 +770,24 @@ mod tests {
             cancelled: &|| false,
         };
         let process = Process::spawn(&mut Command::new("/usr/bin/cat"), true).unwrap();
-        let mut session = SftpSession::established(Wire::new(process), SessionIdentity {
-            scheme: "sftp",
-            endpoint: Endpoint { host: "fixture.example.org".into(), port: 22, user: "fixture".into() },
-            role: SessionRole::Browse,
-            auth: AuthSelection { kind: CredentialKind::KeyFile, profile_ref: None },
-            credential: None,
-            trust: None,
-        });
+        let mut session = SftpSession::established(
+            Wire::new(process),
+            SessionIdentity {
+                scheme: "sftp",
+                endpoint: Endpoint {
+                    host: "fixture.example.org".into(),
+                    port: 22,
+                    user: "fixture".into(),
+                },
+                role: SessionRole::Browse,
+                auth: AuthSelection {
+                    kind: CredentialKind::KeyFile,
+                    profile_ref: None,
+                },
+                credential: None,
+                trust: None,
+            },
+        );
         // The request reaches the child pipe. Inject the I/O failure before
         // reading any response, as a failed poll would do.
         let first: Result<()> = session.run(&step, |wire| {
@@ -769,7 +796,10 @@ mod tests {
         });
         assert_eq!(first, Err(ProviderError::Io));
         let second = BytePath::new(b"/second".to_vec()).unwrap();
-        assert_eq!(session.stat(&second, &step), Err(ProviderError::Disconnected));
+        assert_eq!(
+            session.stat(&second, &step),
+            Err(ProviderError::Disconnected)
+        );
     }
 
     #[test]
