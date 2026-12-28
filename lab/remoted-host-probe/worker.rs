@@ -2,6 +2,7 @@
 use super::{NativeEvents, PendingSource, refusal};
 use crate::{error::MixResult, value::Value};
 use serde_json::json;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -56,7 +57,7 @@ impl NativeEvents {
         let thread = thread::spawn(move || {
             let started = Instant::now();
             let mut tick = 0;
-            let outcome = std::panic::catch_unwind(|| loop {
+            let outcome = catch_unwind(AssertUnwindSafe(|| loop {
                 match inbox.recv_timeout(Duration::from_millis(250)) {
                     Ok(Control::Cancel) => break "cancelled",
                     Ok(Control::Panic) => panic!("intentional host probe worker death"),
@@ -69,7 +70,7 @@ impl NativeEvents {
                         }
                     }
                 }
-            }).unwrap_or("died");
+            })).unwrap_or("died");
             if outcome == "stopped" {
                 // Test harness only. The pump has already stopped at this point.
                 let path = std::env::var_os("REL_STATE").expect("test trace path");
