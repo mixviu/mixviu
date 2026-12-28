@@ -41,12 +41,12 @@ end
 -- When it is shown again it also asks for the last minute, which monitord keeps,
 -- so the charts have no hole. `fresh` holds the snapshots that came since then.
 fn tick($s,$hidden)
-  if $hidden and not $s.hidden then
-    $s.hidden=true
-    for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+  if $hidden!=$s.hidden then
+    $s.hidden=$hidden
+    if $hidden then
+      for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+    else $s.history_seeded=false;$s.fresh=[] end
     if $s.connected and $s.error==nil then $s.status=reading($s) end
-  elif $s.hidden and not $hidden then
-    $s.hidden=false;$s.history_seeded=false;$s.fresh=[]
   end
   if $hidden or $s.paused then return $s end
   return poll($s)

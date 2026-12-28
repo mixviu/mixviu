@@ -23,6 +23,9 @@ if not contains($rest.status,"hidden") or not deep_eq($rest.rings,$seen.rings) t
 if any(keys($rest.inflight),fn($k)=$rest.inflight[$k]!=nil) then raise("HIDDEN","An answer from before the rest could count as a new one") end
 $back=$fetch.tick($rest,false)
 if asked($rest,$back)!=3 then raise("SHOWN","A window that is shown again asks for the minute it missed") end
+if $back.status!="Live" then raise("SHOWN","A window in view must not say that it rests") end
+$lost=$rest;$lost.connected=false;$lost.status="Disconnected from the Bus"
+if $fetch.tick($lost,false).status!=$lost.status then raise("SHOWN","A lost Bus is still what the status says") end
 if len(keys($back.rings))!=0 then raise("SHOWN","Without the missed minute the charts begin again") end
 if asked($back,$fetch.tick($back,false))!=2 then raise("SHOWN","The history is asked for once") end
 -- The same with a host that takes the requests: the snapshot overtakes the history.
