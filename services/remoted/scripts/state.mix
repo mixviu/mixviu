@@ -4,15 +4,15 @@ fn initialise()
   $home = env("XDG_STATE_HOME", env("HOME") .. "/.local/state")
   $dir = $home .. "/mix/remoted"
   $path = $dir .. "/sites.db"
-  remote_private_storage($path, true)
   $db = nil
   try
+    remote_private_storage($path, true)
     $db = sqlopen($path, "rw")
     sqlexec($db, "CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
     remote_private_storage($path, false)
   catch $message, $error
     if $db != nil then sqlclose($db) end
-    raise("STORAGE_UNSAFE", "Remote storage could not be opened privately.")
+    raise("STORAGE_UNSAFE", "STORAGE_UNSAFE: Remote storage could not be opened privately.")
   end
   $sites = {}
   for $row in sqlexec($db, "SELECT id, record FROM sites")
