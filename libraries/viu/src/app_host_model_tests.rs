@@ -686,16 +686,38 @@ end
     };
     // Nothing has said that the window is hidden, so it counts as seen.
     until(&mut host, "seen");
-    let key = egui::Id::unique(("toolkit.window-hidden", egui::ViewportId::ROOT));
-    ctx.data_mut(|d| d.insert_temp(key, true));
+    let hide = |hidden| {
+        let root = egui::ViewportId::ROOT;
+        ctx.data_mut(|d| toolkit::decorations::set_window_hidden(d, root, hidden));
+    };
+    hide(true);
     until(&mut host, "hidden");
     // Shown again, it is told at once, not when the next tick is due.
     host.tick = Some(Duration::from_secs(60));
     host.next_tick = Instant::now() + Duration::from_secs(60);
     // Also when the application had nothing left to do and its ticks rest.
     host.tick_rests = true;
-    ctx.data_mut(|d| d.insert_temp(key, false));
+    hide(false);
     until(&mut host, "seen");
+    // Also when its ticks rested before the window was hidden, so that no
+    // tick and no pass ever saw it hidden.
+    settle(&mut host, &ctx);
+    host.tick_rests = true;
+    let revision = host.model_revision;
+    for _ in 0..20 {
+        host.pump(&ctx);
+    }
+    assert_eq!(host.model_revision, revision, "the ticks rest");
+    hide(true);
+    for _ in 0..20 {
+        host.pump(&ctx);
+    }
+    assert_eq!(host.model_revision, revision, "hiding ends no rest");
+    hide(false);
+    host.pump(&ctx);
+    assert!(!host.tick_rests, "shown again");
+    settle(&mut host, &ctx);
+    assert_ne!(host.model_revision, revision, "a tick at once");
 }
 
 fn settle(host: &mut Host, ctx: &egui::Context) {

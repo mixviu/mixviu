@@ -28,13 +28,26 @@ fn window_hidden_key(viewport: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("toolkit.window-hidden", viewport))
 }
 
-/// What the compositor said last: minimised, covered or on no screen.
-pub(crate) fn set_window_hidden(
+fn window_shown_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("toolkit.window-shown", viewport))
+}
+
+/// What the compositor said last: minimised, covered or on no screen. True
+/// when this shows a window that was hidden.
+#[doc(hidden)]
+pub fn set_window_hidden(
     data: &mut egui::util::IdTypeMap,
     viewport: egui::ViewportId,
     hidden: bool,
-) {
-    data.insert_temp(window_hidden_key(viewport), hidden);
+) -> bool {
+    let key = window_hidden_key(viewport);
+    let shown = !hidden && data.get_temp::<bool>(key) == Some(true);
+    data.insert_temp(key, hidden);
+    if shown {
+        let times = data.get_temp_mut_or_default::<u64>(window_shown_key(viewport));
+        *times = times.wrapping_add(1);
+    }
+    shown
 }
 
 /// Nobody can see this window. It needs no opt-in and changes no painting: an
@@ -43,6 +56,14 @@ pub(crate) fn set_window_hidden(
 pub fn window_hidden(ctx: &egui::Context) -> bool {
     let key = window_hidden_key(ctx.viewport_id());
     ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
+}
+
+/// How many times this window was shown again after it was hidden. No pass runs
+/// when a window is hidden, so an app that rests can miss that it was; the
+/// count tells it afterwards.
+pub fn times_shown(ctx: &egui::Context) -> u64 {
+    let key = window_shown_key(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<u64>(key)).unwrap_or_default()
 }
 
 /// Only opted-in native windows can advance background drive gestures.

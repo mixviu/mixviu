@@ -30,7 +30,7 @@ if len(keys($back.rings))!=0 then raise("SHOWN","Without the missed minute the c
 if asked($back,$fetch.tick($back,false))!=2 then raise("SHOWN","The history is asked for once") end
 $asked=$rest;$asked.inflight.history={ticket:9,id:"example"}
 $again=$fetch.tick($asked,false)
-if $again.inflight.history!=nil or asked($asked,$again)!=3 then raise("SHOWN","A history asked for while hidden ends too early to stand for the missed minute") end
+if ($again.inflight.history ?? {}).ticket==9 or asked($asked,$again)!=3 then raise("SHOWN","A history asked for while hidden ends too early to stand for the missed minute") end
 -- The same with a host that takes the requests: the snapshot overtakes the history.
 fn answer($s,$kind,$rc,$body)
   $s.inflight[$kind]={ticket:9,id:"example"}
@@ -58,4 +58,23 @@ $on=$fetch.pause($held,false)
 if $on.paused or $on.status!="Live" or asked($held,$on)!=3 then raise("PAUSED","It asks for the missed minute when it goes on") end
 $off=$fetch.pause($seen,true)
 if not $off.paused or $off.status!="Paused" or asked($seen,$off)!=0 then raise("PAUSED","A pause says so and asks for nothing") end
+-- A lost Bus: nothing is asked, and once it is back the minute is owed again.
+$down=$wait;$down.history_seeded=true;$down.connected=false;$down.status="Disconnected from the Bus"
+$still=$fetch.tick($down,false)
+if asked($down,$still)!=0 or $still.fresh==nil then raise("BUS","Without a Bus nothing is asked and the owed minute stays owed") end
+if $fetch.pause($down,true).status!=$down.status then raise("BUS","A pause must not hide that the Bus is lost") end
+$gone=$seen;$gone.connected=false;$gone.fresh=nil;$gone.history_seeded=true
+$joined=$fetch.joined($gone)
+if not $joined.connected or asked($gone,$joined)!=3 then raise("BUS","After a lost Bus the minute is asked for again") end
+if ($joined.inflight.history ?? {}).ticket==9 then raise("BUS","A request from before the Bus came back is still waited for") end
+$gone.hidden=true;$joined=$fetch.joined($gone)
+if asked($gone,$joined)!=0 or $joined.fresh==nil or not contains($joined.status,"hidden") then raise("BUS","A hidden window waits until it is seen, and says so") end
+$gone.hidden=false;$gone.paused=true
+if not deep_eq($fetch.joined($gone).rings,$gone.rings) then raise("BUS","The charts of a paused window stay") end
+$first=$c.initial()
+$first.inflight.snapshot={ticket:9,id:"example"};$met=$fetch.joined($first)
+if asked($first,$met)!=2 or $met.fresh!=nil or ($met.inflight.snapshot ?? {}).ticket!=9 then raise("BUS","The first connection owes nothing") end
+-- Another host behind the same name: what waited came from the old one.
+$other=$busy;$other.host="another";$old=$wait;$old.fresh=[$v,$v]
+if len(answer($old,"snapshot",0,$other).fresh)!=1 then raise("HOST","Readings of two hosts would share one chart") end
 print("Monitor fetch tickets, rest while hidden and TCP ranking pass")

@@ -35,7 +35,8 @@ fn refresh_monitor($s)
     if not $s.history_seeded then
       $s.history_seeded=true
       send $target "monitord.history" body={series:["cpu.busy","cpu.core.*","mem.used","disk.*","net.*","tcp.*"],since:60,max_points:60}
-      if $rc==0 then $s.rings=$history.seed($s.rings,$reply) end
+      if $rc==0 then $s.rings=$history.seed($s.rings,$reply)
+      else $s.history_seeded=false end
     end
     if $s.tab=="Performance" and $s.section=="tcp" then
       send $target "monitord.connections" body={limit:20,sort:"throughput"}
@@ -310,9 +311,8 @@ on viu.job.completed
 end
 on bus.connected
   subscribe("noded.props.changed")
-  $state.connected=true;$state.status="Connecting to monitord…"
-  $state=$fetch.start($state,"peers","noded.peers",{})
-  $state=$fetch.poll($state);publish_monitor($state)
+  $state=$fetch.joined($state)
+  $state=$fetch.start($state,"peers","noded.peers",{});publish_monitor($state)
 end
 on noded.props.changed
   if $event.args.path=="services.registered" then

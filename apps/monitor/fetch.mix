@@ -38,6 +38,11 @@ fn reading($s)
   if $s.paused then return "Paused" end
   return if $s.hidden then "Resting while the window is hidden" else "Live" end
 end
+-- A lost Bus or an answer that failed says more than Live or Paused.
+fn settled($s)
+  if $s.connected and $s.error==nil then $s.status=reading($s) end
+  return $s
+end
 -- The one-second clock. Nobody can see a hidden window, so it asks for nothing.
 -- When it is shown again it also asks for the last minute, which monitord keeps,
 -- so the charts have no hole. `fresh` holds the snapshots that came since then;
@@ -48,15 +53,26 @@ fn tick($s,$hidden)
     $s.hidden=$hidden
     for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
     if not $hidden then $s.fresh=[] end
-    if $s.connected and $s.error==nil then $s.status=reading($s) end
+    $s=settled($s)
   end
-  if $hidden or $s.paused then return $s end
+  if $hidden or $s.paused or not $s.connected then return $s end
   return poll($s)
 end
 -- Every way to pause or go on. Going on asks once, hidden or not.
 fn pause($s,$on)
-  $s.paused=$on;$s.status=reading($s)
+  $s.paused=$on;$s=settled($s)
   return if $on then $s else poll($s) end
+end
+-- The Bus is there. After a lost one the charts have a hole, as after a rest,
+-- and what was asked for meanwhile went nowhere. A hidden window waits.
+fn joined($s)
+  if not $s.connected then
+    for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+    $s.connected=true
+    if not $s.paused then $s.fresh=[] end
+  end
+  $s.status="Connecting to monitord…"
+  return if $s.hidden then settled($s) else poll($s) end
 end
 -- The minute has come, or will not come. Readings from before the rest go either
 -- way: beside newer ones they would look as if no time had passed.
@@ -93,7 +109,10 @@ fn received($s,$d)
     return $s
   end
   if $kind=="snapshot" then
-    if $s.snapshot!=nil and $s.snapshot.host!=$value.host then $s.rings={} end
+    if $s.snapshot!=nil and $s.snapshot.host!=$value.host then
+      $s.rings={}
+      if $s.fresh!=nil then $s.fresh=[] end
+    end
     $s.snapshot=$value
     if $s.fresh!=nil then $s.fresh=push($s.fresh,$value) else $s.rings=$history.record($s.rings,$value) end
     $s.error=nil;$s.status=reading($s)

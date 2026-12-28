@@ -176,8 +176,8 @@ struct Host {
     /// The last tick answered `{"rest": true}` and no other event has finished
     /// since.
     tick_rests: bool,
-    /// What the last tick said about the window.
-    tick_hidden: bool,
+    /// How many times the window had been shown again at the last tick.
+    tick_shown: u64,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -2039,14 +2039,16 @@ impl Host {
         }
         let hidden = toolkit::decorations::window_hidden(ctx);
         // Someone looks at the window again: its state is as old as the rest.
-        let shown = self.tick_hidden && !hidden;
+        // Counted, because no pass ran while it was being hidden.
+        let times_shown = toolkit::decorations::times_shown(ctx);
+        let shown = !hidden && self.tick_shown != times_shown;
         if shown {
             self.tick_rests = false;
         }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
             if self.ready && (shown || Instant::now() >= self.next_tick) && self.inflight.is_empty()
             {
-                self.tick_hidden = hidden;
+                self.tick_shown = times_shown;
                 self.dispatch(
                     "viu.tick".into(),
                     json!({ "hidden": hidden }),
@@ -3057,7 +3059,7 @@ fn create_with_theme(
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
         tick_rests: false,
-        tick_hidden: false,
+        tick_shown: 0,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,

@@ -83,8 +83,9 @@ impl FollowerOwner {
             let changed = d.get_temp::<Corners>(key).unwrap_or_default() != corners;
             d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
-            crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
-            !hide && (was_hidden || changed)
+            let shown =
+                crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
+            !hide && (was_hidden || changed || shown)
         });
         if repaint {
             // A zero delay also asks for a settling frame. One pass can
@@ -1242,6 +1243,18 @@ mod tests {
             crate::decorations::window_hidden(&ctx),
             "known without the opt-in, which only decides about painting"
         );
+        assert_eq!(crate::decorations::times_shown(&ctx), 0);
+        // Shown again without the opt-in: an app that rests needs a pass.
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        assert!(!ctx.has_requested_repaint());
+        owner.publish(Decision {
+            hidden: false,
+            ..hide
+        });
+        assert!(ctx.has_requested_repaint());
+        assert_eq!(crate::decorations::times_shown(&ctx), 1);
+        owner.publish(hide);
         crate::decorations::follow_occlusion(&ctx);
         owner.publish(hide);
         assert!(suspended());
