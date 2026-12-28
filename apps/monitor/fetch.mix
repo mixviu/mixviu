@@ -23,7 +23,8 @@ fn connections($s)
   $s=cancel($s,"connections");$s.connections=nil;$s.connections_error=nil;return $s
 end
 fn poll($s)
-  if not $s.history_seeded then
+  -- While `fresh` waits, the minute is still owed: a request can be lost.
+  if not $s.history_seeded or $s.fresh!=nil then
     $s.history_seeded=true
     $s=start($s,"history","monitord.history",{series:["cpu.busy","cpu.core.*","mem.used","disk.*","net.*","tcp.*"],since:60,max_points:60})
     if $s.inflight.history==nil then $s=rested($s) end
@@ -46,7 +47,7 @@ fn tick($s,$hidden)
   if $hidden!=$s.hidden then
     $s.hidden=$hidden
     for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
-    if not $hidden then $s.history_seeded=false;$s.fresh=[] end
+    if not $hidden then $s.fresh=[] end
     if $s.connected and $s.error==nil then $s.status=reading($s) end
   end
   if $hidden or $s.paused then return $s end

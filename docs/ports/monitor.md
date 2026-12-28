@@ -44,7 +44,7 @@ diagnostic commands are generic opt-in host facilities.
 
 `monitor.info` reports the compact gold state; `monitor.rows` reports gold's
 row schema, without adding command lines to that wire response. A hidden
-window asks for no new readings, and `status` in `monitor.info` says so. Send
+window asks for nothing on its own clock, and `status` in `monitor.info` says so. Send
 `monitor.refresh` first when you need current ones. The full
 command catalogue is app-authored data in `contract.json`; native facilities
 append the original gold descriptors. Accepted command execution publishes

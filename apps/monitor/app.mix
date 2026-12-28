@@ -31,7 +31,7 @@ fn refresh_monitor($s)
     if type($reply.rows)!="list" then raise("PROCESSES","Invalid process list") end
     $s.processes_loaded=true;$s.snapshot=$snapshot;$s.processes=$reply.rows;$s.total=$reply.total ?? len($reply.rows)
     $s.start_times=if $s.node=="" then viu_process("snapshot",{pids:map($s.processes,fn($p)=$p.pid)}) else {} end
-        $s.rings=$history.record($s.rings,$snapshot)
+    $s=$fetch.rested($s);$s.rings=$history.record($s.rings,$snapshot)
     if not $s.history_seeded then
       $s.history_seeded=true
       send $target "monitord.history" body={series:["cpu.busy","cpu.core.*","mem.used","disk.*","net.*","tcp.*"],since:60,max_points:60}

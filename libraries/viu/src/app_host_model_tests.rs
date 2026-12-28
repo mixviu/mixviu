@@ -676,7 +676,7 @@ end
     bundle.manifest.tick_ms = Some(100);
     let mut host = create(bundle, Arc::new(|| {}));
     let ctx = egui::Context::default();
-    let mut until = |label: &str| {
+    let until = |host: &mut Host, label: &str| {
         let end = Instant::now() + Duration::from_secs(5);
         while host.view.model()["label"] != label {
             host.pump(&ctx);
@@ -685,12 +685,15 @@ end
         }
     };
     // Nothing has said that the window is hidden, so it counts as seen.
-    until("seen");
+    until(&mut host, "seen");
     let key = egui::Id::unique(("toolkit.window-hidden", egui::ViewportId::ROOT));
     ctx.data_mut(|d| d.insert_temp(key, true));
-    until("hidden");
+    until(&mut host, "hidden");
+    // Shown again, it is told at once, not when the next tick is due.
+    host.tick = Some(Duration::from_secs(60));
+    host.next_tick = Instant::now() + Duration::from_secs(60);
     ctx.data_mut(|d| d.insert_temp(key, false));
-    until("seen");
+    until(&mut host, "seen");
 }
 
 fn settle(host: &mut Host, ctx: &egui::Context) {
