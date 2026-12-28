@@ -47,6 +47,17 @@ const EVENT_WRITES: &[(&str, usize)] = &[
     (r#"print("${missing ?? $event = 1}")"#, 1),
 ];
 
+// Mutating builtins that never reach the read-only guard: only the inline path
+// of a numeric `for` has it. Lint must not refuse them.
+const EVENT_UNGUARDED: &[&str] = &[
+    "push($event, 1)",
+    "pop($event)",
+    "for each $i in [1]\npush($event, $i)\nend",
+    "for each $i in [1]\npop($event)\nend",
+    "for each $i in [1]\nshift($event)\nend",
+    "for $i = 1 to 1\nprint($i)\npop($event)\nend",
+];
+
 fn event_diagnostics(src: &str) -> Vec<(&'static str, Severity, Option<usize>)> {
     let stmts = Parser::new(Lexer::new(src).tokenize().unwrap(), src)
         .parse_program()
@@ -129,6 +140,36 @@ fn event_readonly_allowed_forms_are_quiet() {
     }
 }
 
+// What the evaluator writes to stderr when a handler with this body runs.
+async fn event_handler_fault(src: &str) -> String {
+    let stderr = SharedBuf::new();
+    let mut eval = Evaluator::with_output(Box::new(std::io::sink()), Box::new(stderr.clone()));
+    let stmts = Parser::new(Lexer::new(src).tokenize().unwrap(), src)
+        .parse_program()
+        .unwrap();
+    eval.execute(&stmts).await.unwrap();
+    eval.dispatch_event(IncomingEvent {
+        caller: None,
+        generation: 0,
+        command: "test.msg".to_string(),
+        headers: Default::default(),
+        body: String::new(),
+    })
+    .await
+    .unwrap();
+    stderr.to_string_lossy().to_string()
+}
+
+#[tokio::test]
+async fn event_readonly_unguarded_builtins_are_quiet() {
+    for body in EVENT_UNGUARDED {
+        let src = format!("on test.msg\n{body}\nend");
+        let fault = event_handler_fault(&src).await;
+        assert!(!fault.contains("read-only"), "{src}\n{fault}");
+        assert!(event_diagnostics(&src).is_empty(), "{src}");
+    }
+}
+
 #[tokio::test]
 async fn event_readonly_evaluator_and_lint_agree() {
     // Check every runtime result before comparing lint so the red run also
@@ -136,22 +177,7 @@ async fn event_readonly_evaluator_and_lint_agree() {
     let mut lint_results = Vec::new();
     for &(body, line) in EVENT_WRITES {
         let src = format!("on test.msg\n{body}\nend");
-        let stderr = SharedBuf::new();
-        let mut eval = Evaluator::with_output(Box::new(std::io::sink()), Box::new(stderr.clone()));
-        let stmts = Parser::new(Lexer::new(&src).tokenize().unwrap(), &src)
-            .parse_program()
-            .unwrap();
-        eval.execute(&stmts).await.unwrap();
-        eval.dispatch_event(IncomingEvent {
-            caller: None,
-            generation: 0,
-            command: "test.msg".to_string(),
-            headers: Default::default(),
-            body: String::new(),
-        })
-        .await
-        .unwrap();
-        let fault = stderr.to_string_lossy();
+        let fault = event_handler_fault(&src).await;
         assert!(
             fault.contains("$event is read-only inside handlers"),
             "{src}\n{fault}"

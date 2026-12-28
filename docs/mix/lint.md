@@ -15,7 +15,7 @@ mix lint [--json | --data] [--deny-warnings] [--require-version] [--fix]
          FILE...
 ```
 
-- Exit codes: `1` for errors or warnings other than MIX-W2319 under `--deny-warnings`, `2` for invalid usage, unreadable input, or internal failure, and `0` otherwise. Notes never affect the exit code.
+- Exit codes: `1` for errors or warnings other than MIX-W2319 under `--deny-warnings`, `2` for invalid usage, unreadable input, or internal failure, and `0` otherwise. **Notes never affect the exit code**, even under `--deny-warnings` (0.63.0; pinned by CLI tests, because `--deny-warnings` is a live fleet deploy gate).
 - Diagnostics go to **stdout**; CLI errors go to **stderr**. `--deny-warnings` changes only the exit decision, never a severity.
 - `--require-version` (0.95.0) reports `MIX-D3016` (a script with no `-- version:` header) as a **warning** instead of a note — the one flag that moves a severity, and only for that code. Pair it with `--deny-warnings` to make a missing header fail a gate.
 - `-` reads stdin (at most once); relative `require()` paths from stdin resolve against the current directory.
