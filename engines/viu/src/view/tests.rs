@@ -4159,3 +4159,64 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     .unwrap();
     assert!(out.status.success(), "{out:?}");
 }
+
+#[test]
+fn a_new_scroll_key_starts_the_column_at_its_top() {
+    let source = |key: &str, last: &str| {
+        scroll_column_source(100.0)
+            .replace(
+                "scroll: true,",
+                &format!("scroll: true, scroll_key: \"{key}\","),
+            )
+            .replace("#654321", last)
+    };
+    let mut scene = SceneUi::new(content(&source("a", "#654321"), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let pass = |scene: &mut SceneUi| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    pass(&mut scene);
+    scene.scroll.insert("pane".into(), 40.0);
+    scene.update(SceneMessage::Replace(content(
+        &source("a", "#222222"),
+        None,
+        false,
+    )));
+    pass(&mut scene);
+    assert_eq!(scene.scrolled("pane"), 40.0, "the same key keeps its place");
+    scene.update(SceneMessage::Replace(content(
+        &source("b", "#222222"),
+        None,
+        false,
+    )));
+    pass(&mut scene);
+    assert_eq!(scene.scrolled("pane"), 0.0, "a new key starts at the top");
+    scene.scroll.insert("pane".into(), 40.0);
+    pass(&mut scene);
+    assert_eq!(scene.scrolled("pane"), 40.0, "and then keeps its own place");
+}
+
+#[test]
+fn a_launcher_search_or_tab_has_its_own_scroll_key() {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let key = |change: Option<(&str, &str)>| {
+        let mut doc = scene::parse(source).unwrap();
+        if let Some((path, value)) = change {
+            *doc.model.as_mut().unwrap().pointer_mut(path).unwrap() = json!(value);
+        }
+        let tree = scene::resolve(&doc).unwrap();
+        tree.nodes["list_box"].ports["scroll_key"].clone()
+    };
+    assert!(key(None).is_string());
+    assert_ne!(key(None), key(Some(("/query", "c"))));
+    assert_ne!(key(None), key(Some(("/tab", "craft"))));
+}

@@ -141,6 +141,31 @@ fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
     }
 }
 
+/// An offset belongs to the `scroll_key` it was made under: other contents
+/// (a new search, another tab) start at the top.
+fn reset_changed_scrolls(scene: &mut SceneUi) {
+    let lists = &scene.layout.lists;
+    let mut keys = std::collections::BTreeMap::new();
+    for item in &scene.layout.placed {
+        let id = item.scroll_id();
+        if !lists.contains_key(id) {
+            continue;
+        }
+        if let Some(key) = node_of(scene, item)
+            .and_then(|node| node.ports.get("scroll_key"))
+            .and_then(Value::as_str)
+        {
+            keys.insert(id.to_owned(), key.to_owned());
+        }
+    }
+    for (id, key) in &keys {
+        if scene.scroll_keys.get(id).is_some_and(|old| old != key) {
+            scene.scroll.remove(id);
+        }
+    }
+    scene.scroll_keys = keys;
+}
+
 /// The route an interaction on `placed` takes: its own node's in the
 /// document, the list's (with the row item) inside a row.
 fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
@@ -282,6 +307,7 @@ pub(crate) fn paint(
     // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
+    reset_changed_scrolls(scene);
     let lists = &scene.layout.lists;
     scene.scroll.retain(|id, _| lists.contains_key(id));
     for (id, list) in lists {

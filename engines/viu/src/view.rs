@@ -456,6 +456,8 @@ pub struct SceneUi {
     fonts_pass: Option<u64>,
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
+    /// The `scroll_key` each of those offsets belongs to, where one is set.
+    scroll_keys: BTreeMap<String, String>,
     /// The look installed on the context: (look identity, dialog).
     installed: Option<(usize, bool)>,
     /// The surface's keyboard focus as last seen (edges report changes).
@@ -485,6 +487,7 @@ impl SceneUi {
             responsive_layouts: RefCell::default(),
             fonts_pass: None,
             scroll: BTreeMap::new(),
+            scroll_keys: BTreeMap::new(),
             installed: None,
             focused: None,
         };
