@@ -6,7 +6,8 @@ if len(args()) == 1 then
   if pid() != 1 then raise("PROBE", "Run the startup check in a private PID namespace") end
   $jail = "/dev/shm"
   run_argv_must(["/usr/bin/mount", "-t", "tmpfs", "tmpfs", $jail])
-  run_argv_must(["/usr/bin/ip", "link", "set", "lo", "up"])
+  $ip = if is_file("/usr/bin/ip") then "/usr/bin/ip" else "/usr/sbin/ip" end
+  run_argv_must([$ip, "link", "set", "lo", "up"])
   for $dir in ["/usr", "/proc", "/dev", "/etc", "/scratch/var", "/scratch/run", "/scratch/home", "/scratch/log", $bin_dir]
     mkdir($jail .. $dir, {parents:true})
   end
@@ -32,7 +33,8 @@ if len(args()) == 1 then
     run_argv_must(["/usr/bin/mount", "-o", "bind,ro", $bin.path, $target])
   end
   write_file($jail .. "/scratch/probe.mix", read_file($0))
-  $result = run_argv(["/usr/bin/chroot", $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
+  $chroot = if is_file("/usr/bin/chroot") then "/usr/bin/chroot" else "/usr/sbin/chroot" end
+  $result = run_argv([$chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
     {stdin:$input, timeout:5})
   print_raw($result.stdout)
   eprint_raw($result.stderr)
