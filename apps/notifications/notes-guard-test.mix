@@ -130,7 +130,22 @@ refresh()
 check($spy.model.rows[0].id == "3" and $spy.model.place != $back, "the card of a toast goes first, at the top")
 push($cards, card(63))
 shown($cards)
-check($spy.model.rows[0].id == "63", "a new card goes above the card of a toast")
+check($spy.model.rows[0].id == "63" and $spy.model.rows[1].id == "3" and $spy.model.rows[2].id == "62", "a new card goes above the card of a toast, which stays")
+$held = $spy.model.place
+check(shown($cards) == $held and $spy.model.rows[1].id == "3", "the same cards again keep both")
+push($cards, card(64))
+shown($cards)
+check(deep_eq(map(slice($spy.model.rows, 0, 4), fn($n) = $n.id), ["64", "63", "3", "62"]), "later cards go on top, newest first")
+feature_event({headers: {from: "scene-toast"}, args: {id: 65}})
+push($cards, card(65))
+push($cards, card(66))
+shown($cards)
+check(deep_eq(map(slice($spy.model.rows, 0, 3), fn($n) = $n.id), ["66", "65", "64"]), "a toast whose card was not read yet shows once, under a newer card")
+$panel.visible = false
+refresh()
+$panel.visible = true
+refresh()
+check(len(filter($spy.model.rows, fn($n) = $n.id == "3")) == 0, "closing the panel ends it")
 print("notes guard: OK")
 '
 $tmp = env("TMPDIR", "/tmp") .. "/notes-guard-" .. uuid() .. ".mix"
