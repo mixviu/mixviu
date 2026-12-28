@@ -31,6 +31,10 @@ use serde_json::{Value as Json, json};
 
 use crate::bus::{json_to_value, value_to_json};
 
+#[cfg(unix)]
+#[path = "remote_transfer.rs"]
+mod transfer;
+
 const PAGE_BYTES: usize = 256 * 1024;
 const PAGE_OVERHEAD: usize = 512;
 const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
@@ -189,6 +193,8 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         }),
     );
     register_history(evaluator);
+    #[cfg(unix)]
+    transfer::install(evaluator, registrar.clone(), Arc::clone(&native));
     evaluator.register(
         "remote_providers",
         sync_ext(move |args| {
@@ -793,6 +799,17 @@ impl Native {
         challenge_id: String,
         step: &Step<'_>,
     ) -> Result<Json> {
+        self.connect_role(site, session, challenge_id, SessionRole::Browse, step)
+    }
+
+    fn connect_role(
+        &self,
+        site: Site,
+        session: String,
+        challenge_id: String,
+        role: SessionRole,
+        step: &Step<'_>,
+    ) -> Result<Json> {
         let provider = self.registry.get(&site.scheme)?;
         let pin = site.pin.map(CertificateIdentity::try_from).transpose()?;
         if site.review {
@@ -838,7 +855,7 @@ impl Native {
         let outcome = provider.connect(
             &ConnectRequest {
                 endpoint: &endpoint,
-                role: SessionRole::Browse,
+                role,
                 auth: &AuthSelection {
                     kind,
                     profile_ref: site.profile_ref,

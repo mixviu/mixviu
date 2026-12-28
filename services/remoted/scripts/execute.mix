@@ -2,6 +2,7 @@
 
 $s = require("state.mix")
 $queue = require("queue.mix")
+$transfer = require("queue_runtime.mix")
 
 fn canonical($id, $params)
   if $id == "queue.add" then return $queue.canonical($params) end
@@ -234,6 +235,9 @@ fn answer($state, $id, $p, $connection)
   end
   $connect = $state.ops[$question.op_id]
   if $question.kind == "overwrite" then raise("STALE", "That is an overwrite question.") end
+  if $question.item_id != nil and $id == "trust.answer" then
+    return $transfer.answer_trust($state, $p, $connection)
+  end
   if $question.consuming or $connect == nil or $connect.state != "waiting" then
     raise("STALE", "The trust question was superseded.")
   end

@@ -7,6 +7,7 @@ $contract = require("actions.mix")
 $policy = require("policy.mix")
 $s = require("state.mix")
 $execute = require("execute.mix")
+$transfer = require("queue_runtime.mix")
 $rows = $contract.discovery()
 $session_uid = uid()
 $state = nil
@@ -23,12 +24,21 @@ end
 on timer.tick
   if $event.args.tag == "remote-housekeeping" then
     $state = $s.expire($state)
+    $state = $transfer.tick($state)
     timer_once(1, "remote-housekeeping")
   end
 end
 
 on worker.terminal
-  $state = $execute.terminal($state, $event.args.worker, $event.args.data)
+  if $state.queue_jobs[$event.args.worker] != nil then
+    $state = $transfer.terminal($state, $event.args.worker, $event.args.data)
+  else
+    $state = $execute.terminal($state, $event.args.worker, $event.args.data)
+  end
+end
+
+on worker.progress
+  $state = $transfer.checkpoint($state, $event.args.worker, $event.args.data)
 end
 
 fn refusal($error_code, $message, $hint = nil)

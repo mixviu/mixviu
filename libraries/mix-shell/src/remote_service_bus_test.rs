@@ -150,6 +150,7 @@ impl Fixture {
             "execute.mix",
             "queue.mix",
             "queue_policy.mix",
+            "queue_runtime.mix",
             "queue_store.mix",
         ] {
             fs::copy(scripts.join(file), root.join(file)).unwrap();

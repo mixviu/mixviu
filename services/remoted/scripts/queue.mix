@@ -178,6 +178,7 @@ fn control($state, $action, $p)
   if $next == "removed" then $patch = merge($patch, {intent: nil, agreed: nil, review: nil}) end
   $needs_io = $command == "recheck" or ($command == "delete-partial" and ($row.partial != nil or len($row.leftovers) > 0))
   if not $needs_io then $row = $store.save($state.db, $saved, $patch, []).row end
+  if $active != nil and contains(["pausing", "cancelling"], $next) then remote_queue_cancel($active.worker) end
   $state = $s.phase($state, $op, "accepted", false, $logged)
   $op.state = "running"
   $state = $s.phase($state, $op, "started")
@@ -186,6 +187,10 @@ fn control($state, $action, $p)
   else
     if contains(["paused", "cancelled"], $next) then
       $state = forget_question($state, $row)
+      $session = $state.queue_connections[$row.item_id]
+      if $session != nil then remote_drop_session($session.id) end
+      remote_queue_release($row.item_id)
+      $state.queue_connections = delete($state.queue_connections, $row.item_id)
       $transfer = $state.ops[$row.op_id]
       if $transfer != nil and contains(["running", "waiting"], $transfer.state) then
         if $next == "paused" then
@@ -200,7 +205,15 @@ fn control($state, $action, $p)
 end
 
 fn save_replaced_pin($state, $site)
-  return $store.transaction($state.db, fn() = commit_pin($state, $site))
+  sqlexec($state.db, "BEGIN IMMEDIATE")
+  try
+    $updated = commit_pin($state, $site)
+    sqlexec($state.db, "COMMIT")
+    return $updated
+  catch $message, $error
+    sqlexec($state.db, "ROLLBACK")
+    raise("IO", "The updated pin and queue state could not be saved.")
+  end
 end
 
 fn commit_pin($state, $site)
