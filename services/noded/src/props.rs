@@ -49,7 +49,8 @@ pub struct NodedPropsSnapshot {
     pub started_at: String,
     pub uptime_s: u64,
     pub services_registered: Vec<String>,
-    /// Each registered name's `noded.registration_id`, read under the same
+    /// Each registered name's `noded.registration_id` (empty for an entry
+    /// that never registered, a session's name), read under the same
     /// registry lock as `services_registered`. Never part of the property
     /// tree: a `services.registered` notice says which names changed id
     /// (`reregistered`) and never the ids themselves.
@@ -253,7 +254,10 @@ pub async fn collect(
             names.iter().map(|name| (*name).clone()).collect(),
             names
                 .iter()
-                .filter_map(|name| Some(((*name).clone(), r[*name].registration_id()?.to_owned())))
+                .map(|name| {
+                    let id = r[*name].registration_id().unwrap_or_default();
+                    ((*name).clone(), id.to_owned())
+                })
                 .collect(),
         )
     };
@@ -336,8 +340,8 @@ pub struct ChangeBus {
     pending_world: Mutex<Option<PropValue>>,
     /// `{name: id}` as of the last `services.registered` notice sent, the
     /// ids captured with that notice's `new`. Only `publish_registered`
-    /// touches it, under no await: `reregistered` is read from it and
-    /// `published` becomes the notice's ids in one go.
+    /// touches it, and its callers hold `last_emit`, so no two notices
+    /// interleave. Never held across an await.
     published: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
@@ -643,8 +647,9 @@ impl ChangeBus {
 
     /// A `services.registered` notice carries top-level `reregistered`:
     /// every name in `new`, sorted, whose id in `ids` differs from the one
-    /// in the last notice sent, and `[]` when none. `published` then
-    /// becomes `ids`, so the next notice repeats no name. A name absent
+    /// in the last notice sent, and `[]` when none. Once the notice is out,
+    /// `published` becomes `ids`, so the next one repeats no name; a notice
+    /// that could not be sent leaves its names to the next. A name absent
     /// from `published` arrived and is not listed; one absent from `new`
     /// left. `ids` were captured with `new` (in the same registry read, or
     /// held by the trailer that fires), never read live here.
@@ -656,7 +661,7 @@ impl ChangeBus {
         ids: &BTreeMap<String, String>,
     ) {
         let mut again: Vec<String> = {
-            let mut published = self.published.lock().unwrap_or_else(|p| p.into_inner());
+            let published = self.published.lock().unwrap_or_else(|p| p.into_inner());
             let mut again = Vec::new();
             for name in names(new) {
                 if published
@@ -666,7 +671,6 @@ impl ChangeBus {
                     again.push(name.to_owned());
                 }
             }
-            *published = ids.clone();
             again
         };
         again.sort();
@@ -681,9 +685,12 @@ impl ChangeBus {
                 Json::Array(again.into_iter().map(Json::String).collect()),
             )],
         );
-        self.publish_event(&path, old, new, cause, event).await;
+        if self.publish_event(&path, old, new, cause, event).await {
+            *self.published.lock().unwrap_or_else(|p| p.into_inner()) = ids.clone();
+        }
     }
 
+    /// Whether the broker took the event.
     async fn publish_event(
         &self,
         path: &PropPath,
@@ -691,7 +698,7 @@ impl ChangeBus {
         new: &PropValue,
         cause: &str,
         event: bus::wire::BusMessage,
-    ) {
+    ) -> bool {
         if path.as_str().starts_with("services.") {
             tracing::debug!(
                 %path,
@@ -716,9 +723,11 @@ impl ChangeBus {
                 for n in notices {
                     let _ = n.target_tx.try_send(n.wire);
                 }
+                true
             }
             Err(e) => {
                 tracing::warn!(path = %path, error = ?e, "props.changed publish failed");
+                false
             }
         }
     }

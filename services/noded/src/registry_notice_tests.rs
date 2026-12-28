@@ -339,3 +339,37 @@ async fn trailer_holds_the_ids_captured_with_its_roster() {
         notice(&["comp", "shell"], &["comp"])
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_was_not_sent_leaves_its_names_to_the_next() {
+    let (mut fixture, mut rx) = Fixture::new(&[("comp", IDS[0]), ("shell", "shell")]).await;
+    // The broker refuses a message this long, so nobody hears of the restart.
+    let long = "x".repeat(crate::subscription::MAX_SNAPSHOT_BYTES);
+    fixture.step(&long, "comp", Some(IDS[1])).await;
+    held(&mut rx);
+    fixture.settle().await;
+    fixture.step("register:other", "other", Some("other")).await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["comp", "other", "shell"], &["comp"])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_present_name_that_registers_for_the_first_time_is_listed() {
+    let (mut fixture, mut rx) = Fixture::new(&[("comp", IDS[0]), ("shell", "shell")]).await;
+    // An entry that never registered has no id: a session holds the name.
+    fixture
+        .registry
+        .write()
+        .await
+        .get_mut("comp")
+        .unwrap()
+        .info
+        .meta
+        .remove("noded.registration_id");
+    let seen = fixture.snapshot().await;
+    fixture.bus.seed(&seen).await;
+    fixture.step("register:comp", "comp", Some(IDS[1])).await;
+    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &["comp"]));
+}

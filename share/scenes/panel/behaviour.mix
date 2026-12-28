@@ -86,7 +86,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
   model: nil, settings_watch: nil, clock: $r.PANEL_CLOCK,
-  registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false,
+  registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false, registry_noticed: 0,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
@@ -709,8 +709,15 @@ fn refresh_registry()
   $state.registry_dirty = true
   try
     $watch = $r.call($NODED, "noded.props.watch", {})
+    $noticed = $state.registry_noticed
     $live = registered()
-    if $watch.ok and type($live) == "list" then services_changed($live); return end
+    if $watch.ok and type($live) == "list" then
+      services_changed($live)
+      -- A notice that came in while the read was under way may be newer than
+      -- its answer, and noded will not repeat it: read once more.
+      if $state.registry_noticed != $noticed then queue_registry() end
+      return
+    end
   catch $message
     eprint("panel: registry read failed: " .. to_string($message))
   end
@@ -784,7 +791,7 @@ end
 -- roster never held, is read again. `old` is no evidence here: a subscriber
 -- that read mid-burst never saw the state it describes.
 fn services_noticed($a)
-  if type($a.new) != "list" then return end
+  $state.registry_noticed = $state.registry_noticed + 1
   $again = filter($a.new, fn($name) = contains($a.reregistered, $name) or not contains($state.services, $name))
   apply_services($a.new, $again)
 end
@@ -1202,7 +1209,7 @@ on props.changed
     notification_service_back($a, gap($event))
     if gap($event) then
       queue_registry()
-    elif $a.path == "services.registered" and type($a.reregistered) == "list" then
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" then
       services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()

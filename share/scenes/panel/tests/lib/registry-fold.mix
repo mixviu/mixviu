@@ -17,13 +17,24 @@ $t = require($lib .. "/taskbar.mix")
 $notifications = require($lib .. "/notify-cache.mix")
 $roster = ["apps", "comp", "noded", "tray"]
 $requests = []
+-- Set to run once while noded answers a roster read.
+$crossing = nil
 -- The shipped functions the includer appends, reached by name only here.
 $embed = {}
 fn answer($target, $command, $args)
+  global $crossing
   push($requests, $target .. " " .. $command)
   if $command == "comp.windows.list" then return {ok: true, rc: 0, value: {windows: []}} end
   if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: {count: 1, current: 1, list: []}} end
   if $command == "tray.list" then return {ok: true, rc: 0, value: {items: [{icon_name: "example-app"}]}} end
+  if $command == "noded.props.get" and $crossing != nil then
+    -- The answer is fixed first; a notice then overtakes it.
+    $read = $roster
+    $meanwhile = $crossing
+    $crossing = nil
+    $meanwhile()
+    return {ok: true, rc: 0, value: {services: {registered: $read}}}
+  end
   if $command == "noded.props.get" then return {ok: true, rc: 0, value: {services: {registered: $roster}}} end
   if starts_with($command, "apps.") then return {ok: true, rc: 0, value: {id: "example", name: "Example", path: "/icons/example.svg"}} end
   return {ok: true, rc: 0, value: {}}
@@ -69,10 +80,19 @@ fn expect($what, $comp, $noded, $tray, $apps)
   check(deep_eq($seen, {comp: $comp, noded: $noded, tray: $tray, apps: $apps}), $what)
 end
 
+-- The tray registers: noded's roster and its notice say so.
+fn arrive($notice, $all)
+  global $roster
+  $before = $roster
+  $roster = $all
+  $notice({path: "services.registered", old: $before, new: $all, reregistered: []})
+  return true
+end
+
 -- $props: the shipped props.changed handler. $refresh: refresh_registry.
 -- $notice: the handler with a noded delivery built from its arguments.
 fn registry_cases($props, $refresh, $notice, $embedded)
-  global $embed, $requests
+  global $embed, $requests, $crossing, $roster
   $embed = $embedded
   -- A roster read: one watch, one read, then every present service again.
   $refresh()
@@ -121,4 +141,18 @@ fn registry_cases($props, $refresh, $notice, $embedded)
   $notice({path: "services.registered", old: $roster, new: filter($roster, fn($name) = $name != $TRAY), reregistered: []})
   expect("a departure sends nothing", 0, 0, 0, 0)
   check(len($state.tray) == 0 and not contains($state.services, $TRAY), "the tray is dropped")
+
+  -- A list that is not one: the roster is read again.
+  $notice({path: "services.registered", old: $roster, new: nil, reregistered: []})
+  expect("a notice without a roster reads it from noded", 3, 2, 1, $cold)
+
+  -- A notice overtakes a roster read. The older answer must not win: it
+  -- would drop a service that noded never announces again.
+  $all = $roster
+  $roster = filter($all, fn($name) = $name != $TRAY)
+  $crossing = fn() = arrive($notice, $all)
+  $refresh()
+  check(deep_eq($state.services, $all), "an overtaken read is read once more")
+  check(len($state.tray) == 1, "the service that arrived meanwhile is shown")
+  $requests = []
 end

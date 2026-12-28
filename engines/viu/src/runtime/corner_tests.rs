@@ -363,6 +363,32 @@ fn corner_reregistered_roster_judges_arrival_not_old() {
 }
 
 #[test]
+fn corner_reregistered_other_noded_notices_keep_the_roster() {
+    let program = panel_tips();
+    let mut state = program.state.lock().unwrap();
+    let present = ["comp", "other"];
+    // The compositor left while this shell watched, then noded reports
+    // something else, as it does all the time.
+    assert!(!state.registry_changed("comp", &registry(&["comp"], &["other"], &[]), false));
+    let traffic = json!({"path":"bus.activity", "old":1, "new":2});
+    assert!(!state.registry_changed("comp", &traffic, false));
+    // The shell still knows that the compositor had left: it arrived.
+    assert!(state.registry_changed("comp", &registry(&present, &present, &[]), false));
+}
+
+#[test]
+fn corner_reregistered_absent_after_a_resync_has_left() {
+    let program = panel_tips();
+    let mut state = program.state.lock().unwrap();
+    // A resync read the compositor inside a burst: it came and went, so
+    // neither list of the burst's notice holds it.
+    state.forget_roster();
+    state.window_previews = true;
+    assert!(!state.registry_changed("comp", &registry(&["other"], &["other"], &[]), false));
+    assert!(!state.window_previews, "its previews went with it");
+}
+
+#[test]
 fn corner_crossing_without_a_tip_does_not_wake() {
     let mut program = panel_tips();
     program.state.lock().unwrap().tips.remove("DP-1");
