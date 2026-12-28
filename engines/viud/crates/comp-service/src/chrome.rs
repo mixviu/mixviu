@@ -1310,6 +1310,38 @@ mod tests {
         desk.assert_calls(3, 3).await;
     }
     #[tokio::test]
+    async fn notice_field_from_an_earlier_connection_reads_the_registry() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // Queued before a reconnect and taken after its read: this roster
+        // is over, so it is only a reason to ask.
+        let mut late = hint(
+            json!({"path":"services.registered","new":["settingsd"],"reregistered":[]}),
+            false,
+        );
+        late.generation = 0;
+        desk.hints.send(late).await.unwrap();
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2).await;
+        assert!(has_bar("example-app"), "an old roster took a bar away");
+    }
+    #[tokio::test]
+    async fn notice_field_with_something_else_than_names_reads_the_registry() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.hints
+            .send(hint(
+                json!({"path":"services.registered","new":DESK,"reregistered":[1]}),
+                false,
+            ))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2).await;
+    }
+    #[tokio::test]
     async fn notice_field_while_a_read_is_owed_keeps_the_read() {
         let _guard = IDLE_LOCK.lock().await;
         let mut desk = Desk::start().await;
