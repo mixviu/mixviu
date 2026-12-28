@@ -788,29 +788,80 @@ mod tests {
     use crate::{AuthSelection, SessionRole};
 
     fn launch() -> Launch {
-        let provider = SftpProvider::new("/usr/bin/ssh".into(), "/opt/mix/bin/mixd".into(), None, None).unwrap();
-        let endpoint = Endpoint { host: "192.0.2.10".into(), port: 2222, user: "fixture".into() };
-        Launch { provider, host: "ssh.example.org".into(), endpoint: endpoint.clone(), identity: SessionIdentity {
-            scheme: "sftp", endpoint, role: SessionRole::Browse,
-            auth: AuthSelection { kind: CredentialKind::KeyFile, profile_ref: None }, credential: None, trust: None,
-        }, options: KnownHostsOptions::default(), request_options: KnownHostsOptions::default(), routed: false }
+        let provider = SftpProvider::new(
+            "/usr/bin/ssh".into(),
+            "/opt/mix/bin/mixd".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        let endpoint = Endpoint {
+            host: "192.0.2.10".into(),
+            port: 2222,
+            user: "fixture".into(),
+        };
+        Launch {
+            provider,
+            host: "ssh.example.org".into(),
+            endpoint: endpoint.clone(),
+            identity: SessionIdentity {
+                scheme: "sftp",
+                endpoint,
+                role: SessionRole::Browse,
+                auth: AuthSelection {
+                    kind: CredentialKind::KeyFile,
+                    profile_ref: None,
+                },
+                credential: None,
+                trust: None,
+            },
+            options: KnownHostsOptions::default(),
+            request_options: KnownHostsOptions::default(),
+            routed: false,
+        }
     }
 
     #[test]
     fn both_launches_pin_managed_options() {
         let launch = launch();
-        let expected = ["-oControlPath=none", "-oControlMaster=no", "-oControlPersist=no", "-oBatchMode=no",
-            "-oFingerprintHash=sha256", "-oUpdateHostKeys=no", "-oKbdInteractiveAuthentication=no", "-T"];
-        for (enrol, strict) in [(true, "-oStrictHostKeyChecking=ask"), (false, "-oStrictHostKeyChecking=yes")] {
+        let expected = [
+            "-oControlPath=none",
+            "-oControlMaster=no",
+            "-oControlPersist=no",
+            "-oBatchMode=no",
+            "-oFingerprintHash=sha256",
+            "-oUpdateHostKeys=no",
+            "-oKbdInteractiveAuthentication=no",
+            "-T",
+        ];
+        for (enrol, strict) in [
+            (true, "-oStrictHostKeyChecking=ask"),
+            (false, "-oStrictHostKeyChecking=yes"),
+        ] {
             let command = launch.command(enrol);
             assert_eq!(command.get_program(), "/usr/bin/ssh");
             let args: Vec<_> = command.get_args().collect();
-            assert!(expected.iter().chain([&strict]).all(|arg| args.contains(&OsStr::new(arg))));
-            let auth = if enrol { "-oPubkeyAuthentication=no" } else { "-oIdentitiesOnly=yes" };
+            assert!(
+                expected
+                    .iter()
+                    .chain([&strict])
+                    .all(|arg| args.contains(&OsStr::new(arg)))
+            );
+            let auth = if enrol {
+                "-oPubkeyAuthentication=no"
+            } else {
+                "-oIdentitiesOnly=yes"
+            };
             assert!(args.contains(&OsStr::new(auth)));
             let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
-            assert_eq!(env[OsStr::new("SSH_ASKPASS")], Some(OsStr::new("/opt/mix/bin/mixd")));
-            assert_eq!(env[OsStr::new("SSH_ASKPASS_REQUIRE")], Some(OsStr::new("force")));
+            assert_eq!(
+                env[OsStr::new("SSH_ASKPASS")],
+                Some(OsStr::new("/opt/mix/bin/mixd"))
+            );
+            assert_eq!(
+                env[OsStr::new("SSH_ASKPASS_REQUIRE")],
+                Some(OsStr::new("force"))
+            );
             assert!(!env.contains_key(OsStr::new(TOKEN)));
         }
     }
@@ -819,13 +870,23 @@ mod tests {
     fn only_exact_endpoint_prompt_can_supply_a_fingerprint() {
         let launch = launch();
         let fingerprint = STANDARD_NO_PAD.encode([0u8; 32]);
-        let prompt = format!("The authenticity of host '[192.0.2.10]:2222 ([192.0.2.10]:2222)' can't be established.\nED25519 key fingerprint is: SHA256:{fingerprint}\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ");
+        let prompt = format!(
+            "The authenticity of host '[192.0.2.10]:2222 ([192.0.2.10]:2222)' can't be established.\nED25519 key fingerprint is: SHA256:{fingerprint}\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "
+        );
         let checked = checked_prompt(&prompt, &launch).unwrap();
         assert_eq!(checked.identity.fingerprint_sha256, [0; 32]);
         assert_eq!(checked.answer, format!("SHA256:{fingerprint}\n"));
-        for wrong in [prompt.replace("2222", "2223"), prompt.replacen("192.0.2.10", "192.0.2.11", 1),
-            prompt.trim_end().into(), format!("{prompt}\n"), "Enter passphrase for key: ".into()] {
-            assert!(matches!(checked_prompt(&wrong, &launch), Err(ProviderError::Protocol)));
+        for wrong in [
+            prompt.replace("2222", "2223"),
+            prompt.replacen("192.0.2.10", "192.0.2.11", 1),
+            prompt.trim_end().into(),
+            format!("{prompt}\n"),
+            "Enter passphrase for key: ".into(),
+        ] {
+            assert!(matches!(
+                checked_prompt(&wrong, &launch),
+                Err(ProviderError::Protocol)
+            ));
         }
     }
 }

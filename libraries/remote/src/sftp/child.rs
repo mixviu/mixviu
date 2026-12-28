@@ -269,7 +269,8 @@ impl Process {
             deadline: Instant::now() + DRAIN,
             cancelled: &|| false,
         };
-        let _ = self.close(&step);
+        let mut discard = [0; IO_BUFFER];
+        while self.read(&mut discard, &step).is_ok_and(|read| read != 0) {}
     }
 }
 
