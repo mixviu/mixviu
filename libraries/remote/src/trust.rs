@@ -105,7 +105,9 @@ impl FromStr for CertificateTime {
         if bytes.len() != 20 {
             return Err(ProviderError::Protocol);
         }
-        let separators = [bytes[4], bytes[7], bytes[10], bytes[13], bytes[16], bytes[19]];
+        let separators = [
+            bytes[4], bytes[7], bytes[10], bytes[13], bytes[16], bytes[19],
+        ];
         if separators != *b"--T::Z" {
             return Err(ProviderError::Protocol);
         }
