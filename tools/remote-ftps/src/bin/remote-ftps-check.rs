@@ -170,7 +170,10 @@ fn check(root: &Path, port: u16, case: &str) -> io::Result<()> {
     trust
         .add(CertificateDer::from(fs::read(root.join("certs/ca.der"))?))
         .map_err(io::Error::other)?;
-    #[expect(deprecated, reason = "Use the workspace's ring provider for the fixture")]
+    #[expect(
+        deprecated,
+        reason = "Use the workspace's ring provider for the fixture"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = Arc::new(
         ClientConfig::builder_with_provider(provider)

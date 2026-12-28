@@ -583,7 +583,10 @@ fn main() -> io::Result<()> {
     }
     let leaf = CertificateDer::from(fs::read(work.join(format!("certs/{certificate}.der")))?);
     let key = PrivatePkcs8KeyDer::from(fs::read(work.join(format!("certs/{certificate}.key")))?);
-    #[expect(deprecated, reason = "Use the workspace's ring provider for the fixture")]
+    #[expect(
+        deprecated,
+        reason = "Use the workspace's ring provider for the fixture"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
