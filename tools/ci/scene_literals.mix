@@ -213,7 +213,7 @@ end
 -- A binding that these functions can't read counts every number it holds.
 fn binding_numbers($ts)
   try
-    $r=binding_value($ts,0)
+    $r=binding_body($ts,0)
     if $r.at==len($ts) then return $r.numbers end
   catch $message,$error
     if $error.code!="SCENE_BINDING" then raise($error.code,$message,$error.details) end
