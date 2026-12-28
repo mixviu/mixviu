@@ -98,7 +98,9 @@ fn startup_check($allows, $loaded, $bin, $helper)
   $code = read_file($helper)
   $source = '$probe_code = ' .. data_encode($code) .. "\n" ..
     '$probe_input = ' .. data_encode(json_encode($prepared)) .. "\n" .. $code
-  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), "-", $bin],
+  -- A container may refuse root a user namespace of its own; root needs none.
+  $spaces = if trim(run_argv_must(["id", "-u"])) == "0" then "-nmp" else "-Urnmp" end
+  $r = run_argv(["/usr/bin/unshare", $spaces, "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), "-", $bin],
     {clear_env:true, stdin:$source, timeout:7})
   require_ok($r.ok, "This noded doesn't know chat between machines yet or its private startup failed. Check the installed noded: " .. trim($r.stderr))
   $actual = map(json_parse(trim($r.stdout)), fn($g) = selector($g))
