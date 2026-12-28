@@ -144,6 +144,9 @@ check(deep_eq(map(slice($spy.model.rows, 0, 3), fn($n) = $n.id), ["65", "66", "6
 push($cards, card(67))
 shown($cards)
 check(deep_eq(map(slice($spy.model.rows, 0, 4), fn($n) = $n.id), ["67", "65", "66", "64"]), "a card that comes later goes above it")
+feature_event({headers: {from: "scene-toast"}, args: {id: 3}})
+refresh()
+check($spy.model.rows[0].id == "3", "an old card can be featured again")
 $panel.visible = false
 refresh()
 $panel.visible = true
