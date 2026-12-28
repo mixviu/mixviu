@@ -456,8 +456,6 @@ pub struct SceneUi {
     fonts_pass: Option<u64>,
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
-    /// The `scroll_key` each of those offsets belongs to, where one is set.
-    scroll_keys: BTreeMap<String, String>,
     /// The look installed on the context: (look identity, dialog).
     installed: Option<(usize, bool)>,
     /// The surface's keyboard focus as last seen (edges report changes).
@@ -487,7 +485,6 @@ impl SceneUi {
             responsive_layouts: RefCell::default(),
             fonts_pass: None,
             scroll: BTreeMap::new(),
-            scroll_keys: BTreeMap::new(),
             installed: None,
             focused: None,
         };
@@ -664,20 +661,23 @@ impl SceneUi {
         drawn
     }
 
-    /// Which instance keys' local state a new revision overrides: a field
-    /// or toggle whose authored `value` changed, and every list row instance.
+    /// Which local state a new revision overrides: a field or toggle whose
+    /// authored `value` changed, every list row instance, and the place of a
+    /// scrolling area whose `scroll_key` changed.
     fn forget_overridden(&mut self, next: &Content) {
         let previous = &self.content.tree;
-        let changed = |id: &str| {
-            next.tree.nodes.get(id).and_then(|n| n.ports.get("value"))
-                != previous.nodes.get(id).and_then(|n| n.ports.get("value"))
+        let differs = |id: &str, port: &str| {
+            next.tree.nodes.get(id).and_then(|n| n.ports.get(port))
+                != previous.nodes.get(id).and_then(|n| n.ports.get(port))
         };
+        let changed = |id: &str| differs(id, "value");
         let node_of = |key: &str| key.rsplit('/').next().unwrap_or_default().to_owned();
         let row_changed = |key: &str| key.contains('#');
         self.edits
             .retain(|key, _| !row_changed(key) && !changed(&node_of(key)));
         self.toggles
             .retain(|key, _| !row_changed(key) && !changed(&node_of(key)));
+        self.scroll.retain(|id, _| !differs(id, "scroll_key"));
     }
 }
 
