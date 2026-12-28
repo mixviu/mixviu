@@ -19,13 +19,20 @@ $roster = ["apps", "comp", "noded", "tray"]
 $requests = []
 -- Set to run once while noded answers a roster read.
 $crossing = nil
+-- Set to run once while the tray answers.
+$leaving = nil
 -- The shipped functions the includer appends, reached by name only here.
 $embed = {}
 fn answer($target, $command, $args)
-  global $crossing
+  global $crossing, $leaving
   push($requests, $target .. " " .. $command)
   if $command == "comp.windows.list" then return {ok: true, rc: 0, value: {windows: []}} end
   if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: {count: 1, current: 1, list: []}} end
+  if $command == "tray.list" and $leaving != nil then
+    $meanwhile = $leaving
+    $leaving = nil
+    $meanwhile()
+  end
   if $command == "tray.list" then return {ok: true, rc: 0, value: {items: [{icon_name: "example-app"}]}} end
   if $command == "noded.props.get" and $crossing != nil then
     -- The answer is fixed first; a notice then overtakes it.
@@ -92,7 +99,7 @@ end
 -- $props: the shipped props.changed handler. $refresh: refresh_registry.
 -- $notice: the handler with a noded delivery built from its arguments.
 fn registry_cases($props, $refresh, $notice, $embedded)
-  global $embed, $requests, $crossing, $roster
+  global $embed, $requests, $crossing, $leaving, $roster
   $embed = $embedded
   -- A roster read: one watch, one read, then every present service again.
   $refresh()
@@ -161,5 +168,11 @@ fn registry_cases($props, $refresh, $notice, $embedded)
   $refresh()
   check(deep_eq($state.services, $all), "an overtaken read is read once more")
   check(len($state.tray) == 1, "the service that arrived meanwhile is shown")
+
+  -- The tray leaves while its reply is on the way: the reply must not bring
+  -- its icons back.
+  $leaving = fn() = $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []})
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
+  check(len($state.tray) == 0 and not contains($state.services, $TRAY), "a late reply does not bring a tray back")
   $requests = []
 end

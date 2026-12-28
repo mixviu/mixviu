@@ -395,6 +395,13 @@ fn fetch_tray()
   $state.tray_dirty = true
   try
     $out = $r.call($TRAY, "tray.list", {})
+    if not contains($state.services, $TRAY) then
+      -- It left while its reply was on the way.
+      $state.tray = []
+      $state.tray_dirty = false
+      $state.tray_delay = 0.25
+      return
+    end
     if $out.absent == true then
       $state.tray_rejected = true
       $state.tray = []
@@ -711,12 +718,11 @@ fn refresh_registry()
     $watch = $r.call($NODED, "noded.props.watch", {})
     $noticed = $state.registry_noticed
     $live = registered()
-    $crossed = $state.registry_noticed != $noticed
     if $watch.ok and type($live) == "list" then
       services_changed($live)
-      -- A notice that came in while the read was under way may be newer than
-      -- its answer, and noded will not repeat it: read once more.
-      if $crossed then queue_registry() end
+      -- A notice that came in meanwhile may be newer than the roster, or than
+      -- a reply read from it, and noded will not repeat it: read once more.
+      if $state.registry_noticed != $noticed then queue_registry() end
       return
     end
   catch $message
