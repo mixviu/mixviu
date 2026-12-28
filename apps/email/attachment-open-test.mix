@@ -33,10 +33,12 @@ fn request_open($body)
   global $asked,$saved_first
   $asked=$body
   $saved_first=is_file($body.path) and read_file($body.path)=="attachment bytes"
-  return {rc:14,body:{error_code:"NO_DEFAULT",message:"There is no PDF handler."}}
+  if type($answer)!="map" then raise("BUS","No service") end
+  return $answer
 end
 
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/email-attach-test.XXXXXXXX"]))
+$answer={rc:14,body:{error_code:"NO_DEFAULT",message:"There is no PDF handler."}}
 $asked=nil;$saved_first=false;$status=""
 try
   export XDG_RUNTIME_DIR=$tmp
@@ -53,6 +55,14 @@ try
   reader_transfer_completed({command:"email.attachment.open",account:"a",args:{id:"m",part:"1"}},{rc:0,body:$result})
   $note="Saved "..$path..". Could not open it. There is no PDF handler."
   check_saved_open($status==$note and reader_transfer_note($reader_transfers.a.m["1"])==$note,"The status and attachment note give the saved path and refusal")
+  -- A started handler is the only success; anything else leaves the outcome open.
+  for $case in [[{rc:0,body:{handle:"h1"}},true],[{rc:0,body:{message:"No handle"}},false],[{rc:-2,body:"timeout"},false],[nil,false]]
+    $answer=$case[0]
+    $result=save($e,$s,{id:"m",part:"1",_open:true})
+    reader_transfer_completed({command:"email.attachment.open",account:"a",args:{id:"m",part:"1"}},{rc:0,body:$result})
+    $note=if $case[1] then "Opened "..$result.path else "Saved "..$result.path..". No answer from the application service, so it may not have opened." end
+    check_saved_open(is_file($result.path) and $status==$note,"The note says what is known: "..$status)
+  end
   check_saved_open(refuses_open("program.sh","text/plain"),"Email still refuses script attachments")
   print("PASS Email preserves and reports an attachment when opening is refused")
 finally

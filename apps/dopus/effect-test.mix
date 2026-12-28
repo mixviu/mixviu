@@ -8,6 +8,7 @@ end
 fn dopus_request_open($body)
   global $asked
   $asked=$body
+  if $answer==nil then raise("BUS","No service") end
   return $answer
 end
 
@@ -26,10 +27,14 @@ $answer={rc:-2,body:"timeout"}
 $r=dopus_open_file($path)
 effect_test_check($r.rc!=0 and starts_with($r.body.message,"No answer from the application service"),"An unanswered open reports the failure")
 
+$answer=nil
+$r=dopus_open_file($path)
+effect_test_check($r.rc!=0 and starts_with($r.body.message,"No answer from the application service"),"A request that cannot be sent reports the failure")
+
 $asked=nil
 $r=dopus_open_file("file:///tmp/raw%FF.txt")
 effect_test_check($asked==nil and $r.rc!=0 and contains($r.body.message,"Rename it"),"A name that is not UTF-8 is refused with the way out, and nothing is asked")
-$answer={rc:0,body:{}}
+$answer={rc:0,body:{message:"No handle"}}
 effect_test_check(dopus_open_file($path).rc!=0,"A reply without a started handler is not a success")
 $asked=nil
 for $bad in [nil,[],"","relative"]

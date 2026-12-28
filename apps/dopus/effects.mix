@@ -18,11 +18,11 @@ fn dopus_open_file($path)
   end
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires a local absolute path") end
   try $r=dopus_request_open({path:$path,source:"user"})
-  catch $message $r=nil end
+  catch $message $r={rc:-1} end
   if $r.rc==0 and type($r.body)=="map" and type($r.body.handle)=="string" then
     return {rc:0,body:{message:"Opened "..basename($path)}}
   end
-  if type($r.body)=="map" and type($r.body.message)=="string" then
+  if $r.rc!=0 and type($r.body)=="map" and type($r.body.message)=="string" then
     return {rc:$r.rc,body:$r.body}
   end
   return {rc:10,body:{error_code:"UNAVAILABLE",message:"No answer from the application service, so the file may not have opened."}}
