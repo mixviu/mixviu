@@ -196,6 +196,19 @@ for $result in [{rc:0,body:{available:false,chatId:nil,reason:why("away")}},{rc:
   go({kind:"answer",ticket:$q.ticket,result:$result})
 end
 check("New Chat, no answer",[$s.form.note,$scene.model($s).show_new_email],["Couldn’t check the addresses. Try again.",false])
+-- An answer about an address that has been changed since comes too late.
+$s=$chat.new(false)
+go({kind:"new",account:"a"})
+$asked=[]
+for $to in ["sam@beta.example.com","kim@beta.example.com"]
+  go({kind:"new_input",to:$to})
+  go({kind:"new_submit"})
+  push($asked,filter($effects,fn($e)=$e.op=="lookup")[0].ticket)
+end
+go({kind:"answer",ticket:$asked[0],result:{rc:0,body:{available:false,chatId:nil,reason:why("notAllowed")}}})
+check("New Chat, late answer",[$s.form.note,$s.form.ticket],["",$asked[1]])
+go({kind:"answer",ticket:$asked[1],result:{rc:0,body:{available:false,chatId:nil,reason:why("away")}}})
+check("New Chat, its own answer",$s.form.note,"beta is away. Try again later or write an email.")
 
 -- The list: a line that only waits is no trouble, unless somebody has to act.
 check("list, not allowed",marks({lineId:"line-2",seq:2,state:"waiting",reason:why("notAllowed")}),["message-square","circle-alert"])
