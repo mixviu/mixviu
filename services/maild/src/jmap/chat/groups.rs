@@ -211,6 +211,16 @@ struct Audience {
     people: Vec<Person>,
 }
 
+fn changed_accounts(db: &Connection, sender: i32, people: &[Person]) -> Result<Vec<i32>> {
+    let mut accounts = vec![sender];
+    for p in people {
+        if let Some(m) = member(db, "chat_key", &p.key)? {
+            accounts.push(m.account);
+        }
+    }
+    Ok(accounts)
+}
+
 // The sole writer of the home list. A preview also retires removed keys,
 // but never applies a user's change. A replay returns its exact audience.
 impl Home {
@@ -415,15 +425,11 @@ impl Home {
             }
         }
         let changed = revision != before;
-        let mut notify = Vec::new();
-        if changed {
-            notify.push(sender.account);
-            for p in &people {
-                if let Some(m) = member(&tx, "chat_key", &p.key)? {
-                    notify.push(m.account)
-                }
-            }
-        }
+        let notify = if changed {
+            changed_accounts(&tx, sender.account, &people)?
+        } else {
+            Vec::new()
+        };
         // Policy may have waited while the sender deleted the item.
         // Returning here rolls back the list under the membership gate.
         if let Some(seq) = apply
@@ -569,6 +575,10 @@ impl Home {
             self.store.groups.checkpoint("pending", account);
             let actor = serde_json::from_str(&sender)?;
             let outcome = if let Some(to) = self.committed(id, &actor, &line)? {
+                let notify = changed_accounts(&*self.conn()?, account, &to.people)?;
+                for recipient in notify {
+                    self.store.group_changed(recipient, id);
+                }
                 // Even a deleted line keeps its revision. Missing items
                 // drop at delivery, after the receipt check.
                 Ok(to)
@@ -617,20 +627,29 @@ pub(super) fn discard(
             .query_map(params![id,line],|r|r.get::<_,String>(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         Ok(Some(keys))
     })? else{return Ok(Err(PatchError::NotFound))};
+    if keys.is_empty() {
+        return store.patch_chat(account, id, patch, None, Some(&[]));
+    }
+    let receipt = {
+        let db = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
+        public_id(&sender.key, line)
+    };
     let mut received = Vec::new();
     for key in keys {
-        let (peer, receipt) = {
+        let peer = {
             let db = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
-            let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
             let Some(peer) = member(&db, "chat_key", &key)? else {
                 if !removed(&db, &key)? {
                     tracing::warn!("unknown group recipient key, check accounts database");
                 }
                 continue;
             };
-            (peer, public_id(&sender.key, line))
+            peer
         };
         if store.read_chat(peer.account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
             params![id,receipt],|r|r.get::<_,bool>(0)).map_err(sql))?{received.push(key)}
