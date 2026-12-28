@@ -9,14 +9,18 @@ $noded = $test_bins.binary("noded")
 -- With no argument every case runs, four at a time, each with its own Bus. A
 -- case that only runs by hand can stay red unseen. `legacy-clock` is not here:
 -- it needs the old behaviour file that tools/panel_registry_check.mix passes.
+$cases = ["idle", "registry", "registry-burst", "registry-rejected", "registry-arrival",
+  "registry-task-start", "tray-retry", "slow-tray", "coalesced", "notify", "notify-retry", "comp", "clock"]
+for $source in ["windows", "tray", "notes", "registry"]
+  for $mode in ["start", "reset"] push($cases, "retry-" .. $mode .. "-" .. $source) end
+end
+for $kind in ["watch", "watch-throw", "workspace", "windows"] push($cases, "comp-failure-" .. $kind) end
+if len(args()) > 0 and args()[0] != "legacy-clock" and not contains($cases, args()[0]) then
+  -- Without this a wrong name would run `idle` and pass.
+  raise("PANEL_IDLE_TEST", "no such case: " .. args()[0] .. "; one of: " .. join($cases, ", "))
+end
 if len(args()) == 0 then
-  $cases = ["idle", "registry", "registry-burst", "registry-rejected", "registry-arrival",
-    "registry-task-start", "tray-retry", "slow-tray", "coalesced", "notify", "notify-retry", "comp", "clock"]
-  for $source in ["windows", "tray", "notes", "registry"]
-    for $mode in ["start", "reset"] push($cases, "retry-" .. $mode .. "-" .. $source) end
-  end
-  for $kind in ["watch", "watch-throw", "workspace", "windows"] push($cases, "comp-failure-" .. $kind) end
-  $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 60})
+  $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 40})
   $red = []
   for $i in range(0, len($cases) - 1)
     $run = $runs[$i]
