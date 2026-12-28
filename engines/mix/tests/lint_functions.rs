@@ -71,7 +71,7 @@ fn needs_lists_each_function_above_the_report() {
         "fn go($a)\n  return run_argv($a)\nend\n",
     )
     .unwrap();
-    let source = "-- lint: needs bus\n$core = require(\"core.mix\")\nfn title($t) = upper($t)\non notes.save\n  $core.go([\"ls\"])\n  reply(0, \"ok\")\nend\nfn each($visit) = $visit()\n";
+    let source = "-- lint: needs bus\n$core = require(\"core.mix\")\nfn title($t) = upper($t)\non notes.save\n  $core.go([\"ls\"])\n  reply(0, \"ok\")\nend\nfn tell($visit) = $visit()\n";
     std::fs::write(dir.path().join("notes.mix"), source).unwrap();
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_mix"))
@@ -91,7 +91,7 @@ fn needs_lists_each_function_above_the_report() {
         [
             "notes.mix:3: fn title: none",
             "notes.mix:4: on notes.save: process via $core.go (5) > run_argv (core.mix:2); bus via reply (6)",
-            "notes.mix:8: fn each: none | unknown via $visit (8)",
+            "notes.mix:8: fn tell: none | unknown via $visit (8)",
         ]
     );
     assert!(

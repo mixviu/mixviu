@@ -308,7 +308,7 @@ reach and one shortest path to each:
 notes.mix:4: fn title: none
 notes.mix:8: fn save: fs-write via write_file (9)
 notes.mix:12: on notes.save: fs-write via save (13) > write_file (9); bus via reply (14)
-notes.mix:17: fn each: none | unknown via $visit (18)
+notes.mix:17: fn tell: none | unknown via $visit (18)
 ```
 
 A number is the line of the call. A call written in another file names it:
