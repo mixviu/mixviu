@@ -1,0 +1,148 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+fn transaction($db, $body)
+  sqlexec($db, "BEGIN IMMEDIATE")
+  try
+    $result = $body()
+    sqlexec($db, "COMMIT")
+    return $result
+  catch $message, $error
+    sqlexec($db, "ROLLBACK")
+    if $error.code != nil and $error.code != "" then raise($error.code, $message) end
+    raise("IO", "Remote queue state could not be saved.")
+  end
+end
+
+fn initialise($db)
+  sqlexec($db, "PRAGMA synchronous = FULL")
+  sqlexec($db, "PRAGMA foreign_keys = ON")
+  transaction($db, fn() = schema($db))
+end
+
+fn schema($db)
+  sqlexec($db, "CREATE TABLE IF NOT EXISTS queue_admissions (
+    request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, ticket TEXT NOT NULL)")
+  sqlexec($db, "CREATE TABLE IF NOT EXISTS queue_items (
+    item_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES queue_admissions(request_id),
+    parent_id TEXT REFERENCES queue_items(item_id),
+    relative_key TEXT,
+    site_id TEXT NOT NULL,
+    destination_key TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued','running','waiting','pausing','paused','cancelling',
+      'cancelled','retry_wait','failed','publishing','deleting_source','done','needs_review','removed')),
+    attempt INTEGER NOT NULL CHECK (attempt >= 0),
+    revision INTEGER NOT NULL DEFAULT 0,
+    record TEXT NOT NULL,
+    UNIQUE(parent_id, relative_key),
+    CHECK ((parent_id IS NULL) = (relative_key IS NULL)))")
+  sqlexec($db, "CREATE UNIQUE INDEX IF NOT EXISTS queue_live_destinations
+    ON queue_items(destination_key) WHERE state NOT IN ('done','failed','cancelled','removed')")
+  sqlexec($db, "CREATE INDEX IF NOT EXISTS queue_live_sites
+    ON queue_items(site_id) WHERE state NOT IN ('done','failed','cancelled','removed')")
+  sqlexec($db, "CREATE TABLE IF NOT EXISTS queue_attempts (
+    item_id TEXT NOT NULL REFERENCES queue_items(item_id),
+    attempt INTEGER NOT NULL,
+    op_id TEXT NOT NULL UNIQUE,
+    record TEXT NOT NULL,
+    PRIMARY KEY(item_id, attempt))")
+  return nil
+end
+
+fn receipt($db, $request_id, $digest)
+  $record = sqlexec($db, "SELECT digest, ticket FROM queue_admissions WHERE request_id = ?", [$request_id])[0]
+  if $record == nil then return nil end
+  if $record.digest != $digest then raise("CONFLICT", "The request id is already in use.") end
+  return json_parse($record.ticket)
+end
+
+fn insert_row($db, $row)
+  if $row.parent_id != nil then
+    $child = sqlexec($db, "SELECT 1 AS found FROM queue_items WHERE parent_id = ? AND relative_key = ?",
+      [$row.parent_id, $row.relative_key])
+    if len($child) != 0 then raise("CONFLICT", "The folder child already exists.") end
+  end
+  check_destination($db, $row)
+  sqlexec($db, "INSERT INTO queue_items
+    (item_id, request_id, parent_id, relative_key, site_id, destination_key, state, attempt, record)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [$row.item_id, $row.request_id, $row.parent_id, $row.relative_key, $row.site_id,
+      $row.destination_key, $row.state, $row.attempt, json_encode($row)])
+end
+
+-- The service writes required history before calling admit.
+fn admit($db, $request_id, $digest, $ticket, $rows)
+  return transaction($db, fn() = insert_admission($db, $request_id, $digest, $ticket, $rows))
+end
+
+fn insert_admission($db, $request_id, $digest, $ticket, $rows)
+  $old = receipt($db, $request_id, $digest)
+  if $old != nil then return $old end
+  sqlexec($db, "INSERT INTO queue_admissions (request_id, digest, ticket) VALUES (?, ?, ?)",
+    [$request_id, $digest, json_encode($ticket)])
+  for $row in $rows
+    insert_row($db, $row)
+  end
+  return $ticket
+end
+
+fn get($db, $id)
+  $saved = sqlexec($db, "SELECT revision, record FROM queue_items WHERE item_id = ?", [$id])[0]
+  if $saved == nil then raise("NOT_FOUND", "The queue item does not exist.") end
+  return {revision: $saved.revision, row: json_parse($saved.record)}
+end
+
+fn site_busy($db, $site_id)
+  return len(sqlexec($db, "SELECT 1 AS live FROM queue_items WHERE site_id = ?
+    AND state NOT IN ('done','failed','cancelled','removed') LIMIT 1", [$site_id])) != 0
+end
+
+fn check_destination($db, $row)
+  if contains(["done", "failed", "cancelled", "removed"], $row.state) then return end
+  $live = sqlexec($db, "SELECT 1 AS live FROM queue_items WHERE destination_key = ? AND item_id != ?
+    AND state NOT IN ('done','failed','cancelled','removed') LIMIT 1", [$row.destination_key, $row.item_id])
+  if len($live) != 0 then raise("CONFLICT", "A live item already owns the destination.") end
+end
+
+-- The caller supplies policy decisions and any new descendants. The row and
+-- attempt snapshot, including checkpoint and intent, commit together.
+fn save($db, $old, $next, $children)
+  return transaction($db, fn() = update_row($db, $old, $next, $children))
+end
+
+fn update_row($db, $old, $next, $children)
+  $row = $old.row
+  $current = get($db, $row.item_id)
+  if $current.revision != $old.revision then
+    raise("STALE", "The queue item was superseded.")
+  end
+  $next = merge($row, $next)
+  if ($row.item_id != $next.item_id or $row.destination_key != $next.destination_key
+    or $row.parent_id != $next.parent_id or $row.relative_key != $next.relative_key
+    or $row.request_id != $next.request_id or $row.site_id != $next.site_id) then
+    raise("ARGUMENT", "The durable queue identity cannot change.")
+  end
+  if ($next.attempt != $row.attempt and $next.attempt != $row.attempt + 1
+    or ($next.attempt == $row.attempt and $next.op_id != $row.op_id)
+    or ($next.attempt != $row.attempt and ($next.op_id == nil or $next.op_id == $row.op_id))) then
+    raise("STALE", "The queue attempt was superseded.")
+  end
+  check_destination($db, $next)
+  $record = json_encode($next)
+  sqlexec($db, "UPDATE queue_items SET state = ?, attempt = ?, record = ?, revision = revision + 1
+    WHERE item_id = ?", [$next.state, $next.attempt, $record, $row.item_id])
+  if $next.attempt != 0 then
+    if $next.attempt == $row.attempt then
+      sqlexec($db, "UPDATE queue_attempts SET record = ? WHERE item_id = ? AND attempt = ?",
+        [$record, $next.item_id, $next.attempt])
+    else
+      sqlexec($db, "INSERT INTO queue_attempts (item_id, attempt, op_id, record) VALUES (?, ?, ?, ?)",
+        [$next.item_id, $next.attempt, $next.op_id, $record])
+    end
+  end
+  for $child in $children
+    insert_row($db, $child)
+  end
+  return {revision: $old.revision + 1, row: $next}
+end
