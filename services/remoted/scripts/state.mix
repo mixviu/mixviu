@@ -42,27 +42,36 @@ fn checked_record($state, $op, $kind, $required)
 end
 
 fn phase($state, $op, $kind, $required = false)
-  $saved = checked_record($state, $op, $kind, $required)
+  $saved = checked_record($state, $op, if $kind == "started" then "start" else $kind end, $required)
   $state.seq = $state.seq + 1
   $op.seq = to_string($state.seq)
   $state.ops[$op.op_id] = $op
   if $saved and $state.publish then
-    publish("remote.op", json_encode({
-      v: 1, run: $state.run, seq: $op.seq, op_id: $op.op_id, item_id: nil,
-      site_id: $op.site_id, attempt: nil, pane_generation: $op.pane_generation,
-      kind: $kind, bytes: nil, total: nil, rate_bps: nil, eta_s: nil,
-      error_code: $op.error_code
-    }), {retain: false})
+    try
+      publish("remote.op", json_encode({
+        v: 1, run: $state.run, seq: $op.seq, op_id: $op.op_id, item_id: nil,
+        site_id: $op.site_id, attempt: nil, pane_generation: $op.pane_generation,
+        kind: $kind, bytes: nil, total: nil, rate_bps: nil, eta_s: nil,
+        error_code: $op.error_code
+      }), {retain: false})
+    catch $message
+      -- Ticket status and durable history remain available across a Bus gap.
+    end
   end
   return $state
 end
 
 fn executed($state, $action)
   $state.action_seq = $state.action_seq + 1
-  $rc = publish("remote.action.executed", json_encode({
-    v: 2, run: $state.run, seq: $state.action_seq, at_ms: floor(time() * 1000),
-    id: $action, origin: "bus", params: {}, result: {}, dropped: $state.dropped_actions
-  }), {retain: false})
+  $rc = 10
+  try
+    $rc = publish("remote.action.executed", json_encode({
+      v: 2, run: $state.run, seq: $state.action_seq, at_ms: floor(time() * 1000),
+      id: $action, origin: "bus", params: {}, result: {}, dropped: $state.dropped_actions
+    }), {retain: false})
+  catch $message
+    -- The next event reports the drop.
+  end
   $state.dropped_actions = if $rc == 0 then 0 else $state.dropped_actions + 1 end
   return $state
 end

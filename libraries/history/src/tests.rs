@@ -11,7 +11,9 @@ fn fixture() -> (tempfile::TempDir, History) {
 }
 
 fn operation(history: &mut History, reference: &str) -> u64 {
-    history.append("example-node", "start", json!(reference), json!({})).unwrap()
+    history
+        .append("example-node", "start", json!(reference), json!({}))
+        .unwrap()
 }
 
 #[test]
@@ -23,9 +25,20 @@ fn sequence_and_reference_survive_restart() {
     let mut replay = History::new(dir, "example".into());
     let after = operation(&mut replay, "op2");
     assert!(after > before);
-    let page = replay.query(Query { after_seq: before, limit: Some(1), ..Query::default() }).unwrap();
+    let page = replay
+        .query(Query {
+            after_seq: before,
+            limit: Some(1),
+            ..Query::default()
+        })
+        .unwrap();
     assert_eq!(page.next_after_seq, Some(before + 1));
-    let page = replay.query(Query { after_seq: page.next_after_seq.unwrap(), ..Query::default() }).unwrap();
+    let page = replay
+        .query(Query {
+            after_seq: page.next_after_seq.unwrap(),
+            ..Query::default()
+        })
+        .unwrap();
     assert_eq!(page.rows[0].reference, "op2");
     assert_eq!(page.next_after_seq, None);
 }
@@ -36,14 +49,28 @@ fn torn_last_row_preserves_the_prefix_and_records_a_gap() {
     let before = operation(&mut history, "op1");
     let old = history.segment.clone();
     let dir = history.dir.clone();
-    OpenOptions::new().append(true).open(&old).unwrap().write_all(b"{\"seq\":9").unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&old)
+        .unwrap()
+        .write_all(b"{\"seq\":9")
+        .unwrap();
     drop(history);
     let mut replay = History::new(dir, "example".into());
     let after = operation(&mut replay, "op2");
     assert!(after > before);
     assert_ne!(replay.segment, old);
-    let page = replay.query(Query { after_seq: before, ..Query::default() }).unwrap();
-    assert!(page.rows.iter().any(|row| row.kind == "gap" && row.data["reason"] == "torn_row"));
+    let page = replay
+        .query(Query {
+            after_seq: before,
+            ..Query::default()
+        })
+        .unwrap();
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.kind == "gap" && row.data["reason"] == "torn_row")
+    );
     assert!(page.rows.iter().any(|row| row.reference == "op2"));
 }
 
@@ -51,14 +78,26 @@ fn torn_last_row_preserves_the_prefix_and_records_a_gap() {
 fn old_cursor_starts_at_oldest_kept_row_and_reports_pruning() {
     let (_temp, mut history) = fixture();
     let start = operation(&mut history, "expired");
-    private(&history.segment, false).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    private(&history.segment, false)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
     history.day.clear();
     operation(&mut history, "retained");
     history.day.clear();
     operation(&mut history, "latest");
-    let page = history.query(Query { after_seq: 1, ..Query::default() }).unwrap();
+    let page = history
+        .query(Query {
+            after_seq: 1,
+            ..Query::default()
+        })
+        .unwrap();
     assert!(page.rows.iter().all(|row| row.seq > start));
-    assert!(page.rows.iter().any(|row| row.data["reason"] == "prune" && row.data["dropped"] == 2));
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.data["reason"] == "prune" && row.data["dropped"] == 2)
+    );
 }
 
 #[test]
@@ -67,7 +106,10 @@ fn vanished_segment_does_not_interrupt_pruning() {
     operation(&mut history, "retained");
     let old = history.dir.join("0000.jsonl");
     let gone = history.dir.join("0001.jsonl");
-    private(&old, true).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    private(&old, true)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
     private(&gone, true).unwrap();
     let files = history.files().unwrap();
     fs::remove_file(gone).unwrap();
@@ -83,12 +125,25 @@ fn unwritable_target_refuses_append_and_recovers_with_drop_count() {
     let renamed = blocked.with_extension("saved");
     fs::rename(&blocked, &renamed).unwrap();
     fs::create_dir(&blocked).unwrap();
-    assert!(history.append("example-node", "start", json!("lost"), json!({})).is_err());
+    assert!(
+        history
+            .append("example-node", "start", json!("lost"), json!({}))
+            .is_err()
+    );
     fs::remove_dir(&blocked).unwrap();
     fs::rename(renamed, blocked).unwrap();
     operation(&mut history, "op2");
-    let page = history.query(Query { after_seq: before, ..Query::default() }).unwrap();
-    assert!(page.rows.iter().any(|row| row.data["reason"] == "write_failure" && row.data["dropped"] == 1));
+    let page = history
+        .query(Query {
+            after_seq: before,
+            ..Query::default()
+        })
+        .unwrap();
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.data["reason"] == "write_failure" && row.data["dropped"] == 1)
+    );
     assert!(page.rows.iter().all(|row| row.reference != "lost"));
 }
 
@@ -97,12 +152,32 @@ fn clock_rollback_does_not_reorder_selection_or_reuse_sequences() {
     let (_temp, mut history) = fixture();
     let today = SystemTime::now();
     let yesterday = today - Duration::from_secs(86_400);
-    let seq = history.append_at("example-node", "start", json!("first"), json!({}), today).unwrap();
-    let next = history.append_at("example-node", "start", json!("second"), json!({}), yesterday).unwrap();
-    let limited = history.query(Query { limit: Some(2), ..Query::default() }).unwrap();
+    let seq = history
+        .append_at("example-node", "start", json!("first"), json!({}), today)
+        .unwrap();
+    let next = history
+        .append_at(
+            "example-node",
+            "start",
+            json!("second"),
+            json!({}),
+            yesterday,
+        )
+        .unwrap();
+    let limited = history
+        .query(Query {
+            limit: Some(2),
+            ..Query::default()
+        })
+        .unwrap();
     assert_eq!(limited.next_after_seq, Some(seq));
     let full = history.query(Query::default()).unwrap();
     assert_eq!(full.rows[0].seq, next);
-    let bounded = history.query(Query { since_utc: Some(DateTime::from(today - Duration::from_secs(1))), ..Query::default() }).unwrap();
+    let bounded = history
+        .query(Query {
+            since_utc: Some(DateTime::from(today - Duration::from_secs(1))),
+            ..Query::default()
+        })
+        .unwrap();
     assert!(bounded.rows.iter().all(|row| row.seq <= seq));
 }

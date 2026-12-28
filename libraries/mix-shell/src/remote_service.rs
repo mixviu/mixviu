@@ -134,15 +134,6 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
                         deadline: Instant::now() + Duration::from_secs(15),
                         cancelled: &|| sender.is_cancelled(),
                     };
-                    #[cfg(test)]
-                    if std::env::var_os("REMOTED_PROOF_SLOW_LIST").is_some()
-                        && matches!(&request, Request::List { .. })
-                    {
-                        for _ in 0..20 {
-                            if step.check().is_err() { break; }
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                    }
                     let record = match native.run(request, &step) {
                         Ok(body) => json!({"result": body}),
                         Err(code) => json!({"code": code}),
@@ -651,6 +642,12 @@ impl Native {
                 slots: Arc::clone(&self.snapshots),
             }
         };
+        #[cfg(test)]
+        if std::env::var_os("REMOTED_PROOF_SLOW_LIST").is_some() {
+            for _ in 0..20 {
+                std::thread::sleep(step.network_wait()?.min(Duration::from_millis(20)));
+            }
+        }
         let page = snapshot.listing.next_page(
             PageBudget {
                 entries: limit,

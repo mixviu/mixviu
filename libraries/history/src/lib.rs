@@ -145,7 +145,9 @@ impl History {
             }
             let age = now.duration_since(metadata.modified()?).unwrap_or_default();
             // Keep one sequence anchor until the new segment is durable.
-            if !keep_newest && (age > Duration::from_secs(30 * 86_400) || total + metadata.len() > KEEP) {
+            if !keep_newest
+                && (age > Duration::from_secs(30 * 86_400) || total + metadata.len() > KEEP)
+            {
                 let (rows, torn) = self.read(&path)?;
                 match fs::remove_file(&path) {
                     Ok(()) => {
@@ -166,19 +168,33 @@ impl History {
     fn rotate(&mut self, day: &str, now: SystemTime) -> io::Result<()> {
         self.prune(self.files()?, now)?;
         self.segment = self.dir.join(format!(
-            "{:020}-{}-{}.jsonl", self.seq + 1, day, uuid::Uuid::new_v4()
+            "{:020}-{}-{}.jsonl",
+            self.seq + 1,
+            day,
+            uuid::Uuid::new_v4()
         ));
         self.day = day.into();
         self.bytes = 0;
         Ok(())
     }
 
-    pub fn append(&mut self, node: &str, kind: &str, reference: Value, data: Value) -> io::Result<u64> {
+    pub fn append(
+        &mut self,
+        node: &str,
+        kind: &str,
+        reference: Value,
+        data: Value,
+    ) -> io::Result<u64> {
         self.append_at(node, kind, reference, data, SystemTime::now())
     }
 
     fn append_at(
-        &mut self, node: &str, kind: &str, reference: Value, data: Value, now: SystemTime,
+        &mut self,
+        node: &str,
+        kind: &str,
+        reference: Value,
+        data: Value,
+        now: SystemTime,
     ) -> io::Result<u64> {
         let result = self.try_append(node, kind, reference, data, now);
         if result.is_err() {
@@ -190,7 +206,12 @@ impl History {
     }
 
     fn try_append(
-        &mut self, node: &str, kind: &str, reference: Value, data: Value, now: SystemTime,
+        &mut self,
+        node: &str,
+        kind: &str,
+        reference: Value,
+        data: Value,
+        now: SystemTime,
     ) -> io::Result<u64> {
         self.recover()?;
         let ts = DateTime::<Utc>::from(now).to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -218,13 +239,26 @@ impl History {
     }
 
     fn gap(&mut self, node: &str, reason: &str, dropped: Option<u64>, ts: &str) -> io::Result<u64> {
-        self.write(node, "gap", Value::Null, json!({
-            "site_id": null, "op_id": null, "bytes": null, "code": "HISTORY_DEGRADED",
-            "reason": reason, "dropped": dropped,
-        }), ts)
+        self.write(
+            node,
+            "gap",
+            Value::Null,
+            json!({
+                "site_id": null, "op_id": null, "bytes": null, "code": "HISTORY_DEGRADED",
+                "reason": reason, "dropped": dropped,
+            }),
+            ts,
+        )
     }
 
-    fn write(&mut self, node: &str, kind: &str, reference: Value, data: Value, ts: &str) -> io::Result<u64> {
+    fn write(
+        &mut self,
+        node: &str,
+        kind: &str,
+        reference: Value,
+        data: Value,
+        ts: &str,
+    ) -> io::Result<u64> {
         use io::Seek;
         let seq = self.seq + 1;
         let mut line = serde_json::to_vec(&json!({
@@ -233,7 +267,10 @@ impl History {
         }))?;
         line.push(b'\n');
         if self.bytes + line.len() as u64 > SEGMENT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "operator row exceeds segment budget"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "operator row exceeds segment budget",
+            ));
         }
         let mut file = private(&self.segment, true)?;
         let offset = file.seek(io::SeekFrom::End(0))?;
@@ -250,7 +287,9 @@ impl History {
     pub fn query(&mut self, query: Query) -> io::Result<Page> {
         self.recover()?;
         let limit = query.limit.unwrap_or(100);
-        if !(1..=MAX_LIMIT).contains(&limit) || matches!((query.since_utc, query.until_utc), (Some(a), Some(b)) if a > b) {
+        if !(1..=MAX_LIMIT).contains(&limit)
+            || matches!((query.since_utc, query.until_utc), (Some(a), Some(b)) if a > b)
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut rows = Vec::new();
@@ -259,7 +298,8 @@ impl History {
         'segments: for path in self.files()? {
             for row in self.read(&path)?.0 {
                 let ts = DateTime::parse_from_rfc3339(&row.ts_utc)
-                    .map_err(|_| io::ErrorKind::InvalidData)?.with_timezone(&Utc);
+                    .map_err(|_| io::ErrorKind::InvalidData)?
+                    .with_timezone(&Utc);
                 if row.seq <= query.after_seq
                     || query.since_utc.is_some_and(|since| ts < since)
                     || query.until_utc.is_some_and(|until| ts > until)
@@ -305,10 +345,19 @@ fn directory(path: &Path) -> io::Result<()> {
 }
 
 fn private(path: &Path, create: bool) -> io::Result<File> {
-    let file = OpenOptions::new().read(true).write(create).create(create).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(create)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.uid() != uid() || metadata.mode() & 0o7777 != 0o600 || metadata.nlink() != 1 {
+    if !metadata.is_file()
+        || metadata.uid() != uid()
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
+    {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)

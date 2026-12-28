@@ -170,22 +170,30 @@ fn browse_action($state, $action, $p)
   return {state: $state, body: $s.ticket($admitted.op)}
 end
 
-fn challenge_body($state, $op_id)
+fn challenge_result($state, $op_id, $connection)
   $op = $s.lookup_op($state, $op_id)
-  if $op.error_code == "TRUST_REQUIRED" or $op.result.review.decision == "expired" then
+  $result = $op.result ?? {}
+  $review = $result.review ?? {}
+  if $op.error_code == "TRUST_REQUIRED" or $review.decision == "expired" then
     raise("CHALLENGE_EXPIRED", "The trust question expired.")
   end
   $question = $state.questions[$op.challenge_id]
   if $question == nil or $question.consuming or $op.state != "waiting" then
     raise("NO_RESULT", "No trust question is pending.")
   end
-  return {
+  if $connection == nil then raise("FORBIDDEN", "The dialog has no verified connection.") end
+  if $question.connection != nil and $question.connection != $connection then
+    $state.questions = delete($state.questions, $op.challenge_id)
+    return {state: $s.finish($state, $op, nil, "STALE"), error_code: "STALE"}
+  end
+  $state.questions[$op.challenge_id].connection = $connection
+  return {state: $state, body: {
     challenge_id: $op.challenge_id, op_id: $op_id, site_id: $question.site_id,
     kind: $question.kind, expires_utc: $question.expires_utc, details: $question.details
-  }
+  }}
 end
 
-fn answer($state, $id, $p)
+fn answer($state, $id, $p, $connection)
   $question = $state.questions[$p.challenge_id]
   if $question == nil or $question.until <= monotonic() then
     raise("CHALLENGE_EXPIRED", "The trust question expired.")
@@ -193,6 +201,9 @@ fn answer($state, $id, $p)
   $connect = $state.ops[$question.op_id]
   if $question.consuming or $connect == nil or $connect.state != "waiting" then
     raise("STALE", "The trust question was superseded.")
+  end
+  if $connection == nil or $question.connection != $connection then
+    raise("FORBIDDEN", "The trust question belongs to a different dialog connection.")
   end
   $site = $s.site_record($state, $question.site_id, $question.rev)
   $review = $question.kind == "trust_replace"
@@ -240,7 +251,7 @@ fn answer($state, $id, $p)
   return {state: $s.finish($state, $op, $result), body: $s.ticket($op)}
 end
 
-fn dispatch($state, $id, $p, $caller)
+fn dispatch($state, $id, $p, $caller, $connection)
   $p = canonical($id, $p)
   if $p.request_id != nil then
     $old = $state.receipts[$p.request_id]
@@ -252,13 +263,13 @@ fn dispatch($state, $id, $p, $caller)
   if $id == "providers" then return {state: $state, body: remote_providers()} end
   if $id == "sites.list" then return $s.list_sites($state, $p, $caller) end
   if $id == "op.get" then return {state: $state, body: $s.status_body($s.lookup_op($state, $p.op_id))} end
-  if $id == "challenge.get" then return {state: $state, body: challenge_body($state, $p.op_id)} end
+  if $id == "challenge.get" then return challenge_result($state, $p.op_id, $connection) end
   if starts_with($id, "sites.") then
     $admitted = change_site($state, $id, $p)
   elif $id == "connect" then
     $admitted = connect_site($state, $p)
   elif $id == "trust.answer" or $id == "trust.replace" then
-    $admitted = answer($state, $id, $p)
+    $admitted = answer($state, $id, $p, $connection)
   else
     $admitted = browse_action($state, $id, $p)
   end
@@ -278,7 +289,7 @@ fn terminal($state, $worker, $data)
   if $job.answering != nil then $state.questions = delete($state.questions, $job.answering) end
   $code = $data.code
   if $code == "WORKER_ABANDONED" then $code = "WORKER_DIED" end
-  $body = $data.result
+  $body = $data.result ?? {}
   if $op.action == "connect" then
     $site = $state.sites[$op.site_id]
     if $site == nil or $job.rev != $site.rev then
@@ -308,5 +319,5 @@ fn terminal($state, $worker, $data)
       $state.sessions[$body.session_id] = {site_id: $site.site_id, rev: $site.rev, scheme: $site.scheme, result: $body}
     end
   end
-  return $s.finish($state, $op, $body, $code)
+  return $s.finish($state, $op, if $code == nil then $body else nil end, $code)
 end

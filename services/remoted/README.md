@@ -1,24 +1,39 @@
 # remoted
 
-The `remoted@.service` session unit is included in the desktop bundle and
-starts disabled. It runs `mixd serve` under the session account and registers
-as `remote` on the verified local Unix Bus.
+The desktop bundle installs `remoted@.service` disabled. It runs under
+the session account and registers as `remote` on the verified local Unix
+Bus. The engine registers providers only in its test binary.
 
-The skeleton exposes `remote.actions`, `remote.execute` and `remote.history`.
-Provider discovery reports the native registry. Queue and overwrite verbs
-return `UNSUPPORTED` pending PR 5. Site operations, browsing and trust
-actions remain disabled while durable history is unavailable. Their native
-operations are exercised in the host tests.
+`remote.actions` describes the request schemas. Use `remote.execute`
+to save a site, connect, list, stat, mkdir, rename, delete or disconnect.
+Worker requests return a ticket. Read its status with `op.get`, using the
+ticket and the echoed pane generation to associate results with a pane.
+Tickets and cursors belong to one service run. The queue and overwrite
+verbs return `UNSUPPORTED` until PR 5.
 
-The host installs three extensions in the `remote` evaluator only.
-`remote_providers()` reads the registry. `remote_path(path)` checks and
-canonicalises a byte-path object. `remote_submit(operation)` starts a native
-worker and returns its generation-local handle. The worker delivers typed
-metadata and error codes. The fixture registry and fixture login source
-are linked only in host tests.
+Sites live in a private SQLite database under
+`$XDG_STATE_HOME/mix/remoted`, with the normal home-state fallback.
+`remote.history` reads a separate operator journal using an exclusive
+`after_seq` cursor. Admission writes precede acknowledgements. A failed
+history write blocks mutations and accepting trust until writes recover.
+Reads and disconnect still work. History contains operation and site IDs,
+action names and fixed codes.
 
-The caller policy requires a named local caller with the same UID. Agents
-can discover actions and providers. The trust policy requires the
-broker-stamped name `dopus`. Binding the answer to a live operation remains
-part of the service implementation. PR 6 will prove that the dialog gets
-its answer from the human seat.
+Same-UID local clients can operate the service. Agents can discover actions
+and providers. Only the broker-stamped `dopus` name can fetch and answer a
+trust question, with the answer bound to the fetching connection and the
+waiting operation. PR 6 owns the human-seat input proof. Certificate review
+returns a decision and site revision. Opening a browse session after
+acceptance requires a separate connect.
+
+`remote.op` is held off in product builds. The test route uses the store's
+topic publisher. An unverified loopback TCP subscriber can receive those
+metadata frames, and generic broker subscriptions do not enforce verified
+local delivery. Clients can recover known tickets through `op.get`.
+`remote.action.executed` carries empty `params` and `result` objects.
+
+The service-profile extension exposes provider discovery, byte-path
+validation, worker submission, native handle cleanup and the history
+adapter to the `remote` evaluator. It uses native workers for provider
+I/O. Fixture-only credential and peer controls are absent from product
+builds.

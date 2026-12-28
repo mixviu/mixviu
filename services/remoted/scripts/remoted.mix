@@ -71,7 +71,7 @@ fn action_error($code)
 end
 
 on remote.actions
-  if not $policy.allowed("actions", $event.caller, $session_uid) then
+  if $event.headers.topic != nil or not $policy.allowed("actions", $event.caller, $session_uid) then
     note_call($state, "actions", "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   elif not deep_eq($event.args, {}) then
@@ -88,7 +88,7 @@ on remote.execute
   if type($args) != "map" or len(keys($args)) != 2 or type($args.id) != "string" or type($args.params) != "map" then
     note_call($state, "unknown", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Expected id and params.")
-  elif not $policy.allowed($args.id, $event.caller, $session_uid) then
+  elif $event.headers.topic != nil or not $policy.allowed($args.id, $event.caller, $session_uid) then
     note_call($state, known_action($args.id), "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   else
@@ -105,7 +105,7 @@ on remote.execute
     else
       $state = $s.expire($state)
       try
-        $result = $execute.dispatch($state, $row.id, $args.params, $event.caller.service)
+        $result = $execute.dispatch($state, $row.id, $args.params, $event.caller.service, $event.headers.broker_connection)
         $state = $result.state
         if $result.error_code != nil then
           action_error($result.error_code)
@@ -127,7 +127,7 @@ end
 
 on remote.history
   $row = filter($rows, fn($row) = $row.id == "history")[0]
-  if not $policy.allowed("history", $event.caller, $session_uid) then
+  if $event.headers.topic != nil or not $policy.allowed("history", $event.caller, $session_uid) then
     note_call($state, "history", "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   elif not $contract.matches_args($event.args, $row.schema, {}) then

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    path::Path,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::{Duration, Instant},
@@ -34,14 +35,9 @@ impl Fixture {
         fs::write(root.join("node.conf.mix"), format!(
             "noded: {{ unix_socket: {:?} }}\n", broker.endpoint
         )).unwrap();
-        for (file, script) in [
-            ("remoted.mix", include_str!("../../../services/remoted/scripts/remoted.mix")),
-            ("actions.mix", include_str!("../../../services/remoted/scripts/actions.mix")),
-            ("policy.mix", include_str!("../../../services/remoted/scripts/policy.mix")),
-            ("state.mix", include_str!("../../../services/remoted/scripts/state.mix")),
-            ("execute.mix", include_str!("../../../services/remoted/scripts/execute.mix")),
-        ] {
-            fs::write(root.join(file), script).unwrap();
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/remoted/scripts");
+        for file in ["remoted.mix", "actions.mix", "policy.mix", "state.mix", "execute.mix"] {
+            fs::copy(scripts.join(file), root.join(file)).unwrap();
         }
         Self { dir, broker, process: None }
     }
@@ -158,7 +154,7 @@ async fn fake_provider_bus_round_trip() {
     let agent = fixture.client("mcp-example").await;
     let client = desktop.client();
     let legacy = NodedClient::connect("example-legacy", &fixture.broker.url).await.unwrap();
-    let mut legacy_events = legacy.incoming().unwrap();
+    let mut legacy_events = legacy.incoming_async().await.unwrap();
     legacy.call_with_headers("noded", "topic.subscribe",
         &BTreeMap::from([("name".into(), "remote.op".into())]), ""
     ).await.unwrap();
@@ -181,7 +177,12 @@ async fn fake_provider_bus_round_trip() {
     assert_eq!(execute(client, "sites.add", params.clone()).await, site);
     params["label"] = json!("Conflicting label");
     assert_eq!(call(client, "sites.add", params).await.1["error_code"], "CONFLICT");
-    let event = tokio::time::timeout(WAIT, legacy_events.recv()).await.unwrap().unwrap();
+    let event = tokio::time::timeout(WAIT, async {
+        while let Some(event) = legacy_events.recv().await {
+            if event.command == "remote.op" { return event; }
+        }
+        panic!("event stream closed");
+    }).await.unwrap();
     assert_eq!(event.command, "remote.op");
     let data: Value = serde_json::from_str(&event.body).unwrap();
     assert_eq!(data["site_id"], site["site_id"]);
@@ -274,4 +275,18 @@ async fn fake_provider_bus_round_trip() {
     }}));
     let replay = raw(client, "remote.history", json!({})).await.unwrap().1;
     assert!(replay["rows"].as_array().unwrap().iter().any(|row| row["ref"] == rename["op_id"]));
+    let outside = NodedClient::connect("example-outside", &fixture.broker.url).await.unwrap();
+    let mut events = outside.incoming_async().await.unwrap();
+    outside.call_with_headers("noded", "topic.subscribe",
+        &BTreeMap::from([("name".into(), "remote.op".into())]), ""
+    ).await.unwrap();
+    let current = execute(client, "connect", json!({
+        "request_id":req(),"site_id":site["site_id"],"if_rev":3,"pane_generation":9
+    })).await;
+    assert_eq!(wait_op(client, &current, false).await["state"], "done");
+    assert!(tokio::time::timeout(Duration::from_millis(150), async {
+        while let Some(record) = events.recv().await {
+            if record.command == "remote.op" { return; }
+        }
+    }).await.is_err());
 }
