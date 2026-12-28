@@ -462,6 +462,23 @@ fn checkpoint(_name: &str) {
     }
 }
 
+// Pause just the first arrival. A second call can pass the same point.
+#[cfg(test)]
+fn hold_once(point: &str) {
+    let Some(root) = std::env::var_os("MAILD_TEST_ROOT") else {
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let held = root.join(format!("{point}.held"));
+    if std::fs::rename(root.join(point), &held).is_ok() {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while held.exists() {
+            assert!(std::time::Instant::now() < end, "stuck at {point}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 mod read;
 pub(super) use read::{addresses, decorate, lookup, summary};
 mod send;

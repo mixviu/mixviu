@@ -683,6 +683,8 @@ impl Home {
             return Ok(result("later", "changed"));
         }
         checkpoint("peer-before-file");
+        #[cfg(test)]
+        hold_once("filing");
         let received = (|| {
             let blob = self.store.put_blob(&raw)?;
             let message = import(blob, &parse(&raw)?, wire.time.clamp(0, now));
