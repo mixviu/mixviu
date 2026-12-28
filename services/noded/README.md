@@ -320,9 +320,13 @@ can turn this off. Configured account checks still apply. Other names,
 including `portald`, keep their existing rules.
 
 Outside the instanced system unit the flag is false. Consumers that require
-binding should also treat an absent flag as false. This protects Bus name
-registration only. D-Bus name ownership and privileged processes able to
-move tasks between system units are outside its scope.
+binding should also treat an absent flag as false. In its instanced system
+unit, `secret` also checks the broker on every Unix connect. The process
+that called `listen` must be alive and in the exact system cgroup for
+`noded@<same instance>.service`. Without kernel support for `SO_PEERPIDFD`,
+noded refuses the bound registrations and the client refuses the broker.
+D-Bus name ownership and privileged processes able to move tasks between
+system units are outside this protection.
 
 ## Remote delivery policy
 

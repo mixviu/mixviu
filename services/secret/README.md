@@ -4,6 +4,18 @@ The optional system unit `secret@.service` runs `mixd run secret` as the desk us
 
 ## What is protected
 
+In an instanced system unit, `secret` accepts only a Unix listener in the
+exact system cgroup for `noded@<same instance>.service`. It gets its own
+instance from its cgroup. Before each handshake, including on reconnect,
+it checks the original listener's cgroup and then its liveness via
+`SO_PEERPIDFD`. On failure it stays offline and retries. It cannot register
+or serve requests over that connection. TCP discovery and fallback are
+disabled in this mode. Kernels without `SO_PEERPIDFD` cannot establish
+this connection or validate the bound name on noded's side.
+
+When started by hand outside an instanced system service, `secret` logs
+that the check is unavailable and reports `broker_unit_binding: false`.
+
 The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
@@ -20,7 +32,7 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 
 | Command | Input and result |
 |---|---|
-| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count, generation, old_keys and key_move. |
+| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count, generation, old_keys, key_move and broker_unit_binding. |
 | `search` | Supply attributes. Subset equality gives locked and unlocked ID arrays. |
 | `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Callers starting with `mcp-` always receive an empty label. Times are Unix seconds. |
 | `item.get` | Supply ids for an items array of id, secret and content_type. Repeated IDs count once. |

@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Fixed Bus names for per-instance system services.
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use bus::native_session::TransportIdentity;
@@ -14,24 +14,19 @@ pub(super) struct UnitNames {
     instance: Option<Arc<str>>,
 }
 
-fn unified(text: &str) -> Option<&str> {
-    text.split('\n').find_map(|line| line.strip_prefix("0::"))
-}
-
 impl UnitNames {
     pub(super) fn detect() -> std::io::Result<Self> {
         // Don't silently disable binding on a failed read at startup.
-        let text = std::fs::read_to_string("/proc/self/cgroup")?;
-        Ok(Self::from_broker(unified(&text)))
+        Ok(Self {
+            instance: bus::unit_peer::current_instance(Some("noded"))?.map(Arc::from),
+        })
     }
 
-    pub(super) fn from_broker(path: Option<&str>) -> Self {
-        let instance = path
-            .and_then(|p| p.strip_prefix("/system.slice/system-noded.slice/noded@"))
-            .and_then(|s| s.strip_suffix(".service"))
-            .filter(|s| !s.is_empty() && !s.contains('/'))
-            .map(Arc::from);
-        Self { instance }
+    #[cfg(test)]
+    pub(super) fn for_test(instance: &str) -> Self {
+        Self {
+            instance: Some(Arc::from(instance)),
+        }
     }
 
     pub(super) fn active(&self) -> bool {
@@ -42,107 +37,39 @@ impl UnitNames {
         self.instance.as_deref().filter(|_| BOUND.contains(&name))
     }
 
-    fn allows(&self, name: &str, path: Option<&str>, alive: Option<bool>) -> bool {
-        let Some(instance) = self.required_instance(name) else {
-            return true;
-        };
-        // systemd escapes '-' again in the per-template slice only. A child
-        // cgroup (possibly delegated) isn't the service's own cgroup.
-        let slice = name.replace('-', r"\x2d");
-        let expected = format!("/system.slice/system-{slice}.slice/{name}@{instance}.service");
-        alive == Some(true) && path == Some(expected.as_str())
-    }
-
     pub(super) fn refuses(
         &self,
         name: &str,
         transport: Option<&TransportIdentity>,
         pidfd: Option<&OwnedFd>,
     ) -> bool {
-        if self.required_instance(name).is_none() {
+        let Some(instance) = self.required_instance(name) else {
             return false;
-        }
-        let Some(TransportIdentity::LocalUnix { peer_pid, .. }) = transport else {
+        };
+        let (Some(TransportIdentity::LocalUnix { peer_pid, .. }), Some(pidfd)) = (transport, pidfd) else {
             return true;
         };
-        let text = std::fs::read_to_string(format!("/proc/{peer_pid}/cgroup")).ok();
-        // Check AFTER the read. If the PID was recycled, the original peer's
-        // pidfd will already report exit, even if a child kept the socket.
-        let alive = pidfd.map(still_alive);
-        !self.allows(name, text.as_deref().and_then(unified), alive)
+        bus::unit_peer::verify_peer_unit(*peer_pid, pidfd, name, instance).is_err()
     }
-}
-
-fn still_alive(pidfd: &OwnedFd) -> bool {
-    let mut poll = libc::pollfd {
-        fd: pidfd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd, borrowed descriptor, zero timeout. Only a
-    // timeout proves liveness. Exit (including zombie) and errors fail closed.
-    unsafe { libc::poll(&mut poll, 1, 0) == 0 }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BROKER: &str = "/system.slice/system-noded.slice/noded@5.service";
-    const STORE: &str = "/system.slice/system-secret.slice/secret@5.service";
-
-    #[test]
-    fn exact_system_unit_and_live_connector_required() {
-        let names = UnitNames::from_broker(Some(BROKER));
-        assert!(names.active());
-        assert!(names.allows("secret", Some(STORE), Some(true)));
-        for path in [
-            "/system.slice/system-secret.slice/secret@6.service",
-            "/user.slice/user-1000.slice/user@1000.service/app.slice/secret@5.service",
-            "/user.slice/system.slice/system-secret.slice/secret@5.service",
-            "/system.slice/system-secret.slice/secret@5.service/child",
-            "/system.slice/system-secret.slice/secret@5.service ",
-        ] {
-            assert!(!names.allows("secret", Some(path), Some(true)), "{path}");
-        }
-        assert!(!names.allows("secret", None, Some(true)));
-        assert!(!names.allows("secret", Some(STORE), Some(false)));
-        assert!(!names.allows("secret", Some(STORE), None));
-        assert_eq!(
-            unified(&format!("1:cpu:/legacy\n0::{STORE}\n")),
-            Some(STORE)
-        );
-        assert_eq!(unified("1:cpu:/legacy\n"), None);
-    }
-
-    #[test]
-    fn portald_secrets_escapes_only_the_slice() {
-        let names = UnitNames::from_broker(Some(BROKER));
-        let path = r"/system.slice/system-portald\x2dsecrets.slice/portald-secrets@5.service";
-        assert!(names.allows("portald-secrets", Some(path), Some(true)));
-        let wrong = "/system.slice/system-portald-secrets.slice/portald-secrets@5.service";
-        assert!(!names.allows("portald-secrets", Some(wrong), Some(true)));
-        assert!(!names.allows("portald-secrets", Some(STORE), Some(true)));
-        assert!(!names.allows("secret", Some(path), Some(true)));
-    }
-
     #[test]
     fn only_two_names_on_an_instanced_system_broker() {
-        for path in [
-            None,
-            Some("/system.slice/noded.service"),
-            Some("/system.slice/system-noded.slice/noded@.service"),
-            Some("/user.slice/system-noded.slice/noded@5.service"),
-        ] {
-            let names = UnitNames::from_broker(path);
-            assert!(!names.active());
-            for name in BOUND {
-                assert!(names.allows(name, None, None));
-            }
+        let names = UnitNames::default();
+        assert!(!names.active());
+        for name in BOUND {
+            assert!(!names.refuses(name, None, None));
         }
-        let names = UnitNames::from_broker(Some(BROKER));
+        let names = UnitNames::for_test("5");
+        for name in BOUND {
+            assert!(names.refuses(name, None, None));
+        }
         for name in ["portald", "prefs", "secret-other"] {
-            assert!(names.allows(name, None, None));
+            assert!(!names.refuses(name, None, None));
         }
     }
 
@@ -204,7 +131,6 @@ mod tests {
             Some(TransportIdentity::LocalUnix { peer_pid, .. }) if peer_pid == connector.id()
         ));
         let fd = peer.pidfd.as_deref().unwrap();
-        assert!(still_alive(fd));
         let mut stream = stream.into_std().unwrap();
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(timeout)).unwrap();
@@ -214,10 +140,10 @@ mod tests {
         let mut name = [0; 6];
         stream.read_exact(&mut name).unwrap();
         assert_eq!(&name, b"secret");
-        // Even if the PID now reads as the right service, the pidfd is dead.
-        let names = UnitNames::from_broker(Some(BROKER));
+        let error = bus::unit_peer::verify_peer_unit(connector.id(), fd, "secret", "5").unwrap_err();
+        assert_eq!(error.to_string(), "original Unix peer has exited");
+        let names = UnitNames::for_test("5");
         assert!(!names.refuses("portald", peer.transport.as_ref(), Some(fd)));
         assert!(names.refuses("secret", peer.transport.as_ref(), Some(fd)));
-        assert!(!names.allows("secret", Some(STORE), Some(still_alive(fd))));
     }
 }

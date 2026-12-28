@@ -97,6 +97,7 @@ struct Prompt {
 }
 pub struct Service {
     pub store: Store,
+    pub(crate) broker_unit_binding: bool,
     prompts: BTreeMap<String, Prompt>,
     pub events: Vec<(String, Value)>,
 }
@@ -104,6 +105,7 @@ impl Service {
     pub fn new(store: Store) -> Self {
         Self {
             store,
+            broker_unit_binding: false,
             prompts: BTreeMap::new(),
             events: Vec::new(),
         }
@@ -111,6 +113,7 @@ impl Service {
     fn props(&self) -> Value {
         json!({"state":self.store.state(),"protection":self.store.mode().name(),
             "history":self.store.history.status(), "old_keys":self.store.old_keys,
+            "broker_unit_binding":self.broker_unit_binding,
             "key_move":if self.store.move_refused {"refused"} else {"ok"},
             "item_count":self.store.image.as_ref().map_or(0,|i|i.table.len()),"generation":self.store.generation()})
     }

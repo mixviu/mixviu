@@ -8,9 +8,10 @@ use bus::native_client::{
 use serde_json::json;
 use std::{
     fs,
+    io::Read,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 use tokio::time::sleep;
@@ -100,6 +101,11 @@ async fn hardened_secret_survives_restart_on_real_noded() {
                 .env("MIX_NODED_URL", format!("unix://{}", socket.display()))
                 .env("MIX_BROKER_ACCOUNT", user.trim())
                 .env("LOGS_DIRECTORY", dir.join("log"))
+                .stderr(if args == ["run", "secret"] {
+                    Stdio::piped()
+                } else {
+                    Stdio::inherit()
+                })
                 .spawn()
                 .unwrap(),
         )
@@ -120,6 +126,7 @@ async fn hardened_secret_survives_restart_on_real_noded() {
             assert!(service.0.try_wait().unwrap().is_none(), "secret exited");
             if let Ok(props) = app.call("secret", "secret.props.get", json!({})).await {
                 assert_eq!(props["state"], expected);
+                assert_eq!(props["broker_unit_binding"], false);
                 break;
             }
             assert!(Instant::now() < until, "secret did not register");
@@ -163,5 +170,8 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         assert_eq!(rc, 10);
         assert!(refusal.contains("forbidden"));
         service.terminate().await;
+        let mut log = String::new();
+        service.0.stderr.take().unwrap().read_to_string(&mut log).unwrap();
+        assert!(log.contains("broker unit check unavailable"), "{log}");
     }
 }

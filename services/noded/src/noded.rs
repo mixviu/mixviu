@@ -12402,9 +12402,7 @@ pub(crate) mod tests {
         // under binding, including a same-channel refresh.
         for active in [false, true] {
             if active {
-                state.unit_names = super::unit_names::UnitNames::from_broker(Some(
-                    "/system.slice/system-noded.slice/noded@5.service",
-                ));
+                state.unit_names = super::unit_names::UnitNames::for_test("5");
             }
             for request in [
                 register("secret"),

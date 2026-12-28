@@ -30,7 +30,7 @@ pub fn run() -> anyhow::Result<()> {
     let dir = var.join("secret");
     let store = Store::load(dir, etc.join("secret-key"))
         .map_err(|_| anyhow::anyhow!("private store unavailable"))?;
-    let service = Service::new(store);
+    let mut service = Service::new(store);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -40,6 +40,10 @@ pub fn run() -> anyhow::Result<()> {
                 bus::client_helpers::resolve_broker_account()?,
             )?;
             options.allow_unverified_tcp_fallback = false;
+            service.broker_unit_binding = options.require_broker_unit_for_current_instance()?;
+            if !service.broker_unit_binding {
+                eprintln!("secret: broker unit check unavailable outside an instanced system service");
+            }
             let client = SupervisedClient::connect_options(
                 "secret",
                 &bus::client_helpers::resolve_noded_url(),
