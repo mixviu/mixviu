@@ -153,6 +153,12 @@ $state.unchecked=["photocraft"]
 $registry=filter($registry,fn($e)=$e.id!="ai.storyteller.photocraft")
 refresh()
 check(model().status=="","a missed app that is removed is not counted")
+$left=$registry
+$registry=$apps
+refresh()
+check(model().status=="","an app that was missed, removed and installed again is not missed")
+$registry=$left
+refresh()
 $state.unchecked=["vectorcraft"]
 check(model().status=="Could not check for updates","the count follows the apps that are left")
 $registry=[]

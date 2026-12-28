@@ -172,6 +172,9 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   if not $got.ok then return $got end
   $state.entries = $got.value.entries
+  -- An app that is gone was not missed, also when it is installed again.
+  $here = checkable()
+  $state.unchecked = filter($state.unchecked, fn($app) = contains($here, $app))
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
