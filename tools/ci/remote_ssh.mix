@@ -54,10 +54,10 @@ fn start_server($name, $port, $key)
 end
 
 fn stop_server($pid)
+  global $children
   if not kill($pid, 15) then raise("FIXTURE", "could not stop sshd") end
   for $i = 1 to 100
     if not process_alive($pid) then
-      global $children
       $children = filter($children, fn($child) = $child != $pid)
       return
     end

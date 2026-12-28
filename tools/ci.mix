@@ -169,12 +169,23 @@ fn stage_clippy()
 end
 
 fn stage_remote_fixtures()
+  $started = monotonic()
   $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
   try
-    run_step([$recipe_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 60)
+    $ssh_proof = run_step([$recipe_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 60)
   finally
     run_argv_must(["rm", "-rf", "--", $dir])
   end
+  if $ssh_proof.ok then
+    run_step(["cargo", "build", "--locked", "-p", "remote-ftps-fixture"], {}, nil, 600)
+    $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
+    try
+      run_step([$recipe_mix, "tools/ci/remote_ftps.mix", $dir], {}, nil, 100)
+    finally
+      run_argv_must(["rm", "-rf", "--", $dir])
+    end
+  end
+  print("remote-fixtures elapsed seconds: " .. (monotonic() - $started))
 end
 
 fn mix_test_env($abs)
