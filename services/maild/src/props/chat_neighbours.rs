@@ -95,9 +95,11 @@ impl Apply {
 
     async fn reload(&self) -> Result<()> {
         #[cfg(test)]
-        let result = if std::env::var_os("MAILD_TEST_ROOT")
-            .is_some_and(|root| std::path::Path::new(&root).join("settings-unreadable").exists())
-        {
+        let result = if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+            std::path::Path::new(&root)
+                .join("settings-unreadable")
+                .exists()
+        }) {
             Err(anyhow::anyhow!("fixture read error"))
         } else {
             self.read_rule().await

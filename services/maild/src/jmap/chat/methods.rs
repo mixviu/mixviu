@@ -111,7 +111,9 @@ async fn get(
         let can_chat = if key.contains('@') {
             peer.is_some_and(|p| !p.locked)
                 && !rule.unreadable
-                && rule.node(domain(key)).is_some_and(|node| rule.neighbours.contains(node))
+                && rule
+                    .node(domain(key))
+                    .is_some_and(|node| rule.neighbours.contains(node))
         } else if let Some(peer) = peer {
             let peer_domain = domain(&peer.address).to_ascii_lowercase();
             admitted_for_groups(

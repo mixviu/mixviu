@@ -422,7 +422,10 @@ impl Home {
             }
             let (home, key) = (self.clone(), route.clone());
             let permit = if let Some((_, domain)) = route.2.split_once('@') {
-                Some(home.peer_slot(domain.split('.').next().unwrap_or_default()).await)
+                Some(
+                    home.peer_slot(domain.split('.').next().unwrap_or_default())
+                        .await,
+                )
             } else {
                 None
             };

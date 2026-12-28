@@ -16,7 +16,10 @@ pub(super) struct Clock {
 }
 
 impl Home {
-    pub(in crate::jmap::chat::groups) async fn peer_slot(&self, node: &str) -> tokio::sync::OwnedSemaphorePermit {
+    pub(in crate::jmap::chat::groups) async fn peer_slot(
+        &self,
+        node: &str,
+    ) -> tokio::sync::OwnedSemaphorePermit {
         let semaphore = {
             let mut slots = self.store.groups.peers.slots.lock().unwrap();
             slots.retain(|_, sem| sem.strong_count() > 0);
@@ -27,7 +30,10 @@ impl Home {
                 semaphore
             })
         };
-        semaphore.acquire_owned().await.expect("peer semaphore stays open")
+        semaphore
+            .acquire_owned()
+            .await
+            .expect("peer semaphore stays open")
     }
 
     pub(in crate::jmap::chat::groups) fn repeat(&self, account: i32, id: &str) {
@@ -90,7 +96,8 @@ impl Home {
             let _ = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let _ = home.call_peer(&node, "maild.peer.hello", json!({}));
-            }).await;
+            })
+            .await;
         });
     }
 
@@ -98,9 +105,17 @@ impl Home {
         if !self.rule().neighbours.contains(node) {
             return;
         }
-        let since = self.conn().ok().and_then(|db| db.query_row(
-            "SELECT away_since FROM chat_nodes WHERE node=?1", [node], |r| r.get::<_, Option<i64>>(0),
-        ).optional().ok().flatten().flatten());
+        let since = self.conn().ok().and_then(|db| {
+            db.query_row(
+                "SELECT away_since FROM chat_nodes WHERE node=?1",
+                [node],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+        });
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
         let clock = clocks.entry(node.into()).or_default();
         if clock.timer.is_some() {
@@ -108,7 +123,11 @@ impl Home {
         }
         let now = now_ms();
         let since = clock.since.get_or_insert(since.unwrap_or(now));
-        let cap = if now - *since >= 86_400_000 { 3600 } else { 300 };
+        let cap = if now - *since >= 86_400_000 {
+            3600
+        } else {
+            300
+        };
         let delay = if clock.delay == 0 && cap == 3600 {
             cap
         } else {
@@ -126,8 +145,17 @@ impl Home {
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
             }
             let permit = home.peer_slot(&node).await;
-            if !home.store.groups.peers.clocks.lock().unwrap().get(&node)
-                .and_then(|clock| clock.timer.as_ref()).is_some_and(|timer| Arc::ptr_eq(timer, &cancel)) {
+            if !home
+                .store
+                .groups
+                .peers
+                .clocks
+                .lock()
+                .unwrap()
+                .get(&node)
+                .and_then(|clock| clock.timer.as_ref())
+                .is_some_and(|timer| Arc::ptr_eq(timer, &cancel))
+            {
                 return;
             }
             let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
@@ -157,7 +185,8 @@ impl Home {
                 for route in routes {
                     home.signal(route, None);
                 }
-            }).await;
+            })
+            .await;
         });
     }
 }

@@ -172,9 +172,11 @@ async fn random_four_people() -> Result<()> {
                 assert_eq!(sent["state"], "waiting");
                 let until = Instant::now() + Duration::from_secs(10);
                 let tried = loop {
-                    let retry = source.send(who,&input).await?;
-                    if retry["reason"]["code"] == "locked" { break retry; }
-                    anyhow::ensure!(Instant::now() < until,"copy has not been tried: {retry}");
+                    let retry = source.send(who, &input).await?;
+                    if retry["reason"]["code"] == "locked" {
+                        break retry;
+                    }
+                    anyhow::ensure!(Instant::now() < until, "copy has not been tried: {retry}");
                     sleep(Duration::from_millis(50)).await;
                 };
                 assert_eq!(tried["seq"], sent["seq"]);

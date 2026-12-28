@@ -11,8 +11,18 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
         ("filed", "ok") => Some(("filed", "ok")),
         ("gone", "gone") => Some(("gone", "gone")),
         ("dropped", "tooLarge") => Some(("dropped", "tooLarge")),
-        ("later", reason) => ["later", "notAllowed", "locked", "unknown", "changed", "mailboxFull", "rate"]
-            .into_iter().find(|code| *code == reason).map(|code| ("later", code)),
+        ("later", reason) => [
+            "later",
+            "notAllowed",
+            "locked",
+            "unknown",
+            "changed",
+            "mailboxFull",
+            "rate",
+        ]
+        .into_iter()
+        .find(|code| *code == reason)
+        .map(|code| ("later", code)),
         _ => None,
     }
 }
@@ -24,7 +34,7 @@ fn refusal(command: &str, message: &str) -> &'static str {
         "Service 'maild' not found" => "away",
         "later" | "remote_work_limit" => "later",
         "notAllowed" | "service" | "account" | "policy" | "allow" | "notNeighbour"
-            | "remoteOnly" | "remote_not_allowed" => "notAllowed",
+        | "remoteOnly" | "remote_not_allowed" => "notAllowed",
         _ => "update",
     }
 }
@@ -38,30 +48,38 @@ impl Home {
     ) -> Result<Value, &'static str> {
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
-        let answer = tokio::runtime::Handle::current().block_on(self.exchange(node, command, body)).and_then(|value| {
-            let valid = match command {
-                "maild.peer.line" => line_answer(&value, &key).is_some(),
-                "maild.peer.person" => serde_json::from_value::<Person>(json!({
-                    "key":value["key"], "email":person_address, "name":value["name"]
-                }))
-                .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
-                "maild.peer.hello" => value["allowed"] == true,
-                _ => false,
-            };
-            if valid { Ok(value) } else { Err("update") }
-        });
+        let answer = tokio::runtime::Handle::current()
+            .block_on(self.exchange(node, command, body))
+            .and_then(|value| {
+                let valid = match command {
+                    "maild.peer.line" => line_answer(&value, &key).is_some(),
+                    "maild.peer.person" => serde_json::from_value::<Person>(json!({
+                        "key":value["key"], "email":person_address, "name":value["name"]
+                    }))
+                    .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
+                    "maild.peer.hello" => value["allowed"] == true,
+                    _ => false,
+                };
+                if valid { Ok(value) } else { Err("update") }
+            });
         self.record_answer(node, command, &answer);
         answer
     }
 
-    pub(super) fn record_answer(&self, node: &str, command: &str, answer: &Result<Value, &'static str>) {
+    pub(super) fn record_answer(
+        &self,
+        node: &str,
+        command: &str,
+        answer: &Result<Value, &'static str>,
+    ) {
         self.contact(node, None, answer.as_ref().err().copied());
         if let Err(code) = &answer {
             self.history(node, command, code);
         }
         if let Ok(value) = &answer
             && command == "maild.peer.line"
-            && let Some((state, reason)) = line_answer(value, value["to"][0]["key"].as_str().unwrap_or_default())
+            && let Some((state, reason)) =
+                line_answer(value, value["to"][0]["key"].as_str().unwrap_or_default())
             && state != "filed"
         {
             self.history(node, command, reason);
@@ -73,7 +91,12 @@ impl Home {
         }
     }
 
-    pub(super) async fn exchange(&self, node: &str, command: &str, mut body: Value) -> Result<Value, &'static str> {
+    pub(super) async fn exchange(
+        &self,
+        node: &str,
+        command: &str,
+        mut body: Value,
+    ) -> Result<Value, &'static str> {
         let rule = self.rule();
         if rule.unreadable {
             return Err("later");
@@ -93,7 +116,11 @@ impl Home {
         body["v"] = json!(1);
         body["kind"] = json!("pair");
         tokio::time::timeout(Duration::from_secs(2), async {
-            let _permit = if command == "maild.peer.person" { Some(self.peer_slot(node).await) } else { None };
+            let _permit = if command == "maild.peer.person" {
+                Some(self.peer_slot(node).await)
+            } else {
+                None
+            };
             let local = session.identity().await.ok_or("away")?;
             if !local.enforce || local.node == node {
                 return Err("notAllowed");
@@ -103,7 +130,11 @@ impl Home {
                 let root = std::path::Path::new(&root);
                 if root.join("trace-calls").exists() {
                     use std::io::Write;
-                    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(root.join("calls")) {
+                    if let Ok(mut log) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join("calls"))
+                    {
                         let _ = writeln!(log, "{command}");
                     }
                 }
@@ -112,20 +143,28 @@ impl Home {
                 }
             }
             let rule = self.rule();
-            if rule.unreadable { return Err("later"); }
-            if !rule.neighbours.contains(node) { return Err("removed"); }
+            if rule.unreadable {
+                return Err("later");
+            }
+            if !rule.neighbours.contains(node) {
+                return Err("removed");
+            }
             let target = format!("maild.{node}");
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => {
-                    if command == "maild.peer.hello" && value["allowed"] != true { Err("update") } else { Ok(value) }
-                },
-                Ok(::bus::PortReply::AppError { message, .. }) => {
-                    Err(refusal(command, &message))
+                    if command == "maild.peer.hello" && value["allowed"] != true {
+                        Err("update")
+                    } else {
+                        Ok(value)
+                    }
                 }
+                Ok(::bus::PortReply::AppError { message, .. }) => Err(refusal(command, &message)),
                 _ => Err("away"),
             }
-        }).await.unwrap_or(Err("away"))
+        })
+        .await
+        .unwrap_or(Err("away"))
     }
 
     pub(in crate::jmap::chat) fn find_person(
@@ -137,22 +176,39 @@ impl Home {
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
         let known = {
             let db = self.conn()?;
-            db.prepare_cached("SELECT full_key,name FROM chat_people WHERE address=?1
-                AND last_answer IS NOT 'gone' ORDER BY answered_at DESC")?
-                .query_map([address],|r|Ok(Person{key:r.get(0)?,email:address.into(),name:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?
+            db.prepare_cached(
+                "SELECT full_key,name FROM chat_people WHERE address=?1
+                AND last_answer IS NOT 'gone' ORDER BY answered_at DESC",
+            )?
+            .query_map([address], |r| {
+                Ok(Person {
+                    key: r.get(0)?,
+                    email: address.into(),
+                    name: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for p in known {
             if self.store.read_chat(sender.account, |db| {
-                    db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE peer_key=?1)",
-                        [&p.key],
-                        |r| r.get::<_, bool>(0),
-                    )
-                    .map_err(sql)
-                })?
-            {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE peer_key=?1)",
+                    [&p.key],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(sql)
+            })? {
                 if rule.unreadable || !rule.neighbours.contains(node) {
-                    return Err(Refusal::Peer(if rule.unreadable { "later" } else { "notAllowed" }.into(), node.into()).into());
+                    return Err(Refusal::Peer(
+                        if rule.unreadable {
+                            "later"
+                        } else {
+                            "notAllowed"
+                        }
+                        .into(),
+                        node.into(),
+                    )
+                    .into());
                 }
                 return Ok(p);
             }
@@ -258,14 +314,19 @@ impl Home {
         let sender = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
         let peer = if let Some(chat) = &existing {
             let (name, answer): (Option<String>, Option<String>) = self.conn()?.query_row(
-                "SELECT name,last_answer FROM chat_people WHERE full_key=?1", [&chat.peer_key],
+                "SELECT name,last_answer FROM chat_people WHERE full_key=?1",
+                [&chat.peer_key],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let node = domain(&chat.peer_key).split('.').next().unwrap_or_default();
             if answer.as_deref() == Some("gone") {
                 return Err(Refusal::Peer("gone".into(), node.into()).into());
             }
-            Person { key: chat.peer_key.clone(), email: address.clone(), name }
+            Person {
+                key: chat.peer_key.clone(),
+                email: address.clone(),
+                name,
+            }
         } else {
             self.find_person(&sender, &address)?
         };
@@ -280,7 +341,11 @@ impl Home {
             return Err(Refusal::Recipient.into());
         }
         if existing.is_none() && !self.policy(&sender.address, &address)? {
-            let code = if self.rule().unreadable { "later" } else { "notAllowed" };
+            let code = if self.rule().unreadable {
+                "later"
+            } else {
+                "notAllowed"
+            };
             let node = domain(&address).split('.').next().unwrap_or_default();
             return Err(Refusal::Peer(code.into(), node.into()).into());
         }
@@ -370,11 +435,16 @@ impl Home {
         let id = &chat.id;
         let sender = member(&*self.conn()?, "id", account)?;
         let address: String = self.conn()?.query_row(
-            "SELECT address FROM chat_people WHERE full_key=?1", [key], |r| r.get(0),
+            "SELECT address FROM chat_people WHERE full_key=?1",
+            [key],
+            |r| r.get(0),
         )?;
         let blocked = if rule.unreadable {
             Some(("later", "later"))
-        } else if !sender.as_ref().is_some_and(|s| full_key(&s.key, &s.address) == actor.key && s.address == actor.email) {
+        } else if !sender
+            .as_ref()
+            .is_some_and(|s| full_key(&s.key, &s.address) == actor.key && s.address == actor.email)
+        {
             Some(("dropped", "changed"))
         } else if hash.is_none() {
             Some(("dropped", "deleted"))
@@ -382,9 +452,12 @@ impl Home {
             Some(("dropped", "removed"))
         } else if sender.as_ref().is_some_and(|s| s.locked) {
             Some(("later", "locked"))
-        } else if !self.policy(&actor.email, key)? || !crate::submission_guard::recipients_allowed(
-            sender.as_ref().and_then(|s| s.allowed.as_deref()), &[address],
-        )? {
+        } else if !self.policy(&actor.email, key)?
+            || !crate::submission_guard::recipients_allowed(
+                sender.as_ref().and_then(|s| s.allowed.as_deref()),
+                &[address],
+            )?
+        {
             Some(("later", "notAllowed"))
         } else {
             None
@@ -415,12 +488,21 @@ impl Home {
             None => self.call_peer(node, "maild.peer.line", body),
         };
         checkpoint("receipt");
-        let (state, reason) = if let Some(outcome) = blocked { outcome } else { match &reply {
-            Ok(reply) => line_answer(reply, key).unwrap_or(("later", "update")),
-            Err("removed") => ("dropped", "removed"),
-            Err(code) => ("later", *code),
-        }};
-        if reply.is_ok() && matches!((state, reason), ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")) {
+        let (state, reason) = if let Some(outcome) = blocked {
+            outcome
+        } else {
+            match &reply {
+                Ok(reply) => line_answer(reply, key).unwrap_or(("later", "update")),
+                Err("removed") => ("dropped", "removed"),
+                Err(code) => ("later", *code),
+            }
+        };
+        if reply.is_ok()
+            && matches!(
+                (state, reason),
+                ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")
+            )
+        {
             self.conn()?.execute(
                 "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1 AND last_answer IS NOT 'gone'",
                 params![key, if state == "filed" { None } else { Some(reason) }],

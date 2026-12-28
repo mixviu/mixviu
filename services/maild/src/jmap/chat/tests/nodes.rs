@@ -91,13 +91,21 @@ async fn server() -> Result<()> {
         )
         .await?;
         if name == "b" && base.join("trace-events").exists() {
-            let mut events = mail.app_state.state_tx.subscribe_types(account, true).unwrap();
+            let mut events = mail
+                .app_state
+                .state_tx
+                .subscribe_types(account, true)
+                .unwrap();
             let path = base.join("events");
             tokio::spawn(async move {
                 use std::io::Write;
                 while let Ok(event) = events.recv().await {
-                    if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-                        for chat in event.chat { let _ = writeln!(log, "{}", serde_json::to_string(&chat).unwrap()); }
+                    if let Ok(mut log) =
+                        fs::OpenOptions::new().create(true).append(true).open(&path)
+                    {
+                        for chat in event.chat {
+                            let _ = writeln!(log, "{}", serde_json::to_string(&chat).unwrap());
+                        }
                     }
                 }
             });
