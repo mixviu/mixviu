@@ -378,12 +378,10 @@ impl Home {
             Err(code) => ("later", *code),
             _ => ("later", "update"),
         }};
-        if matches!(state, "gone" | "dropped")
-            && matches!(reason, "gone" | "notAllowed" | "removed")
-        {
+        if reply.is_ok() && matches!((state, reason), ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")) {
             self.conn()?.execute(
-                "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1",
-                params![key, reason],
+                "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1 AND last_answer IS NOT 'gone'",
+                params![key, if state == "filed" { None } else { Some(reason) }],
             )?;
         }
         let waiting = !matches!(state, "filed" | "dropped" | "gone");
