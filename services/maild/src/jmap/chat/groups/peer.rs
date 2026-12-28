@@ -551,7 +551,7 @@ impl Home {
         let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
         let now = now_ms();
         let _people = self.store.groups.peers.people.lock().unwrap();
-        let target = {
+        let (target, full) = {
             let db = self.conn()?;
             db.execute(
                 "DELETE FROM chat_peer_rate WHERE received<=?1",
@@ -573,12 +573,12 @@ impl Home {
             if !allowed {
                 return Ok(result("later", "notAllowed"));
             }
-            if let Err(code) = check_person(&db, &wire.from)? {
-                if code == "rate" {
-                    return Ok(result("later", "rate"));
-                }
-                return Ok(reject(code));
-            }
+            // Too many people from there: only a line that is here already counts.
+            let full = match check_person(&db, &wire.from)? {
+                Ok(()) => false,
+                Err("rate") => true,
+                Err(code) => return Ok(reject(code)),
+            };
             let Some(m) = member(&db, "chat_key", key)? else {
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
                     params![key,domain(to)],|r|r.get::<_,bool>(0))?;
@@ -588,7 +588,7 @@ impl Home {
                     result("later", "unknown")
                 });
             };
-            m
+            (m, full)
         };
         if full_key(key, &target.address) != to {
             return Ok(reject("target"));
@@ -604,8 +604,13 @@ impl Home {
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
-            remember(&*self.conn()?, &wire.from)?;
+            if !full {
+                remember(&*self.conn()?, &wire.from)?;
+            }
             return Ok(filed);
+        }
+        if full {
+            return Ok(result("later", "rate"));
         }
         if let Some(existing) = self.store.chat(target.account, &chat.id)?
             && (existing.peer_key != chat.peer_key || existing.topic != chat.topic)
