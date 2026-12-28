@@ -324,7 +324,8 @@ fn docked_bar_lifts_a_floating_x11_title_without_resizing() {
         parent: None,
     });
     let id = host.comp.registry.id_for_handle(&handle).unwrap();
-    host.comp.registry.set_mapped(id, true).unwrap();
+    host.comp.apply(SurfaceEvent::Placed(handle));
+    assert!(!host.comp.hidden_id(id));
     let window = Window::new_x11_window(surface);
     let space = &mut host.space.state;
     space.map_element(window.clone(), (300, 4), false);
