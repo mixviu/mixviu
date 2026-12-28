@@ -1663,13 +1663,14 @@ fn window_menu_key_gives_the_focus_back_after_a_lock() {
 
     // The same when the lock is given up before anybody saw it.
     m.open();
+    let codes = m.f.a.state.key_codes.len();
     m.f.b.give_up_lock();
     m.expect(false);
     m.f.pump_for(60);
     assert_eq!(m.focused(), m.window["id"]);
     m.key("8", "tap");
     m.f.pump_for(60);
-    assert_eq!(m.f.a.state.key_codes[codes..], [9, 9, 9, 9]);
+    assert_eq!(m.f.a.state.key_codes[codes..], [9, 9]);
 }
 
 #[test]
