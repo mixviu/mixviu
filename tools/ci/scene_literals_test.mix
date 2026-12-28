@@ -75,6 +75,8 @@ for $case in [
   ["$x . 24",[24],"nor is a number after a dot"],
   ["if $x.n > 2 then\\n 9\\nelse\\n 16\\nend",[9,16],"line breaks"],
   ["[8,12,][$x.i]",[8,12],"a list with a last comma"],
+  ["$x.n eq '={]' ? 9 : 16",[9,16],"a string in a binding is text, not a binding"],
+  ["$x ? '= 9' : 16",[16],"nor is the number in it a length"],
   ["min(4,$x.h)",[4],"a binding the grammar refuses counts every number"],
   ["$x.n > 3 ? 9",[3,9],"so does one that stops half-way"]
 ]
