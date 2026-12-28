@@ -865,6 +865,41 @@ fn data_handshake_stops_on_cancel() {
 }
 
 #[test]
+fn cut_data_handshake_uses_the_control_reply() {
+    for (flag, error) in [
+        ("--cut-data-handshake-426", ProviderError::Disconnected),
+        ("--cut-data-handshake-522", ProviderError::ProtectionRequired),
+    ] {
+        let fixture = Fixture::start(&[flag], None);
+        let mut session = fixture.session();
+        assert_eq!(
+            session.read(&path(b"/file"), ReadExtent::Full, &mut Vec::new(), &step()),
+            Err(error),
+            "{flag}"
+        );
+        assert_eq!(
+            session.stat(&path(b"/file"), &step()),
+            Err(ProviderError::Disconnected)
+        );
+    }
+}
+
+#[test]
+fn duplicate_completion_drops_the_control_after_the_impossible_reply() {
+    let fixture = Fixture::start(&["--double-completion"], None);
+    let mut session = fixture.session();
+    let file = path(b"/file");
+    session
+        .read(&file, ReadExtent::Full, &mut Vec::new(), &step())
+        .unwrap();
+    assert_eq!(session.stat(&file, &step()), Err(ProviderError::Protocol));
+    assert_eq!(
+        session.stat(&file, &step()),
+        Err(ProviderError::Disconnected)
+    );
+}
+
+#[test]
 fn exact_completion_rejects_250_short_size_and_missing_close_notify() {
     for flags in [&["--upload-250"][..], &["--wrong-size"][..]] {
         let fixture = Fixture::start(flags, None);

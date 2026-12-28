@@ -53,6 +53,8 @@ struct Faults {
     inject_auth_reply: bool,
     hold_upload_open: bool,
     stall_data_handshake: bool,
+    cut_data_handshake: Option<io::ErrorKind>,
+    double_completion: bool,
 }
 
 struct Fixture {
@@ -257,6 +259,9 @@ fn data_transfer(
     upload_ready: &AtomicBool,
 ) -> io::Result<()> {
     let tcp = data_socket(listener, cancel)?;
+    if let Some(kind) = fixture.faults.cut_data_handshake {
+        return Err(io::Error::new(kind, "fixture cut the data handshake"));
+    }
     if fixture.faults.stall_data_handshake {
         fixture.mark("DATA HANDSHAKE STALLED")?;
         wait_for_transfer_stop(cancel);
@@ -758,6 +763,9 @@ impl Session {
                     Ok(Ok(())) if transfer.upload && self.fixture.faults.upload_250 => {
                         "250 File action okay"
                     }
+                    Ok(Ok(())) if self.fixture.faults.double_completion => {
+                        "226 Transfer complete\r\n226 Transfer complete"
+                    }
                     Ok(Ok(())) => "226 Transfer complete",
                     Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
                         "522 TLS reuse required"
@@ -896,6 +904,13 @@ fn main() -> io::Result<()> {
             "--inject-auth-reply" => faults.inject_auth_reply = true,
             "--hold-upload-open" => faults.hold_upload_open = true,
             "--stall-data-handshake" => faults.stall_data_handshake = true,
+            "--cut-data-handshake-426" => {
+                faults.cut_data_handshake = Some(io::ErrorKind::ConnectionAborted);
+            }
+            "--cut-data-handshake-522" => {
+                faults.cut_data_handshake = Some(io::ErrorKind::ConnectionRefused);
+            }
+            "--double-completion" => faults.double_completion = true,
             "--bad-handshake-tls12" => bad_handshake = Some(&rustls::version::TLS12),
             "--bad-handshake-tls13" => bad_handshake = Some(&rustls::version::TLS13),
             "--tls13-only" => tls13_only = true,

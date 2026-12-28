@@ -439,12 +439,17 @@ impl Control {
         // cannot leak into a subsequent request.
         self.healthy = false;
         let conn = self.tls.connection()?;
-        wire.upgrade(conn, step).map_err(|error| {
-            self.tls.rejection().unwrap_or(match error.into_provider() {
-                ProviderError::Disconnected => ProviderError::ProtectionRequired,
-                other => other,
-            })
-        })?;
+        if let Err(error) = wire.upgrade(conn, step) {
+            if let Some(rejection) = self.tls.rejection() {
+                return Err(rejection);
+            }
+            let error = error.into_provider();
+            if error == ProviderError::Disconnected {
+                drop(wire);
+                return Err(self.closed_data_error(step));
+            }
+            return Err(error);
+        }
         self.tls.check_data(wire.tls()?)?;
         Ok(OpenData::Open(wire))
     }
@@ -672,6 +677,9 @@ impl FtpsSession {
         let mut slot = self.control.lock().unwrap_or_else(|e| e.into_inner());
         let control = slot.as_mut().ok_or(ProviderError::Disconnected)?;
         let result = f(control);
+        if matches!(result, Err(ProviderError::Protocol)) {
+            control.healthy = false;
+        }
         if !control.healthy {
             drop(slot.take());
         }
@@ -707,7 +715,7 @@ impl Session for FtpsSession {
                 finished: false,
             })),
             Err(error) => {
-                if control.healthy {
+                if control.healthy && error != ProviderError::Protocol {
                     *slot = Some(control);
                 }
                 Err(error)
@@ -763,6 +771,7 @@ impl Session for FtpsSession {
                 550 => {
                     return match control.stat_entry(from, step) {
                         Err(ProviderError::NotFound) => Ok(RenameOutcome::NotFound),
+                        Err(ProviderError::Protocol) => Err(ProviderError::Protocol),
                         _ => Ok(RenameOutcome::Refused),
                     };
                 }
