@@ -110,6 +110,7 @@ struct Card {
     beside: bool,
     fit: Option<Fit>,
     natural_height: u32,
+    controls_height: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,11 +142,11 @@ impl Card {
             zoom: ctx.zoom_factor(),
             look_revision: state.look_revision,
         };
-        let height = if let Some(height) = last
+        if let Some(card) = last
             .filter(|card| card.fit == Some(fit) && card.content.revision == self.content.revision)
-            .map(|card| card.natural_height)
         {
-            height
+            self.natural_height = card.natural_height;
+            self.controls_height = card.controls_height;
         } else {
             let mut view = SceneUi::new(self.content.clone());
             if let Some(look) = &state.look {
@@ -162,27 +163,37 @@ impl Card {
                 .entry(egui::ViewportId::ROOT)
                 .or_default()
                 .native_pixels_per_point = Some(fit.scale);
-            let mut height = 0.0;
             measure
                 .run_ui(input, |_| {
-                    height = view.fit_height(&measure, fit.width as f32 / fit.zoom);
+                    let layout = view.fit_layout(&measure, fit.width as f32 / fit.zoom);
+                    let height = |id: &str| layout.nodes.get(id).map_or(0., egui::Rect::height);
+                    let full = height("root");
+                    self.natural_height = (full * fit.zoom).ceil().max(1.) as u32;
+                    if layout.nodes.contains_key("t_actions") {
+                        self.controls_height = ((full - height("t_text")) * fit.zoom).ceil() as u32;
+                    }
                 })
                 .drop_without_applying_deltas();
-            (height * fit.zoom).ceil().max(1.0) as u32
-        };
-        self.fit = Some(fit);
-        self.natural_height = height;
-        if self.is_capped()
-            && let Some(text) = Arc::make_mut(&mut self.content)
-                .tree
-                .nodes
-                .get_mut("t_text")
-        {
-            // Keep the controls visible when the output or authored cap
-            // cannot fit the whole card. Only then reserve a scroll gutter.
-            text.ports.insert("scroll".into(), Value::Bool(true));
         }
-        self.size.1 = self.size.1.min(height);
+        self.fit = Some(fit);
+        self.size.1 = self.size.1.min(self.natural_height);
+        if let Some(id) = self.scroll_target()
+            && let Some(node) = Arc::make_mut(&mut self.content).tree.nodes.get_mut(id)
+        {
+            node.ports.insert("scroll".into(), Value::Bool(true));
+        }
+    }
+
+    // Keep the actions pinned while they fit. If even an empty text area
+    // leaves no room for them, let the whole card scroll to the last action.
+    fn scroll_target(&self) -> Option<&'static str> {
+        if !self.is_capped() {
+            None
+        } else if self.controls_height >= self.size.1 {
+            Some("card")
+        } else {
+            Some("t_text")
+        }
     }
 
     fn is_capped(&self) -> bool {
@@ -327,6 +338,7 @@ fn content(state: &State, output: &str) -> Option<Card> {
         beside: beside.is_some(),
         fit: None,
         natural_height: 0,
+        controls_height: 0,
     })
 }
 
@@ -339,10 +351,12 @@ struct Handover {
     input_passthrough: bool,
 }
 
+type ToastView = (String, SceneUi, u64, Option<&'static str>);
+
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
+    views: BTreeMap<String, ToastView>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
@@ -511,7 +525,7 @@ impl LayerProgram for ToastProgram {
                     .is_some_and(|entry| entry.revision() == card.content.revision);
             (state.look.clone(), state.look_revision, interactive)
         };
-        let capped = card.is_capped();
+        let scroll = card.scroll_target();
         let Card {
             name,
             content,
@@ -522,16 +536,16 @@ impl LayerProgram for ToastProgram {
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, u64::MAX, capped)
+            (name.clone(), view, u64::MAX, scroll)
         });
         if entry.0 != name {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            *entry = (name.clone(), view, u64::MAX, capped);
+            *entry = (name.clone(), view, u64::MAX, scroll);
         }
-        if entry.1.revision() != content.revision || entry.3 != capped {
+        if entry.1.revision() != content.revision || entry.3 != scroll {
             entry.1.update(SceneMessage::Replace(content));
-            entry.3 = capped;
+            entry.3 = scroll;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {

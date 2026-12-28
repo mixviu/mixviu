@@ -15,6 +15,8 @@
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
+- A relative `require` or `include` in an `on` handler goes by the file that
+  registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
   read whole using the target-name rule, including keyword heads and
   leading-zero/multi-dot numeric segments. Expression-form `send` uses the

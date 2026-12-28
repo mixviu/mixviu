@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The reader owns transfer state; file tiles are a reusable native renderer.
--- lint: globals table_cell
+-- lint: globals table_cell, attachment_policy, message, active
 $reader_transfers={}
 fn human_size($bytes)
   if $bytes<1024 then return to_string($bytes).." B" end
@@ -21,29 +21,45 @@ end
 fn reader_attachments($account,$email)
   return map($attachment_policy.metadata($email),fn($p)=merge($p,{transfer:(($reader_transfers[$account] ?? {})[$email.id] ?? {})[$p.part]}))
 end
+fn reader_transfer_note($t)
+  if $t.state=="saving" then return "Saving the attachment…" end
+  if $t.state=="opening" then return "Opening the attachment…" end
+  if $t.state=="opened" then return "Opened "..$t.detail end
+  if $t.state=="saved" then
+    $saved="Saved "..$t.detail
+    return $t.open_error==nil ? $saved : $saved..". "..$t.open_error
+  end
+  return "Not saved: "..$t.detail
+end
 fn reader_files_model($m)
   $parts=if $message==nil then [] else reader_attachments($active,$message) end
   $m.has_attachments=len($parts)>0;$items=[];$size=0
   for $p in $parts
     $size=$size+$p.size;$t=$p.transfer;$note=nil
     if $t!=nil then
-      $note=table_cell(if $t.state=="saving" then "Saving the attachment…" elif $t.state=="opening" then "Opening the attachment…" elif $t.state=="saved" then "Saved "..$t.detail elif $t.state=="opened" then "Opened "..$t.detail else "Not saved: "..$t.detail end)
+      $note=table_cell(reader_transfer_note($t))
     end
     push($items,{key:$p.part,name:$p.name,size:human_size($p.size),label:$p.name.." ("..human_size($p.size)..")",icon:attachment_icon($p.type),enabled:not $p.undecodable,save_only:$p.save_only,note:$note})
   end
   $m.attachment_tiles={id:"reader-files",kind:"file-tiles",label:"",initial:{expanded:$attachments_expanded,items:$items,title:"Attachments",count:to_string(len($parts))..(if len($parts)==1 then " attachment" else " attachments" end),size:human_size($size),actions:"Attachment actions",save_all:"Save all",open_all:"Open all",save:"Save",open:"Open",save_only:"Programs and scripts are never opened from mail: save it and check it first",undecodable:"This attachment could not be decoded"},properties:{}}
+  -- Provided by previews.mix in the Email controller.
+  -- lint: ignore MIX-E1102
   return preview_model($m)
 end
 fn reader_transfer($part,$open)
   global $reader_transfers,$status
+  -- wire.mix supplies the command transport and its refusal helper.
+  -- lint: ignore MIX-E1102
   if $message==nil then return wire_refuse("NOT_FOUND","No email is open") end
   $p=filter(reader_attachments($active,$message),fn($p)=$p.part==$part)[0]
+  -- lint: ignore MIX-E1102
   if $p==nil then return wire_refuse("NOT_FOUND","No such attachment") end
   if $p.undecodable then $status="This attachment could not be decoded";return {rc:0,body:{}} end
   if $open and $p.save_only then $status="Programs and scripts are never opened from mail: save it and check it first";return {rc:0,body:{}} end
   $reader_transfers[$active]=$reader_transfers[$active] ?? {};$reader_transfers[$active][$message.id]=$reader_transfers[$active][$message.id] ?? {}
   $reader_transfers[$active][$message.id][$part]={state:if $open then "opening" else "saving" end}
   $status=if $open then "Opening the attachment…" else "Saving the attachment…" end
+  -- lint: ignore MIX-E1102
   return wire_start(if $open then "email.attachment.open" else "email.attachment.save" end,{id:$message.id,part:$part},nil,"reader-transfer")
 end
 fn reader_files_intent($a)
@@ -57,8 +73,8 @@ fn reader_files_intent($a)
 end
 fn reader_transfer_completed($job,$answer)
   global $reader_transfers,$status
-  $t=if $answer.rc==0 then {state:if $job.command=="email.attachment.open" then "opened" else "saved" end,detail:$answer.body.path} else {state:"failed",detail:$answer.body.message} end
+  $t=if $answer.rc==0 then {state:if $job.command=="email.attachment.open" and $answer.body.open_error==nil then "opened" else "saved" end,detail:$answer.body.path,open_error:$answer.body.open_error} else {state:"failed",detail:$answer.body.message} end
   $reader_transfers[$job.account]=$reader_transfers[$job.account] ?? {};$reader_transfers[$job.account][$job.args.id]=$reader_transfers[$job.account][$job.args.id] ?? {}
   $reader_transfers[$job.account][$job.args.id][$job.args.part]=$t
-  $status=if $answer.rc!=0 then $t.detail elif $t.state=="opened" then "Opened "..$t.detail else "Saved "..$t.detail end
+  $status=$answer.rc!=0 ? $t.detail : reader_transfer_note($t)
 end

@@ -225,6 +225,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         detail: "The runtime owns $event, $rc, $result and $reply. They cannot be declared global (GLOBAL_RUNTIME_NAME).",
     },
     LintDoc {
+        code: "MIX-E1515",
+        summary: "assignment to read-only $event in a handler",
+        detail: "The runtime rejects assignment to `$event` or any of its fields or indices while an `on` handler runs. It also rejects a numeric `for` loop whose only statement takes the inline `push`, `pop` or `shift` path on `$event`. Read `$event` freely and put changes in a different variable, for example `$copy = merge($event, {command: \"...\"})`. A function or closure body gets MIX-W2319 because the restriction depends on when it is called.",
+    },
+    LintDoc {
         code: "MIX-D3023",
         summary: "global declaration outside a function",
         detail: "At program or module top level global is a no-op. In a handler it explicitly routes writes, including creation of new names, to the shared program-global frame.",
@@ -339,6 +344,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         code: "MIX-W2318",
         summary: "`&&`/`||` after a value tests $rc, not the value",
         detail: "A comparison, a variable, a field, a list, a yes-or-no builtin or a builtin that returns the outcome of a command (`run_argv`, `run_rc`, `run_pipeline`, `ssh_exec`, `ssh_mix` and their like) before a statement `&&` or `||`, as in `$x == 1 && print(\"one\")`, `is_file($p) || die \"missing\"` or `run_argv([\"make\"]) && deploy()`. The two operators join statements and look only at `$rc`, the exit code of the last command. A value does not set `$rc`, so with no failed command before it the right side always runs after `&&` and never after `||`. Write `if $x == 1 then … end` or `if run_argv([\"make\"]).ok then … end`, or `and`/`or` to join two values. `sh \"…\" && …` does set `$rc`; that, a call of your own function, `true` and `$rc == 0` stay silent.",
+    },
+    LintDoc {
+        code: "MIX-W2319",
+        summary: "function writes to $event, which is read-only during handlers",
+        detail: "The runtime checks the name `$event` during handler calls, including when it names the function's own parameter. This warning covers named functions and closures, including ones defined inside `on`. Use another variable, for example `$copy = merge($event, {command: \"...\"})`, or rename the parameter. The warning remains visible with `--deny-warnings` and is exempt from the exit decision and CI's lint baseline.",
     },
     LintDoc {
         code: "MIX-W2401",

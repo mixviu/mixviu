@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -121,18 +121,32 @@ $ced_core.publish_ced($state)
         frame
     };
     let baseline = frame(&mut view);
-    let mut event = |action, value| {
-        runtime
-            .event(
-                "ced.intent".into(),
-                json!({"id":"tabs","action":action,"value":value}),
-            )
-            .unwrap();
+    let mut event = |action: &str, value: &str| {
+        if action == "settings" {
+            runtime
+                .event(
+                    "viu.session".into(),
+                    json!({"appearance":{"mode":"dark"},"state":{"binding":{"instance":"example","profile":"default"},
+                        "confirmed":true,"incarnation":"test","revision":value,"lost":false,
+                        "values":{"ced.editor.light":value=="2"}}}),
+                )
+                .unwrap();
+        } else {
+            runtime
+                .event(
+                    "ced.intent".into(),
+                    json!({"id":"tabs","action":action,"value":value}),
+                )
+                .unwrap();
+        }
         let update = done(&runtime, &rx);
         assert!(update.error.is_none(), "{update:?}");
         update.model.unwrap()
     };
-    let model = event("command", "view.text_light");
+    event("settings", "1");
+    let pending = event("command", "view.text_light");
+    assert_eq!(pending["tabs"]["initial"]["actions"][0]["checked"], false);
+    let model = event("settings", "2");
     assert_eq!(model["tabs"]["initial"]["actions"][0]["checked"], true);
     view.apply_model(model).unwrap();
     let light = frame(&mut view);
@@ -190,10 +204,9 @@ $ced_core.publish_ced($state)
         2
     );
     assert_eq!(plain["tabs"]["initial"]["actions"][1]["id"], "file.new");
-    assert_eq!(
-        event("command", "view.text_light")["editor"]["properties"]["light"],
-        Value::Bool(false)
-    );
+    event("command", "view.text_light");
+    let dark = event("settings", "3");
+    assert_eq!(dark["editor"]["properties"]["light"], false);
 }
 
 #[test]

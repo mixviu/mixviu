@@ -14,7 +14,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod file_drag;
 mod layout;
+mod links;
 mod osd;
 #[cfg(test)]
 mod startup_tests;
@@ -70,6 +72,7 @@ struct Host {
     paste_waits: std::collections::VecDeque<String>,
     paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
+    file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
     selection_waits: BTreeMap<u64, SelectionWait>,
     platform_results: std::collections::VecDeque<Value>,
@@ -854,12 +857,7 @@ impl eframe::App for Host {
                 .map(|f| f.path().to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             if !paths.is_empty() {
-                self.dispatch(
-                    "viu.files.dropped".into(),
-                    json!({"paths":paths}),
-                    BTreeMap::new(),
-                    None,
-                );
+                self.files_dropped(paths);
             }
         }
         if raw.events.contains(&egui::Event::WindowFocused(true)) {
@@ -901,6 +899,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        self.file_drag_events();
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -962,8 +961,10 @@ impl Host {
                     .event(format!("{}.macros.finished", self.app), body);
             }
         }
+        let receiver = self.runtime.file_receiver();
+        self.windows.listen_for_drops(ctx, receiver);
         while self.runtime.has_capacity() {
-            let Some((key, event)) = self.windows.take_one() else {
+            let Some((key, event)) = self.windows.next_event(ctx, receiver) else {
                 break;
             };
             match self.runtime.event(event.command, event.body) {
@@ -1794,7 +1795,7 @@ impl Host {
                         toolkit::drive::set_service(ctx, None);
                     }
                     if let Some(session) = &mut self.session {
-                        session.hint(&n.command, &n.args);
+                        session.notice(&n);
                     }
                     let (command, args) = match &self.notice_command {
                         Some(command) => {
@@ -2134,6 +2135,7 @@ impl Host {
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
+        links::install(ui.ctx(), &self.bus);
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
@@ -2221,7 +2223,19 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
-            error_line(ui, &self.error);
+            let link_notice = links::notice(ui.ctx());
+            if !link_notice.is_empty() && !self.error.is_empty() {
+                error_line(ui, &format!("{link_notice}\n{}", self.error));
+            } else {
+                error_line(
+                    ui,
+                    if link_notice.is_empty() {
+                        &self.error
+                    } else {
+                        link_notice
+                    },
+                );
+            }
             let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2428,6 +2442,10 @@ impl Host {
                 );
             }
         }
+        self.bind_file_drag(ui.ctx());
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+        }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
             ui.ctx().content_rect(),
@@ -2455,8 +2473,11 @@ impl Host {
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
             ui.add_space(24.0);
-            ui.heading("Could not open application");
-            ui.label(&self.error);
+            // Clear of the resize strips at the window's edges, which would take
+            // a press at the start of the text.
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| open_error(ui, &self.error));
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
                 self.bus
@@ -2512,6 +2533,23 @@ impl Host {
             self.file_theme = candidate;
         }
     }
+}
+
+/// Why the application did not open, as text to select and a button that copies
+/// all of it. A long reason scrolls, so the button stays in the window.
+fn open_error(ui: &mut egui::Ui, message: &str) {
+    ui.heading("Could not open application");
+    if ui
+        .add(toolkit::button::PushButton::secondary("Copy"))
+        .clicked()
+    {
+        ui.ctx().copy_text(message.to_owned());
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(message).selectable(true).wrap());
+        });
 }
 
 /// The application's own error, on a line of its own at the foot of the window.
@@ -2881,6 +2919,7 @@ fn create_with_theme(
         paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
+        file_drag: None,
         selection_sequence: 0,
         selection_waits: BTreeMap::new(),
         platform_results: Default::default(),
@@ -4244,6 +4283,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod drag_test;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {
@@ -4292,6 +4332,10 @@ mod tests {
 
     impl HostedApp {
         fn dopus() -> Self {
+            Self::dopus_with_handler(false)
+        }
+
+        fn dopus_with_handler(receive: bool) -> Self {
             let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
             let left = fixture.path().join("left");
             let right = fixture.path().join("right");
@@ -4308,7 +4352,13 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
+            if receive {
+                bundle.program.source.push_str(
+                    "\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n",
+                );
+            }
+            Self::new(bundle, fixture)
         }
 
         fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {
@@ -4868,6 +4918,162 @@ end
         let message = long["message"].as_str().unwrap();
         assert_eq!(message.chars().count(), 1001);
         assert!(message.ends_with('…'));
+    }
+
+    /// A window whose application did not open.
+    struct Refused {
+        host: super::Host,
+        ctx: egui::Context,
+    }
+
+    impl Refused {
+        fn new(reason: &str) -> Self {
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+            let bundle = super::Bundle::load(&app, &[]).unwrap();
+            let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+            assert!(host.framed && !host.ready);
+            host.error = reason.into();
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut refused = Self { host, ctx };
+            refused.frame(vec![]);
+            refused.frame(vec![]);
+            refused
+        }
+
+        /// One pass: the texts it painted, each with its place and the area it is
+        /// clipped to, and what it copied.
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> (Vec<(String, egui::Rect, egui::Rect)>, Option<String>) {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 320.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
+            let output = self.ctx.run_ui(raw, |ui| self.host.frame(ui));
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.visual_bounding_rect(),
+                        clipped.clip_rect,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let copied = output
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            (texts, copied)
+        }
+
+        fn place(&mut self, start: &str) -> egui::Rect {
+            self.place_and_clip(start).0
+        }
+
+        fn place_and_clip(&mut self, start: &str) -> (egui::Rect, egui::Rect) {
+            let texts = self.frame(vec![]).0;
+            let (_, place, clip) = texts
+                .iter()
+                .find(|(text, _, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"));
+            (*place, *clip)
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Option<String> {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+            .1
+        }
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_can_be_selected() {
+        let mut refused = Refused::new("unknown widget option");
+        let text = refused.place("unknown widget");
+        refused.button(text.left_center() + egui::vec2(1.0, 0.0), true);
+        let end = text.right_center() - egui::vec2(1.0, 0.0);
+        refused.frame(vec![egui::Event::PointerMoved(end)]);
+        refused.button(end, false);
+        let copied = refused.frame(vec![egui::Event::Copy]).1;
+        assert_eq!(copied.as_deref(), Some("unknown widget option"));
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_has_a_copy_button() {
+        // Longer than the window, so the button must not be pushed out of it.
+        let reason = "unknown widget option\n".repeat(60);
+        let mut refused = Refused::new(&reason);
+        let at = refused.place("Copy").center();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 320.0));
+        assert!(window.contains(at), "{at:?}");
+        refused.button(at, true);
+        assert_eq!(refused.button(at, false).as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn a_long_reason_scrolls_to_its_end_under_the_copy_button() {
+        // No line break at the end, so the last line has something to see.
+        let reason = ["unknown widget option"; 60].join("\n");
+        let mut refused = Refused::new(&reason);
+        let button = refused.place("Copy");
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() > clip.bottom(), "{text:?} {clip:?}");
+        // Clear of the window's bottom edge, where the resize strip is.
+        assert!(clip.bottom() < 320.0, "{clip:?}");
+        refused.frame(vec![
+            egui::Event::PointerMoved(egui::pos2(
+                button.center().x,
+                (button.bottom() + clip.bottom()) / 2.0,
+            )),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        // The wheel is smoothed over several frames.
+        for _ in 0..120 {
+            refused.frame(vec![]);
+        }
+        // The last line is all inside the scroll area, and just above its end.
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() <= clip.bottom(), "{text:?} {clip:?}");
+        assert!(text.bottom() > clip.bottom() - 20.0, "{text:?} {clip:?}");
+        assert_eq!(refused.place("Copy"), button);
+    }
+
+    #[test]
+    fn a_reason_without_a_space_stays_inside_the_window() {
+        // A path or a token can be wider than the window with nowhere to wrap.
+        let mut refused = Refused::new(&format!("cannot open {}", "x".repeat(300)));
+        let (text, clip) = refused.place_and_clip("cannot open");
+        assert!(text.right() <= clip.right(), "{text:?} {clip:?}");
+        assert!(text.right() <= 480.0, "{text:?}");
+        assert!(text.height() > 40.0, "it did not wrap: {text:?}");
     }
 
     #[test]
