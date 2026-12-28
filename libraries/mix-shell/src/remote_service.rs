@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+
+//! The remote citizen's native extension. Bus authority, site records and
+//! tickets belong to its Mix script. Native handles stay in this generation.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use mix::{error::MixError, evaluator::{Evaluator, sync_ext}, value::Value};
+use remote::{
+    AuthSelection, BytePath, CertificateCheck, CertificateIdentity, ConnectOutcome, ConnectRequest,
+    CredentialHandle, CredentialKind, CredentialSource, DeleteOutcome, Endpoint, ErrorCode,
+    Listing, PageBudget, PendingConnect, ProviderError, Registry, RenameMode, RenameOutcome,
+    ReviewRequest, Session, SessionRole, Step, TrustBinding, TrustChallenge,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+
+use crate::bus::{json_to_value, value_to_json};
+
+const PAGE_BYTES: usize = 256 * 1024;
+const PAGE_OVERHEAD: usize = 512;
+const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
+const CHALLENGE_LIFETIME: Duration = Duration::from_secs(120);
+
+type Result<T> = std::result::Result<T, ErrorCode>;
+type SessionSlot = Arc<Mutex<Option<Browse>>>;
+
+#[cfg(not(test))]
+struct Unavailable;
+
+#[cfg(not(test))]
+impl CredentialSource for Unavailable {
+    fn password(&self, _: &CredentialHandle, _: &Step<'_>) -> remote::Result<remote::Secret> {
+        Err(ProviderError::SecretUnavailable)
+    }
+}
+
+pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
+    if service != "remote" {
+        return;
+    }
+    let Some(registrar) = evaluator.worker_registrar() else {
+        return;
+    };
+    let registry = Registry::default();
+    #[cfg(test)]
+    let (registry, credentials) = {
+        use remote::fake::{FakeCredentialSource, FakeProvider};
+        let mut registry = registry;
+        registry.register(Box::new(FakeProvider::new("r1"))).expect("fixture scheme");
+        (registry, Box::<FakeCredentialSource>::default())
+    };
+    #[cfg(not(test))]
+    let credentials = Box::new(Unavailable);
+    let providers = registry.providers().map(|provider| json!({
+        "scheme": provider.scheme, "label": provider.label, "default_port": provider.default_port,
+        "credential_kinds": provider.credential_kinds, "host_suggestions": [],
+    })).collect::<Vec<_>>();
+    let native = Arc::new(Native::new(registry, credentials));
+    evaluator.register("remote_providers", sync_ext(move |args| {
+        if !args.is_empty() {
+            return Err(MixError::structured("ARGUMENT", "Expected no arguments."));
+        }
+        Ok(json_to_value(&json!({"providers": providers})))
+    }));
+    evaluator.register("remote_path", sync_ext(|args| {
+        let [arg] = args.as_slice() else {
+            return Err(MixError::structured("ARGUMENT", "Expected one path."));
+        };
+        let path: BytePath = serde_json::from_value(value_to_json(arg))
+            .map_err(|_| MixError::structured("ARGUMENT", "Invalid absolute byte path."))?;
+        Ok(json_to_value(&json!(path)))
+    }));
+    evaluator.register("remote_submit", sync_ext(move |args| {
+        let [arg] = args.as_slice() else {
+            return Err(MixError::structured("ARGUMENT", "Expected one native operation."));
+        };
+        let request: Request = serde_json::from_value(value_to_json(arg))
+            .map_err(|_| MixError::structured("ARGUMENT", "Invalid native remote operation."))?;
+        let sender = registrar.register()?;
+        let handle = sender.id();
+        let native = Arc::clone(&native);
+        std::thread::Builder::new().name("remote-io".into()).spawn(move || {
+            let step = Step {
+                deadline: Instant::now() + Duration::from_secs(15),
+                cancelled: &|| sender.is_cancelled(),
+            };
+            let record = match native.run(request, &step) {
+                Ok(body) => json!({"result": body}),
+                Err(code) => json!({"code": code}),
+            };
+            sender.finish(record);
+        }).map_err(|_| MixError::structured("WORKER_DIED", "Could not start remote I/O."))?;
+        Ok(Value::String(handle))
+    }));
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Connect {
+        site: Site,
+        session: String,
+        challenge: String,
+    },
+    Answer {
+        challenge: String,
+        accept: bool,
+    },
+    Disconnect { session: String },
+    List {
+        session: String,
+        path: BytePath,
+        cursor: Option<String>,
+        next: String,
+        limit: usize,
+        pane_generation: Option<u64>,
+    },
+    Stat { session: String, path: BytePath },
+    Mkdir { session: String, path: BytePath },
+    Delete { session: String, path: BytePath },
+    Rename { session: String, from: BytePath, to: BytePath },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Site {
+    id: String,
+    scheme: String,
+    host: String,
+    port: u16,
+    user: String,
+    kind: String,
+    profile_ref: Option<String>,
+    pin: Option<CertificateRecord>,
+    review: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateRecord {
+    fingerprint_sha256: [u8; 32],
+    subject: String,
+    names: Vec<String>,
+    valid_from_utc: String,
+    valid_until_utc: String,
+}
+
+impl From<&CertificateIdentity> for CertificateRecord {
+    fn from(identity: &CertificateIdentity) -> Self {
+        Self {
+            fingerprint_sha256: identity.fingerprint_sha256,
+            subject: identity.subject.clone(),
+            names: identity.names.clone(),
+            valid_from_utc: identity.valid_from_utc.clone(),
+            valid_until_utc: identity.valid_until_utc.clone(),
+        }
+    }
+}
+
+impl From<CertificateRecord> for CertificateIdentity {
+    fn from(record: CertificateRecord) -> Self {
+        Self {
+            fingerprint_sha256: record.fingerprint_sha256,
+            subject: record.subject,
+            names: record.names,
+            valid_from_utc: record.valid_from_utc,
+            valid_until_utc: record.valid_until_utc,
+        }
+    }
+}
+
+struct Native {
+    registry: Registry,
+    credentials: Box<dyn CredentialSource>,
+    sessions: Mutex<HashMap<String, SessionSlot>>,
+    pending: Mutex<HashMap<String, Pending>>,
+    // All sessions together share the 16 snapshot slots.
+    snapshots: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct Browse {
+    session: Box<dyn Session>,
+    listings: HashMap<String, Snapshot>,
+}
+
+struct Snapshot {
+    path: BytePath,
+    pane_generation: Option<u64>,
+    touched: Instant,
+    listing: Box<dyn Listing>,
+    slots: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        self.slots.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+struct Pending {
+    expires: Instant,
+    acceptable: bool,
+    session_id: String,
+    continuation: Box<dyn PendingConnect>,
+}
+
+fn code(error: ProviderError) -> ErrorCode {
+    ErrorCode::Provider(error)
+}
+
+impl Native {
+    fn new(registry: Registry, credentials: Box<dyn CredentialSource>) -> Self {
+        Self {
+            registry,
+            credentials,
+            sessions: Mutex::default(),
+            pending: Mutex::default(),
+            snapshots: Arc::default(),
+        }
+    }
+
+    fn run(&self, request: Request, step: &Step<'_>) -> Result<Json> {
+        step.check()?;
+        match request {
+            Request::Connect { site, session, challenge } => self.connect(site, session, challenge, step),
+            Request::Answer { challenge, accept } => self.answer(&challenge, accept, step),
+            Request::Disconnect { session } => {
+                let slot = self.slot(&session)?;
+                let mut sessions = self.sessions.lock().unwrap();
+                let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+                let browse = guard.take().ok_or(ProviderError::Disconnected)?;
+                // Lock acquisition is the only place that can fail before
+                // retirement. No new request can use the detached session.
+                sessions.remove(&session);
+                drop(sessions);
+                drop(guard);
+                drop(browse.listings);
+                browse.session.close(step)?;
+                Ok(json!({"session_id": session, "disconnected": true}))
+            }
+            Request::List { session, path, cursor, next, limit, pane_generation } => {
+                // Reap idle cursors across connections before reserving a slot.
+                for slot in self.sessions.lock().unwrap().values() {
+                    if let Ok(mut guard) = slot.try_lock()
+                        && let Some(browse) = guard.as_mut()
+                    {
+                        browse.listings.retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
+                    }
+                }
+                let slot = self.slot(&session)?;
+                let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+                let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
+                self.list(browse, path, cursor, next, limit, pane_generation, step)
+            }
+            Request::Stat { session, path } => self.with_session(&session, |browse| {
+                Ok(json!({"meta": browse.stat(&path, step)?}))
+            }),
+            Request::Mkdir { session, path } => self.with_session(&session, |browse| {
+                if !browse.capabilities_at(&path, step)?.mkdir {
+                    return Err(ProviderError::Unsupported.into());
+                }
+                browse.mkdir(&path, step)?;
+                Ok(json!({"created": true}))
+            }),
+            Request::Rename { session, from, to } => self.with_session(&session, |browse| {
+                if !browse.capabilities_at(&to, step)?.no_clobber_rename {
+                    return Err(ProviderError::Unsupported.into());
+                }
+                match browse.rename(&from, &to, RenameMode::NoClobber, step)? {
+                    RenameOutcome::Renamed => Ok(json!({"renamed": true})),
+                    RenameOutcome::TargetExists => Err(ProviderError::Exists.into()),
+                    RenameOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
+                    RenameOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
+                    RenameOutcome::Unknown => Err(ErrorCode::PublicationUncertain),
+                }
+            }),
+            Request::Delete { session, path } => self.with_session(&session, |browse| {
+                if !browse.capabilities_at(&path, step)?.delete {
+                    return Err(ProviderError::Permission.into());
+                }
+                match browse.delete(&path, step)? {
+                    DeleteOutcome::Deleted => Ok(json!({"deleted": true})),
+                    DeleteOutcome::NotFound => Err(ProviderError::NotFound.into()),
+                    DeleteOutcome::NotEmpty => Err(ProviderError::NotEmpty.into()),
+                    DeleteOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
+                    DeleteOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
+                    DeleteOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
+                    DeleteOutcome::Unknown => Err(ErrorCode::SourceDeleteUncertain),
+                }
+            }),
+        }
+    }
+
+    fn slot(&self, session: &str) -> Result<SessionSlot> {
+        self.sessions.lock().unwrap().get(session).cloned()
+            .ok_or_else(|| ProviderError::Disconnected.into())
+    }
+
+    fn with_session(&self, id: &str, action: impl FnOnce(&mut dyn Session) -> Result<Json>) -> Result<Json> {
+        let slot = self.slot(id)?;
+        let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+        let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
+        action(browse.session.as_mut())
+    }
+
+    fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
+        let caps = session.capabilities();
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.len() >= 128 || sessions.contains_key(&id) {
+            return Err(ErrorCode::Busy);
+        }
+        sessions.insert(id.clone(), Arc::new(Mutex::new(Some(Browse { session, listings: HashMap::new() }))));
+        Ok(json!({"session_id": id, "effective_caps": caps}))
+    }
+
+    fn connect(&self, site: Site, session: String, challenge_id: String, step: &Step<'_>) -> Result<Json> {
+        let provider = self.registry.get(&site.scheme)?;
+        let pin = site.pin.map(CertificateIdentity::from);
+        if site.review {
+            let pin = pin.ok_or(ErrorCode::Stale)?;
+            let next = provider.review(&ReviewRequest { host: &site.host, port: site.port, pin: &pin }, step)?;
+            let old_valid_until = datetime::DateTime::parse_from_rfc3339(&pin.valid_until_utc)
+                .map_err(|_| code(ProviderError::Protocol))?;
+            let old_expired_or_near = old_valid_until.timestamp() <= datetime::Utc::now().timestamp() + 30 * 86_400;
+            return Ok(json!({
+                "challenge_id": challenge_id, "kind": "trust_replace",
+                "details": {
+                    "identity_kind": "certificate_pin", "host": site.host, "port": site.port,
+                    "old": cert_view(&pin), "new": cert_view(&next.identity),
+                    "signature_ok": next.signature_ok, "dates_ok": next.dates_ok,
+                    "names_match_old": pin.names.iter().all(|name| next.identity.names.contains(name))
+                        && next.identity.names.iter().all(|name| pin.names.contains(name)),
+                    "names_match_host": next.names_match_host, "old_expired_or_near": old_expired_or_near,
+                    "publicly_trusted": next.trusted_without_pin(), "acceptable": next.acceptable(),
+                },
+                "pin": persisted_pin(&next),
+            }));
+        }
+        let kind = match site.kind.as_str() {
+            "password" => CredentialKind::Password,
+            "agent_key" => CredentialKind::AgentKey,
+            "key_file" => CredentialKind::KeyFile,
+            _ => return Err(ProviderError::Argument.into()),
+        };
+        let endpoint = Endpoint { host: site.host, port: site.port, user: site.user };
+        let outcome = provider.connect(&ConnectRequest {
+            endpoint: &endpoint,
+            role: SessionRole::Browse,
+            auth: &AuthSelection { kind, profile_ref: site.profile_ref },
+            credential: (kind == CredentialKind::Password).then_some(CredentialHandle(site.id)).as_ref(),
+            trust: pin.map(TrustBinding::CertificatePin).as_ref(),
+        }, self.credentials.as_ref(), step)?;
+        match outcome {
+            ConnectOutcome::Connected(connected) => self.connected(session, connected),
+            ConnectOutcome::Waiting { challenge, pending } => {
+                let (details, pin, acceptable) = match challenge {
+                    TrustChallenge::CertificatePin(certificate) => {
+                        let mut details = cert_view(&certificate.identity);
+                        details["identity_kind"] = json!("certificate_pin");
+                        (details, persisted_pin(&certificate), certificate.acceptable())
+                    }
+                    TrustChallenge::HostKey { fingerprint_sha256 } => {
+                        (json!({"identity_kind": "host_key", "fingerprint": fingerprint(fingerprint_sha256), "fields": []}), None, true)
+                    }
+                };
+                let mut details = details;
+                details["host"] = json!(endpoint.host);
+                details["port"] = json!(endpoint.port);
+                let mut waiting = self.pending.lock().unwrap();
+                waiting.retain(|_, challenge| challenge.expires > Instant::now());
+                if waiting.len() >= 128 {
+                    return Err(ErrorCode::Busy);
+                }
+                waiting.insert(challenge_id.clone(), Pending {
+                    expires: Instant::now() + CHALLENGE_LIFETIME,
+                    acceptable,
+                    session_id: session,
+                    continuation: pending,
+                });
+                Ok(json!({"challenge_id": challenge_id, "kind": "trust", "details": details, "pin": pin}))
+            }
+        }
+    }
+
+    fn answer(&self, id: &str, accept: bool, step: &Step<'_>) -> Result<Json> {
+        let mut waiting = self.pending.lock().unwrap();
+        let pending = waiting.get(id).ok_or(ErrorCode::ChallengeExpired)?;
+        if pending.expires <= Instant::now() {
+            waiting.remove(id);
+            return Err(ErrorCode::ChallengeExpired);
+        }
+        if accept && !pending.acceptable {
+            return Err(ProviderError::TrustInvalid.into());
+        }
+        let pending = waiting.remove(id).unwrap();
+        drop(waiting);
+        if !accept {
+            return Ok(json!({"declined": true}));
+        }
+        let session = pending.continuation.accept(self.credentials.as_ref(), step)?;
+        self.connected(pending.session_id, session)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list(&self, browse: &mut Browse, path: BytePath, cursor: Option<String>, next: String,
+        limit: usize, pane_generation: Option<u64>, step: &Step<'_>) -> Result<Json> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !(1..=200).contains(&limit) {
+            return Err(ProviderError::Argument.into());
+        }
+        let mut snapshot = if let Some(cursor) = cursor {
+            let snapshot = browse.listings.get(&cursor).ok_or(ErrorCode::CursorExpired)?;
+            if snapshot.path != path || snapshot.pane_generation != pane_generation
+                || snapshot.touched.elapsed() >= SNAPSHOT_IDLE
+            {
+                return Err(ErrorCode::CursorExpired);
+            }
+            browse.listings.remove(&cursor).unwrap()
+        } else {
+            if browse.listings.len() >= 4 {
+                return Err(ErrorCode::Busy);
+            }
+            self.snapshots.fetch_update(Relaxed, Relaxed, |count| (count < 16).then_some(count + 1))
+                .map_err(|_| ErrorCode::Busy)?;
+            let listing = match browse.session.list(&path, step) {
+                Ok(listing) => listing,
+                Err(error) => {
+                    self.snapshots.fetch_sub(1, Relaxed);
+                    return Err(error.into());
+                }
+            };
+            Snapshot { path, pane_generation, touched: Instant::now(), listing, slots: Arc::clone(&self.snapshots) }
+        };
+        let page = snapshot.listing.next_page(PageBudget { entries: limit, encoded_bytes: PAGE_BYTES - PAGE_OVERHEAD }, step)?;
+        let cursor = page.more().then_some(next);
+        let result = json!({"entries": page.into_entries(), "next": cursor});
+        if let Some(cursor) = cursor {
+            snapshot.touched = Instant::now();
+            browse.listings.insert(cursor, snapshot);
+        }
+        Ok(result)
+    }
+}
+
+fn fingerprint(bytes: [u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut text = String::from("sha256:");
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("formatting into a string");
+    }
+    text
+}
+
+fn cert_view(identity: &CertificateIdentity) -> Json {
+    json!({
+        "fingerprint": fingerprint(identity.fingerprint_sha256),
+        "fields": [
+            {"label": "Subject", "value": identity.subject},
+            {"label": "SAN", "value": identity.names.join(", ")},
+            {"label": "Valid from", "value": identity.valid_from_utc},
+            {"label": "Valid until", "value": identity.valid_until_utc},
+        ],
+    })
+}
+
+fn persisted_pin(certificate: &CertificateCheck) -> Option<CertificateRecord> {
+    (certificate.acceptable() && !certificate.trusted_without_pin())
+        .then(|| CertificateRecord::from(&certificate.identity))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remote::fake::{FakeCredentialSource, FakeProvider};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    fn fixture() -> (Native, Arc<std::sync::atomic::AtomicUsize>) {
+        let mut registry = Registry::default();
+        let provider = FakeProvider::new("r1");
+        let logins = Arc::clone(&provider.login_attempts);
+        registry.register(Box::new(provider)).unwrap();
+        (Native::new(registry, Box::<FakeCredentialSource>::default()), logins)
+    }
+
+    fn dispatch(native: &Native, request: Json) -> Result<Json> {
+        native.run(serde_json::from_value(request).unwrap(), &Step {
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancelled: &|| false,
+        })
+    }
+
+    #[test]
+    fn remote_extensions_are_named() {
+        let mut eval = Evaluator::new();
+        eval.set_serve_runtime(std::rc::Rc::new(crate::serve_runtime::MixServeRuntime::new("example")));
+        install("example", &mut eval);
+        assert!(eval.extension_names().is_empty());
+        install("remote", &mut eval);
+        for name in ["remote_providers", "remote_path", "remote_submit"] {
+            assert!(eval.extension_names().iter().any(|extension| extension == name));
+        }
+    }
+
+    #[test]
+    fn browse_pages_bind_pane_and_preserve_non_utf8() {
+        let (native, _) = fixture();
+        let waiting = dispatch(&native, json!({
+            "op": "connect", "challenge": "challenge", "session": "session",
+            "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                "port": 21, "user": "viewer", "kind": "password",
+                "profile_ref": null, "pin": null, "review": false}
+        })).unwrap();
+        assert_eq!(waiting["kind"], "trust");
+        assert_eq!(waiting["details"]["identity_kind"], "certificate_pin");
+        let connected = dispatch(&native, json!({"op": "answer", "challenge": "challenge", "accept": true})).unwrap();
+        assert_eq!(connected["effective_caps"]["no_clobber_rename"], true);
+        dispatch(&native, json!({"op": "mkdir", "session": "session", "path": {"utf8": "/video/a"}})).unwrap();
+        let mut request = json!({
+            "op": "list", "session": "session", "path": {"utf8": "/video"},
+            "cursor": null, "next": "cursor", "limit": 1, "pane_generation": 1,
+        });
+        let first = dispatch(&native, request.clone()).unwrap();
+        assert_eq!(first["next"], "cursor");
+        request["cursor"] = first["next"].clone();
+        request["pane_generation"] = json!(2);
+        assert!(matches!(dispatch(&native, request.clone()), Err(ErrorCode::CursorExpired)));
+        request["pane_generation"] = json!(1);
+        let second = dispatch(&native, request).unwrap();
+        assert_eq!(second["entries"][0]["name"], json!({"b64": "/w=="}));
+        assert!(second["next"].is_null());
+        let path = json!({"b64": "L3ZpZGVvL/8="});
+        let stat = dispatch(&native, json!({"op": "stat", "session": "session", "path": path})).unwrap();
+        assert_eq!(stat["meta"], second["entries"][0]["meta"]);
+        assert!(!stat.to_string().contains("fixture file payload"));
+        let target = json!({"b64": "L3ZpZGVvL/4="});
+        dispatch(&native, json!({"op": "rename", "session": "session", "from": path, "to": target})).unwrap();
+        assert_eq!(
+            dispatch(&native, json!({"op": "stat", "session": "session", "path": target})).unwrap(),
+            stat,
+        );
+        dispatch(&native, json!({"op": "disconnect", "session": "session"})).unwrap();
+        assert!(matches!(
+            dispatch(&native, json!({"op": "stat", "session": "session", "path": target})),
+            Err(ErrorCode::Provider(ProviderError::Disconnected))
+        ));
+    }
+
+    #[test]
+    fn review_returns_peer_evidence_without_a_session_or_login() {
+        let (native, logins) = fixture();
+        let mut old = FakeProvider::certificate().identity;
+        old.fingerprint_sha256 = [7; 32];
+        let record = dispatch(&native, json!({
+            "op": "connect", "challenge": "review", "session": "never-opened",
+            "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                "port": 21, "user": "viewer", "kind": "password",
+                "profile_ref": null, "pin": CertificateRecord::from(&old), "review": true}
+        })).unwrap();
+        assert_eq!(record["kind"], "trust_replace");
+        assert_ne!(record["details"]["old"]["fingerprint"], record["details"]["new"]["fingerprint"]);
+        assert_eq!(record["details"]["acceptable"], true);
+        assert_eq!(logins.load(Relaxed), 0);
+        assert!(native.sessions.lock().unwrap().is_empty());
+    }
+}

@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: mixd
+-- bus-metadata: 2
+-- version: 0.1.0
+
+$contract = require("actions.mix")
+$policy = require("policy.mix")
+$rows = $contract.discovery()
+$session_uid = uid()
+
+fn refusal($error_code, $message, $hint = nil)
+  $body = {error_code: $error_code, message: $message}
+  if $hint != nil then $body.hint = $hint end
+  reply(10, json_encode($body))
+end
+
+fn forbidden($caller)
+  $hint = nil
+  if type($caller) == "map" and type($caller.service) == "string" and $policy.agent_client($caller) then
+    $hint = "Drive Dopus."
+  end
+  refusal("FORBIDDEN", "This action needs an authorised session client.", $hint)
+end
+
+on remote.actions
+  if not $policy.allowed("actions", $event.caller, $session_uid) then
+    forbidden($event.caller)
+  elif not deep_eq($event.args, {}) then
+    refusal("ARGUMENT", "Expected an empty action discovery request.")
+  else
+    reply(0, json_encode({actions: $rows}))
+  end
+end
+
+on remote.execute
+  $args = $event.args
+  if type($args) != "map" or len(keys($args)) != 2 or type($args.id) != "string" or type($args.params) != "map" then
+    refusal("ARGUMENT", "Expected id and params.")
+  elif not $policy.allowed($args.id, $event.caller, $session_uid) then
+    forbidden($event.caller)
+  else
+    $row = filter($rows, fn($row) = $row.id == $args.id)[0]
+    if $row == nil or $row.id == "history" then
+      refusal("UNKNOWN_ACTION", "Unknown remote action.")
+    elif not $contract.matches_args($args.params, $row.schema, $row.schema["$" .. "defs"] ?? {}) then
+      refusal("ARGUMENT", "Invalid action arguments.")
+    elif $row.id == "providers" then
+      reply(0, json_encode(remote_providers()))
+    elif starts_with($row.id, "queue.") or $row.id == "overwrite.answer" then
+      refusal("UNSUPPORTED", $row.reason)
+    else
+      refusal("HISTORY_DEGRADED", $row.reason)
+    end
+  end
+end
+
+on remote.history
+  $row = filter($rows, fn($row) = $row.id == "history")[0]
+  if not $policy.allowed("history", $event.caller, $session_uid) then
+    forbidden($event.caller)
+  elif not $contract.matches_args($event.args, $row.schema, {}) then
+    refusal("ARGUMENT", "Invalid history filters.")
+  else
+    refusal("HISTORY_DEGRADED", $row.reason)
+  end
+end

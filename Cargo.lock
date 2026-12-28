@@ -6456,6 +6456,7 @@ dependencies = [
  "paths",
  "props",
  "proptest",
+ "remote",
  "rusqlite",
  "rustyline",
  "serde",

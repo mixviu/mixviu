@@ -75,6 +75,7 @@ impl SupervisedDelivery {
         match self.caller() {
             Caller::Local(p) => Some(json!({
                 "version": 1, "assurance": p.assurance, "node": p.owner_node,
+                "uid": p.unix_uid,
                 "service": self.command().header("broker_service"),
             })),
             Caller::Remote(p) => Some(json!({
@@ -1548,6 +1549,39 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_uid_comes_from_the_local_principal() {
+        use crate::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
+        let command = IncomingCommand {
+            generation: 0,
+            from: "untrusted".into(),
+            command: "remote.execute".into(),
+            id: None,
+            args: serde_json::json!({"uid": 0, "service": "untrusted"}),
+            body: String::new(),
+            headers: BTreeMap::from([
+                ("broker_service".into(), "dopus".into()),
+                ("uid".into(), "0".into()),
+            ]),
+        };
+        let mut delivery = SupervisedDelivery::legacy(command);
+        assert!(delivery.caller_metadata().is_none());
+        delivery.caller = CallerContext::Local(BrokerPrincipal {
+            version: PrincipalVersion::V1,
+            assurance: Assurance::LocalUnix,
+            owner_node: "example-node".into(),
+            unix_uid: 1000,
+            unix_gid: 100,
+            peer_pid: 20,
+            broker_epoch: HexBytes([1; 16]),
+            connection_id: HexBytes([2; 16]),
+            session: None,
+        });
+        let caller = delivery.caller_metadata().unwrap();
+        assert_eq!(caller["uid"], 1000);
+        assert_eq!(caller["service"], "dopus");
+    }
 
     #[test]
     fn backoff_ceiling_is_monotonic_and_capped() {
