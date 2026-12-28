@@ -30,7 +30,9 @@ fn icon_path($name, $theme = "")
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
-    $state.icons[$key] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    -- No such icon (14) is an answer to keep; a call that failed is not.
+    if not $hit.ok and $hit.rc != 14 then return "" end
+    $state.icons[$key] = if type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
   end
   return $state.icons[$key]
 end
@@ -556,10 +558,12 @@ on props.changed
   -- A gap can hide any registration, whatever path it came with.
   $gap = $event.headers.gap == "true" or $a.gap == true
   if not $gap and $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
-  $apps = $gap or $r.arrived($a, $APPS)
-  -- Every program that connects or leaves is announced here. Only the two that
-  -- the list comes from matter; opening the panel reads both again anyway.
-  if $state.ready and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
+  -- Equal lists: a service left and came back, and the names cannot say which.
+  $apps = $gap or $r.arrived($a, $APPS) or ($a.path == "services.registered" and deep_eq($a.old, $a.new))
+  -- Every program that connects or leaves is announced here. A closed panel
+  -- needs only the two that the list comes from, as opening it reads both
+  -- again. An open one looks each time: another name can hide a quick restart.
+  if $state.ready and not $state.open and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
   if $apps then $state.icons = {} end
   if not $state.ready and ($gap or $a.path == "services.registered") then
     $state.ready = $r.ready($ctx).ok
