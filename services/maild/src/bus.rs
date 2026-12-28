@@ -1027,6 +1027,11 @@ async fn dispatch_props(
         msg.set(k, v);
     }
     msg.body = cmd.body.clone();
+    if msg.get("namespace") == Some(crate::props::chat_neighbours::NAME)
+        && !matches!(caller, Caller::Local(_))
+    {
+        return (10, r#"{"error":"localOnly"}"#.into());
+    }
     let peer = match caller {
         Caller::Local(_) => PeerIdentity {
             service_name: (!cmd.from.is_empty()).then(|| cmd.from.clone()),

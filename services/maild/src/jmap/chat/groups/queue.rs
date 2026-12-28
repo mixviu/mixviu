@@ -31,6 +31,7 @@ impl Queues {
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    pub(crate) settings: crate::props::chat_neighbours::Settings,
     lanes: [Mutex<()>; 32],
     // Readers file concurrently. Discard takes the writer before checking
     // receipts and cancelling rows, so no copy can land behind its answer.

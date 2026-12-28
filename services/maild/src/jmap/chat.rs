@@ -109,6 +109,10 @@ fn domain(address: &str) -> &str {
     address.rsplit_once('@').map_or("", |(_, domain)| domain)
 }
 
+fn full_key(key: &str, address: &str) -> String {
+    format!("{key}@{}", domain(address).to_ascii_lowercase())
+}
+
 async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
     #[cfg(test)]
     GROUP_READS.with(|reads| reads.set(reads.get() + 1));

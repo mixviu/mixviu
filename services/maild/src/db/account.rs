@@ -50,11 +50,31 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              PRIMARY KEY(chat_id,revision), UNIQUE(chat_id,actor,line_id)
          );
          CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
-         CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
-         WHEN OLD.chat_key IS NOT NULL BEGIN
-             INSERT OR IGNORE INTO removed_chat_keys(chat_key) VALUES (OLD.chat_key);
-         END;"
+         CREATE TABLE IF NOT EXISTS chat_people (
+             full_key TEXT PRIMARY KEY, domain TEXT NOT NULL, address TEXT NOT NULL,
+             name TEXT, last_answer TEXT, answered_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS chat_people_address ON chat_people(address);
+         CREATE TABLE IF NOT EXISTS chat_nodes (
+             node TEXT PRIMARY KEY, away_since INTEGER, last_answer INTEGER,
+             reason TEXT, incoming TEXT, outgoing INTEGER
+         );"
     ))?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('removed_chat_keys') WHERE name='domain')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE removed_chat_keys ADD COLUMN domain TEXT;
+                          DROP TRIGGER IF EXISTS accounts_removed_chat_key;")?;
+    }
+    tx.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
+         WHEN OLD.chat_key IS NOT NULL BEGIN
+             INSERT OR IGNORE INTO removed_chat_keys(chat_key,domain)
+             VALUES (OLD.chat_key,lower(substr(OLD.email,instr(OLD.email,'@')+1)));
+         END;"
+    )?;
     tx.commit()?;
     Ok(())
 }
