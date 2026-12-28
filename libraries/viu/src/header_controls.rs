@@ -599,7 +599,10 @@ mod chooser_tests {
             json!({"mode":"save","title":"Save","confirm":"Save","directory":"/tmp"}),
         ))
         .unwrap();
-        assert_eq!((save.mode, save.accept_label.as_str()), (Mode::Save, "Save"));
+        assert_eq!(
+            (save.mode, save.accept_label.as_str()),
+            (Mode::Save, "Save")
+        );
     }
 
     #[test]
