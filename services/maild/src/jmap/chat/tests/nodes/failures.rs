@@ -304,3 +304,27 @@ async fn a_panic_in_one_filing_stops_no_later_line() -> Result<()> {
     assert_eq!(lines[1]["text"], "interrupted");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_poisoned_people_lock_stops_no_line_and_no_first_lookup() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    // A panic while the people lock is held poisons it.
+    fs::write(b.root.join("panic-people"), "")?;
+    let lost = json!({"id":id,"lineId":Uuid::new_v4(),"text":"interrupted"});
+    assert_eq!(a.send("a", &lost).await?["state"], "waiting");
+    fs::remove_file(b.root.join("panic-people"))?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    // A first lookup takes the same lock.
+    let lookup = a
+        .api("a", "Chat/lookup", json!({"to":"c@beta.example.com"}))
+        .await?;
+    assert_eq!(lookup["available"], true);
+    let first = a
+        .send("a", &start("c@beta.example.com", "looked up"))
+        .await?;
+    assert_eq!(first["state"], "delivered");
+    Ok(())
+}

@@ -579,6 +579,12 @@ impl Home {
         // over the filing itself: a line of another neighbour must not wait
         // for it. Taken before the connection, as the storing takes it.
         let _people = self.people();
+        #[cfg(test)]
+        if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+            std::path::Path::new(&root).join("panic-people").exists()
+        }) {
+            panic!("fixture: a panic while the people lock is held");
+        }
         let (target, full) = {
             let db = self.conn()?;
             db.execute(
