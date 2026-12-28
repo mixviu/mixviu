@@ -25,6 +25,7 @@ struct Cleanup {
     terminated: usize,
     killed: usize,
     escalated: usize,
+    shortest_grace: Option<Duration>,
 }
 
 fn drain_children() -> io::Result<Cleanup> {
@@ -77,6 +78,8 @@ fn drain_children() -> io::Result<Cleanup> {
                 }
                 Ok(()) => {
                     escalated.insert(pid);
+                    let grace = term_sent[&pid].elapsed();
+                    cleanup.shortest_grace = Some(cleanup.shortest_grace.map_or(grace, |old| old.min(grace)));
                 }
                 Err(Errno::SRCH) => {}
                 Err(error) => return Err(error.into()),
@@ -87,20 +90,34 @@ fn drain_children() -> io::Result<Cleanup> {
 }
 
 fn self_test_child(mode: &str) -> io::Result<ExitCode> {
-    if !matches!(mode, "deadline" | "orphan") {
+    // Each test descendant inherits the root's ignored TERM disposition.
+    let mut command = if let Some(depth) = mode.strip_prefix("chain-") {
+        let depth = depth
+            .parse::<u8>()
+            .ok()
+            .filter(|depth| (1..=7).contains(depth))
+            .ok_or_else(|| io::Error::other("invalid shutdown test chain depth"))?;
+        if depth == 1 {
+            thread::sleep(TEST_LIFETIME);
+            return Ok(ExitCode::SUCCESS);
+        }
+        let mut command = Command::new(env::current_exe()?);
+        command.args(["--self-test-child", &format!("chain-{}", depth - 1)]);
+        command
+    } else if matches!(mode, "deadline" | "orphan") {
+        let mut command = Command::new("sleep");
+        command.arg(TEST_LIFETIME.as_secs().to_string());
+        command
+    } else {
         return Err(io::Error::other("expected a shutdown self-test mode"));
-    }
-    // The test starts this process with TERM ignored. The sleep command
-    // inherits that disposition. Leave its wait to the subreaper.
+    };
     #[allow(
         clippy::zombie_processes,
         reason = "deliberate adoption by the supervisor"
     )]
-    let descendant = Command::new("sleep")
-        .arg(TEST_LIFETIME.as_secs().to_string())
-        .spawn()?;
+    let descendant = command.spawn()?;
     drop(descendant);
-    if mode == "deadline" {
+    if mode != "orphan" {
         thread::sleep(TEST_LIFETIME);
     }
     Ok(ExitCode::SUCCESS)
@@ -153,6 +170,9 @@ fn main() -> io::Result<ExitCode> {
         }
     };
     let cleanup = drain_children()?;
+    if let Some(grace) = cleanup.shortest_grace {
+        println!("Supervisor shortest TERM grace: {} ms", grace.as_millis());
+    }
     println!(
         "Remote fixture cleanup: pass (no child processes remain, reaped {}, SIGTERM exits {}, SIGKILL required for {}, SIGKILL after SIGTERM {})",
         cleanup.reaped, cleanup.terminated, cleanup.killed, cleanup.escalated

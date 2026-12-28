@@ -193,7 +193,9 @@ fn stage_remote_fixtures($mix)
   run_step([$tree_mix, "--version"])
   run_step(["cargo", "build", "--locked", "-p", "remote-ftps-fixture"], {}, nil, 600)
   $supervisor = recipe_path("target/debug/remote-fixture-supervise")
-  $supervisor_proof = run_step([$tree_mix, "tools/ci/remote_supervisor_test.mix", $supervisor], {}, nil, 10)
+  -- Leave headroom above four five-second cases. The outer supervisor
+  -- also reaps descendants if a supervisor under test fails to clean up.
+  $supervisor_proof = run_step([$supervisor, "24", $tree_mix, "tools/ci/remote_supervisor_test.mix", $supervisor], {}, nil, 30)
   if not $supervisor_proof.ok then return end
   $ssh_proof = run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ssh.mix", 120)
   if $ssh_proof.ok then
