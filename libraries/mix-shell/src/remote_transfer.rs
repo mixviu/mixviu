@@ -893,7 +893,11 @@ fn scan(
 ) -> Result<Json> {
     let limit = 100_000;
     #[cfg(test)]
-    let limit = if fixture_enabled("small_scan_limit") { 2 } else { limit };
+    let limit = if fixture_enabled("small_scan_limit") {
+        2
+    } else {
+        limit
+    };
     let mut pending = vec![(
         paths.source.path.clone(),
         paths.destination.path.clone(),
@@ -938,7 +942,10 @@ fn scan(
                 )?;
                 let more = page.more();
                 for entry in page.into_entries() {
-                    child(entry.name.as_bytes(), Some(entry.meta.kind.unwrap_or(remote::EntryType::Other)))?;
+                    child(
+                        entry.name.as_bytes(),
+                        Some(entry.meta.kind.unwrap_or(remote::EntryType::Other)),
+                    )?;
                 }
                 if !more {
                     break;
@@ -990,7 +997,10 @@ fn upload(
     )?;
     #[cfg(test)]
     let written = if fixture_enabled("short_completion") {
-        remote::WriteCompletion { confirmed_size: written.bytes.saturating_sub(1), ..written }
+        remote::WriteCompletion {
+            confirmed_size: written.bytes.saturating_sub(1),
+            ..written
+        }
     } else {
         written
     };
@@ -1063,6 +1073,13 @@ impl Write for Download<'_> {
     }
 }
 
+fn checkpoint_failure(error: ProviderError) -> Result<Json> {
+    if error == ProviderError::Timeout {
+        return Ok(json!({"code":error,"checkpoint_timeout":true}));
+    }
+    Err(error.into())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn download(
     part: &Entry,
@@ -1096,7 +1113,9 @@ fn download(
     file.seek(SeekFrom::Start(start)).map_err(io_code)?;
     let mut overlap = vec![0; (offset - start) as usize];
     file.read_exact(&mut overlap).map_err(io_code)?;
-    worker.checkpoint(&file, offset)?;
+    if let Err(error) = worker.checkpoint(&file, offset) {
+        return checkpoint_failure(error);
+    }
     let interval = checkpoint_bytes.max(1);
     let mut sink = Download {
         file,
@@ -1116,7 +1135,7 @@ fn download(
     };
     let read = peer.read(path, extent, &mut sink, step);
     if let Some(error) = sink.checkpoint_error {
-        return Err(error.into());
+        return checkpoint_failure(error);
     }
     if sink.mismatch {
         return Ok(json!({"code":"INTEGRITY","restart":true,"offset":"0"}));
@@ -1159,13 +1178,25 @@ mod tests {
         let temporary = root.path().join("target.part");
         std::fs::write(&target, b"agreed target").unwrap();
         std::fs::write(&temporary, b"new content").unwrap();
-        let byte_path = |path: &std::path::Path| BytePath::new(path.as_os_str().as_bytes().to_vec()).unwrap();
-        let location = Operand { scheme: "file".into(), _site_id: None, path: byte_path(&target) };
+        let byte_path =
+            |path: &std::path::Path| BytePath::new(path.as_os_str().as_bytes().to_vec()).unwrap();
+        let location = Operand {
+            scheme: "file".into(),
+            _site_id: None,
+            path: byte_path(&target),
+        };
         let path = byte_path(&temporary);
         let expected = local_stat(&Entry::open(&location.path).unwrap());
         let temporary_stamp = local_stat(&Entry::open(&path).unwrap());
-        let native = Native::new(Registry::default(), Box::new(FixtureCredentials::default()), HandleLimits::default());
-        let step = Step { deadline: Instant::now() + Duration::from_secs(5), cancelled: &|| false };
+        let native = Native::new(
+            Registry::default(),
+            Box::new(FixtureCredentials::default()),
+            HandleLimits::default(),
+        );
+        let step = Step {
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancelled: &|| false,
+        };
         let runtime = Runtime::default();
         for bytes in [Some(b"short".as_slice()), None] {
             if let Some(bytes) = bytes {
@@ -1173,9 +1204,22 @@ mod tests {
             } else {
                 std::fs::remove_file(&temporary).unwrap();
             }
-            let result = runtime.delete(&native, None, "fixture", &location, Some(expected.clone()),
-                Some(SiblingCheck { path: path.clone(), expected: temporary_stamp.clone() }),
-                false, false, &step).unwrap();
+            let result = runtime
+                .delete(
+                    &native,
+                    None,
+                    "fixture",
+                    &location,
+                    Some(expected.clone()),
+                    Some(SiblingCheck {
+                        path: path.clone(),
+                        expected: temporary_stamp.clone(),
+                    }),
+                    false,
+                    false,
+                    &step,
+                )
+                .unwrap();
             assert_eq!(result["guard"], "temporary");
             assert_eq!(std::fs::read(&target).unwrap(), b"agreed target");
         }

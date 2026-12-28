@@ -251,8 +251,17 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let root = TempDirectory(path);
         // A Linux O_PATH descriptor permits mkdirat and statat but refuses fsync.
-        let parent = fs::openat(CWD, &root.0, OFlags::PATH | OFlags::DIRECTORY, Mode::empty()).unwrap();
-        let entry = Entry { parent: Arc::new(parent), name: "folder".into() };
+        let parent = fs::openat(
+            CWD,
+            &root.0,
+            OFlags::PATH | OFlags::DIRECTORY,
+            Mode::empty(),
+        )
+        .unwrap();
+        let entry = Entry {
+            parent: Arc::new(parent),
+            name: "folder".into(),
+        };
         assert_eq!(entry.mkdir(), Err(ProviderError::Io));
         assert!(root.0.join("folder").is_dir());
         assert_eq!(entry.mkdir(), Err(ProviderError::Io));

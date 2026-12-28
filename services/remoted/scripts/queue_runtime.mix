@@ -96,7 +96,7 @@ fn terminal_op($state, $row, $code)
   return $s.finish($state, $op, $result, $code)
 end
 
-fn failed($state, $saved, $code, $stopping = false, $extra = {})
+fn failed($state, $saved, $code, $stopping = false, $extra = {}, $checkpoint_timeout = false)
   $row = $saved.row
   $patch = merge($extra, {state: "failed", error_code: $code})
   if $stopping then
@@ -114,6 +114,8 @@ fn failed($state, $saved, $code, $stopping = false, $extra = {})
       $state = $q.pin_changed($state, $site)
     end
   elif contains(["SECRET_UNAVAILABLE", "SECRET_LOCKED", "SECRET_MISSING", "TRUST_REQUIRED"], $code) then
+    $patch.state = "paused"
+  elif $checkpoint_timeout and $row.budget == 0 then
     $patch.state = "paused"
   elif $row.intent == nil and $row.budget > 0 and contains(["UNAVAILABLE", "TIMEOUT", "DISCONNECTED"], $code) then
     $op = $state.ops[$row.op_id]
@@ -594,7 +596,12 @@ fn checkpoint($state, $worker, $data)
     return $state
   end
   $part = merge($row.partial, {offset: $data.offset, device: $data.device, inode: $data.inode})
-  $store.save($state.db, $saved, {partial: $part, bytes: $data.offset}, [])
+  try
+    $store.save($state.db, $saved, {partial: $part, bytes: $data.offset}, [])
+  catch $message
+    -- A checkpoint without a durable save must not be acknowledged.
+    return $state
+  end
   remote_queue_checkpoint($worker, $data.token)
   return $state
 end
@@ -697,7 +704,9 @@ fn terminal_row($state, $saved, $job, $data)
     $state = release($state, $row)
     return connect($state, $saved.row, "connect")
   end
-  if $code != nil then return failed($state, $saved, $code, false, $extra) end
+  if $code != nil then
+    return failed($state, $saved, $code, false, $extra, $body.checkpoint_timeout == true)
+  end
   if $job.stage == "connect" or $job.stage == "answer" then
     if $body.kind == "trust" then return question($state, $saved, $body) end
     return probe($state, $row)
@@ -899,31 +908,31 @@ fn tick($state)
 end
 
 fn tick_row($state, $saved, $rows)
-    $row = $saved.row
-    if $state.queue_work[$row.item_id] != nil and site_slots($state, $row.site_id) < 2 then
-      $state = maintenance_start($state, $saved)
-    elif $row.state == "deleting_source" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
-      $state = check_source_later($state, $saved)
-    elif ($row.state == "publishing" and $row.agreed != nil and not deep_eq($row.intent.agreed, $row.last_publication_agreement)
-      and session_id($state, $row) != nil and not $row.settled) then
-      $row = $store.save($state.db, $saved, {last_publication_agreement: $row.intent.agreed}, []).row
-      $state = names($state, $row, "publish_look")
-    elif $row.state == "publishing" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
-      $state = recheck_publication($state, $saved)
-    elif $row.state == "running" and $row.folder == "children" and site_slots($state, $row.site_id) < 2 then
-      $state = folder_status($state, $saved, $rows)
-    elif $row.folder != nil and contains(["pausing", "cancelling"], $row.state) then
-      $children = $store.children($state.db, $row.item_id)
-      if not any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil) then
-        $state = failed($state, $saved, "CANCELLED")
-      end
-    elif $row.state == "running" and $row.agreed != nil and not $row.copy_verified and $row.intent == nil and $row.folder == nil then
-      $state = probe($state, $row)
-    elif (($row.state == "queued" or ($row.state == "retry_wait" and $row.due <= time()))
-      and $state.queue_work[$row.item_id] == nil
-      and site_slots($state, $row.site_id) < 2) then
-      if $row.parent_id == nil or child_ready($state, $rows, $row) then $state = claim($state, $saved) end
+  $row = $saved.row
+  if $state.queue_work[$row.item_id] != nil and site_slots($state, $row.site_id) < 2 then
+    $state = maintenance_start($state, $saved)
+  elif $row.state == "deleting_source" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
+    $state = check_source_later($state, $saved)
+  elif ($row.state == "publishing" and $row.agreed != nil and not deep_eq($row.intent.agreed, $row.last_publication_agreement)
+    and session_id($state, $row) != nil and not $row.settled) then
+    $row = $store.save($state.db, $saved, {last_publication_agreement: $row.intent.agreed}, []).row
+    $state = names($state, $row, "publish_look")
+  elif $row.state == "publishing" and $state.queue_deferred[$row.item_id] == nil and site_slots($state, $row.site_id) < 2 then
+    $state = recheck_publication($state, $saved)
+  elif $row.state == "running" and $row.folder == "children" and site_slots($state, $row.site_id) < 2 then
+    $state = folder_status($state, $saved, $rows)
+  elif $row.folder != nil and contains(["pausing", "cancelling"], $row.state) then
+    $children = $store.children($state.db, $row.item_id)
+    if not any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil) then
+      $state = failed($state, $saved, "CANCELLED")
     end
+  elif $row.state == "running" and $row.agreed != nil and not $row.copy_verified and $row.intent == nil and $row.folder == nil then
+    $state = probe($state, $row)
+  elif (($row.state == "queued" or ($row.state == "retry_wait" and $row.due <= time()))
+    and $state.queue_work[$row.item_id] == nil
+    and site_slots($state, $row.site_id) < 2) then
+    if $row.parent_id == nil or child_ready($state, $rows, $row) then $state = claim($state, $saved) end
+  end
   return $state
 end
 

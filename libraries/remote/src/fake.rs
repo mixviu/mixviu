@@ -614,6 +614,7 @@ impl Session for FakeSession {
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
         self.check(step)?;
+        self.record("stat", path)?;
         self.stat_node(lookup(&self.files.lock().unwrap(), path)?)
     }
 
