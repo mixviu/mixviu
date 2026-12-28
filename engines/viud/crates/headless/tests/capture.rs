@@ -4802,6 +4802,7 @@ fn review_hidden_popup_keyboard_grab_receives_no_more_keys() {
     );
     let refused = bus.call_rc("comp.input.key", json!({"key":"a"}), 10);
     assert_eq!(refused["error"], "no_keyboard_target");
+    assert_eq!(refused["completed_events"], 0, "{refused}");
     pump_patterns(&mut [&mut p]);
     assert_eq!(p.state.keys, before, "hidden grab receives no keys");
 }

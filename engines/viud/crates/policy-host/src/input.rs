@@ -1666,7 +1666,6 @@ fn inject_keys(
             .owners_of(Hold::Key(keycode.raw()))
             > 0;
         let (handled, delivered) = inject_key(lp, seat, keycode, pressed, time);
-        completed += 1;
         if required && (pressed || !payload_seen) {
             if delivered.is_some() {
                 delivery = delivered;
@@ -1684,6 +1683,8 @@ fn inject_keys(
         } else {
             pressed_here.remove(&keycode.raw());
         }
+        // An edge that nothing took has left the loop: it is not completed.
+        completed += 1;
     }
     if failure.is_some() {
         release_holds(
