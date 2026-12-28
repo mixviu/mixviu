@@ -518,9 +518,11 @@ impl ChangeBus {
         let mut trailing = self.trailing.lock().await;
         // Ids travel only with the roster they were captured with.
         let captured = |path: &PropPath| {
-            (path.as_str() == REGISTERED)
-                .then(|| snapshot.registration_ids.clone())
-                .unwrap_or_default()
+            if path.as_str() == REGISTERED {
+                snapshot.registration_ids.clone()
+            } else {
+                BTreeMap::new()
+            }
         };
         for (path, old, new) in diffs {
             if snapshot
