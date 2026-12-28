@@ -149,6 +149,13 @@ fn replace_pending($p,$seq)
   end
   return $p
 end
+-- maild tries the oldest line only, and the later ones wait for the same reason. It names only the one it tried.
+fn same_reason($p,$first)
+  if $shape.waits($first) then
+    $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>$first.seq then merge($line,{reason:$first.reason}) else $line end)
+  end
+  return $p
+end
 fn exact($p,$seq,$line)
   if $line!=nil then
     $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $shape.line_key($old)!=$shape.line_key($line)))
@@ -158,17 +165,15 @@ fn exact($p,$seq,$line)
   $stuck=($p.meta ?? {}).stuck
   if $stuck!=nil and $stuck.seq==$seq then
     -- The next one that waits may be outside the page as well, and only the details name it.
-    if ($seq<=$p.lower or $p.detached) and $stuck.state=="waiting" and ($line==nil or $line.state!="waiting") then $p.meta_due=true end
+    $over=$line==nil or $line.state=="delivered" or ($stuck.state=="waiting" and $line.state!="waiting")
+    if $over and ($seq<=$p.lower or $p.detached) then $p.meta_due=true end
     $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
   end
   if $line==nil then
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  -- maild tries the oldest line only, and the later ones wait for the same reason. It sends news of the one it tried.
-  if $line.mine and $line.state=="waiting" and type($line.reason)=="map" then
-    $p.lines=map($p.lines,fn($old)=if $old.mine and $old.state=="waiting" and $old.seq>$seq then merge($old,{reason:$line.reason}) else $old end)
-  end
+  if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
@@ -420,6 +425,7 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
+    if $row.stuck!=nil then $p=same_reason($p,$row.stuck) end
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end

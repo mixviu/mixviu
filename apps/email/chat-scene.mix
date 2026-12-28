@@ -217,7 +217,7 @@ fn model($state)
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
   -- What came of a Discard is said nowhere else.
-  if $reason!="" and contains(["The line may have arrived.","The line had arrived."],$p.note) then $reason=$p.note.." "..$reason end
+  if $reason!="" and contains(["The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
   $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim(($p.note ?? "").." "..$reasons.note($p)) end
   if $people then
     $notice=$p.people_note ?? ""
