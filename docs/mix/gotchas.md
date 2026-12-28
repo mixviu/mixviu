@@ -43,6 +43,8 @@ must appear in the error.
 | — so how | read it out, push, store it back | `$m = {a: [1]}; $i = $m.a; push($i, 2); $m["a"] = $i; print($m)` | `{a: [1, 2]}` |
 | a declared `fn` name is a value | a **lambda** is a real value, but a declared `fn`'s bare name is the **string** `"f"` | `fn f($x) return $x end; $g = f; print($g)` | `f` |
 | — so how do I pass one | assign a lambda: `$f = fn($x) = …`, which is a `function` and works in `map`/`filter` | `$f = fn($x) = $x + 1; print(map([1, 2], $f))` | `[2, 3]` |
+| a test swaps a builtin by defining `fn read_file` | a builtin's name can't be redefined; use [`provide`](provide.md), in a test only | `provide {read_file: fn($path) = "fake"}; print(read_file("/no/such/file")); end` | `fake` |
+| — and the other builtins still run for real inside the block | one fake closes its whole class: here every way to start a process, until the map says `run_rc: "real"` | `provide {run: fn($cmd, $opts = nil) = ""}; print(run_rc("true").rc); end` | `!closes the whole process class` |
 | a `fn` can write an outer variable | assignment inside `fn` binds a **local**; return the value instead | `$n = 1; fn bump() $n = 99 end; bump(); print($n)` | `1` |
 | `catch $e` gives an error object | `$e` is the **message string**; use `catch $msg, $err` for `$err.code` | `try raise("E_X", "boom") catch $m, $e print($e.code) end` | `E_X` |
 | `raise("boom")` | `raise(CODE, MESSAGE)` — one argument is an arity error | `try raise("E_X", "boom") catch $m print($m) end` | `boom` |
