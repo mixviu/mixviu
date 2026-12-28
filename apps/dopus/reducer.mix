@@ -135,7 +135,7 @@ fn dp_start_effect($s,$effect)
   if $rc!=0 then raise("BUSY",to_string($result)) end
   if $s.effect_jobs==nil then $s.effect_jobs={} end
   $context=$s.effect_context ?? {}
-  $s.effect_jobs[$id]={kind:$effect.kind,token:if $effect.kind=="mail" then $context.token else nil end}
+  $s.effect_jobs[$id]={action:$effect.kind=="mail" ? "file.mail" : "file.open",token:$context.token}
   $s.reply={accepted:true,id:$id}
   return $s
 end
@@ -451,7 +451,7 @@ fn dp_intent($s,$contract,$a)
       if not dp_drop_allowed($sources,$value.destination,$s.busy) then raise("UNAVAILABLE","This destination cannot receive the dragged items") end
       if ($value.ctrl ?? false) or ($value.shift ?? false) then return dp_start_operation($s,{kind:if $value.ctrl ?? false then "copy" else "move" end,sources:$sources,destination:$value.destination}) end
       if $s.form.open then raise("BUSY","Answer the current dialog first") end
-      $s=dp_form($s,"drop",$dp.dp_leaf_text($value.destination),"Move or copy "..to_string(len($sources)).." item(s) here?",nil,{sources:$sources,destination:$value.destination})
+      $s=dp_form($s,"drop",$dp.dp_leaf_text($value.destination),"Move or copy "..$dp.dp_count(len($sources)).." here?",nil,{sources:$sources,destination:$value.destination})
       $s.form.choices=[{id:"move",label:"Move Here",enabled:true,default:true},{id:"copy",label:"Copy Here",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]
     elif $action!="activate-pane" then raise("INVALID_ARGUMENT","Unknown tree action") end
     return $s

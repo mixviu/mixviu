@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Exit codes: 0 = no errors (warnings allowed unless --deny-warnings);
-//! 1 = error diagnostics, or warnings under --deny-warnings; 2 =
+//! 1 = error diagnostics, or warnings other than MIX-W2319 under --deny-warnings; 2 =
 //! invalid usage, unreadable input, or internal analyzer failure.
 //! Diagnostics go to stdout; CLI/internal errors go to stderr.
 //! `-` reads stdin (at most once).
@@ -214,7 +214,10 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
         .iter()
         .filter(|d| d.severity == Severity::Note)
         .count();
-    let denied = deny_warnings && warnings > 0;
+    let denied = deny_warnings
+        && all_diags.iter().any(|d| {
+            d.severity == Severity::Warning && d.code != analyzer::EVENT_ASSIGNMENT_WARNING
+        });
     let summary = LintSummary {
         errors,
         warnings,

@@ -1,0 +1,162 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The frame's scoped follower owns the read, marker and revision fence.
+-- Remove the import and session.json rollback copy at rc.1 at the earliest,
+-- once support for rollback to a session-reading Ced ends.
+$settings=require("../../libraries/settings/mix/scoped.mix")
+$default=require("../../libraries/settings/mix/default-profile.mix")
+$key="ced.editor.light"
+$marker="state.imported.ced_light"
+
+-- Presentation only. Neither the importer nor an edit takes input from cache.
+fn startup($s,$cache)
+  $binding=$settings.binding(env("MIX_INSTANCE",nil))
+  $s.cache_binding=$binding
+  if $cache!=nil then
+    $s.light_cache=path_join($cache,"light-v1."..$binding.instance.."."..$binding.profile)
+    try
+      $value=json_parse(read_file($s.light_cache))
+      if type($value)=="bool" then $s.cached_light=$value end
+    catch $message
+      $s.cached_light=nil
+    end
+  end
+  return $s
+end
+
+fn accepted($s,$snapshot)
+  if not $snapshot.lost then $s.look.values=$snapshot.values end
+  if not $snapshot.confirmed then
+    $s.light_scope=nil;$s.import_sent=nil
+    return $s
+  end
+  -- An apply receipt can precede its delta. Keep the newer edit fence and
+  -- rollback value until the frame catches up. Only the frame drives display.
+  $previous=$s.light_scope
+  $s.light_scope={binding:$snapshot.binding,keys:[$key],ticket:$snapshot.read_ticket ?? 0,current:{revision:$snapshot.revision,incarnation:$snapshot.incarnation}}
+  if $previous?.committed!=nil and same_authority($previous,$snapshot.binding,$snapshot.incarnation) and $settings.scoped_older($snapshot.revision,$previous.current.revision) then
+    $s.light_scope.current=$previous.current
+    $s.light_scope.committed=$previous.committed
+  end
+  $value=$snapshot.values[$key]
+  if $s.light_cache!=nil and deep_eq($s.cache_binding,$snapshot.binding) and type($value)=="bool" and $value!=$s.cached_light and $snapshot.values[$marker]?.state=="completed" then
+    try
+      mkdir(dirname($s.light_cache),{parents:true})
+      viu_atomic_replace($s.light_cache,json_encode($value),16)
+      $s.cached_light=$value
+    catch $message
+      $s.status="Failed to cache text appearance: "..$message
+    end
+  end
+  return reconcile($s)
+end
+
+fn reconcile($s)
+  if not $s.session_loaded or $s.light_scope==nil then return $s end
+  $binding=$s.light_scope.binding
+  $done=$s.look.values[$marker]?.state=="completed"
+  if $done or $s.light_scope.committed!=nil then
+    -- Keep the original source even if another profile or a successful
+    -- toggle needs a rollback copy before the default import completes.
+    if $done and $binding.profile==$default then $s.rollback={}
+    elif not has_key($s.rollback,"unscoped_text_light") then $s.rollback.unscoped_text_light=$s.rollback.text_light end
+    $s.rollback.text_light=$s.light_scope.committed ?? $s.look.values[$key]
+    if $done then return $s end
+  end
+  if $s.session_unreadable or $s.import_sent==$s.light_scope.ticket then return $s end
+  $request={binding:$binding,group:"ced_light",source:"ced.session",changes:{},seed_ambiguous:[]}
+  if $binding.profile==$default then
+    $legacy=if has_key($s.rollback,"unscoped_text_light") then $s.rollback.unscoped_text_light else $s.rollback.text_light end
+    if type($legacy)=="bool" then
+      $request.changes[$key]=$legacy
+      $request.seed_ambiguous=[$key]
+    end
+  end
+  $s.import_sent=$s.light_scope.ticket
+  return require("core.mix").queue_job($s,"light-import",{request:$request,ticket:$s.import_sent})
+end
+
+fn queue_choice($s,$value,$call)
+  $request=$settings.edit_request($s.light_scope ?? {current:nil},"ced-"..uuid(),{"ced.editor.light":$value})
+  if $request.status!="ready" then raise("CONFLICT","Light text area was not stored. "..$request.hint) end
+  $s.light_target=$value
+  return require("core.mix").queue_job($s,"light-apply",{request:$request.body,call:$call})
+end
+
+fn same_authority($scope,$binding,$incarnation)
+  return $scope!=nil and deep_eq($scope.binding,$binding) and $scope.current.incarnation==$incarnation
+end
+
+fn newer_receipt($scope,$request,$receipt)
+  return $receipt?.operation_id==$request.operation_id and $receipt.incarnation==$request.expected_incarnation and $settings.scoped_revision($receipt.revision) and $settings.scoped_older($scope.current.revision,$receipt.revision)
+end
+
+fn finish_choice($s,$call,$rc,$body)
+  if $call==nil or $s.waits[$call]==nil then return $s end
+  $answer=if $rc==0 then {id:"view.text_light",ok:true,result:$body} else {error_code:"UNAVAILABLE",message:$body?.message ?? "Light text area was not stored."} end
+  return require("bus.mix").finish_call($s,$call,$rc,$answer)
+end
+
+fn toggle($s,$call)
+  if $s.light_target==nil or $s.light_scope==nil then
+    return queue_choice($s,not ($s.light_scope?.committed ?? $s.look.values[$key]),$call)
+  end
+  -- Coalesce presses behind the single queued or running write.
+  $value=not ($s.light_next?.value ?? $s.light_target)
+  $s=finish_choice($s,$s.light_next?.call,10,{message:"A later toggle replaced this choice."})
+  $s.light_next={value:$value,call:$call}
+  return $s
+end
+
+fn completed($s,$job,$completion)
+  $a=$job.payload
+  if $job.kind=="light-import" then
+    -- Reoffer on the next confirmed delivery, even on the same read ticket.
+    -- A late failure must not rearm a newer attempt.
+    if $completion.rc!=0 and $completion.body?.retryable and $s.import_sent==$a.ticket then $s.import_sent=nil end
+    return $s
+  end
+  $next=$s.light_next;$s.light_next=nil;$s.light_target=nil
+  $s=finish_choice($s,$a.call,$completion.rc,$completion.body)
+  $same=same_authority($s.light_scope,$a.request.binding,$a.request.expected_incarnation)
+  $receipt=$completion.body?.receipt
+  if $same and $completion.rc==0 and newer_receipt($s.light_scope,$a.request,$receipt) then
+    $s.light_scope.current.revision=$receipt.revision
+    $s.light_scope.committed=$a.request.changes[$key]
+    -- pump saves the rollback copy before checking quit waiters.
+    $s=reconcile($s)
+  end
+  if $next==nil then return $s end
+  if not $same then
+    $s.status="Failed: Light text area was not stored. Check settingsd and retry."
+    $s.status_failure="light-apply"
+    return finish_choice($s,$next.call,10,{message:$s.status})
+  end
+  if $completion.rc==0 and $next.value==$a.request.changes[$key] and $next.value==($s.light_scope.committed ?? $s.look.values[$key]) then
+    return finish_choice($s,$next.call,0,$completion.body)
+  end
+  return queue_choice($s,$next.value,$next.call)
+end
+
+fn submit($job)
+  $import=$job.kind=="light-import"
+  $refused=false
+  $command=if $import then "settings.import" else "settings.apply" end
+  -- One identical replay for a missing import reply. The marker resolves
+  -- either order of the commit, delta and receipt. Never replay a toggle.
+  for $attempt=1 to (if $import then 2 else 1 end)
+    try
+      send "settingsd" $command body=$job.payload.request timeout=2
+      if $rc==0 and type($reply)=="map" and contains(if $import then ["completed"] else ["changed","unchanged"] end,$reply.status) then
+        return {rc:0,body:$reply}
+      end
+      if type($reply)=="map" and $reply.status!=nil and $reply.status!="outcome_unknown" then
+        $refused=true
+        break
+      end
+    catch $message
+      continue
+    end
+  end
+  return {rc:10,body:{retryable:$import and not $refused,message:if $import then "Could not confirm light text import. Check settingsd." else "Light text area was not stored. Check settingsd and retry." end}}
+end
