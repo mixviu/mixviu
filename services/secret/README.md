@@ -1,20 +1,22 @@
 # secret
 
-The optional system unit `secret@.service` runs `mixd run secret` as the desk user. The installer renders `User=mix` for that account. The session environment file is required so the service uses the session's store and key paths. The unit stays disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
+The optional system unit `secret@.service` runs `mixd run secret --require-broker-unit` as the desk user. The installer renders `User=mix` for that account. The session environment file is required so the service uses the session's store and key paths. The unit stays disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
 
 ## What is protected
 
-In an instanced system unit, `secret` accepts only a Unix listener in the
-exact system cgroup for `noded@<same instance>.service`. It gets its own
-instance from its cgroup. Before each handshake, including on reconnect,
+With `--require-broker-unit`, `secret` must find its own instanced system
+unit in its cgroup v2 path. It logs the reason and exits if that membership
+is unavailable, including when only a legacy hierarchy shows the unit. It
+accepts only a Unix listener in the exact system cgroup for
+`noded@<same instance>.service`. Before each handshake, including on reconnect,
 it checks the original listener's cgroup and then its liveness via
 `SO_PEERPIDFD`. On failure it stays offline and retries. It cannot register
 or serve requests over that connection. TCP discovery and fallback are
 disabled in this mode. Kernels without `SO_PEERPIDFD` cannot establish
 this connection or validate the bound name on noded's side.
 
-When started by hand outside an instanced system service, `secret` logs
-that the check is unavailable and reports `broker_unit_binding: false`.
+Without the argument, `secret` logs that it skips the broker system-unit
+check and reports `broker_unit_binding: false`, even inside a system unit.
 
 The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 

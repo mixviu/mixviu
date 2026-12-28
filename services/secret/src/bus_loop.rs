@@ -7,6 +7,7 @@ use crate::{
     access::{Caller, Identity},
     service::{COMMANDS, Service, wipe},
 };
+use anyhow::Context;
 use bus::{BoundedDeliveryEvent, ConnState, SupervisedClient};
 use paths::Root;
 use std::{
@@ -22,7 +23,32 @@ use tokio::{
 use zeroize::{Zeroize, Zeroizing};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-pub fn run() -> anyhow::Result<()> {
+
+pub(crate) fn broker_unit_binding(
+    required: bool,
+    enable: impl FnOnce() -> std::io::Result<bool>,
+) -> anyhow::Result<bool> {
+    if !required {
+        return Ok(false);
+    }
+    if !enable().context("--require-broker-unit cannot read the caller's cgroup v2 membership")? {
+        anyhow::bail!("--require-broker-unit needs an instanced system service in the caller's cgroup v2 path");
+    }
+    Ok(true)
+}
+
+pub fn run(require_broker_unit: bool) -> anyhow::Result<()> {
+    let mut options = bus::client_helpers::unix_connect_options(
+        bus::client_helpers::resolve_broker_account()?,
+    )?;
+    options.allow_unverified_tcp_fallback = false;
+    let binding = broker_unit_binding(require_broker_unit, || {
+        options.require_broker_unit_for_current_instance()
+    })
+    .inspect_err(|error| eprintln!("secret: {error:#}"))?;
+    if !binding {
+        eprintln!("secret: broker system unit is not checked (use --require-broker-unit)");
+    }
     let var = paths::root(Root::Var);
     let etc = paths::root(Root::Etc);
     std::fs::create_dir_all(&var)?;
@@ -31,21 +57,12 @@ pub fn run() -> anyhow::Result<()> {
     let store = Store::load(dir, etc.join("secret-key"))
         .map_err(|_| anyhow::anyhow!("private store unavailable"))?;
     let mut service = Service::new(store);
+    service.broker_unit_binding = binding;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(async {
-            let mut options = bus::client_helpers::unix_connect_options(
-                bus::client_helpers::resolve_broker_account()?,
-            )?;
-            options.allow_unverified_tcp_fallback = false;
-            service.broker_unit_binding = options.require_broker_unit_for_current_instance()?;
-            if !service.broker_unit_binding {
-                eprintln!(
-                    "secret: broker unit check unavailable outside an instanced system service"
-                );
-            }
             let client = SupervisedClient::connect_options(
                 "secret",
                 &bus::client_helpers::resolve_noded_url(),

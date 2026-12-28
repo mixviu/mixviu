@@ -119,6 +119,8 @@ fn main() -> ExitCode {
                 ExitCode::from(media_vfl::cli::exit_code(e.as_ref()))
             }
         },
+        #[cfg(feature = "secret")]
+        Route::Secret(first_arg) => secret::main(&args[first_arg..]),
         Route::Personality(name) => run_personality(name),
         #[cfg(not(feature = "indexd"))]
         Route::IndexdUnavailable => {
@@ -146,6 +148,8 @@ fn main() -> ExitCode {
 #[derive(Debug, PartialEq)]
 enum Route {
     Vfl,
+    #[cfg(feature = "secret")]
+    Secret(usize),
     Personality(&'static str),
     #[cfg(not(feature = "indexd"))]
     IndexdUnavailable,
@@ -160,8 +164,13 @@ fn route(args: &[OsString]) -> Route {
         .map(|a| personality_name(a))
         .unwrap_or_default();
     #[cfg(feature = "secret")]
-    if name == "mixd" && matches!(&args[1..], [run, svc] if run == "run" && svc == "secret") {
-        return Route::Personality("secret");
+    {
+        if name == "secret" {
+            return Route::Secret(1);
+        }
+        if name == "mixd" && matches!(&args[1..], [run, svc, ..] if run == "run" && svc == "secret") {
+            return Route::Secret(3);
+        }
     }
     if name == "mixd" && args.get(1).is_some_and(|a| a == "vfl") {
         return Route::Vfl;
@@ -201,8 +210,6 @@ fn run_personality(name: &str) -> ExitCode {
         "blobd" => exit_of(blobd::main()),
         #[cfg(feature = "hostd")]
         "hostd" => exit_of(hostd::main()),
-        #[cfg(feature = "secret")]
-        "secret" => secret::main(),
         #[cfg(feature = "mixtrayd")]
         "mixtrayd" => exit_of(mixtrayd::main()),
         #[cfg(feature = "maild")]

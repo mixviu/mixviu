@@ -327,8 +327,9 @@ active, and every registration of either bound name is refused.
 
 Consumers that require binding should treat an absent flag as false. The
 flag is the listener's own report. A replacement broker can claim that
-binding is active. In its instanced system unit, `secret` also checks the
-broker on every Unix connect. The process that called `listen` must be alive
+binding is active. The `secret@.service` unit passes `--require-broker-unit`.
+This requires a cgroup v2 system instance at startup and checks the broker
+on every Unix connect. The process that called `listen` must be alive
 and in the exact system cgroup for `noded@<same instance>.service`. The check
 refuses the broker when the kernel lacks `SO_PEERPIDFD`. D-Bus name ownership
 and privileged processes able to move tasks between system units are
