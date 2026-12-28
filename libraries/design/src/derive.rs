@@ -212,11 +212,13 @@ impl DerivedTheme {
     ///
     /// The accent adds its hue and a share of its chroma at that lightness, so
     /// the panel reads as accented without coming closer to the selection. A
-    /// grey accent leaves a grey panel, and high contrast is not tinted.
+    /// grey accent leaves a grey panel, and high contrast is not tinted. The
+    /// lightness then moves away from the selected row's until that row shows.
     pub fn sidebar(&self) -> SrgbColour {
         use crate::colour_model::derivation::{gamut_map_oklch, linear_srgb_to_oklch};
         const LIGHT_STEP: f64 = 0.4;
         const ACCENT_SHARE: f64 = 0.2;
+        const ROW_CONTRAST: f64 = 1.2;
         let (window, panel) = (self.background.base, self.primary.base);
         let base = if self.is_dark {
             panel
@@ -234,14 +236,23 @@ impl DerivedTheme {
             return base;
         }
         let (lightness, chroma, _) = linear_srgb_to_oklch(base.to_linear());
-        let [red, green, blue] =
-            gamut_map_oklch(lightness, chroma + accent * ACCENT_SHARE, hue, 64);
-        SrgbColour::from_linear(crate::LinearRgba {
-            red,
-            green,
-            blue,
-            alpha: base.alpha,
-        })
+        let away = if self.is_dark { -0.005 } else { 0.005 };
+        let tinted = |step: u32| {
+            let lightness = (lightness + away * f64::from(step)).clamp(0.0, 1.0);
+            let [red, green, blue] =
+                gamut_map_oklch(lightness, chroma + accent * ACCENT_SHARE, hue, 64);
+            SrgbColour::from_linear(crate::LinearRgba {
+                red,
+                green,
+                blue,
+                alpha: base.alpha,
+            })
+        };
+        let selected = self.primary.component.hover;
+        (0..=40)
+            .map(tinted)
+            .find(|panel| contrast(over(selected, *panel), *panel) >= ROW_CONTRAST)
+            .unwrap_or_else(|| tinted(0))
     }
 
     /// The accent text colour: `accent_text` when set, else the accent.
