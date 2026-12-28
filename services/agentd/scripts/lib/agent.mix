@@ -538,8 +538,9 @@ fn bus_env_names()
   return $BUS_ENV_NAMES
 end
 
--- The mix-mcp entry every session gets: the bridge registers on the Bus
--- as mcp-s-<session>-..., so agentd can recognise its agents calling back.
+-- The tool server every session gets, mix-mcp unless the conf names another:
+-- it registers on the Bus as mcp-s-<session>-..., so agentd can recognise its
+-- agents calling back.
 -- $bus_env: {NAME: value} of the set $BUS_ENV_NAMES from agentd's own env.
 -- $mcp_argv: the tool server's program and arguments.
 fn mcp_entry($mcp_argv, $session, $bus_env)

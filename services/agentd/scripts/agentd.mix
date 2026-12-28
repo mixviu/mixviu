@@ -46,6 +46,8 @@
 --   agents: {claude: {argv: [...], roots: ["/home/user/src"],
 --     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
+-- An instance may set mcp: {argv: ["/absolute/program", ...]}, to have that as its
+-- sessions' tool server in place of mix-mcp, which offers the whole Bus.
 -- An instance may set env_file: an absolute .conf.mix strict-data map of
 -- uppercase environment names to strings, owned by this uid, mode 0600 or
 -- 0400, with no symlinks. Read afresh at each spawn and merged over env;
@@ -360,12 +362,13 @@ end
 
 -- Commands -----------------------------------------------------------------
 
-on agent.agents desc "configured agents: name, argv[0], roots, policy"
+on agent.agents desc "configured agents: name, argv[0], roots, policy, own tool server"
   $out = []
   for each $name in keys($CONF.agents)
     $c = $CONF.agents[$name]
     push($out, {agent: $name, program: $c.argv[0], roots: $c.roots, policy: $c.policy,
-      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
+      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver,
+      mcp_program: if $c.mcp != nil then $c.mcp.argv[0] else nil end})
   end
   reply(0, json_encode({agents: $out, live: live_count(), max_live: $CONF.max_live}))
 end
