@@ -40,7 +40,7 @@ fn start_server($name, $port, $key)
     "PidFile " .. $dir .. "/" .. $name .. ".pid",
     "AuthorizedKeysFile " .. $dir .. "/user.pub", "StrictModes no",
     "PubkeyAuthentication yes", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
-    "PermitRootLogin prohibit-password", "UsePAM no", "AllowUsers " .. $user,
+    "PermitRootLogin prohibit-password", "PermitUserRC no", "UsePAM no", "AllowUsers " .. $user,
     "LogLevel VERBOSE", "Subsystem sftp internal-sftp", ""
   ], "\n"))
   $pid = spawn([$sshd, "-D", "-e", "-f", $config],
@@ -56,7 +56,7 @@ end
 fn stop_server($pid)
   if not kill($pid, 15) then raise("FIXTURE", "could not stop sshd") end
   for $i = 1 to 100
-    if not kill($pid, 0) then
+    if not process_alive($pid) then
       global $children
       $children = filter($children, fn($child) = $child != $pid)
       return
@@ -86,10 +86,10 @@ fn prepare_challenge($site, $key)
   $login = re_find($effective, "(?m)^user (.+)$")[0].groups[0]
   $endpoint = "[" .. $host .. "]:" .. $port
   $fp = split(trim(run_argv_must(["ssh-keygen", "-l", "-E", "sha256", "-f", $dir .. "/" .. $key .. ".pub"])), " ")[1]
-  $prompt = "The authenticity of host '" .. $endpoint .. "' can't be established.\n"
-    .. "ED25519 key fingerprint is " .. $fp .. ".\n"
+  $prompt = ("The authenticity of host '" .. $endpoint .. " (" .. $endpoint .. ")' can't be established.\n"
+    .. "ED25519 key fingerprint is: " .. $fp .. "\n"
     .. "This key is not known by any other names.\n"
-    .. "Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+    .. "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
   write_file($dir .. "/prompt.json", "")
   write_file($dir .. "/challenge.json", json_encode({
     site: $site, user: $login, endpoint: $endpoint, prompt: $prompt,
@@ -131,7 +131,7 @@ fn enrol($name, $site, $port, $key, $tty = false)
   $saved = read_file($dir .. "/prompt.json")
   $confirmed = $saved != "" and json_parse($saved).accepted
   report_case($name, $result.exit_code == 255 and $confirmed
-    and json_parse($saved).display == nil
+    and json_parse($saved).display == ""
     and contains($result.stdout, "Permission denied")
     and not contains($result.stdout, "Offering public key")
     and trim(read_file($dir .. "/known_hosts")) == known_line($port, $key), $result)

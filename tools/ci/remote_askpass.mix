@@ -4,9 +4,9 @@ $dir = dirname(script_path())
 $challenge_path = path_join($dir, "challenge.json")
 $prompt = args()[0] ?? ""
 $challenge = json_parse(read_file($challenge_path))
-$accepted = len(args()) == 1 and env("SSH_ASKPASS_PROMPT") == "confirm"
+$accepted = (len(args()) == 1
   and not $challenge.used and $prompt == $challenge.prompt
-  and monotonic() <= $challenge.deadline
+  and monotonic() <= $challenge.deadline)
 $challenge.used = true
 write_file($challenge_path, json_encode($challenge))
 write_file(path_join($dir, "prompt.json"), json_encode({
