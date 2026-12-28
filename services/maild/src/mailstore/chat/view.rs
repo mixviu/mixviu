@@ -184,9 +184,14 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
-    if kind=="group" {
-        row["parentId"]=json!(db.prepare_cached("SELECT parent_id FROM mail_chat_links WHERE chat_id=?1")
-            .map_err(sql)?.query_row([id],|r|r.get::<_,String>(0)).optional().map_err(sql)?);
+    if kind == "group" {
+        row["parentId"] = json!(
+            db.prepare_cached("SELECT parent_id FROM mail_chat_links WHERE chat_id=?1")
+                .map_err(sql)?
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(sql)?
+        );
     }
     if count && let Some((total, _)) = counts {
         row["lines"] = json!(total);
@@ -295,7 +300,7 @@ impl SqliteMailStore {
         id: &str,
         window: LineWindow,
         limit: usize,
-        decorate:impl Fn(&rusqlite::Connection,i64,&mut Value)->mds::Result<()>,
+        decorate: impl Fn(&rusqlite::Connection, i64, &mut Value) -> mds::Result<()>,
     ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
             let Some(last) = last_seq(db, id)? else {
@@ -347,7 +352,7 @@ impl SqliteMailStore {
                 if !files.is_empty() {
                     line["files"] = files::entries(&files);
                 }
-                decorate(db,seq,&mut line)?;
+                decorate(db, seq, &mut line)?;
                 bytes += serde_json::to_vec(&line)
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()
@@ -396,7 +401,7 @@ impl SqliteMailStore {
         id: &str,
         patch: &ChatPatch,
         receipt: Option<bool>,
-        group:Option<&[String]>,
+        group: Option<&[String]>,
     ) -> Result<std::result::Result<Option<&'static str>, PatchError>> {
         let result = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             let Some(last) = (if has_schema(tx.tx())? { last_seq(tx.tx(),id)? } else { None })

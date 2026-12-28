@@ -2,137 +2,195 @@
 
 use super::*;
 use std::collections::HashMap;
-use tokio::sync::{mpsc,oneshot};
+use tokio::sync::{mpsc, oneshot};
 
-type Route=(i32,String,String);
-type Done=oneshot::Sender<()>;
+type Route = (i32, String, String);
+type Done = oneshot::Sender<()>;
 
-// Readers file concurrently. Discard takes the writer before checking
-// receipts and cancelling rows, so no copy can land behind its answer.
-static HANDOVER:[std::sync::RwLock<()>;64]=[const {std::sync::RwLock::new(())};64];
+impl Queues {
+    pub(super) fn lane(&self, account: i32) -> std::sync::MutexGuard<'_, ()> {
+        self.lanes[account as usize % self.lanes.len()]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
-pub(in crate::jmap::chat) fn handover(account:i32)->&'static std::sync::RwLock<()>{
-    &HANDOVER[account as usize % HANDOVER.len()]
+    pub(in crate::jmap::chat) fn handover(&self, account: i32) -> &std::sync::RwLock<()> {
+        &self.delivery[account as usize % self.delivery.len()]
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    lanes: [Mutex<()>; 32],
+    // Readers file concurrently. Discard takes the writer before checking
+    // receipts and cancelling rows, so no copy can land behind its answer.
+    delivery: [std::sync::RwLock<()>; 32],
     #[cfg(test)]
-    pub(crate) passes:std::sync::atomic::AtomicUsize,
+    pub(crate) passes: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
-    pub(crate) timers:std::sync::atomic::AtomicUsize,
-    active:Mutex<HashMap<Route,mpsc::UnboundedSender<Done>>>,
+    pub(crate) timers: std::sync::atomic::AtomicUsize,
+    active: Mutex<HashMap<Route, mpsc::UnboundedSender<Done>>>,
 }
 
-pub(crate) fn resume(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,pending:Vec<(i32,String)>){
-    for (account,id) in pending {
-        let home=Home{db:db.conn.clone(),store:store.clone(),domains:domains.clone()};
-        tokio::task::spawn_blocking(move ||home.wake(account,&id));
+pub(crate) fn resume(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    pending: Vec<(i32, String)>,
+) {
+    for (account, id) in pending {
+        let home = Home {
+            db: db.conn.clone(),
+            store: store.clone(),
+            domains: domains.clone(),
+        };
+        tokio::task::spawn_blocking(move || home.wake(account, &id));
     }
 }
 
 struct Parcel {
-    chat:Chat,
-    seq:i64,
-    actor:Person,
-    sent:String,
-    revision:i64,
-    event:Option<Change>,
-    parent:Option<String>,
-    hash:Option<String>,
-    files:Vec<ChatFile>,
+    chat: Chat,
+    seq: i64,
+    actor: Person,
+    sent: String,
+    revision: i64,
+    event: Option<Change>,
+    parent: Option<String>,
+    hash: Option<String>,
+    files: Vec<ChatFile>,
 }
 
-enum Outcome { Filed, Later, Dropped, Gone }
+enum Outcome {
+    Filed,
+    Later,
+    Dropped,
+    Gone,
+}
 
 impl Home {
-    fn routes(&self,account:i32,id:&str)->Result<Vec<String>>{
-        let _lane=send_lane(account);
-        self.complete(account,id)?;
+    fn routes(&self, account: i32, id: &str) -> Result<Vec<String>> {
+        let _lane = self.store.groups.lane(account);
+        self.complete(account, id)?;
         Ok(self.store.read_chat(account,|db|db.prepare_cached(
             "SELECT DISTINCT member_key FROM mail_chat_copies WHERE chat_id=?1 AND state='waiting'")
             .map_err(sql)?.query_map([id],|r|r.get(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<String>>>().map_err(sql))?)
     }
 
-    pub(super) fn wake(&self,account:i32,id:&str){
-        let home=self.clone();
-        let id=id.to_owned();
-        let attempt=tokio::spawn(async move {
-            let mut delay=1;
-            let keys=loop {
-                let (job,chat)=(home.clone(),id.clone());
-                match tokio::task::spawn_blocking(move||job.routes(account,&chat)).await {
-                    Ok(Ok(keys))=>break keys,
-                    error=>tracing::warn!(?error,"group change will be retried"),
-                }
-                tokio::time::sleep(Duration::from_secs(delay)).await;
-                delay=(2*delay).min(300);
-            };
-            let waits:Vec<_>=keys.into_iter().map(|key|home.start((account,id.clone(),key))).collect();
-            for wait in waits {let _=wait.await;}
-        });
-        // The detached tasks own all work, even after a timeout or disconnect.
-        tokio::runtime::Handle::current().block_on(async {
-            let _=tokio::time::timeout(Duration::from_millis(150),attempt).await;
-        });
+    pub(super) fn wake(&self, account: i32, id: &str) {
+        let home = self.clone();
+        let id = id.to_owned();
+        // Finish the list before starting the delivery deadline. This is
+        // already on a blocking thread which survives a client disconnect.
+        match self.routes(account, &id) {
+            Ok(keys) => {
+                let waits: Vec<_> = keys.into_iter()
+                    .map(|key| self.start((account, id.clone(), key)))
+                    .collect();
+                tokio::runtime::Handle::current().block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        for wait in waits { let _ = wait.await; }
+                    }).await;
+                });
+            }
+            Err(error) => {
+                tracing::warn!(%error, "group change will be retried");
+                tokio::spawn(async move {
+                    let mut delay = 1;
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                        let (job, chat) = (home.clone(), id.clone());
+                        match tokio::task::spawn_blocking(move || job.routes(account, &chat)).await {
+                            Ok(Ok(keys)) => {
+                                for key in keys {
+                                    drop(home.start((account, id.clone(), key)));
+                                }
+                                return;
+                            }
+                            error => tracing::warn!(?error, "group change will be retried"),
+                        }
+                        delay = (2 * delay).min(300);
+                    }
+                });
+            }
+        }
     }
 
-    fn start(&self,route:Route)->oneshot::Receiver<()> {
-        let (done,wait)=oneshot::channel();
-        let mut active=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner);
-        let sender=active.entry(route.clone()).or_insert_with(||{
-            let (sender,rx)=mpsc::unbounded_channel();
-            let home=self.clone();
-            tokio::spawn(async move{home.run(route,rx).await});
+    fn start(&self, route: Route) -> oneshot::Receiver<()> {
+        let (done, wait) = oneshot::channel();
+        let mut active = self
+            .store
+            .groups
+            .active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let sender = active.entry(route.clone()).or_insert_with(|| {
+            let (sender, rx) = mpsc::unbounded_channel();
+            let home = self.clone();
+            tokio::spawn(async move { home.run(route, rx).await });
             sender
         });
-        let _=sender.send(done);
+        let _ = sender.send(done);
         wait
     }
 
-    async fn run(&self,route:Route,mut rx:mpsc::UnboundedReceiver<Done>){
-        let mut delay=1;
+    async fn run(&self, route: Route, mut rx: mpsc::UnboundedReceiver<Done>) {
+        let mut delay = 1;
+        let mut callers = Vec::new();
         loop {
-            let mut callers=Vec::new();
-            while let Ok(done)=rx.try_recv(){callers.push(done)}
-            let (home,key)=(self.clone(),route.clone());
-            let result=tokio::task::spawn_blocking(move||home.drain(&key)).await;
-            let waiting=match result {
-                Ok(Ok(waiting))=>waiting,
-                error=>{
-                    tracing::warn!(?error,"group delivery will be retried");
+            while let Ok(done) = rx.try_recv() {
+                callers.push(done)
+            }
+            let (home, key) = (self.clone(), route.clone());
+            let result = tokio::task::spawn_blocking(move || home.drain(&key)).await;
+            let waiting = match result {
+                Ok(Ok(waiting)) => waiting,
+                error => {
+                    tracing::warn!(?error, "group delivery will be retried");
                     true
                 }
             };
-            for done in callers {let _=done.send(());}
+            for done in callers.drain(..) {
+                let _ = done.send(());
+            }
             if !waiting {
-                let mut active=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner);
-                if rx.is_empty(){
+                let mut active = self
+                    .store
+                    .groups
+                    .active
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if rx.is_empty() {
                     active.remove(&route);
-                    return
+                    return;
                 }
-                continue
+                continue;
             }
             #[cfg(test)]
-            self.store.groups.timers.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            tokio::select!{
+            self.store
+                .groups
+                .timers
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::select! {
                 Some(done)=rx.recv()=>{
                     delay=1;
-                    // Keep the caller until this pass finishes.
-                    if let Some(sender)=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner).get(&route){
-                        let _=sender.send(done);
-                    }
+                    callers.push(done);
                 }
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(300)
             }
             #[cfg(test)]
-            self.store.groups.timers.fetch_sub(1,std::sync::atomic::Ordering::Relaxed);
+            self.store
+                .groups
+                .timers
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
-    fn oldest(&self,(account,id,key):&Route)->Result<Option<Parcel>>{
+    fn oldest(&self, (account, id, key): &Route) -> Result<Option<Parcel>> {
         #[cfg(test)]
-        self.store.groups.passes.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        self.store
+            .groups
+            .passes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.read_chat(*account,|db|{
             let mut stmt=db.prepare_cached(
                 "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash
@@ -155,18 +213,22 @@ impl Home {
         })?)
     }
 
-    fn drain(&self,route:&Route)->Result<bool>{
-        let (account,id,key)=route;
+    fn drain(&self, route: &Route) -> Result<bool> {
+        let (account, id, key) = route;
         loop {
-            let _delivery=handover(*account).read().unwrap_or_else(PoisonError::into_inner);
-            let Some(parcel)=self.oldest(route)? else{return Ok(false)};
-            let outcome=self.receive(key,&parcel)?;
+            let _delivery = self.store.groups.handover(*account)
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(parcel) = self.oldest(route)? else {
+                return Ok(false);
+            };
+            let outcome = self.receive(key, &parcel)?;
             checkpoint("receipt");
-            let state=match outcome {
-                Outcome::Filed=>None,
-                Outcome::Later=>return Ok(true),
-                Outcome::Dropped=>Some("dropped"),
-                Outcome::Gone=>Some("gone"),
+            let state = match outcome {
+                Outcome::Filed => None,
+                Outcome::Later => return Ok(true),
+                Outcome::Dropped => Some("dropped"),
+                Outcome::Gone => Some("gone"),
             };
             self.store.with_mail_tx(*account,false,&account_id_to_setid(*account),|tx|{
                 let db=tx.tx();
@@ -181,7 +243,7 @@ impl Home {
         }
     }
 
-    fn receipt(&self,account:i32,id:&str,line:&str)->Result<bool>{
+    fn receipt(&self, account: i32, id: &str, line: &str) -> Result<bool> {
         Ok(self.store.read_chat(account,|db|db.query_row(
             "SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
             params![id,line],|r|r.get(0)).map_err(sql))?)
@@ -189,60 +251,105 @@ impl Home {
 
     // This boundary knows only the home list, the addressed store and the
     // packet. In particular it never opens the author's mail store.
-    fn receive(&self,key:&str,p:&Parcel)->Result<Outcome>{
-        let id=&p.chat.id;
-        let line=public_id(&p.actor.key,&p.sent);
-        let receiver={
-            let db=self.conn()?;
-            let Some(m)=member(&db,"chat_key",key)? else {
-                if removed(&db,key)?{return Ok(Outcome::Gone)}
+    fn receive(&self, key: &str, p: &Parcel) -> Result<Outcome> {
+        let id = &p.chat.id;
+        let line = public_id(&p.actor.key, &p.sent);
+        let receiver = {
+            let db = self.conn()?;
+            let Some(m) = member(&db, "chat_key", key)? else {
+                if removed(&db, key)? {
+                    return Ok(Outcome::Gone);
+                }
                 tracing::warn!("unknown group recipient key, check accounts database");
-                return Ok(Outcome::Later)
+                return Ok(Outcome::Later);
             };
             m
         };
-        if self.receipt(receiver.account,id,&line)?{return Ok(Outcome::Filed)}
-        let Some(hash)=p.hash.as_deref() else{return Ok(Outcome::Dropped)};
-        let (sender,list)={
-            let db=self.conn()?;
-            if removed(&db,&p.actor.key)?{return Ok(Outcome::Dropped)}
-            (member(&db,"chat_key",&p.actor.key)?,List::read(&db,id)?)
+        if self.receipt(receiver.account, id, &line)? {
+            return Ok(Outcome::Filed);
+        }
+        let Some(hash) = p.hash.as_deref() else {
+            return Ok(Outcome::Dropped);
         };
-        let (Some(sender),Some(list))=(sender,list) else{
+        let (sender, list) = {
+            let db = self.conn()?;
+            if removed(&db, &p.actor.key)? {
+                return Ok(Outcome::Dropped);
+            }
+            (member(&db, "chat_key", &p.actor.key)?, List::read(&db, id)?)
+        };
+        let (Some(sender), Some(list)) = (sender, list) else {
             tracing::warn!("missing group or author, check accounts database");
-            return Ok(Outcome::Later)
+            return Ok(Outcome::Later);
         };
-        let rev=p.revision;
-        if list.revision<rev{return Ok(Outcome::Later)}
-        if !list.seats.iter().any(|s|s.key==key && s.joined<=rev && s.left.is_none_or(|l|l==rev))
-            || !list.seats.iter().any(|s|s.key==sender.key && s.joined<=rev && s.left.is_none_or(|l|l>=rev)){
-            return Ok(Outcome::Dropped)
+        let rev = p.revision;
+        if list.revision < rev {
+            return Ok(Outcome::Later);
         }
-        if !tokio::runtime::Handle::current().block_on(admitted(&self.domains,&sender,&receiver.address,Some(&receiver)))?{
-            return Ok(Outcome::Later)
+        if !list
+            .seats
+            .iter()
+            .any(|s| s.key == key && s.joined <= rev && s.left.is_none_or(|l| l == rev))
+            || !list
+                .seats
+                .iter()
+                .any(|s| s.key == sender.key && s.joined <= rev && s.left.is_none_or(|l| l >= rev))
+        {
+            return Ok(Outcome::Dropped);
         }
-        let blob=mds::blob::from_hex(hash).ok_or_else(||anyhow!("bad group message hash"))?;
-        let raw=self.store.mds().get_blob(&blob)?;
-        if receiver.quota>0 && raw.len() as u64>receiver.quota{return Ok(Outcome::Dropped)}
-        let pins=if p.files.is_empty(){None}else{
-            let service=self.store.files().ok_or(FileError::Unavailable)?;
-            let set=self.store.account_set(receiver.account)?;
-            let handle=tokio::runtime::Handle::current();
-            match handle.block_on(service.take(set,files::owner(key),&p.files)){
-                Ok(pins)=>Some(pins),
-                Err(_) if handle.block_on(service.missing(&p.files))=>return Ok(Outcome::Dropped),
-                Err(e)=>return Err(e.into())
+        if !tokio::runtime::Handle::current().block_on(admitted(
+            &self.domains,
+            &sender,
+            &receiver.address,
+            Some(&receiver),
+        ))? {
+            return Ok(Outcome::Later);
+        }
+        let blob = mds::blob::from_hex(hash).ok_or_else(|| anyhow!("bad group message hash"))?;
+        let raw = self.store.mds().get_blob(&blob)?;
+        if receiver.quota > 0 && raw.len() as u64 > receiver.quota {
+            return Ok(Outcome::Dropped);
+        }
+        let pins = if p.files.is_empty() {
+            None
+        } else {
+            let service = self.store.files().ok_or(FileError::Unavailable)?;
+            let set = self.store.account_set(receiver.account)?;
+            let handle = tokio::runtime::Handle::current();
+            match handle.block_on(service.take(set, files::owner(key), &p.files)) {
+                Ok(pins) => Some(pins),
+                Err(_) if handle.block_on(service.missing(&p.files)) => {
+                    return Ok(Outcome::Dropped);
+                }
+                Err(e) => return Err(e.into()),
             }
         };
-        let message=import(blob,&parse(&raw)?,datetime::Utc::now().timestamp_millis());
-        let stamp=Stamp{sender:&p.actor,sent_id:&p.sent,parent:p.parent.as_deref(),change:p.event.as_ref(),request:None,revision:Some(rev)};
-        let result=self.store.file_line(receiver.account,receiver.quota,&p.chat,&line,&message,&p.files,false,
-            |db,seq|stamp.write(db,id,seq,receiver.account));
-        if let Some(pins)=pins{tokio::runtime::Handle::current().block_on(pins.finish());}
-        match result{
-            Ok(_)=>Ok(Outcome::Filed),
-            Err(e) if matches!(e.downcast_ref(),Some(Refusal::OverQuota))=>Ok(Outcome::Later),
-            Err(e)=>Err(e)
+        let message = import(blob, &parse(&raw)?, datetime::Utc::now().timestamp_millis());
+        let stamp = Stamp {
+            sender: &p.actor,
+            sent_id: &p.sent,
+            parent: p.parent.as_deref(),
+            change: p.event.as_ref(),
+            request: None,
+            revision: Some(rev),
+        };
+        let result = self.store.file_line(
+            receiver.account,
+            receiver.quota,
+            &p.chat,
+            &line,
+            &message,
+            &p.files,
+            false,
+            |db, seq| stamp.write(db, id, seq, receiver.account),
+        );
+        if let Some(pins) = pins {
+            tokio::runtime::Handle::current().block_on(pins.finish());
+        }
+        match result {
+            Ok(_) => Ok(Outcome::Filed),
+            Err(e) if matches!(e.downcast_ref(), Some(Refusal::OverQuota)) => Ok(Outcome::Later),
+            Err(e) => Err(e),
         }
     }
 }

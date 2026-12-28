@@ -26,7 +26,7 @@ use crate::{
 };
 
 mod groups;
-pub(crate) use groups::{Queues,resume};
+pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query};
 
@@ -243,7 +243,7 @@ pub(super) async fn create(
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
         return Err(invalid("Chat create accepts only the chat property.").into());
     }
-    if let Some(answer)=groups::create(db,store,domains,account,&entry[PROPERTY]).await {
+    if let Some(answer) = groups::create(db, store, domains, account, &entry[PROPERTY]).await {
         return answer;
     }
     let request: Request = serde_json::from_value(entry[PROPERTY].clone()).map_err(|_| {
