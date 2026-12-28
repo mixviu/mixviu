@@ -1841,6 +1841,9 @@ pub(crate) struct HandlerEntry {
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
     is_async: bool,
+    /// The file that registered the handler, as `MixFunction::def_file` is
+    /// for a function. The body runs with it as `ctx.current_file`.
+    def_file: Option<std::rc::Rc<str>>,
 }
 
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
@@ -7595,7 +7598,11 @@ impl Evaluator {
             let fn_depth = self.ctx.function_depth;
             let call_frames_floor = self.ctx.call_frames.len();
             let baseline_line = self.ctx.current_line;
-            let baseline_file = self.ctx.current_file.clone();
+            // A new activation has no file of its own. Run the body in the
+            // file that registered it, so that a relative `require` and an
+            // error's position are the same as at the top level.
+            let baseline_file =
+                std::mem::replace(&mut self.ctx.current_file, entry.def_file.clone());
             let slot_len = self.ctx.var_slot_cache.len();
             let slot_f64_len = self.ctx.var_slot_cache_f64.len();
             let address_floor = self.ctx.address_stack.len();
@@ -7734,9 +7741,9 @@ impl Evaluator {
                     // A panic inside a function skips call_function's
                     // line/file restore bracket — rewind both so later
                     // handlers don't inherit the panicked callee's
-                    // context (codex C3 review).
+                    // context (codex C3 review). The file is restored
+                    // below, for every arm.
                     self.ctx.current_line = baseline_line;
-                    self.ctx.current_file = baseline_file;
                     self.ctx.var_slot_cache.truncate(slot_len);
                     self.ctx.var_slot_cache_f64.truncate(slot_f64_len);
                     self.ctx.address_stack.truncate(address_floor);
@@ -7744,6 +7751,8 @@ impl Evaluator {
                     self.ctx.require_stack.truncate(require_floor);
                 }
             }
+
+            self.ctx.current_file = baseline_file;
 
             // Restore the dispatch-scoped global $event (all arms,
             // including panic — the rewind above does not know about it).
@@ -11112,6 +11121,7 @@ impl Evaluator {
                         doc: doc.clone(),
                         kind: *kind,
                         is_async: *is_async,
+                        def_file: self.ctx.current_file.clone(),
                     };
                     if entry.is_async {
                         // Surface Class C registration in the journal so
@@ -19754,6 +19764,7 @@ mod chain_class_tests {
             doc: None,
             kind: None,
             is_async,
+            def_file: None,
         }
     }
 
