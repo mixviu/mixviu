@@ -1595,10 +1595,21 @@ fn window_menu_key_keeps_other_chords_and_the_agents_keys_apart() {
     );
     m.f.pump_for(60);
     assert_eq!(m.f.b.state.key_codes[other..], [10, 10]);
+    m.key("Escape", "tap");
+    m.expect(false);
+    // The agent's 9 went up; the person's is still the menu's.
+    m.key("9", "release");
+    m.f.pump_for(60);
+    assert_eq!(m.focused(), m.window["id"]);
+    assert_eq!(m.f.a.state.key_codes.len(), codes);
+
+    // Super+Shift+M brings the last minimised window back, but not from under a menu.
     m.f.bus
         .call(COMP, "comp.window.minimize", target(&m.f.row("b")));
+    m.f.focus("a", true);
     m.f.pump_for(60);
     assert_eq!(m.f.row("b")["minimized"], true);
+    m.open();
     let restore = |m: &mut KeyMenu| {
         for (key, action) in [
             ("Super_L", "press"),
@@ -1616,11 +1627,6 @@ fn window_menu_key_keeps_other_chords_and_the_agents_keys_apart() {
     assert_eq!(m.records().len(), m.events, "the menu stays open");
     m.key("Escape", "tap");
     m.expect(false);
-    // The agent's 9 went up; the person's is still the menu's.
-    m.key("9", "release");
-    m.f.pump_for(60);
-    assert_eq!(m.focused(), m.window["id"]);
-    assert_eq!(m.f.a.state.key_codes.len(), codes);
     restore(&mut m);
     assert_eq!(m.f.row("b")["minimized"], false);
 }
