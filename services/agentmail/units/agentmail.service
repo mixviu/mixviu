@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# agentmail in a user's own session (a user unit, `systemctl --user`), beside
+# that user's agentd: the `agentmail` Bus service. Settings and state are in the
+# user's XDG dirs: ~/.config/mix/agentmail/%H.conf.mix and
+# ~/.local/state/mix/agentmail-%H.
+[Unit]
+Description=MixViu mailboxes for agents (agentmail)
+Documentation=https://github.com/mixviu/mixviu/tree/main/services/agentmail
+# The broker may be the system noded.service, which a user unit cannot order
+# after or want; `mix --serve` keeps retrying until the broker answers.
+After=noded.service agentd.service
+ConditionPathExists=%h/.config/mix/agentmail/%H.conf.mix
+
+[Service]
+Type=simple
+Environment=MIX_AGENTMAIL_CONF=%h/.config/mix/agentmail/%H.conf.mix
+Environment=MIX_AGENTMAIL_STATE=%h/.local/state/mix/agentmail-%H
+# As for agentd: made as that user, never through a symlink, then 0700.
+ExecStartPre=/usr/bin/mkdir -p %h/.local/state/mix/agentmail-%H
+ExecStartPre=/usr/bin/test ! -L %h/.local/state/mix/agentmail-%H
+ExecStartPre=/usr/bin/test -O %h/.local/state/mix/agentmail-%H
+ExecStartPre=/usr/bin/chmod 0700 %h/.local/state/mix/agentmail-%H
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/agentmail/agentmail.mix --name agentmail
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

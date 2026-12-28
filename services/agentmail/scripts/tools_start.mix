@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- version: 0.1.0
+-- What agentd starts as the tool server of an agent with a mailbox:
+--   mcp: {argv: ["<prefix>/bin/mix", "<prefix>/lib/agentmail/tools_start.mix"]}
+-- It becomes tools.mix under the Bus name of its session. The name is new for
+-- each process, so agentmail can tell a second try of a turn from the first.
+$session = env("MIX_AGENT_SESSION", "")
+if not re_match($session, "^[a-z0-9]{4,12}$") then
+  eprint("agentmail tools: MIX_AGENT_SESSION holds no session")
+  exit(2)
+end
+exec_argv([mix_path("prefix", "bin/mix"), "--serve", dirname(realpath(script_path())) .. "/tools.mix",
+  "--name", "mcp-s-" .. $session .. "-" .. slice(replace(uuid(), "-", ""), 0, 8)])
