@@ -476,6 +476,8 @@ impl Home {
             return Ok(reject("topic"));
         }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
+        let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
+        let denied = || result("later", "notAllowed");
         let now = now_ms();
         let _people = self.store.groups.peers.people.lock().unwrap();
         let target = {
@@ -488,12 +490,14 @@ impl Home {
                 return Ok(result("later", "rate"));
             }
             db.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)", params![wire.from.key, now])?;
-            match check_person(&db, &wire.from)? {
-                Err("rate") => return Ok(result("later", "rate")),
-                Err(code) => return Ok(reject(code)),
-                Ok(()) => {}
+            let binding = check_person(&db, &wire.from)?;
+            if let Err(code) = binding {
+                if !allowed { return Ok(denied()); }
+                if code == "rate" { return Ok(result("later", "rate")); }
+                return Ok(reject(code));
             }
             let Some(m) = member(&db, "chat_key", key)? else {
+                if !allowed { return Ok(denied()); }
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
                     params![key,domain(to)],|r|r.get::<_,bool>(0))?;
                 return Ok(if gone {
@@ -505,7 +509,7 @@ impl Home {
             m
         };
         if full_key(key, &target.address) != to {
-            return Ok(reject("target"));
+            return Ok(if allowed { reject("target") } else { denied() });
         }
         let chat = Chat {
             id: id.to_string(),
@@ -514,11 +518,6 @@ impl Home {
         };
         let line = wire.id.to_string();
         let filed = result("filed", "ok");
-        if let Some(existing) = self.store.chat(target.account, &chat.id)?
-            && (existing.peer_key != chat.peer_key || existing.topic != chat.topic)
-        {
-            return Ok(reject("chat"));
-        }
         if self
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
@@ -526,8 +525,13 @@ impl Home {
             remember(&*self.conn()?, &wire.from)?;
             return Ok(filed);
         }
-        if !self.policy(&target.address, &wire.from.email)? {
-            return Ok(result("later", "notAllowed"));
+        if !allowed {
+            return Ok(denied());
+        }
+        if let Some(existing) = self.store.chat(target.account, &chat.id)?
+            && (existing.peer_key != chat.peer_key || existing.topic != chat.topic)
+        {
+            return Ok(reject("chat"));
         }
         if target.locked {
             return Ok(result("later", "locked"));
