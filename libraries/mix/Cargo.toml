@@ -11,6 +11,7 @@ license = "MIT"
 name = "mix"
 
 [features]
+lab-host-probe = []
 default = []
 json = ["dep:jaq-core", "dep:jaq-std", "dep:jaq-json"]
 regex = ["dep:regex"]

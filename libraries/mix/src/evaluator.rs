@@ -8995,6 +8995,16 @@ impl Evaluator {
         self.globals.borrow().extensions.keys().cloned().collect()
     }
 
+    #[cfg(feature = "lab-host-probe")]
+    pub fn register_lab_host_probe(&mut self) {
+        let globals = Rc::downgrade(&self.globals);
+        self.register("lab_worker", sync_ext(move |args| {
+            let globals = globals.upgrade().expect("probe evaluator alive");
+            let result = globals.borrow_mut().native_events.lab_worker(&args);
+            result
+        }));
+    }
+
     /// Get the current Bus address stack.
     pub fn address_stack(&self) -> &[String] {
         &self.ctx.address_stack

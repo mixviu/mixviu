@@ -86,6 +86,7 @@ quickstart = []
 test-hooks = []
 # The service profile: builtins only `mixd` carries (engine-split decision).
 service-builtins = ["mix/dkim", "mix/serde", "mix/markdown", "mix/datastar", "mix/xml", "mix/yaml", "mix/mime", "mix/dns"]
+lab-host-probe = ["mix/lab-host-probe"]
 # Bus-citizen serving (`mixd serve`, legacy `--serve`). Without it, `mix
 # --serve` re-executes under mixd.
 serve = []

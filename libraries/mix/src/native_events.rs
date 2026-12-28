@@ -165,6 +165,8 @@ impl Families {
             "net.changed" => self.net,
             "uevent.received" => self.net,
             "audio.changed" => self.audio,
+            #[cfg(feature = "lab-host-probe")]
+            "lab.worker" => self.net,
             _ => false,
         }
     }
@@ -843,6 +845,8 @@ pub(crate) fn json_value(v: serde_json::Value) -> Value {
 static NEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct NativeEvents {
+    #[cfg(feature = "lab-host-probe")]
+    lab_workers: Vec<lab_host_probe::Worker>,
     #[cfg(target_os = "linux")]
     uevent_senders: BTreeMap<String, std::os::fd::OwnedFd>,
     timers: BTreeMap<String, crate::timers::Source>,
@@ -869,6 +873,8 @@ pub(crate) struct NativeEvents {
 impl Default for NativeEvents {
     fn default() -> Self {
         NativeEvents {
+            #[cfg(feature = "lab-host-probe")]
+            lab_workers: Vec::new(),
             #[cfg(target_os = "linux")]
             uevent_senders: BTreeMap::new(),
             timers: BTreeMap::new(),
@@ -1628,6 +1634,8 @@ impl NativeEvents {
     }
 
     pub fn close(&mut self) {
+        #[cfg(feature = "lab-host-probe")]
+        self.lab_workers.clear();
         #[cfg(feature = "ws")]
         let dropped_sockets;
         {
@@ -1681,6 +1689,10 @@ impl Drop for NativeEvents {
         self.close();
     }
 }
+
+#[cfg(feature = "lab-host-probe")]
+#[path = "../../../lab/remoted-host-probe/worker.rs"]
+mod lab_host_probe;
 
 /// Class C recv parking slot; Drop clears it so a cancelled wait never
 /// wedges the source in the parked state.

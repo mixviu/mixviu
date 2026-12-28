@@ -27,6 +27,7 @@ path = "../arena_commit.rs"
 # the broker). Each is its component's library `main`.
 default = ["noded", "settingsd", "editd", "monitord", "dnsd", "blobd", "hostd", "mixtrayd", "maild", "webd"]
 maild = ["dep:maild"]
+lab-host-probe = ["mix-shell/lab-host-probe"]
 webd = ["dep:webd"]
 indexd = ["dep:indexd"]
 monitord = ["dep:monitord"]

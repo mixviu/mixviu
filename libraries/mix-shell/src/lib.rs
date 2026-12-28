@@ -1991,6 +1991,8 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                     identity.clone(),
                 ).with_bus(supervised.clone()),
             ));
+            #[cfg(feature = "lab-host-probe")]
+            eval.register_lab_host_probe();
             repl::register_ai_extensions(&mut eval);
             if !no_prelude {
                 // The serve-evaluator builder returns an Evaluator, not a

@@ -1,0 +1,24 @@
+-- host: mixd
+$workers = {}
+on lab.start
+  $id = lab_worker("start")
+  $workers[to_string($id)] = {seen: 0, tick: 0, terminal: nil}
+  reply(0, {id: $id})
+end
+
+on lab.control
+  reply(0, {sent: lab_worker($event.args.action, $event.args.id)})
+end
+
+on lab.worker
+  $id = $event.args.watch
+  for each $change in $event.args.changes
+    $workers[$id].seen = $workers[$id].seen + 1
+    $workers[$id].tick = $change.tick
+  end
+  if $event.args.closed != nil then $workers[$id].terminal = $event.args.closed end
+end
+
+on rel.state
+  reply(0, $workers)
+end

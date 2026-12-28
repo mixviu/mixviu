@@ -94,14 +94,18 @@ struct Citizen {
 
 impl Citizen {
     fn spawn(bin: &Path, dir: &Dir, node_conf: &Path, script: &Path) -> Citizen {
+        Self::spawn_as(bin, "--serve", dir, node_conf, script)
+    }
+
+    fn spawn_as(bin: &Path, verb: &str, dir: &Dir, node_conf: &Path, script: &Path) -> Citizen {
         let stderr = File::create(dir.0.path().join("citizen.stderr")).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args([
-            "--no-prelude",
-            "--serve",
+            verb,
             script.to_str().unwrap(),
             "--name",
             SVC,
+            "--no-prelude",
         ])
         .env("MIX_NODE_CONFIG", node_conf)
         .env("MIX_ETC", dir.0.path())
@@ -148,6 +152,9 @@ impl Citizen {
         panic!("citizen did not exit within {timeout:?}");
     }
 }
+
+#[path = "../../../lab/remoted-host-probe/check.rs"]
+mod host_probe;
 
 impl Drop for Citizen {
     fn drop(&mut self) {

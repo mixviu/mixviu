@@ -1,0 +1,7 @@
+fn run_step($args)
+  $r = run_argv($args, {timeout: 1800, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end
+
+run_step(["cargo", "build", "--locked", "-p", "mixd", "--no-default-features", "--features", "lab-host-probe"])
+run_step(["cargo", "test", "--locked", "-p", "mix", "--test", "serve_reload_lifecycle", "remoted_host_probe", "--", "--nocapture"])
