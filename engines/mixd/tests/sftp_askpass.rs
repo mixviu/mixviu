@@ -19,7 +19,8 @@ impl Drop for Scratch {
 
 #[test]
 fn installed_engine_dispatches_native_ssh_askpass() {
-    let root = Scratch(std::env::temp_dir().join(format!("mixd-askpass-test-{}", std::process::id())));
+    let root =
+        Scratch(std::env::temp_dir().join(format!("mixd-askpass-test-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     let address = root.0.join("ask");
     let listener = UnixListener::bind(&address).unwrap();
@@ -41,7 +42,9 @@ fn installed_engine_dispatches_native_ssh_askpass() {
     let (mut stream, _) = loop {
         match listener.accept() {
             Ok(accepted) => break accepted,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => {
@@ -51,7 +54,9 @@ fn installed_engine_dispatches_native_ssh_askpass() {
             }
         }
     };
-    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     let mut request = String::new();
     stream.read_to_string(&mut request).unwrap();
     assert_eq!(request, format!("{token}\nfixture host-key prompt"));

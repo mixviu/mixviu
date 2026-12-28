@@ -104,7 +104,11 @@ fn rewrite(args: &[OsString]) -> Option<Vec<OsString>> {
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     if let Some(ok) = remote::sftp::askpass(&args) {
-        return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     mix_shell::register_build_snapshot();
     // A mix -> mixd handoff marks the environment so a shell-profile binary

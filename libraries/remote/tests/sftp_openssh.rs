@@ -358,15 +358,20 @@ fn wait_for(mut ready: impl FnMut() -> bool) {
 }
 
 fn ssh_processes() -> usize {
+    ssh_pids().len()
+}
+
+fn ssh_pids() -> Vec<PathBuf> {
     fs::read_dir("/proc")
         .unwrap()
         .filter_map(|entry| {
-            let name = entry.ok()?.file_name();
-            name.to_str()?.parse::<u32>().ok()?;
-            fs::read_link(Path::new("/proc").join(name).join("exe")).ok()
+            let path = entry.ok()?.path();
+            fs::read_link(path.join("exe"))
+                .ok()?
+                .ends_with("ssh")
+                .then_some(path)
         })
-        .filter(|exe| exe.ends_with("ssh"))
-        .count()
+        .collect()
 }
 
 struct Scratch(PathBuf);
@@ -762,8 +767,10 @@ fn cancelled_transfers(provider: &SftpProvider, port: u16, root: &Path) {
     let mut working =
         session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
     let mut listing = working.list(&remote_path(root), &step()).unwrap();
+    let children = ssh_pids();
+    assert_eq!(children.len(), 1);
     drop(working);
-    wait_for(|| ssh_processes() == 0);
+    wait_for(|| children.iter().all(|pid| !pid.exists()));
     assert!(matches!(
         listing.next_page(
             PageBudget {
@@ -933,9 +940,10 @@ fn exercise(root: &Path) {
             fs::read_to_string(root.join("cross-rejected")).unwrap(),
             "refused"
         );
-        assert_eq!(ssh_processes(), 2);
+        let children = ssh_pids();
+        assert_eq!(children.len(), 2);
         drop(dropped);
-        wait_for(|| ssh_processes() == 1);
+        wait_for(|| children.iter().filter(|pid| pid.exists()).count() == 1);
         pending
     });
     assert_eq!(fs::read_to_string(&known).unwrap(), "");
