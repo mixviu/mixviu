@@ -182,6 +182,8 @@ impl Home {
     }
 }
 
+mod queue;
+pub(crate) use queue::{Queues,resume};
 mod send;
 pub(super) use send::create;
 
@@ -228,9 +230,11 @@ struct Stamp<'a>{
 }
 
 impl Stamp<'_> {
-    fn write(&self,db:&Connection,id:&str,seq:i64)->mds::Result<()> {
+    fn write(&self,db:&Connection,id:&str,seq:i64,account:i32)->mds::Result<()> {
+        let mut sender=json!(self.sender);
+        if self.request.is_some(){sender["account"]=json!(account)}
         db.execute("INSERT INTO mail_chat_line_info(chat_id,seq,sender,sent_id,revision,event,request)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,serde_json::to_string(self.sender).map_err(sql)?,
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,sender.to_string(),
             self.sent_id,self.revision,self.change.map(serde_json::to_string).transpose().map_err(sql)?,self.request]).map_err(sql)?;
         if let Some(parent)=self.parent {
             db.execute("INSERT OR IGNORE INTO mail_chat_links SELECT ?1,chat_id FROM mail_chats WHERE chat_id=?2",params![id,parent]).map_err(sql)?;

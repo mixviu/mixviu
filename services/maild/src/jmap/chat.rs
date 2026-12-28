@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod groups;
+pub(crate) use groups::{Queues,resume};
 mod methods;
 pub(super) use methods::{call, mixed_query};
 

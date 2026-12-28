@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use std::collections::HashMap;
+use tokio::sync::{mpsc,oneshot};
+
+type Route=(i32,String,String);
+type Done=oneshot::Sender<()>;
+
+#[derive(Default)]
+pub(crate) struct Queues {
+    active:Mutex<HashMap<Route,mpsc::UnboundedSender<Done>>>,
+}
+
+pub(crate) fn resume(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,pending:Vec<(i32,String)>){
+    for (account,id) in pending {
+        let home=Home{db:db.conn.clone(),store:store.clone(),domains:domains.clone()};
+        tokio::task::spawn_blocking(move ||home.wake(account,&id));
+    }
+}
+
+struct Parcel {
+    chat:Chat,
+    seq:i64,
+    actor:Person,
+    sent:String,
+    revision:i64,
+    event:Option<Change>,
+    parent:Option<String>,
+    hash:Option<String>,
+    files:Vec<ChatFile>,
+}
+
+enum Outcome { Filed, Later, Dropped, Gone }
+
+impl Home {
+    fn routes(&self,account:i32,id:&str)->Result<Vec<String>>{
+        let _lane=send_lane(account);
+        self.complete(account,id)?;
+        Ok(self.store.read_chat(account,|db|db.prepare_cached(
+            "SELECT DISTINCT member_key FROM mail_chat_copies WHERE chat_id=?1 AND state='waiting'")
+            .map_err(sql)?.query_map([id],|r|r.get(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<String>>>().map_err(sql))?)
+    }
+
+    pub(super) fn wake(&self,account:i32,id:&str){
+        let home=self.clone();
+        let id=id.to_owned();
+        let attempt=tokio::spawn(async move {
+            let mut delay=1;
+            let keys=loop {
+                let (job,chat)=(home.clone(),id.clone());
+                match tokio::task::spawn_blocking(move||job.routes(account,&chat)).await {
+                    Ok(Ok(keys))=>break keys,
+                    error=>tracing::warn!(?error,"group change will be retried"),
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                delay=(2*delay).min(300);
+            };
+            let waits:Vec<_>=keys.into_iter().map(|key|home.start((account,id.clone(),key))).collect();
+            for wait in waits {let _=wait.await;}
+        });
+        // The detached tasks own all work, even after a timeout or disconnect.
+        tokio::runtime::Handle::current().block_on(async {
+            let _=tokio::time::timeout(Duration::from_millis(150),attempt).await;
+        });
+    }
+
+    fn start(&self,route:Route)->oneshot::Receiver<()> {
+        let (done,wait)=oneshot::channel();
+        let mut active=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let sender=active.entry(route.clone()).or_insert_with(||{
+            let (sender,rx)=mpsc::unbounded_channel();
+            let home=self.clone();
+            tokio::spawn(async move{home.run(route,rx).await});
+            sender
+        });
+        let _=sender.send(done);
+        wait
+    }
+
+    async fn run(&self,route:Route,mut rx:mpsc::UnboundedReceiver<Done>){
+        let mut delay=1;
+        loop {
+            let mut callers=Vec::new();
+            while let Ok(done)=rx.try_recv(){callers.push(done)}
+            let (home,key)=(self.clone(),route.clone());
+            let result=tokio::task::spawn_blocking(move||home.drain(&key)).await;
+            let waiting=match result {
+                Ok(Ok(waiting))=>waiting,
+                error=>{
+                    tracing::warn!(?error,"group delivery will be retried");
+                    true
+                }
+            };
+            for done in callers {let _=done.send(());}
+            if !waiting {
+                let mut active=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner);
+                if rx.is_empty(){
+                    active.remove(&route);
+                    return
+                }
+                continue
+            }
+            tokio::select!{
+                Some(done)=rx.recv()=>{
+                    delay=1;
+                    // Keep the caller until this pass finishes.
+                    if let Some(sender)=self.store.groups.active.lock().unwrap_or_else(PoisonError::into_inner).get(&route){
+                        let _=sender.send(done);
+                    }
+                }
+                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(300)
+            }
+        }
+    }
+
+    fn oldest(&self,(account,id,key):&Route)->Result<Option<Parcel>>{
+        Ok(self.store.read_chat(*account,|db|{
+            let mut stmt=db.prepare_cached(
+                "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash
+                 FROM mail_chat_copies q JOIN mail_chats c USING(chat_id)
+                 JOIN mail_chat_line_info i USING(chat_id,seq)
+                 JOIN mail_chat_lines l USING(chat_id,seq)
+                 LEFT JOIN mail_chat_links p USING(chat_id) LEFT JOIN item b ON b.id=l.item_id
+                 WHERE q.chat_id=?1 AND q.member_key=?2 AND q.state='waiting' ORDER BY q.seq LIMIT 1").map_err(sql)?;
+            let mut rows=stmt.query(params![id,key]).map_err(sql)?;
+            let Some(r)=rows.next().map_err(sql)? else{return Ok(None)};
+            let seq=r.get(1).map_err(sql)?;
+            Ok(Some(Parcel{
+                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:String::new()},
+                seq,actor:serde_json::from_str(&r.get::<_,String>(2).map_err(sql)?).map_err(sql)?,
+                sent:r.get(3).map_err(sql)?,revision:r.get(4).map_err(sql)?,
+                event:r.get::<_,Option<String>>(5).map_err(sql)?.as_deref().map(serde_json::from_str).transpose().map_err(sql)?,
+                parent:r.get(6).map_err(sql)?,hash:r.get(7).map_err(sql)?,
+                files:crate::mailstore::files::of_line(db,id,seq)?,
+            }))
+        })?)
+    }
+
+    fn drain(&self,route:&Route)->Result<bool>{
+        let (account,id,key)=route;
+        while let Some(parcel)=self.oldest(route)?{
+            let outcome=self.receive(key,&parcel)?;
+            let state=match outcome {
+                Outcome::Filed=>None,
+                Outcome::Later=>return Ok(true),
+                Outcome::Dropped=>Some("dropped"),
+                Outcome::Gone=>Some("gone"),
+            };
+            self.store.with_mail_tx(*account,false,&account_id_to_setid(*account),|tx|{
+                let db=tx.tx();
+                if let Some(state)=state{
+                    db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,parcel.seq,state]).map_err(sql)?;
+                }else{
+                    db.execute("DELETE FROM mail_chat_copies WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,parcel.seq]).map_err(sql)?;
+                }
+                progress(db,id,parcel.seq)
+            })?;
+        }
+        Ok(false)
+    }
+
+    fn receipt(&self,account:i32,id:&str,line:&str)->Result<bool>{
+        Ok(self.store.read_chat(account,|db|db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
+            params![id,line],|r|r.get(0)).map_err(sql))?)
+    }
+
+    // This boundary knows only the home list, the addressed store and the
+    // packet. In particular it never opens the author's mail store.
+    fn receive(&self,key:&str,p:&Parcel)->Result<Outcome>{
+        let id=&p.chat.id;
+        let line=public_id(&p.actor.key,&p.sent);
+        let receiver={
+            let db=self.conn()?;
+            let Some(m)=member(&db,"chat_key",key)? else {
+                if removed(&db,key)?{return Ok(Outcome::Gone)}
+                tracing::warn!("unknown group recipient key, check accounts database");
+                return Ok(Outcome::Later)
+            };
+            m
+        };
+        if self.receipt(receiver.account,id,&line)?{return Ok(Outcome::Filed)}
+        let Some(hash)=p.hash.as_deref() else{return Ok(Outcome::Dropped)};
+        let (sender,list)={
+            let db=self.conn()?;
+            if removed(&db,&p.actor.key)?{return Ok(Outcome::Dropped)}
+            (member(&db,"chat_key",&p.actor.key)?,List::read(&db,id)?)
+        };
+        let (Some(sender),Some(list))=(sender,list) else{
+            tracing::warn!("missing group or author, check accounts database");
+            return Ok(Outcome::Later)
+        };
+        let rev=p.revision;
+        if list.revision<rev{return Ok(Outcome::Later)}
+        if !list.seats.iter().any(|s|s.key==key && s.joined<=rev && s.left.is_none_or(|l|l==rev))
+            || !list.seats.iter().any(|s|s.key==sender.key && s.joined<=rev && s.left.is_none_or(|l|l>=rev)){
+            return Ok(Outcome::Dropped)
+        }
+        if !tokio::runtime::Handle::current().block_on(admitted(&self.domains,&sender,&receiver.address,Some(&receiver)))?{
+            return Ok(Outcome::Later)
+        }
+        let blob=mds::blob::from_hex(hash).ok_or_else(||anyhow!("bad group message hash"))?;
+        let raw=self.store.mds().get_blob(&blob)?;
+        if receiver.quota>0 && raw.len() as u64>receiver.quota{return Ok(Outcome::Dropped)}
+        let message=import(blob,&parse(&raw)?,datetime::Utc::now().timestamp_millis());
+        let stamp=Stamp{sender:&p.actor,sent_id:&p.sent,parent:p.parent.as_deref(),change:p.event.as_ref(),request:None,revision:Some(rev)};
+        let result=self.store.file_line(receiver.account,receiver.quota,&p.chat,&line,&message,&p.files,false,
+            |db,seq|stamp.write(db,id,seq,receiver.account));
+        match result{
+            Ok(_)=>Ok(Outcome::Filed),
+            Err(e) if matches!(e.downcast_ref(),Some(Refusal::OverQuota))=>Ok(Outcome::Later),
+            Err(e)=>Err(e)
+        }
+    }
+}

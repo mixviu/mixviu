@@ -63,10 +63,7 @@ impl Home {
                 self.file(account,args,&hash,&[])?
             }
         };
-        {
-            let _lane=send_lane(account);
-            self.complete(account,&id)?;
-        }
+        self.wake(account,&id);
         self.answer(account,&id,&line).map(Some)
     }
 
@@ -148,7 +145,7 @@ impl Home {
             let mut message=import(self.store.put_blob(&raw)?,&parsed,now);
             message.flags=Flags(Flags::SEEN);
             self.store.file_line(account,sender.quota,&chat,&line,&message,files,true,|db,seq|{
-                stamp.write(db,&id,seq)?;
+                stamp.write(db,&id,seq,account)?;
                 if change.is_none(){enqueue(db,&id,seq,&to)?}
                 Ok(())
             })?;

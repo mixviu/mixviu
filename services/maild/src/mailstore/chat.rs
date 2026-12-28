@@ -489,13 +489,24 @@ impl SqliteMailStore {
     /// `started_at` gets the column, and each chat without a date gets that
     /// of its first line. A store that fails is left for its own account to
     /// meet; everyone else's mail goes on.
-    pub(crate) fn upgrade_chats(&self) -> Result<()> {
+    pub(crate) fn upgrade_chats(&self) -> Result<Vec<(i32,String)>> {
+        let mut pending=Vec::new();
         for set in self.mds.list_sets()? {
-            if let Err(err) = self.upgrade_chats_of(&set) {
+            if let Err(err) = self.upgrade_chats_of(&set).and_then(|()|self.mds.with_set_read(&set,|db|{
+                if !has_schema(db)?{return Ok(())}
+                let mut stmt=db.prepare("SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
+                    FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
+                    WHERE l.mine=1 AND l.state='waiting'").map_err(sql)?;
+                for row in stmt.query_map([],|r|Ok((r.get::<_,i32>(0)?,r.get::<_,String>(1)?))).map_err(sql)? {
+                    let pair=row.map_err(sql)?;
+                    if account_id_to_setid(pair.0)==set{pending.push(pair)}
+                }
+                Ok(())
+            })) {
                 tracing::error!(%err, set = %set.0, "the chats of a mail store were not upgraded");
             }
         }
-        Ok(())
+        Ok(pending)
     }
 
     fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
