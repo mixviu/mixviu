@@ -54,7 +54,7 @@ pub struct Services {
 
 // Match the native Mix CLI's explicit evaluation-thread stack. Async evaluator
 // frames in debug can overflow the Rust default before Mix's depth guard runs.
-const EVALUATOR_STACK: usize = 64 * 1024 * 1024;
+pub(crate) const EVALUATOR_STACK: usize = 64 * 1024 * 1024;
 pub(crate) struct WorkerPolicy;
 impl mix::evaluator::CapabilityPolicy for WorkerPolicy {
     fn check_builtin(&self, name: &str) -> Result<(), String> {
