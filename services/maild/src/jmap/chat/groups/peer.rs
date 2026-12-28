@@ -201,6 +201,13 @@ impl Session {
             }
             if !rule.neighbours.is_empty() {
                 self.identity().await;
+                // The setting may have changed while that was read, and been
+                // unreadable in between: a node that came back then was turned
+                // away. Look again, and ask each one as after a read failure.
+                if settings.has_changed().unwrap_or(false) {
+                    unreadable = true;
+                    continue;
+                }
             }
             for node in previous.neighbours.difference(&rule.neighbours) {
                 self.home.online(node);
