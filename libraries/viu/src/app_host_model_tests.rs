@@ -144,6 +144,38 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
 }
 
 #[test]
+fn a_link_without_a_bus_says_the_service_is_unavailable() {
+    let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
+    host.ready = true;
+    assert!(host.bus.client().is_none());
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let mut frame = |url: Option<&str>| {
+        ctx.run_ui(Default::default(), |ui| {
+            host.frame(ui);
+            if let Some(url) = url {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        })
+    };
+    // The notice is written from inside the output hook, so this frame also
+    // proves that the hook holds no context lock.
+    let sent = frame(Some("https://example.invalid/"));
+    assert!(sent.platform_output.commands.is_empty());
+    sent.drop_without_applying_deltas();
+    let painted = (0..5).any(|_| {
+        let output = frame(None);
+        let found = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.job.text.contains("The app service is unavailable."))
+        });
+        output.drop_without_applying_deltas();
+        found
+    });
+    assert!(painted);
+}
+
+#[test]
 fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
     let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
     let ctx = egui::Context::default();
