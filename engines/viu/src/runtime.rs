@@ -471,7 +471,12 @@ impl State {
         };
         let (was_present, resync) = match again {
             Some(again) => {
-                let was_present = self.roster.as_ref().is_some_and(|names| names.contains(comp));
+                // Until a notice follows a reconnect or a gap there is no
+                // roster of the shell's own: `old` stands in for it.
+                let was_present = match &self.roster {
+                    Some(names) => names.contains(comp),
+                    None => registered && contains(&body["old"]),
+                };
                 self.roster = Some(roster_of(&body["new"]));
                 (was_present, present && (!was_present || again.iter().any(|name| name == comp)))
             }
