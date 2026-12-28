@@ -96,7 +96,6 @@ impl Home {
         &self,
         sender: &Member,
         address: &str,
-        key: Option<&str>,
     ) -> Result<Person> {
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
@@ -111,13 +110,12 @@ impl Home {
         }
         let known = {
             let db = self.conn()?;
-            db.prepare_cached("SELECT full_key,name FROM chat_people WHERE address=?1 AND (?2 IS NULL OR full_key=?2)
-                AND coalesce(last_answer,'') NOT IN ('gone','notAllowed') ORDER BY answered_at DESC")?
-                .query_map(params![address,key],|r|Ok(Person{key:r.get(0)?,email:address.into(),name:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?
+            db.prepare_cached("SELECT full_key,name FROM chat_people WHERE address=?1
+                AND last_answer IS NOT 'gone' ORDER BY answered_at DESC")?
+                .query_map([address],|r|Ok(Person{key:r.get(0)?,email:address.into(),name:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for p in known {
-            if key.is_some()
-                || self.store.read_chat(sender.account, |db| {
+            if self.store.read_chat(sender.account, |db| {
                     db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE peer_key=?1)",
                         [&p.key],
@@ -128,9 +126,6 @@ impl Home {
             {
                 return Ok(p);
             }
-        }
-        if key.is_some() {
-            return Err(Refusal::Recipient.into());
         }
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
@@ -166,9 +161,6 @@ impl Home {
         hash: &str,
     ) -> Result<Option<String>> {
         let rule = self.rule();
-        if rule.neighbours.is_empty() {
-            return Ok(None);
-        }
         let (existing, address) = if let Some(address) = value["to"].as_str() {
             let address = address.to_ascii_lowercase();
             if !rule
@@ -217,11 +209,19 @@ impl Home {
         email::header_value(&topic).map_err(|_| Refusal::Recipient)?;
         let line = line.to_string();
         let sender = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
-        let peer = self.find_person(
-            &sender,
-            &address,
-            existing.as_ref().map(|c| c.peer_key.as_str()),
-        )?;
+        let peer = if let Some(chat) = &existing {
+            let (name, answer): (Option<String>, Option<String>) = self.conn()?.query_row(
+                "SELECT name,last_answer FROM chat_people WHERE full_key=?1", [&chat.peer_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let node = domain(&chat.peer_key).split('.').next().unwrap_or_default();
+            if answer.as_deref() == Some("gone") {
+                return Err(Refusal::Peer("gone".into(), node.into()).into());
+            }
+            Person { key: chat.peer_key.clone(), email: address.clone(), name }
+        } else {
+            self.find_person(&sender, &address)?
+        };
         let _lane = self.store.groups.lane(account);
         if let Some((id, old)) = self.prior(account, &line)? {
             if old != hash {
@@ -230,7 +230,7 @@ impl Home {
             return Ok(Some(id));
         }
         if member(&*self.conn()?, "id", account)?.as_ref() != Some(&sender)
-            || !self.policy(&sender.address, &address)?
+            || (existing.is_none() && !self.policy(&sender.address, &address)?)
         {
             return Err(Refusal::Recipient.into());
         }
@@ -261,7 +261,7 @@ impl Home {
             revision: 0,
             people: vec![peer],
         };
-        let node = rule.node(domain(&address)).ok_or(Refusal::Recipient)?;
+        let node = domain(&address).split('.').next().unwrap_or_default();
         let away = self.conn()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_nodes WHERE node=?1 AND away_since IS NOT NULL)",
             [node],

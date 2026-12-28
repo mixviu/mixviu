@@ -38,7 +38,7 @@ pub(in crate::jmap::chat) async fn lookup(
         store: store.clone(),
         domains: domains.clone(),
     };
-    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address, None) {
+    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address) {
         Ok(p) => {
             Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key)?}))
         }
