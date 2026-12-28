@@ -133,10 +133,10 @@ print("PASS Applications unified lists, badges, search, recency, name ties and c
 
 -- What the launcher reads again when something comes or goes on the Bus.
 $probe.run_case($root, '
-$state.ready = true
 $icon = {"hicolor:photo": "/icons/photo.svg"}
 fn notice($old, $new) return {args: {path: "services.registered", old: $old, new: $new}, headers: {}} end
-fn seen($event, $handler)
+fn seen($event, $handler, $ready = true)
+  $state.ready = $ready
   $state.icons = $icon
   $before = $state.sequence
   $handler($event)
@@ -157,8 +157,7 @@ check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {}}, $apps), {rea
 for $reason in ["reload", "watch", "icon_theme"]
   check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
 end
-$state.ready = false
 $r.ensure_ready = fn($c, $was) = $was
-check(seen(notice($base, concat($base, ["calc"])), $props).reads == 1 and $state.ready, "while the loader is not ready, any registration is a reason to look")
+check(seen(notice($base, concat($base, ["calc"])), $props, false).reads == 1 and $state.ready, "while the loader is not ready, any registration is a reason to look")
 print("PASS launcher reads again only when its own services come back")
 ')
