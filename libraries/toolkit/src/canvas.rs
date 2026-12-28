@@ -19,7 +19,7 @@
 //! "solid"), set in the chrome style ([`crate::chrome::style`]).
 
 use crate::chrome::Chrome;
-use egui::{Event, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Event, Id, PointerButton, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 /// Paint the canvas surround over `rect`.
 pub fn surround(ui: &Ui, rect: Rect) {
@@ -140,23 +140,6 @@ fn bar(ui: &mut Ui, id: Id, axis: usize, track: Rect, view: f32, content: f32, o
     let p = Chrome::of(ui.ctx()).palette;
     let painter = ui.painter();
     painter.rect_filled(track, Chrome::of(ui.ctx()).style.square_radius, p.chrome);
-    let rule = Stroke::new(
-        Chrome::of(ui.ctx()).style.hairline_width as f32,
-        p.separator,
-    );
-    if axis == 0 {
-        painter.hline(
-            track.x_range(),
-            painter.round_to_pixel_center(track.top() + 0.5),
-            rule,
-        );
-    } else {
-        painter.vline(
-            painter.round_to_pixel_center(track.left() + 0.5),
-            track.y_range(),
-            rule,
-        );
-    }
     let lane = track.shrink(crate::chrome::Chrome::of(ui.ctx()).style.canvas_thumb_inset as f32);
     let along = |r: Rect| {
         if axis == 0 {

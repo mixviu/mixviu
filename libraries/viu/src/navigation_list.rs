@@ -54,7 +54,6 @@ pub fn draw(
             toolkit::panel::section_label(ui, label);
         }
         let metrics = collection::metrics(ui);
-        let font = collection::font(ui, metrics.body);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -98,12 +97,12 @@ pub fn draw(
                                 ui,
                                 content,
                                 label,
-                                font.clone(),
+                                collection::row_font(ui, metrics.body, selected),
                                 collection::row_ink(ui, selected, false),
                                 false,
                             );
                             if response.has_focus() {
-                                collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                collection::row_focus(ui, rect);
                             }
                             if response.clicked() {
                                 events.push(crate::widgets::Intent {

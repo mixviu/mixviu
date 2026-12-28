@@ -187,7 +187,8 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                         |ui| {
                             for p in items {
                                 let body = ui.text_style_height(&egui::TextStyle::Body);
-                                let frame = egui::Frame::group(ui.style());
+                                let frame = egui::Frame::group(ui.style())
+                                    .fill(ui.visuals().widgets.inactive.weak_bg_fill);
                                 let width = (egui::TextStyle::Body.resolve(ui.style()).size * 16.0)
                                     .min(ui.max_rect().width());
                                 let shown = ui

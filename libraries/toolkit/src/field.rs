@@ -462,7 +462,7 @@ impl Widget for ValueField<'_> {
         if chrome.style.bevels {
             chrome::bevel(&painter, rect, false, &p);
         }
-        if !chrome.style.bevels || editing {
+        if editing || (chrome.high_contrast && !chrome.style.bevels) {
             // An open editor shows focus as a text field does (§3.15).
             painter.rect_stroke(
                 rect,
@@ -630,7 +630,7 @@ impl TextField<'_> {
                 egui::Frame::new()
                     .inner_margin(padding)
                     .corner_radius(tokens::CONTROL_RADIUS)
-                    .fill(ui.visuals().text_edit_bg_color()),
+                    .fill(chrome.palette.field),
             )
             .min_size(vec2(0.0, height))
             .show(ui);
@@ -651,19 +651,22 @@ impl TextField<'_> {
             palette.field_border
         };
         let rect = response.rect;
-        ui.painter().rect_stroke(
-            rect,
-            tokens::CONTROL_RADIUS,
-            Stroke::new(
-                if focused {
-                    field.focus_width
-                } else {
-                    tokens::BORDER_WIDTH
-                },
-                border,
-            ),
-            StrokeKind::Inside,
-        );
+        // At rest the fill marks the field; an outline means something.
+        if focused || self.invalid || chrome.high_contrast {
+            ui.painter().rect_stroke(
+                rect,
+                tokens::CONTROL_RADIUS,
+                Stroke::new(
+                    if focused {
+                        field.focus_width
+                    } else {
+                        tokens::BORDER_WIDTH
+                    },
+                    border,
+                ),
+                StrokeKind::Inside,
+            );
+        }
         if focused && self.invalid {
             ui.painter().rect_stroke(
                 rect.shrink(field.focus_width),

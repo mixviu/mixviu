@@ -82,7 +82,6 @@ pub struct Look {
     pub sidebar_selected: Color32,
     pub card: Color32,
     pub card_hover: Color32,
-    pub divider: Color32,
     pub text: Color32,
     pub icon: Color32,
     pub value: Color32,
@@ -138,7 +137,6 @@ impl Look {
         look.sidebar_selected = tune("row_selected").unwrap_or(look.sidebar_selected);
         look.card = tune("card").unwrap_or(look.card);
         look.card_hover = tune("hover").unwrap_or(look.card_hover);
-        look.divider = tune("separator").unwrap_or(look.divider);
         look.accent = tune("accent").unwrap_or(look.accent);
         look.on_accent = tune("primary_text").unwrap_or(look.on_accent);
         // Standard buttons are secondary, as in toolkit::button::PushButton.
@@ -282,7 +280,6 @@ impl Look {
             card: rgba(derived.background.component.base),
             card_hover: rgba(derived.background.component.hover),
             control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
-            divider: rgba(derived.primary.divider),
             text,
             icon: text.gamma_multiply(0.95),
             value: rgba(derived.primary.component.on),
@@ -772,12 +769,12 @@ pub(crate) fn draw(
                         ui,
                         content,
                         text(p, "title"),
-                        collection::font(ui, metrics.body),
+                        collection::row_font(ui, metrics.body, selected),
                         row_ink(false),
                         false,
                     );
                     if r.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     record(geometry, id, &format!("page.{}", text(p, "id")), &r);
                     r.widget_info(|| {
@@ -794,22 +791,12 @@ pub(crate) fn draw(
                 }
             });
         content.min.x = area.left() + 296.0;
-        ui.painter().vline(
-            content.left() - 0.5,
-            area.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
     }
     if value["drawer"].is_object() {
         let width = (344.0 + 2.0 * look.l).min(content.width());
         let rect = Rect::from_min_max(pos2(content.right() - width, content.top()), content.max);
-        ui.painter().vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        // Native right panels reserve one point for their separator before
-        // handing the remaining rectangle to the drawer's own padding.
+        // Native right panels reserve one point at their edge before handing
+        // the remaining rectangle to the drawer's own padding.
         let inner = Rect::from_min_max(pos2(rect.left() + 1.0, rect.top()), rect.max);
         let mut drawer = ui.new_child(
             egui::UiBuilder::new()
@@ -927,13 +914,7 @@ pub(crate) fn draw(
                             json!({"page":group["page"],"row":group["row"]}),
                         );
                     }
-                    ui.add_space(8.0);
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        ui.cursor().min.y,
-                        Stroke::new(2.0, look.divider),
-                    );
-                    ui.add_space(2.0 + look.xs);
+                    ui.add_space(10.0 + look.xs);
                     for section in array(&group["sections"]) {
                         let before = events.len();
                         ui.horizontal(|ui| {
@@ -1378,12 +1359,6 @@ fn cards(
                     .enumerate()
                 {
                     if index > 0 {
-                        let y = ui.cursor().top();
-                        ui.painter().hline(
-                            ui.min_rect().x_range(),
-                            y,
-                            Stroke::new(1.0, look.divider),
-                        );
                         ui.add_space(1.0);
                     }
                     if quiet {
@@ -1548,16 +1523,10 @@ fn radio_rows(
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
             .show(ui, |ui| browser_notice(ui, look, reason));
-        let y = ui.cursor().top();
-        ui.painter()
-            .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
         ui.add_space(1.0);
     }
     for (index, choice) in array(&row["choices"]).enumerate() {
         if index > 0 {
-            let y = ui.cursor().top();
-            ui.painter()
-                .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
             ui.add_space(1.0);
         }
         let selected = choice["value"] == row["value"];
@@ -2694,12 +2663,6 @@ fn draw_inline_row(
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (position, (index, choice)) in choices.iter().enumerate() {
                                         if position > 0 {
-                                            let y = ui.cursor().top();
-                                            ui.painter().hline(
-                                                ui.min_rect().x_range(),
-                                                y,
-                                                Stroke::new(1.0, look.divider),
-                                            );
                                             ui.add_space(1.0);
                                         }
                                         let (rect, r) = ui.allocate_exact_size(
@@ -2861,7 +2824,7 @@ fn draw_inline_row(
                     if row["split"] == true {
                         toolkit::bars::hairline(ui);
                     }
-                    let shown = ui.horizontal_top(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             if row["split"] == true {
                                 ui.set_width(220.0);
@@ -2912,14 +2875,6 @@ fn draw_inline_row(
                             });
                         }
                     });
-                    if row["split"] == true {
-                        let rect = shown.response.rect;
-                        ui.painter().vline(
-                            rect.left() + 220.0 + ui.spacing().item_spacing.x * 2.0,
-                            rect.y_range(),
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                    }
                 } else if text(row, "kind") == "buttons" {
                     ui.horizontal_wrapped(|ui| {
                         for (index, item) in array(&row["choices"]).enumerate() {
@@ -3226,9 +3181,6 @@ fn append_list(
             }
             for (position, (index, choice)) in choices.iter().enumerate() {
                 if position > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter()
-                        .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                     ui.add_space(1.0);
                 }
                 let (rect, _) = ui.allocate_exact_size(
@@ -3450,9 +3402,6 @@ fn draw_ordered(
     ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                let y = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                 ui.add_space(1.0);
             }
             egui::Frame::NONE
@@ -4156,7 +4105,7 @@ mod look_tests {
     fn preferences_use_served_chrome_colours() {
         let theme = with_text(Color32::BLACK);
         let mut overlay = theme.overlay().clone();
-        for slot in ["card", "field", "hover", "separator", "icon", "accent"] {
+        for slot in ["card", "field", "hover", "icon", "accent"] {
             overlay
                 .chrome
                 .insert(slot.into(), StyleColour(Color32::BLACK.to_array()));
@@ -4172,7 +4121,6 @@ mod look_tests {
         assert_eq!(look.button, p.field);
         assert_eq!(look.card_hover, p.hover);
         assert_eq!(look.button_hover, p.hover);
-        assert_eq!(look.divider, p.separator);
         assert_eq!(look.accent, p.accent);
     }
 }
