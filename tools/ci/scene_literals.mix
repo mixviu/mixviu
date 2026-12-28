@@ -253,7 +253,9 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
       $path = $frame.path; $frames=take($frames,len($frames)-1)
     end
     $port = ""; $kind = ""; $value = nil
-    if $prev == ":" and re_match(interior($ts[$i-2]),'^[a-zA-Z_][a-zA-Z0-9_.-]*$') then
+    -- In a binding the colon can also be that of a condition, `$x ? $y.height : 28`.
+    $key=not $in_binding or contains(["{",","],$ts[$i-3] ?? "")
+    if $prev == ":" and $key and re_match(interior($ts[$i-2]),'^[a-zA-Z_][a-zA-Z0-9_.-]*$') then
       $port = interior($ts[$i-2])
       if contains(length_keys(),$port) and numeric($t) then $kind="length"; $value=to_number($t)
       elif contains(length_keys(),$port) and quoted($t) and starts_with(interior($t),"design.") then $kind="token"; $value=interior($t) end

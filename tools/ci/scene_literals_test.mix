@@ -86,6 +86,9 @@ end
 -- A binding in a list has no key of its own.
 verify(len(literal_rows("node:{items:[\"= $x ? '=(]' : 16\"]}"))==0,"a string in a binding in a list is text, whatever its brackets")
 verify(len(literal_rows("node:{items:[\"= $x ? '=height: 28' : 16\"]}"))==0,"nor does it hold a key and a length")
+verify(len(literal_rows("node:{items:[\"= $x ? $y.height : 28\"]}"))==0,"the colon of a condition is no key")
+verify(len(literal_rows("node:{label:\"= $x ? $height : 28\"}"))==0,"nor on a port that is no length")
+verify(len(literal_rows("node:{items:[\"= {a:1,height:28}\"]}"))==1,"a map in a binding still has keys")
 try
   $s.scan("node:{items:[(9]}"); $stopped=false
 catch $message,$error
