@@ -387,6 +387,16 @@ impl Home {
         self.store.groups.settings.0.borrow().clone()
     }
 
+    /// Taken after a panic too: one interrupted filing must not stop every line.
+    fn people(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.store
+            .groups
+            .peers
+            .people
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn policy(&self, local: &str, remote: &str) -> Result<bool> {
         let rule = self.rule();
         Ok(!rule.unreadable
@@ -551,7 +561,10 @@ impl Home {
         let too_many = || result("later", "rate");
         let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
         let now = now_ms();
-        let _people = self.store.groups.peers.people.lock().unwrap();
+        // Held around the checks and around each storing after a filing, never
+        // over the filing itself: a line of another neighbour must not wait
+        // for it. Taken before the connection, as the storing takes it.
+        let _people = self.people();
         let (target, full) = {
             let db = self.conn()?;
             db.execute(
@@ -595,6 +608,7 @@ impl Home {
             };
             (m, full)
         };
+        drop(_people);
         if full_key(key, &target.address) != to {
             return Ok(if full { too_many() } else { reject("target") });
         }
@@ -610,6 +624,7 @@ impl Home {
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
             if !full {
+                let _people = self.people();
                 remember(&*self.conn()?, &wire.from)?;
             }
             return Ok(filed);
@@ -637,6 +652,7 @@ impl Home {
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
+            let _people = self.people();
             remember(&*self.conn()?, &wire.from)?;
             return Ok(filed);
         }
@@ -695,6 +711,7 @@ impl Home {
         })();
         match received {
             Ok(_) => {
+                let _people = self.people();
                 remember(&*self.conn()?, &wire.from)?;
                 checkpoint("peer-filed");
                 Ok(filed)
