@@ -202,13 +202,6 @@ impl Bindings {
         self.state.as_ref()
     }
 
-    /// The session went to another VT. The releases of the keys that a window
-    /// menu took may go there, so they are not waited for: the next press of
-    /// one is a new press.
-    pub fn forget_menu_keys(&mut self) {
-        self.menu_keys.clear();
-    }
-
     pub fn menu_took(&self, keycode: u32) -> bool {
         self.menu_keys.contains(&keycode)
             || self.state().is_some_and(|state| state.menu_took(keycode))
