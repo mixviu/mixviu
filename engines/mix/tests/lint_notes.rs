@@ -101,6 +101,18 @@ fn real_warnings_still_deny() {
 }
 
 #[test]
+fn event_readonly_warning_is_reported_without_denying() {
+    let path = write_temp("event", "fn update($event)\n$event.command = 'new'\nend\n");
+    let path = path.to_str().unwrap();
+    for flags in [vec![path], vec!["--agent", "--deny-warnings", path]] {
+        let (code, out) = lint(&flags);
+        assert!(out.contains("MIX-W2319 warning:"), "{out}");
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("[denied]"), "{out}");
+    }
+}
+
+#[test]
 fn output_orders_error_then_warning_then_note() {
     let src =
         "print($undefined)\nif index_of(\"abc\", \"z\") then\n  print(pos(\"a\", \"ab\"))\nend\n";

@@ -136,6 +136,8 @@ pub mod agent_client;
 pub mod client_helpers;
 #[cfg(feature = "client")]
 pub mod native_client;
+#[cfg(feature = "client")]
+pub mod unit_peer;
 
 pub use wire::{
     BusMessage, EMPTY_MESSAGE, MAX_HEADERS, MAX_MESSAGE_BYTES, ParseError, ParseReport,

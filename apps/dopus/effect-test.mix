@@ -1,18 +1,45 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
-$edge=require("effects.mix")
+-- lint: ignore MIX-W2401
+source dirname(script_path()).."/effects.mix"
 fn effect_test_check($ok,$message)
   if not $ok then raise("CHECK_FAILED",$message) end
 end
-for $path in ["/tmp/a b.txt","file:///tmp/raw%FF.txt"]
-  effect_test_check(deep_eq($edge.dopus_open_argv($path),["xdg-open",$path]),"opener argv preserves the local path token")
+fn dopus_request_open($body)
+  global $asked
+  $asked=$body
+  if $answer==nil then raise("BUS","No service") end
+  return $answer
 end
-$refusals=0
-effect_test_check($edge.dopus_image("/tmp/photo.GIF") and $edge.dopus_image("/tmp/photo.svg"),"supported images go to Dopus, including SVG")
-for $bad in [nil,[],"relative","file://remote.example/path","file:///tmp/bad%00name"]
+
+effect_test_check(dopus_image("/tmp/photo.GIF") and dopus_image("/tmp/photo.svg"),"supported images go to Dopus, including SVG")
+$path="/tmp/-a b%é.txt";$asked=nil
+$answer={rc:0,body:{handle:"fixture"}}
+$r=dopus_open_file($path)
+effect_test_check(deep_eq($asked,{path:$path,source:"user"}),"Open preserves the selected path and declares user mode")
+effect_test_check($r.rc==0 and $r.body.message=="Opened -a b%é.txt","Only a good service reply reports a successful open")
+
+$answer={rc:14,body:{error_code:"NO_DEFAULT",message:"Choose a default editor.",hint:"Edit mimeapps.list."}}
+$r=dopus_open_file($path)
+effect_test_check($r.rc==14 and deep_eq($r.body,$answer.body),"The service refusal reaches the caller intact")
+
+$answer={rc:-2,body:"timeout"}
+$r=dopus_open_file($path)
+effect_test_check($r.rc!=0 and starts_with($r.body.message,"No answer from the application service"),"An unanswered open reports the failure")
+
+$answer=nil
+$r=dopus_open_file($path)
+effect_test_check($r.rc!=0 and starts_with($r.body.message,"No answer from the application service"),"A request that cannot be sent reports the failure")
+
+$asked=nil
+$r=dopus_open_file("file:///tmp/raw%FF.txt")
+effect_test_check($asked==nil and $r.rc!=0 and contains($r.body.message,"Rename it"),"A name that is not UTF-8 is refused with the way out, and nothing is asked")
+$answer={rc:0,body:{message:"No handle"}}
+effect_test_check(dopus_open_file($path).rc!=0,"A reply without a started handler is not a success")
+$asked=nil
+for $bad in [nil,[],"","relative"]
   $refused=false
-  try $edge.dopus_open_argv($bad) catch $message $refused=true end
-  effect_test_check($refused,"invalid local opener path refuses before any process is started")
-  $refusals=$refusals+1
+  try dopus_open_file($bad) catch $message $refused=true end
+  effect_test_check($refused and $asked==nil,"An invalid path is refused before anything is asked")
 end
-print(json_encode({checks:2,refusals:$refusals,result:"passed",spawned:false}))
+print("Dopus user file open: success, refusal and no answer passed")

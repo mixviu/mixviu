@@ -14,7 +14,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod file_drag;
 mod layout;
+mod links;
 mod osd;
 #[cfg(test)]
 mod startup_tests;
@@ -70,6 +72,7 @@ struct Host {
     paste_waits: std::collections::VecDeque<String>,
     paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
+    file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
     selection_waits: BTreeMap<u64, SelectionWait>,
     platform_results: std::collections::VecDeque<Value>,
@@ -854,12 +857,7 @@ impl eframe::App for Host {
                 .map(|f| f.path().to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             if !paths.is_empty() {
-                self.dispatch(
-                    "viu.files.dropped".into(),
-                    json!({"paths":paths}),
-                    BTreeMap::new(),
-                    None,
-                );
+                self.files_dropped(paths);
             }
         }
         if raw.events.contains(&egui::Event::WindowFocused(true)) {
@@ -901,6 +899,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        self.file_drag_events();
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -962,8 +961,10 @@ impl Host {
                     .event(format!("{}.macros.finished", self.app), body);
             }
         }
+        let receiver = self.runtime.file_receiver();
+        self.windows.listen_for_drops(ctx, receiver);
         while self.runtime.has_capacity() {
-            let Some((key, event)) = self.windows.take_one() else {
+            let Some((key, event)) = self.windows.next_event(ctx, receiver) else {
                 break;
             };
             match self.runtime.event(event.command, event.body) {
@@ -1794,7 +1795,7 @@ impl Host {
                         toolkit::drive::set_service(ctx, None);
                     }
                     if let Some(session) = &mut self.session {
-                        session.hint(&n.command, &n.args);
+                        session.notice(&n);
                     }
                     let (command, args) = match &self.notice_command {
                         Some(command) => {
@@ -2104,8 +2105,9 @@ impl Host {
                 use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, Tab};
                 let key = chord.logical_key;
                 let arrow = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp);
-                let pressed = ctx.input_mut(|input| {
-                    if arrow || matches!(key, Home | End | Tab) {
+                let (taken, run) = ctx.input_mut(|input| {
+                    let run = crate::shortcuts::runs(&binding, input, &chord);
+                    let taken = if arrow || matches!(key, Home | End | Tab) {
                         // Preserve Shift+Tab traversal and Shift+navigation ranges.
                         let before = input.events.len();
                         input.events.retain(|event| {
@@ -2116,20 +2118,24 @@ impl Host {
                         input.events.len() != before
                     } else {
                         input.consume_shortcut(&chord)
-                    }
+                    };
+                    (taken, run)
                 });
-                if pressed {
+                if taken {
                     // Egui recorded a pending focus move before the frame began.
                     if list_focused && (arrow || key == Tab) {
                         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                     }
-                    self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    if run {
+                        self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    }
                 }
             }
         }
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
+        links::install(ui.ctx(), &self.bus);
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
@@ -2217,7 +2223,19 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
-            error_line(ui, &self.error);
+            let link_notice = links::notice(ui.ctx());
+            if !link_notice.is_empty() && !self.error.is_empty() {
+                error_line(ui, &format!("{link_notice}\n{}", self.error));
+            } else {
+                error_line(
+                    ui,
+                    if link_notice.is_empty() {
+                        &self.error
+                    } else {
+                        link_notice
+                    },
+                );
+            }
             let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2424,6 +2442,10 @@ impl Host {
                 );
             }
         }
+        self.bind_file_drag(ui.ctx());
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+        }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
             ui.ctx().content_rect(),
@@ -2451,8 +2473,11 @@ impl Host {
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
             ui.add_space(24.0);
-            ui.heading("Could not open application");
-            ui.label(&self.error);
+            // Clear of the resize strips at the window's edges, which would take
+            // a press at the start of the text.
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| open_error(ui, &self.error));
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
                 self.bus
@@ -2508,6 +2533,23 @@ impl Host {
             self.file_theme = candidate;
         }
     }
+}
+
+/// Why the application did not open, as text to select and a button that copies
+/// all of it. A long reason scrolls, so the button stays in the window.
+fn open_error(ui: &mut egui::Ui, message: &str) {
+    ui.heading("Could not open application");
+    if ui
+        .add(toolkit::button::PushButton::secondary("Copy"))
+        .clicked()
+    {
+        ui.ctx().copy_text(message.to_owned());
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(message).selectable(true).wrap());
+        });
 }
 
 /// The application's own error, on a line of its own at the foot of the window.
@@ -2877,6 +2919,7 @@ fn create_with_theme(
         paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
+        file_drag: None,
         selection_sequence: 0,
         selection_waits: BTreeMap::new(),
         platform_results: Default::default(),
@@ -3464,23 +3507,16 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
         return Ok(());
     }
     let title = bundle.manifest.title.clone();
-    let size = bundle.manifest.size;
     let service = bundle.manifest.app().to_owned();
     let live_service =
         std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| bundle.manifest.service.clone());
     let app_id = crate::launch::app_id(&bundle);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_fullscreen(bundle.manifest.fullscreen)
-        .with_transparent(bundle.manifest.frame.is_some())
-        .with_decorations(bundle.manifest.frame.is_none())
-        .with_inner_size(size)
-        .with_app_id(app_id);
-    if let Some(version) = bundle.manifest.saved_version {
-        viewport = crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
+    let saved = bundle.manifest.saved_version.map(|version| {
+        crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
             .store
             .window
-            .viewport(viewport);
-    }
+    });
+    let viewport = window_viewport(&bundle.manifest, app_id, saved.as_ref());
     let policy_ready = elapsed_ms(started);
     eframe::run_native(
         &title,
@@ -3534,6 +3570,31 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             Ok(Box::new(host))
         }),
     )
+}
+
+/// The window of a Mix app. It gets the shared least size, or its own first
+/// size on an axis where that is smaller. A saved size below it is raised.
+fn window_viewport(
+    manifest: &crate::bundle::Manifest,
+    app_id: String,
+    saved: Option<&toolkit::saved::Frame>,
+) -> egui::ViewportBuilder {
+    let first = egui::Vec2::from(manifest.size);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_fullscreen(manifest.fullscreen)
+        .with_transparent(manifest.frame.is_some())
+        .with_decorations(manifest.frame.is_none())
+        .with_inner_size(first)
+        .with_app_id(app_id);
+    if let Some(saved) = saved {
+        viewport = saved.viewport(viewport);
+    }
+    if !manifest.fullscreen {
+        let minimum = first.min(toolkit::window::MIN_SIZE.into());
+        viewport.inner_size = viewport.inner_size.map(|size| size.max(minimum));
+        viewport = viewport.with_min_inner_size(minimum);
+    }
+    viewport
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
@@ -4222,6 +4283,47 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod drag_test;
+    #[test]
+    fn a_mix_app_window_has_the_shared_least_size() {
+        let view = |size, fullscreen, saved: Option<[f32; 2]>| {
+            let manifest = crate::bundle::Manifest {
+                size,
+                fullscreen,
+                ..Default::default()
+            };
+            let saved = saved.map(|size| toolkit::saved::Frame {
+                size: Some(size),
+                ..Default::default()
+            });
+            let view = super::window_viewport(&manifest, "mix.example".into(), saved.as_ref());
+            (
+                view.inner_size.map(<[f32; 2]>::from),
+                view.min_inner_size.map(<[f32; 2]>::from),
+            )
+        };
+        let least = toolkit::window::MIN_SIZE;
+        assert_eq!(
+            view([900.0, 560.0], false, None),
+            (Some([900.0, 560.0]), Some(least))
+        );
+        // An app that opens smaller keeps its own size on that axis.
+        assert_eq!(
+            view([300.0, 560.0], false, None),
+            (Some([300.0, 560.0]), Some([300.0, least[1]]))
+        );
+        // A saved title-bar-sized window opens at the least size again.
+        assert_eq!(
+            view([900.0, 560.0], false, Some([170.0, 28.0])),
+            (Some(least), Some(least))
+        );
+        assert_eq!(
+            view([900.0, 560.0], false, Some([700.0, 500.0])),
+            (Some([700.0, 500.0]), Some(least))
+        );
+        assert_eq!(view([1600.0, 900.0], true, None).1, None);
+    }
+
     struct HostedApp {
         host: super::Host,
         ctx: egui::Context,
@@ -4230,6 +4332,10 @@ mod tests {
 
     impl HostedApp {
         fn dopus() -> Self {
+            Self::dopus_with_handler(false)
+        }
+
+        fn dopus_with_handler(receive: bool) -> Self {
             let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
             let left = fixture.path().join("left");
             let right = fixture.path().join("right");
@@ -4246,7 +4352,13 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
+            if receive {
+                bundle.program.source.push_str(
+                    "\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n",
+                );
+            }
+            Self::new(bundle, fixture)
         }
 
         fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {
@@ -4400,6 +4512,46 @@ end
         )
         .unwrap();
         HostedApp::new(super::Bundle::load(fixture.path(), &[]).unwrap(), fixture)
+    }
+
+    #[test]
+    fn a_held_chord_flips_a_dopus_pane_once_and_still_moves_the_selection() {
+        let mut app = HostedApp::dopus();
+        let places = |app: &HostedApp| {
+            app.host.model["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|action| action["id"] == "view.toggle-places")
+                .unwrap()["checked"]
+                .as_bool()
+                .unwrap()
+        };
+        let hold = |app: &mut HostedApp, key, modifiers| -> usize {
+            [true, true, true, false]
+                .into_iter()
+                .map(|pressed| {
+                    app.frame(vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }])
+                })
+                .sum()
+        };
+        let before = places(&app);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), !before);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), before, "a new press flips it back");
+        app.key(egui::Key::Home, egui::Modifiers::NONE);
+        assert_eq!(
+            hold(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE),
+            3
+        );
+        app.assert_selection(&["d"]);
     }
 
     #[test]
@@ -4766,6 +4918,162 @@ end
         let message = long["message"].as_str().unwrap();
         assert_eq!(message.chars().count(), 1001);
         assert!(message.ends_with('…'));
+    }
+
+    /// A window whose application did not open.
+    struct Refused {
+        host: super::Host,
+        ctx: egui::Context,
+    }
+
+    impl Refused {
+        fn new(reason: &str) -> Self {
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+            let bundle = super::Bundle::load(&app, &[]).unwrap();
+            let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+            assert!(host.framed && !host.ready);
+            host.error = reason.into();
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut refused = Self { host, ctx };
+            refused.frame(vec![]);
+            refused.frame(vec![]);
+            refused
+        }
+
+        /// One pass: the texts it painted, each with its place and the area it is
+        /// clipped to, and what it copied.
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> (Vec<(String, egui::Rect, egui::Rect)>, Option<String>) {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 320.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
+            let output = self.ctx.run_ui(raw, |ui| self.host.frame(ui));
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.visual_bounding_rect(),
+                        clipped.clip_rect,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let copied = output
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            (texts, copied)
+        }
+
+        fn place(&mut self, start: &str) -> egui::Rect {
+            self.place_and_clip(start).0
+        }
+
+        fn place_and_clip(&mut self, start: &str) -> (egui::Rect, egui::Rect) {
+            let texts = self.frame(vec![]).0;
+            let (_, place, clip) = texts
+                .iter()
+                .find(|(text, _, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"));
+            (*place, *clip)
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Option<String> {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+            .1
+        }
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_can_be_selected() {
+        let mut refused = Refused::new("unknown widget option");
+        let text = refused.place("unknown widget");
+        refused.button(text.left_center() + egui::vec2(1.0, 0.0), true);
+        let end = text.right_center() - egui::vec2(1.0, 0.0);
+        refused.frame(vec![egui::Event::PointerMoved(end)]);
+        refused.button(end, false);
+        let copied = refused.frame(vec![egui::Event::Copy]).1;
+        assert_eq!(copied.as_deref(), Some("unknown widget option"));
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_has_a_copy_button() {
+        // Longer than the window, so the button must not be pushed out of it.
+        let reason = "unknown widget option\n".repeat(60);
+        let mut refused = Refused::new(&reason);
+        let at = refused.place("Copy").center();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 320.0));
+        assert!(window.contains(at), "{at:?}");
+        refused.button(at, true);
+        assert_eq!(refused.button(at, false).as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn a_long_reason_scrolls_to_its_end_under_the_copy_button() {
+        // No line break at the end, so the last line has something to see.
+        let reason = ["unknown widget option"; 60].join("\n");
+        let mut refused = Refused::new(&reason);
+        let button = refused.place("Copy");
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() > clip.bottom(), "{text:?} {clip:?}");
+        // Clear of the window's bottom edge, where the resize strip is.
+        assert!(clip.bottom() < 320.0, "{clip:?}");
+        refused.frame(vec![
+            egui::Event::PointerMoved(egui::pos2(
+                button.center().x,
+                (button.bottom() + clip.bottom()) / 2.0,
+            )),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        // The wheel is smoothed over several frames.
+        for _ in 0..120 {
+            refused.frame(vec![]);
+        }
+        // The last line is all inside the scroll area, and just above its end.
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() <= clip.bottom(), "{text:?} {clip:?}");
+        assert!(text.bottom() > clip.bottom() - 20.0, "{text:?} {clip:?}");
+        assert_eq!(refused.place("Copy"), button);
+    }
+
+    #[test]
+    fn a_reason_without_a_space_stays_inside_the_window() {
+        // A path or a token can be wider than the window with nowhere to wrap.
+        let mut refused = Refused::new(&format!("cannot open {}", "x".repeat(300)));
+        let (text, clip) = refused.place_and_clip("cannot open");
+        assert!(text.right() <= clip.right(), "{text:?} {clip:?}");
+        assert!(text.right() <= 480.0, "{text:?}");
+        assert!(text.height() > 40.0, "it did not wrap: {text:?}");
     }
 
     #[test]

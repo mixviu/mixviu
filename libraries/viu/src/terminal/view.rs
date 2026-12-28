@@ -2228,7 +2228,7 @@ impl Views {
         if let Some(scroll) = &surface.scroll {
             // The terminal processes its drag events in order. Register the
             // same full-width track with egui so window resize yields to it.
-            ui.interact(scroll.track(), id.with("scroll-bar"), Sense::drag());
+            ui.interact(scroll.track(), id.with("scroll-bar"), Sense::DRAG);
         } else {
             surface.scroll_grab = None;
         }

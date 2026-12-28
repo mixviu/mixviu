@@ -1262,7 +1262,7 @@ mod tests {
             "mail.example.org",
         ));
         let id = crate::smtp::queue::enqueue(
-            &db.conn,
+            &db,
             "sender@example.org",
             &["remote@example.net".into()],
             mds::BlobHash([1; 32]),
