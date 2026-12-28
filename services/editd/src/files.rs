@@ -226,30 +226,21 @@ pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
 pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
     let shown = canonical.display().to_string();
     match std::fs::metadata(canonical) {
-        Ok(meta) if meta.is_dir() => {
-            return Err(bad_path(format!("{shown} is a directory")).with("path", shown));
-        }
         Ok(meta) if !meta.is_file() => {
-            return Err(bad_path(format!(
-                "{shown} is a pipe, socket or device, not a regular file"
-            ))
-            .with("path", shown)
-            .with(
-                "hint",
-                "Only regular files open in the editor. Choose a regular file.",
-            ));
+            let e = regular(&meta).expect_err("not a regular file");
+            return Err(read_error(&shown, &e));
         }
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
             return Err(too_large(&shown, meta.len()));
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(file_not_found(&shown)),
-        Err(e) => return Err(io_error(&format!("reading {shown}"), &e).with("path", shown)),
+        Err(e) => return Err(read_error(&shown, &e)),
     }
     let (stat, bytes) = match read_bounded(canonical) {
         Ok(read) => read,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(file_not_found(&shown)),
-        Err(e) => return Err(io_error(&format!("reading {shown}"), &e).with("path", shown)),
+        Err(e) => return Err(read_error(&shown, &e)),
     };
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(too_large(&shown, bytes.len() as u64));
@@ -268,6 +259,21 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
         canonical: canonical.to_path_buf(),
         base,
     })
+}
+
+/// A failed read. A path that is no regular file, whenever that was seen, is
+/// `bad_path` with a hint.
+fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
+    use std::io::ErrorKind::{InvalidInput, IsADirectory};
+    if matches!(e.kind(), InvalidInput | IsADirectory) {
+        return bad_path(format!("{shown} {e}"))
+            .with("path", shown)
+            .with(
+                "hint",
+                "Only regular files open in the editor. Choose a regular file.",
+            );
+    }
+    io_error(&format!("reading {shown}"), e).with("path", shown)
 }
 
 pub fn file_not_found(shown: &str) -> Refusal {
@@ -483,7 +489,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pipe = dir.path().join("pipe");
         fifo(&pipe);
-        for path in [pipe, PathBuf::from("/dev/null")] {
+        for path in [pipe, PathBuf::from("/dev/null"), dir.path().to_path_buf()] {
             let shown = path.display().to_string();
             let Err(err) = within(move || load(&path)) else {
                 panic!("{shown} loaded");
