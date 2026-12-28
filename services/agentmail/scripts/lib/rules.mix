@@ -105,6 +105,18 @@ fn already($was)
   return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
 end
 
+-- What a turn that ended well marks read. Not past lines that a failed turn left unread,
+-- nor lines the agent could not answer because it was paused: resume offers those again.
+-- A line that the mail server never confirmed is no answer.
+fn read_after($turn, $a)
+  $out = {}
+  for each $chat in keys($turn.marks)
+    $by = $turn.by[$chat]
+    if $a.failed[$chat] != true and ($a.paused != "asked" or ($by != nil and $by.sent != false)) then $out[$chat] = $turn.marks[$chat] end
+  end
+  return $out
+end
+
 -- The highest line of each chat.
 fn marks($lines)
   $out = {}

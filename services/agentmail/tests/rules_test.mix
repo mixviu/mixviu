@@ -101,6 +101,14 @@ check("the highest line of each chat", $m.c1 == 4 and $m.c2 == 7)
 check("sent", contains($R.already({who: "a", text: "x", sent: true}), "has sent") and contains($R.already({who: "a", text: "x"}), "has sent"))
 check("the mail server never said", contains($R.already({who: "a", text: "x", sent: false}), "may have sent"))
 
+-- What a turn that ended well marks read
+fn read_chats($by, $a) = keys($R.read_after({marks: {c1: 5}, by: $by}, merge({failed: {}, paused: nil}, $a)))
+check("its lines, answered or not", len(read_chats({}, {})) == 1)
+check("not behind a failed turn", len(read_chats({c1: {sent: true}}, {failed: {c1: true}})) == 0)
+check("paused: not without an answer", len(read_chats({}, {paused: "asked"})) == 0)
+check("paused: not when nobody knows if it was sent", len(read_chats({c1: {sent: false}}, {paused: "asked"})) == 0)
+check("paused: what was answered", len(read_chats({c1: {sent: true}}, {paused: "asked"})) == 1)
+
 -- Going on after a pause
 check("goes on when no turn is running", $R.may_resume({paused: "asked", sent: {}}) and $R.may_resume({paused: "failed", sent: {}}))
 check("waits for a running turn", not $R.may_resume({paused: "asked", sent: {w1: {marks: {c1: 6}}}}) and not $R.may_resume({paused: "failed", sent: {w1: {marks: {c1: 6}}}}))

@@ -218,13 +218,7 @@ end
 fn went_well($address, $await)
   $s = $S.a[$address].sent[$await]
   if $s == nil then return nil end
-  -- Not past lines that a failed turn left unread, nor lines the agent could not
-  -- answer because it was paused: resume offers those again.
-  $marks = {}
-  for each $chat in keys($s.marks)
-    if $S.a[$address].failed[$chat] != true and ($S.a[$address].paused != "asked" or $s.by[$chat] != nil) then $marks[$chat] = $s.marks[$chat] end
-  end
-  try $M.mark_read($S.box[$address], $marks) catch $m
+  try $M.mark_read($S.box[$address], $R.read_after($s, $S.a[$address])) catch $m
     -- They stay unread in the mailbox, and given here, so nobody gets them twice.
     eprint("agentmail: " .. $address .. ": not marked read: " .. $m)
   end
@@ -511,7 +505,7 @@ on agentmail.resume desc "{address}: offer what is unread again"
   $address = bound()
   if $address == nil then return end
   if not $R.may_resume($S.a[$address]) then
-    refuse("BUSY", "its agent is still in a turn that began before the pause ended", {hint: "agentmail.resume {address} again when agentmail.status says open: 0, or agentmail.start {address} if its session has ended"})
+    refuse("BUSY", "a turn that its agent was given is not over yet", {hint: "agentmail.resume {address} again when agentmail.status says open: 0. If that does not come, agentmail.start or agentmail.bind gives it a new session; then agentmail.resume"})
     return
   end
   $S.a[$address].paused = nil
@@ -569,7 +563,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   $a = $S.a[$me.address]
   if $a.paused == "asked" then
-    refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: you are woken with these lines again when the pause is over, and then you can send.")
+    refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: what you have not answered comes again with a later wake-up, and then you can send.")
     return
   end
   -- Two waits can be open: the second fires while the turn of the first still goes
