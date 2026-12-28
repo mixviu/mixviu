@@ -159,7 +159,12 @@ struct Json(Value);
 
 impl Json {
     fn attributes(attributes: Attributes) -> Self {
-        Self(Value::Object(attributes.into_iter().map(|(key, value)| (key, Value::String(value))).collect()))
+        Self(Value::Object(
+            attributes
+                .into_iter()
+                .map(|(key, value)| (key, Value::String(value)))
+                .collect(),
+        ))
     }
 }
 
@@ -450,7 +455,13 @@ impl Face {
         self.store_request(who, command, &bytes, probe).await
     }
 
-    async fn store_request(&self, who: &str, command: &str, bytes: &str, probe: bool) -> Result<Json> {
+    async fn store_request(
+        &self,
+        who: &str,
+        command: &str,
+        bytes: &str,
+        probe: bool,
+    ) -> Result<Json> {
         let mut stalled = self.stalled.subscribe();
         let cancel = command == "secret.prompt.cancel";
         let unlock = command == "secret.unlock";
@@ -512,14 +523,27 @@ impl Face {
         })
     }
 
-    async fn unlock_request(&self, link: Arc<VerifiedConnection>, who: &str, bytes: &str) -> Result<(u8, Json)> {
+    async fn unlock_request(
+        &self,
+        link: Arc<VerifiedConnection>,
+        who: &str,
+        bytes: &str,
+    ) -> Result<(u8, Json)> {
         // The store scopes a prompt to this verified connection. Move only
         // the pending RPC to the late waiter, leaving call slots and locks here.
         let mut request = Box::pin({
             let link = link.clone();
             let bytes = Zeroizing::new(bytes.to_owned());
             async move {
-                rpc_within(link.client(), "secret", "secret.unlock", &BTreeMap::new(), &bytes, Duration::from_secs(120)).await
+                rpc_within(
+                    link.client(),
+                    "secret",
+                    "secret.unlock",
+                    &BTreeMap::new(),
+                    &bytes,
+                    Duration::from_secs(120),
+                )
+                .await
             }
         });
         if let Ok(reply) = tokio::time::timeout(TIMEOUT, &mut request).await {
@@ -537,8 +561,17 @@ impl Face {
                 if let Ok((0, reply)) = reply
                     && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
                 {
-                    let cancel = Zeroizing::new(json!({"prompt":id,"on_behalf_of":{"sender":who}}).to_string());
-                    let _ = rpc(link.client(), "secret", "secret.prompt.cancel", &BTreeMap::new(), &cancel).await;
+                    let cancel = Zeroizing::new(
+                        json!({"prompt":id,"on_behalf_of":{"sender":who}}).to_string(),
+                    );
+                    let _ = rpc(
+                        link.client(),
+                        "secret",
+                        "secret.prompt.cancel",
+                        &BTreeMap::new(),
+                        &cancel,
+                    )
+                    .await;
                 }
             });
         }

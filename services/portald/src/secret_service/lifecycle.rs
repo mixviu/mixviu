@@ -97,7 +97,11 @@ impl Conflicts {
     fn due(&mut self, now: Instant) -> Option<String> {
         let owner = self.current.as_ref()?;
         let notice = self.notices.entry(owner.clone()).or_default();
-        if notice.delivered || notice.attempted.is_some_and(|then| now - then < Duration::from_secs(60)) {
+        if notice.delivered
+            || notice
+                .attempted
+                .is_some_and(|then| now - then < Duration::from_secs(60))
+        {
             return None;
         }
         if notice.attempted.is_none() {
@@ -160,7 +164,10 @@ async fn refresh(
             .queried
             .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
     {
-        return Ok(status.snapshot.as_ref().is_some_and(|(state, _)| readable(state)));
+        return Ok(status
+            .snapshot
+            .as_ref()
+            .is_some_and(|(state, _)| readable(state)));
     }
     let props = face
         .store_direct(who, "secret.props.get", json!({}), true)
@@ -257,7 +264,13 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
             "changed" => {
                 objects.announce_item(face, conn, &id).await?;
                 item_signal(conn, "ItemChanged", &id).await?;
-                changed(conn, item_path(&id).as_str(), ITEM, &["Label", "Attributes", "Modified"]).await?;
+                changed(
+                    conn,
+                    item_path(&id).as_str(),
+                    ITEM,
+                    &["Label", "Attributes", "Modified"],
+                )
+                .await?;
             }
             _ => {
                 objects.add_item(face, conn, &id).await?;
@@ -340,7 +353,11 @@ async fn notify_conflict(face: &Face) -> bool {
         "source":"portald-secrets",
         "urgency":"critical",
     });
-    matches!(face.broker("notify", "notify.send", &note.to_string()).await, Ok((0, _)))
+    matches!(
+        face.broker("notify", "notify.send", &note.to_string())
+            .await,
+        Ok((0, _))
+    )
 }
 
 pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
@@ -404,7 +421,9 @@ pub(super) async fn serve(
     let outcome = loop {
         #[cfg(test)]
         face.checkpoint("event dispatch").await;
-        if link.is_some() && notices.is_empty() && !face.owned.load(Ordering::Acquire)
+        if link.is_some()
+            && notices.is_empty()
+            && !face.owned.load(Ordering::Acquire)
             && let Some(owner) = conflicts.due(Instant::now())
         {
             let face = face.clone();

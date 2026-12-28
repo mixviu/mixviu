@@ -530,16 +530,19 @@ impl Collection {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
         let mut body = Json(json!({"replace":replace}));
-        let label = properties.remove(ITEM_LABEL).map_or_else(
-            || Ok(String::new()),
-            String::try_from,
-        ).map(|label| body.0["label"] = label.into());
-        let attributes = properties.remove(ITEM_ATTRIBUTES).map_or_else(
-            || Ok(Attributes::new()),
-            Attributes::try_from,
-        ).map(|attributes| body.0["attributes"] = Json::attributes(attributes).0.take());
+        let label = properties
+            .remove(ITEM_LABEL)
+            .map_or_else(|| Ok(String::new()), String::try_from)
+            .map(|label| body.0["label"] = label.into());
+        let attributes = properties
+            .remove(ITEM_ATTRIBUTES)
+            .map_or_else(|| Ok(Attributes::new()), Attributes::try_from)
+            .map(|attributes| body.0["attributes"] = Json::attributes(attributes).0.take());
         drop(properties);
-        let input = label.and(attributes).map(|()| body).map_err(|_| Error::invalid());
+        let input = label
+            .and(attributes)
+            .map(|()| body)
+            .map_err(|_| Error::invalid());
         call!(
             self.0,
             self,
@@ -1069,8 +1072,16 @@ impl Properties {
                 )));
             }
             let (key, mut value) = match (interface, name) {
-                (ITEM, "Label") => ("label", Json(Value::String(String::try_from(value).map_err(|_| Error::invalid())?))),
-                (ITEM, "Attributes") => ("attributes", Json::attributes(Attributes::try_from(value).map_err(|_| Error::invalid())?)),
+                (ITEM, "Label") => (
+                    "label",
+                    Json(Value::String(
+                        String::try_from(value).map_err(|_| Error::invalid())?,
+                    )),
+                ),
+                (ITEM, "Attributes") => (
+                    "attributes",
+                    Json::attributes(Attributes::try_from(value).map_err(|_| Error::invalid())?),
+                ),
                 (ITEM, "Locked" | "Created" | "Modified")
                 | (COLLECTION, "Items" | "Label" | "Locked" | "Created" | "Modified")
                 | (SERVICE, "Collections") => {
@@ -1102,7 +1113,10 @@ impl Properties {
                 let who = object.face.ready(owner, conn).await?;
                 let mut body = input?;
                 object.face.health(who).await?;
-                object.face.store(who, "secret.item.set", body.0.take()).await?;
+                object
+                    .face
+                    .store(who, "secret.item.set", body.0.take())
+                    .await?;
                 Ok(())
             }
         )

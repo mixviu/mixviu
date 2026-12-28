@@ -159,7 +159,12 @@ impl Objects {
         Ok(())
     }
 
-    pub async fn announce_item(&mut self, face: &Arc<Face>, conn: &Connection, id: &str) -> Result<()> {
+    pub async fn announce_item(
+        &mut self,
+        face: &Arc<Face>,
+        conn: &Connection,
+        id: &str,
+    ) -> Result<()> {
         self.add_item(face, conn, id).await?;
         let announced = self.announced.entry(id.to_owned()).or_default();
         for (done, collection) in announced.iter_mut().zip([LOGIN, DEFAULT]) {
@@ -241,7 +246,12 @@ pub(super) async fn item_signal(conn: &Connection, signal: &str, id: &str) -> Re
     Ok(())
 }
 
-async fn emit_item(conn: &Connection, collection: &str, signal: &str, item: &OwnedObjectPath) -> Result<()> {
+async fn emit_item(
+    conn: &Connection,
+    collection: &str,
+    signal: &str,
+    item: &OwnedObjectPath,
+) -> Result<()> {
     conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(item,))
         .await
         .map_err(internal)
