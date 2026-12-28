@@ -2,6 +2,130 @@
 use super::*;
 
 #[test]
+fn markdown_link_uses_apps_open_and_shows_a_refusal() {
+    let broker = test_broker::Broker::start();
+    let endpoint = |name: &str| {
+        Endpoint::start(
+            name.into(),
+            broker.url.clone(),
+            Vec::new(),
+            "viu.quit".into(),
+            Arc::new(|| {}),
+        )
+    };
+    let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
+    host.bus = endpoint("link-test");
+    host.ready = true;
+    let apps = endpoint("apps");
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let wait = |check: &mut dyn FnMut() -> bool, message: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !check() {
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(
+        &mut || host.bus.client().is_some() && apps.client().is_some(),
+        "Bus endpoints did not register",
+    );
+
+    const URL: &str = "https://example.invalid/document?value=private";
+    const REFUSAL: &str = "No app is set up to open web links.";
+    let document = toolkit::markdown::Document::parse(&format!("[Open link]({URL})"));
+    let mut frame = |events, hidden, extra_urls: &[&str]| {
+        let mut raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .occluded = Some(hidden);
+        ctx.run_ui(raw, |ui| {
+            egui::Panel::top("link-test").show(ui, |ui| {
+                toolkit::markdown::show(ui, &document);
+            });
+            host.frame(ui);
+            for &url in extra_urls {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        })
+    };
+    let first = frame(vec![], false, &[]);
+    let pos = first
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Open link" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("painted Markdown link");
+    first.drop_without_applying_deltas();
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        vec![egui::Event::PointerMoved(pos), click(true)],
+        false,
+        &[],
+    )
+    .drop_without_applying_deltas();
+    let clicked = frame(vec![click(false)], false, &[]);
+    let mut request = None;
+    wait(
+        &mut || {
+            request = apps.requests.try_recv().ok();
+            request.is_some()
+        },
+        "Markdown click did not send apps.open",
+    );
+    assert!(clicked.platform_output.commands.is_empty());
+    clicked.drop_without_applying_deltas();
+    let request = request.unwrap();
+    assert_eq!(request.command, "apps.open");
+    assert_eq!(request.from, "link-test");
+    assert_eq!(request.args, json!({"uri": URL}));
+    request
+        .reply
+        .send((14, json!({"error": "not_found", "message": URL})))
+        .unwrap();
+
+    let contains = |output: &egui::FullOutput, needle: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains(needle))
+        })
+    };
+    wait(
+        &mut || {
+            let output = frame(vec![], false, &[]);
+            let visible = contains(&output, REFUSAL);
+            assert!(!contains(&output, URL));
+            output.drop_without_applying_deltas();
+            visible
+        },
+        "refusal did not reach the window",
+    );
+    let blocked = frame(
+        vec![],
+        false,
+        &["file:///home/user/file", "example:private"],
+    );
+    assert!(blocked.platform_output.commands.is_empty());
+    blocked.drop_without_applying_deltas();
+    let hidden = frame(vec![], true, &[]);
+    assert!(hidden.platform_output.commands.is_empty());
+    hidden.drop_without_applying_deltas();
+    assert!(apps.requests.try_recv().is_err());
+}
+
+#[test]
 fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
     let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
     let ctx = egui::Context::default();
