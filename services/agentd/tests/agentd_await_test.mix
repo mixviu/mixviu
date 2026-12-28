@@ -252,8 +252,7 @@ try
   $late = register($s, "setting-on-its-way", {})
   sleep(0.3)
   check("a setting on its way keeps the session up", $set.rc == 0 and status($s) == "ready")
-  sleep(1.2)
-  check("and is accepted", len(events($s, "setting_result")) == 1)
+  check("it sleeps once the setting is accepted", wait_status($s, "waiting") and len(events($s, "setting_result")) == 1 and row($late).state == "pending")
   call("agent.await.cancel", {await: $late})
   close_session($s)
 
