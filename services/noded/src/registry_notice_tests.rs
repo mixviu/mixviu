@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A `services.registered` notice says which present names registered again
-//! since the previous one. See `props::ChangeBus`.
+// A `services.registered` notice says which present names registered again
+// since the previous one. See `props::ChangeBus`.
 
 use super::*;
 use serde_json::Value as Json;
@@ -139,8 +139,8 @@ impl Fixture {
             .await;
         let mut fixture = Self {
             registry,
-            broker,
-            bus: crate::props::ChangeBus::new(broker.clone()),
+            broker: broker.clone(),
+            bus: crate::props::ChangeBus::new(broker),
             _live: Vec::new(),
         };
         for (name, id) in names {
