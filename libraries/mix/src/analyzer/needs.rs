@@ -318,12 +318,15 @@ enum Callee {
     },
 }
 
-/// What a `return` gives back, when that may be a function.
+/// What a call gives back, by `return` or as the last value of its block, when
+/// that may be a function.
 enum Returned {
     /// The value of a variable.
     Var(String),
     /// The result of a function.
     Call(String),
+    /// A word alone: the result of the function of that name, else text.
+    Word(String),
     Unproved,
 }
 
@@ -601,7 +604,10 @@ impl Collector {
                 c.expr(default);
             }
             match body {
-                FunctionBody::Block(stmts) => c.stmts(stmts),
+                FunctionBody::Block(stmts) => {
+                    c.stmts(stmts);
+                    c.block_value(stmts);
+                }
                 FunctionBody::Expression(e) => {
                     c.expr(e);
                     c.returns(e);
@@ -628,6 +634,86 @@ impl Collector {
             _ => &mut unit.callables,
         };
         names.insert(name.to_string());
+    }
+
+    /// Note the value a function's block ends with. Without a `return`, a call
+    /// gives that back, or nil when the run time took its fast path.
+    ///
+    /// No catch-all arm: a new kind of statement has to say what its value is.
+    fn block_value(&mut self, stmts: &[Stmt]) {
+        let Some(last) = stmts.last() else { return };
+        match &last.kind {
+            StmtKind::Expression(Expr::StringLiteral(name)) => {
+                self.out.units[self.unit]
+                    .returned
+                    .push(Returned::Word(name.clone()));
+            }
+            StmtKind::Expression(e) => self.returns(e),
+            StmtKind::If {
+                then_body,
+                else_ifs,
+                else_body,
+                ..
+            } => {
+                self.block_value(then_body);
+                for (_, body) in else_ifs {
+                    self.block_value(body);
+                }
+                self.block_value(else_body.as_deref().unwrap_or_default());
+            }
+            StmtKind::Select {
+                cases, otherwise, ..
+            } => {
+                for (_, body) in cases {
+                    self.block_value(body);
+                }
+                self.block_value(otherwise.as_deref().unwrap_or_default());
+            }
+            // The value of `finally` is dropped.
+            StmtKind::TryCatch {
+                try_body, catch, ..
+            } => {
+                self.block_value(try_body);
+                if let Some(clause) = catch {
+                    self.block_value(&clause.body);
+                }
+            }
+            StmtKind::Address { body, .. } => self.block_value(body),
+            StmtKind::Chain { left, right, .. } => {
+                self.block_value(std::slice::from_ref(&**left));
+                self.block_value(std::slice::from_ref(&**right));
+            }
+            // The file they run decides, and `includes` leaves nothing proved.
+            StmtKind::Source { .. } | StmtKind::Include { .. } => {}
+            // `returns` has noted it.
+            StmtKind::Return(_) => {}
+            // Text, a status or a reply.
+            StmtKind::Send { .. }
+            | StmtKind::Emit { .. }
+            | StmtKind::Sh { .. }
+            | StmtKind::PipeToExternal { .. } => {}
+            // Nil.
+            StmtKind::Global(_)
+            | StmtKind::Assignment { .. }
+            | StmtKind::FieldAssignment { .. }
+            | StmtKind::IndexAssignment { .. }
+            | StmtKind::PathAssignment { .. }
+            | StmtKind::For { .. }
+            | StmtKind::ForEach { .. }
+            | StmtKind::While { .. }
+            | StmtKind::Loop { .. }
+            | StmtKind::Break(_)
+            | StmtKind::Continue(_)
+            | StmtKind::BreakIf(..)
+            | StmtKind::ContinueIf(..)
+            | StmtKind::FunctionDef { .. }
+            | StmtKind::On { .. }
+            | StmtKind::Print { .. }
+            | StmtKind::Parse { .. }
+            | StmtKind::Die(_)
+            | StmtKind::Export { .. }
+            | StmtKind::Alias { .. } => {}
+        }
     }
 
     /// Note a returned value that may be a function.
@@ -1446,7 +1532,7 @@ impl Resolver<'_> {
     }
 
     /// Whether calling `name` may give a function back: false only when every
-    /// `return` it can end at is proved to give something else.
+    /// value it can end with is proved to be something else.
     fn returns_function(&self, name: &str) -> bool {
         let top = &self.file.units[TOP].callables;
         let mut names = vec![name];
@@ -1469,7 +1555,8 @@ impl Resolver<'_> {
                 for returned in &unit.returned {
                     match returned {
                         Returned::Unproved => return true,
-                        Returned::Call(called) => {
+                        Returned::Word(word) if !self.file.functions.contains_key(word) => {}
+                        Returned::Call(called) | Returned::Word(called) => {
                             if unit.callables.contains(called) || top.contains(called) {
                                 return true;
                             }

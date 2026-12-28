@@ -357,7 +357,9 @@ How a class is counted:
   when the program runs, so the call is `unknown` too. That covers a local, and
   in a function or lambda also a variable of the file's top level, which a
   `require()`d module's functions see as a local. `$config = config()` hides
-  nothing when every `return` of `config` is proved to give something else.
+  nothing when every value `config` can give back is proved to be something
+  else. That includes the last value of its block, which a call may give back
+  without a `return`.
 - **`$m.f()` is followed** when `$m` is bound once to a literal `require()`, by
   the rule `MIX-W2314` uses, and carries what `f` touches in its own file.
 
