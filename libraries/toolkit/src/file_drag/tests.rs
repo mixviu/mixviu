@@ -8,6 +8,7 @@ use s::{wl_compositor,wl_data_device as device,wl_data_device_manager as manager
 
 #[derive(Default)]
 struct State {
+    ready: Option<s::wl_callback::WlCallback>,
     pointer: Option<pointer::WlPointer>,
     origin: Option<wl_surface::WlSurface>,
     target: Option<wl_surface::WlSurface>,
@@ -53,7 +54,10 @@ requests!(wl_compositor::WlCompositor,wl_compositor::Request,|state,_item,reques
         if state.origin.is_none() {state.origin=Some(surface)} else {state.target=Some(surface)}
     }
 });
-requests!(wl_surface::WlSurface,wl_surface::Request,|_s,_i,_r,_init|{});
+requests!(wl_surface::WlSurface,wl_surface::Request,|state,_i,request,init|{
+    if let wl_surface::Request::Frame{callback}=request {state.ready=Some(init.init(callback,()));}
+});
+requests!(s::wl_callback::WlCallback,s::wl_callback::Request,|_s,_i,_r,_init|{});
 requests!(pointer::WlPointer,pointer::Request,|_s,_i,_r,_init|{});
 requests!(seat::WlSeat,seat::Request,|state,_item,request,init|{
     if let seat::Request::GetPointer{id}=request {state.pointer=Some(init.init(id,()));}
@@ -109,8 +113,13 @@ impl Dispatch<WlDataDevice,()> for ClientApp {
     event_created_child!(ClientApp,WlDataDevice,[wl_data_device::EVT_DATA_OFFER_OPCODE=>(WlDataOffer,())]);
 }
 
-enum Case { Drop, Refuse, Cancel, Close }
+enum Case { Drop, Refuse, Cancel, Close, Dopus }
 fn exercise(case:Case) {
+    use std::os::fd::AsFd;
+    let dopus=matches!(case,Case::Dopus);
+    let (x,y,path):(f64,f64,String)=if dopus {
+        serde_json::from_str(&std::env::var("MIX_TEST_DRAG_ROW").unwrap()).unwrap()
+    } else {(10.,10.,String::new())};
     let mut server=Server::default();
     let state=server.0.clone();
     let mut display=Display::new().unwrap();
@@ -119,7 +128,8 @@ fn exercise(case:Case) {
     dh.create_global::<Server,seat::WlSeat,()>(5,());
     dh.create_global::<Server,manager::WlDataDeviceManager,()>(3,());
     let (a,b)=UnixStream::pair().unwrap();
-    dh.insert_client(a,Arc::new(())).unwrap();
+    let socket=if dopus {UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap())}else{a};
+    dh.insert_client(socket,Arc::new(())).unwrap();
     let window=Connection::from_socket(b).unwrap();
     let (a,b)=UnixStream::pair().unwrap();
     let other=dh.insert_client(a,Arc::new(())).unwrap();
@@ -139,10 +149,16 @@ fn exercise(case:Case) {
             std::thread::sleep(Duration::from_millis(1));
         }
     };
+    let surface=if dopus {
+        wait(|s|s.ready.is_some());
+        None
+    } else {
     let (globals,mut queue)=registry_queue_init::<ClientApp>(&window).unwrap();
     let compositor:WlCompositor=globals.bind(&queue.handle(),1..=1,()).unwrap();
     let surface=compositor.create_surface(&queue.handle(),());
     queue.roundtrip(&mut ClientApp::default()).unwrap();
+    Some(surface)
+    };
     let (globals,mut target_queue)=registry_queue_init::<ClientApp>(&receiver).unwrap();
     let qh=target_queue.handle();
     let compositor:WlCompositor=globals.bind(&qh,1..=1,()).unwrap();
@@ -155,21 +171,23 @@ fn exercise(case:Case) {
 
     let (wake,awake)=mpsc::channel();
     // SAFETY: window and surface outlive the joined worker.
-    let source=unsafe { Source::new(
+    let source=surface.as_ref().map(|surface|unsafe { Source::new(
         RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(NonNull::new(window.backend().display_ptr().cast()).unwrap())),
         RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(NonNull::new(surface.id().as_ptr().cast()).unwrap())),
         Arc::new(move || {let _=wake.send(());})
-    ) }.unwrap();
+    ).unwrap() });
     wait(|s|s.pointer.is_some());
     {
         let s=state.lock().unwrap();
         let ptr=s.pointer.as_ref().unwrap();
-        ptr.enter(40,s.origin.as_ref().unwrap(),10.,10.);
+        ptr.enter(40,s.origin.as_ref().unwrap(),x,y);
         ptr.button(42,10,LEFT,pointer::ButtonState::Pressed);
-        ptr.motion(11,200.,10.);
+        ptr.motion(11,1100.,y);
         ptr.frame();
+        if let Some(ready)=&s.ready {ready.done(11);}
     }
     let paths=vec!["/tmp/a #%.txt".to_string(),"/tmp/é".to_string()];
+    if let Some(source)=&source {
     let ctx=egui::Context::default();
     let start=egui::pos2(10.,10.);
     let input=egui::RawInput{
@@ -185,6 +203,7 @@ fn exercise(case:Case) {
     }).drop_without_applying_deltas();
     assert!(!ctx.input(|i|i.pointer.primary_down()));
     assert!(egui::DragAndDrop::payload::<Vec<String>>(&ctx).is_none());
+    }
     wait(|s|s.started);
     {
         let s=state.lock().unwrap();
@@ -193,7 +212,7 @@ fn exercise(case:Case) {
             Case::Refuse=>src.cancelled(),
             Case::Cancel=>{src.dnd_drop_performed();src.cancelled();}
             Case::Close=>(),
-            Case::Drop=>{
+            Case::Drop | Case::Dopus=>{
                 let offer=other.create_resource::<offer::WlDataOffer,_,Server>(&dh,3,()).unwrap();
                 let device=s.device.as_ref().unwrap();
                 device.data_offer(&offer);
@@ -204,10 +223,12 @@ fn exercise(case:Case) {
             }
         }
     }
-    if matches!(case,Case::Drop) {
+    if matches!(case,Case::Drop | Case::Dopus) {
         target_queue.roundtrip(&mut target).unwrap();
         let offer=target.0.unwrap();
-        for (mime,expected) in [(URI,"file:///tmp/a%20%23%25.txt\r\nfile:///tmp/%C3%A9\r\n"),(TEXT,"/tmp/a #%.txt\n/tmp/é")] {
+        let file_uri=format!("file://{path}\r\n");
+        let expected=if dopus {[(URI,file_uri.as_str()),(TEXT,path.as_str())]} else {[(URI,"file:///tmp/a%20%23%25.txt\r\nfile:///tmp/%C3%A9\r\n"),(TEXT,"/tmp/a #%.txt\n/tmp/é")]};
+        for (mime,expected) in expected {
             let (mut read,write)=UnixStream::pair().unwrap();
             read.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             offer.receive(mime.into(),write.as_fd());
@@ -220,7 +241,7 @@ fn exercise(case:Case) {
         offer.finish();
         receiver.flush().unwrap();
     }
-    if !matches!(case,Case::Close) {
+    if let Some(source)=&source && !matches!(case,Case::Close) {
         awake.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(source.outcomes().collect::<Vec<_>>(),[Outcome{paths,dropped:matches!(case,Case::Drop)}]);
     }
@@ -237,3 +258,6 @@ fn refused_start(){exercise(Case::Refuse)}
 fn cancelled_after_release(){exercise(Case::Cancel)}
 #[test]
 fn app_closes_mid_drag(){exercise(Case::Close)}
+#[test]
+#[ignore = "peer for the lib-viu hosted Dopus test"]
+fn receive_dopus_drag(){exercise(Case::Dopus)}

@@ -898,9 +898,6 @@ impl eframe::App for Host {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.frame(ui);
-        if let Some(source) = &self.file_drag {
-            crate::tree_table::hand_off(ui, source);
-        }
     }
 }
 impl Host {
@@ -2435,6 +2432,9 @@ impl Host {
                     std::mem::take(&mut self.layout_queries),
                 );
             }
+        }
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source);
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
@@ -4257,6 +4257,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod drag_test;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {

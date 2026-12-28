@@ -110,6 +110,31 @@ The Dopus comparison extends the same dispatch with virtual `tree-table`,
 remain in the application controller. Native controls emit typed intents and
 expose current subwidget geometry for Bus input automation.
 
+### Dragging files out of a window
+
+A `tree-table` row can offer local files through `drag_paths`. For example,
+this row offers one file whose name includes a space.
+
+```mix
+{key:"draft", cells:["First draft.txt"], depth:0, branch:false,
+ expanded:false, selected:false, focused:false,
+ drag_paths:["/home/user/First draft.txt"]}
+```
+
+Use absolute paths or local `file://` URIs. For a selected row, viu combines
+the selected rows in table order. An unselected row offers just its own
+paths. Omit the field or use an empty list on any participating row to
+decline the entire external drag. Keys still identify local drops.
+
+When the primary button crosses the main window boundary while held,
+viu offers a copy on the pressing Wayland seat. The target can request
+`text/uri-list` (percent-encoded file URIs separated by CRLF) or `text/plain`
+(one path per line). The source receives `viu.files.drag_ended` once with
+`$event.args.paths` and `$event.args.result` set to `dropped` or `cancelled`.
+A refused start counts as cancellation. A drop confirms the target finished
+the offer and gives no permission to remove files. Incoming drops still
+use `viu.files.dropped`.
+
 A `property-grid` takes fields with string `label` and `value` keys. Values
 wrap by default using the ordinary label font. Set `properties.values` to
 `"body"` to use the collection body font, which also sizes Places rows. A
