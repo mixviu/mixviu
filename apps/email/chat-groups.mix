@@ -47,7 +47,7 @@ fn short_name($m)
 end
 -- For comparing only: joiners belong in many names, so they stay on screen.
 fn looks_like($name)
-  return lower(re_replace($name,"\\p{Cf}",""))
+  return lower(re_replace($name,"[\\p{Cf}\\p{Default_Ignorable_Code_Point}]",""))
 end
 fn person($m,$members)
   $name=short_name($m)

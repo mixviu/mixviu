@@ -177,6 +177,18 @@ equal(who("Young Lee"),"Young Lee")
 equal(who("Y\u{200b}ou"),"Y\u{200b}ou (a@example.com)")
 equal(who("Bo\u{200d}b"),"Bo\u{200d}b (a@example.com)")
 equal(who("Zo\u{200d}e"),"Zo\u{200d}e")
+equal(who("Bo\u{034f}b"),"Bo\u{034f}b (a@example.com)")
+
+-- A change without words is one row, with its time.
+fn drawn($line)
+  return map($owned_chat_scene.message_rows($line,"",true,nil,{},"10:00",$group.members),fn($r)=[$r.text,$r.aside])
+end
+$quiet=merge($theirs,{text:"",event:{add:[$bob]}})
+equal(drawn($quiet),[["Ann added Bob","10:00"]])
+equal(len(drawn(merge($quiet,{text:"Hi"}))),3)
+$mine_quiet=merge($mine,{text:"",event:{add:[$bob]}})
+equal(drawn(merge($mine_quiet,{state:"delivered",copies:{of:2,delivered:2,missing:[]}})),[["You added Bob","10:00"]])
+equal(len(drawn($mine_quiet)),2)
 $odd=merge($group,{id:"odd",topic:"Lu\nnch\u{202e}"})
 load_chat($odd)
 equal(show_chat().topic.initial,"Lunch")

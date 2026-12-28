@@ -112,6 +112,7 @@ fn send_answer($r,$args)
   $shape.need(type($line)=="map" and $shape.id_ok($line.id) and $shape.id_ok($line.chatId))
   $shape.need($line.lineId==$args.lineId and $shape.seq_ok($line.seq) and $line.seq>0 and $shape.state_ok($line.state))
   $shape.need($args.id==nil or $args.id==$line.chatId)
+  $shape.need($line.reason==nil or $shape.string_ok($line.reason,4096))
   return $line
 end
 

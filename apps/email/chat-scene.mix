@@ -98,7 +98,8 @@ fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
     elif $line.from!=nil then $groups.person($line.from,$members) else $name end
   $rows=[]
   if $line.event!=nil then
-    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10})
+    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10,aside:$time})
+    if $line.text=="" and len($line.files ?? [])==0 and (not $line.mine or $title=="You · Delivered") then return $rows end
   end
   push($rows,{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time})
   if $line.text!="" then push($rows,{id:"text:"..$row,kind:"text",text:$line.text}) end
