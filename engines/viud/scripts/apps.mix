@@ -373,7 +373,9 @@ fn open_local_file($request)
     $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types ?? [], $mime)), fn($entry) = $entry.id))
     $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
     $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
-    $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
+    -- Name the application that would do: a person reads this, not the hint.
+    $message = $usable == nil ? "No installed application can open this file (" .. $mime .. ")." : $a.find_app($apps, $usable).name .. " can open this file, but no default application is set for " .. $mime .. "."
+    $r = file_open_error("no_default", $message, "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
     return $r
   end

@@ -769,7 +769,7 @@ fn open_file_type($path, $st, $user)
   $sample = read_file_bytes($path, 65536)
   $types = concat([$type.mime], $type.parents)
   $text = bytes_to_string($sample, {lossy: true})
-  $control = re_match($text, "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]")
+  $control = re_match($text, "[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]")
   -- UTF-16 text has a NUL in most characters; its byte order mark says so.
   $utf16 = any(["fffe", "feff"], fn($mark) = bytes_starts_with($sample, bytes_from_hex($mark)))
   $nul = re_match($text, "\\x00") and not $utf16
