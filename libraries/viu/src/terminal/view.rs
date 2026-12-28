@@ -2372,8 +2372,11 @@ impl Views {
             } else {
                 role("border").lerp_to_gamma(role("ink"), 0.25)
             }
-        } else {
+        } else if toolkit::chrome::Chrome::of(ui.ctx()).high_contrast {
             role("border")
+        } else {
+            // Only the focused pane of a split has an edge.
+            body.background
         };
         ui.painter().rect_filled(area, 0.0, ring);
         ui.painter().rect_filled(inner, 0.0, body.background);
