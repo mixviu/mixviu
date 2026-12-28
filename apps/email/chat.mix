@@ -281,7 +281,7 @@ fn schedule($s,$slot,$effects,$now)
 end
 
 fn apply_page($p,$r,$q)
-  $shape.page($r,$q.args)
+  $shape.page($r,$q.args,($p.meta ?? {}).kind=="group")
   if $q.purpose=="sync" then
     $scan=$p.scan
     $upper=$scan.upper
@@ -371,7 +371,7 @@ fn apply_events($p,$body,$q)
   $shape.need($body.chatId==$p.id and type($body.pages)=="list" and len($body.pages)==len($q.args.seqs))
   $i=0
   for $seq in $q.args.seqs
-    $page=$shape.page($body.pages[$i],{chatId:$p.id,after:$seq-1,limit:1})
+    $page=$shape.page($body.pages[$i],{chatId:$p.id,after:$seq-1,limit:1},($p.meta ?? {}).kind=="group")
     $line=$page.lines[0]
     $p=exact($p,$seq,if $line!=nil and $line.seq==$seq then $line else nil end)
     $i=$i+1

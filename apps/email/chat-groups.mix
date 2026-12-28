@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn clean($text)
+  return trim(re_replace($text ?? "","[\\p{Cc}\\p{Bidi_Control}\\p{Zl}\\p{Zp}]",""))
+end
+fn short_name($m)
+  $name=clean($m.name)
+  if grapheme_count($name)>40 then return grapheme_substr($name,0,39).."…" end
+  return $name
+end
+fn person($m,$members)
+  $name=short_name($m)
+  $email=clean($m.email)
+  if $name=="" then return $email end
+  if lower($name)=="you" or any($members,fn($other)=$other.email!=$m.email and lower(short_name($other))==lower($name)) then
+    return $name.." ("..$email..")"
+  end
+  return $name
+end
+fn others($members)
+  return filter($members,fn($m)=not $m.me)
+end
+fn names($members)
+  return join(map(others($members),fn($m)=person($m,$members)),", ")
+end

@@ -3,6 +3,7 @@
 $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
+$groups=require("chat-groups.mix")
 $shape=require("chat-shape.mix")
 
 fn availability($session)
@@ -128,6 +129,7 @@ end
 fn chat_row($account,$r,$date)
   $topic=if trim($r.topic)=="" then "Chat" else $r.topic end
   $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
+  if $r.kind=="group" then $peer=$groups.names($r.members) end
   $markers=["message-square"]
   if $r.stuck!=nil then push($markers,"circle-alert") end
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
