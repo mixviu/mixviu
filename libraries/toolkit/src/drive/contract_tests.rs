@@ -97,6 +97,56 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
     });
 }
 
+#[test]
+fn a_box_answers_to_the_caption_that_names_it() {
+    let ctx = Context::default();
+    install(&ctx, "fixture");
+    for _ in 0..3 {
+        ctx.run_ui(RawInput::default(), |ui| {
+            crate::header_form::row(ui, "Subject", 80.0, |ui, caption| {
+                let mut text = "Lunch".to_owned();
+                crate::header_form::text(ui, ui.id().with("subject"), caption, &mut text, 200.0);
+            });
+            // A value shown as plain text keeps its own words, so the caption
+            // stays the one match for its name.
+            crate::header_form::row(ui, "From", 80.0, |ui, caption| {
+                ui.label("me@example.org").labelled_by(caption);
+            });
+        })
+        .drop_without_applying_deltas();
+    }
+    let named = |id, label: &str| {
+        let args = json!({"label":label,"exact":true});
+        let answer = request(&ctx, id, "ui.tree", &args).unwrap();
+        let nodes = answer.body["nodes"].as_array().unwrap().iter();
+        nodes
+            .map(|n| (n["role"].clone(), n["value"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(1, "Subject"),
+        [
+            (json!("Label"), json!("Subject")),
+            (json!("TextInput"), json!("Lunch"))
+        ]
+    );
+    assert_eq!(named(2, "From"), [(json!("Label"), json!("From"))]);
+    ctx.with_plugin(|drive: &mut Drive| {
+        // A click by name lands in the box, not on the caption.
+        for args in [
+            json!({"label":"Subject"}),
+            json!({"label":"Subject","index":0}),
+        ] {
+            let Job::Click { target, .. } = click(&args).unwrap() else {
+                panic!()
+            };
+            assert_eq!(drive.find(&target).unwrap().1.role(), Role::TextInput);
+        }
+        let from = drive.find(&Target::Label("From".into())).unwrap();
+        assert_eq!(from.1.role(), Role::Label);
+    });
+}
+
 pub(super) fn spec_list(marker: &str) -> Vec<String> {
     let doc = include_str!("../../../../docs/ui-drive-contract.md");
     let list = doc

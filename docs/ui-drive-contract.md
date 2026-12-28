@@ -49,7 +49,7 @@ Each node has the following fields (nullable fields are present even when null):
 | --- | --- |
 | `id` | Decimal unsigned 64-bit string, unique within this window tree |
 | `role` | Case-sensitive MixViu role string from the vocabulary below |
-| `label` | String or null; a plain Label's value supplies its label when needed |
+| `label` | String or null; a plain Label's value supplies its label when needed, and a control without one takes the text of the label that names it, such as the caption beside a field |
 | `value` | String or null |
 | `placeholder` | String or null |
 | `rect` | `[x0,y0,x1,y1]` numbers or null, window-local logical points, x right/y down |
