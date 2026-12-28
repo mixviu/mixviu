@@ -1,40 +1,56 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Run on a build worker at the repository root.
-$profile = if args()[0] == "release" then "release" else "debug" end
-$flags = if $profile == "release" then ["--release"] else [] end
-run_argv_must(concat(["cargo","build","--locked","-p","noded"],$flags),{stdout:"inherit",stderr:"inherit",timeout:1800})
-$bin = realpath("target/" .. $profile .. "/noded")
-$filter = args()[1] ?? ""
-$test = concat(["cargo","test","--locked","-p","maild","--lib"],$flags)
-$scope = "jmap::chat::tests::nodes::"
-if $filter == "rollback" or $filter == "random_four_people" then
-    $scope = $scope .. "random::"
-elif $filter == "hour_away" then
-    $scope = $scope .. "timing::"
-elif $filter == "latency" then
-    $scope = $scope .. "timing::"
-    $filter = ""
-end
-$test = concat($test, [$scope .. $filter,"--","--ignored","--nocapture","--skip","nodes::server"])
-if $profile == "release" then $test = concat($test,["--skip","hour_away"]) end
-fn verify($test,$env)
+-- Run from the repository root on a build worker. No arguments runs the
+-- whole broker suite, including rollback and optimised measurements.
+fn verify($test, $env)
     $out = run_argv($test,{env:$env,stderr:"inherit",timeout:2400})
     print($out.stdout)
-    if $out.exit_code != 0 or not contains($out.stdout,"test jmap::chat::tests::nodes::") then
-        raise("TEST","missing or failed two-node proof")
-    end
+    return if $out.exit_code == 0 and contains($out.stdout,"test jmap::chat::tests::nodes::") then 0 else 1 end
 end
-$env = {MIX_TEST_NATIVE_MAIL_NODED:$bin}
-if $filter == "rollback" then
+fn profile($mode)
+    $flags = if $mode == "release" then ["--release"] else [] end
+    run_argv_must(concat(["cargo","build","--locked","-p","noded"],$flags),{stdout:"inherit",stderr:"inherit",timeout:1800})
+    return {test:concat(["cargo","test","--locked","-p","maild","--lib"],$flags),
+        env:{MIX_TEST_NATIVE_MAIL_NODED:realpath("target/" .. $mode .. "/noded")}}
+end
+$mode = args()[0] ?? "all"
+$filter = args()[1] ?? ""
+$run = profile(if $mode == "release" then "release" else "debug" end)
+$scope = "jmap::chat::tests::nodes::"
+$opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
+if $mode == "baseline" then
+    $scratch = trim(run_argv_must(["mktemp","-d"]))
+    try
+        $base = require("review_base.mix")
+        $out = $base.exercise($scratch,concat($run.test,[$scope .. "review::"],$opts),$run.env)
+        print($out.stdout)
+        $rc = $out.exit_code
+    finally
+        remove_dir($scratch)
+    end
+    exit($rc)
+end
+if $mode == "all" or $filter == "rollback" then
     $scratch = trim(run_argv_must(["mktemp","-d"]))
     try
         $old = require("rollback.mix")
         $old.build($scratch)
-        $env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
-        verify($test,$env)
+        $run.env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
+        $selection = if $mode == "all" then $scope else $scope .. "random::rollback" end
+        $rc = verify(concat($run.test,[$selection],$opts,["--skip","latency"]),$run.env)
     finally
         remove_dir($scratch)
     end
-else
-    verify($test,$env)
+    if $mode != "all" then exit($rc) end
+    $release = profile("release")
+    $time_rc = verify(concat($release.test,[$scope .. "timing::"],$opts,["--skip","hour_away"]),$release.env)
+    exit(max($rc,$time_rc))
 end
+if $filter == "random_four_people" then
+    $filter = "random::" .. $filter
+elif $filter == "hour_away" then
+    $filter = "timing::" .. $filter
+elif $filter == "latency" then
+    $filter = "timing::"
+    $opts = concat($opts,["--skip","hour_away"])
+end
+exit(verify(concat($run.test,[$scope .. $filter],$opts),$run.env))
