@@ -124,9 +124,10 @@ impl Parcel {
             .seats
             .iter()
             .any(|s| s.key == key && s.joined <= rev && s.left.is_none_or(|l| l == rev));
-        let sender = list.seats.iter().any(|s| {
-            s.key == self.actor.key && s.joined <= rev && s.left.is_none_or(|l| l >= rev)
-        });
+        let sender = list
+            .seats
+            .iter()
+            .any(|s| s.key == self.actor.key && s.joined <= rev && s.left.is_none_or(|l| l >= rev));
         (!receiver || !sender).then_some(Outcome::Dropped)
     }
 }

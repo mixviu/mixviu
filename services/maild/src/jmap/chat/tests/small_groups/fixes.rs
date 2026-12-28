@@ -4,6 +4,26 @@ use super::*;
 use crate::jmap::types::JmapMethodError;
 
 #[tokio::test]
+async fn replay_lookup_matches_the_address_set() {
+    let f = Fixture::new().await;
+    f.six();
+    let start = first(&[D, BOB, C]);
+    let id = f.send(f.alice, start.clone()).await["chatId"].clone();
+    let lookup = |to: Value| {
+        f.chat_call(
+            f.alice,
+            "Chat/lookup",
+            json!({"to":to,"lineId":start["lineId"]}),
+        )
+    };
+    assert_eq!(
+        lookup(json!([C, BOB.to_uppercase(), D])).await.unwrap()["chatId"],
+        id
+    );
+    assert!(lookup(json!([C, BOB, E])).await.unwrap()["chatId"].is_null());
+}
+
+#[tokio::test]
 async fn recovery_keeps_existing_copy() {
     let f = Fixture::new().await;
     f.six();
@@ -139,7 +159,10 @@ async fn refused_sends_and_both_lookups_spend_the_budget() {
     let start = first(&[BOB, C]);
     let id = f.send(f.alice, start.clone()).await["chatId"].clone();
     f.update_quota(f.alice, 1);
-    assert_eq!(f.refuse(f.alice, say(&id, "full")).await["type"], "overQuota");
+    assert_eq!(
+        f.refuse(f.alice, say(&id, "full")).await["type"],
+        "overQuota"
+    );
     f.update_quota(f.alice, 0);
     for _ in 0..59 {
         assert_eq!(
@@ -195,7 +218,10 @@ async fn bounds_before_lookup() {
         );
         if field == "to" {
             for lookup in [json!({"to":values}), json!({"to":values,"lineId":"bad"})] {
-                let error = f.chat_call(f.alice, "Chat/lookup", lookup).await.unwrap_err();
+                let error = f
+                    .chat_call(f.alice, "Chat/lookup", lookup)
+                    .await
+                    .unwrap_err();
                 assert_eq!(
                     error.downcast_ref::<JmapMethodError>().unwrap().description,
                     Some(reason.to_string())

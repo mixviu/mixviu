@@ -93,12 +93,16 @@ pub(in crate::jmap::chat) async fn lookup(
         let to:Vec<String>=serde_json::from_value(args["to"].clone()).map_err(|_|methods::error("invalidArguments","Supply addresses."))?;
         if args.get("lineId").is_some()||args.get("topic").is_some(){
             let line=args["lineId"].as_str().and_then(|s|s.parse::<Uuid>().ok()).ok_or_else(||methods::error("invalidArguments","Supply a UUID lineId."))?;
+            let mut addresses = to.iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>();
+            addresses.sort_unstable();
             let _lane=home.store.groups.lane(account);
             let chat=home.store.read_chat(account,|db|db.query_row(
                 "SELECT i.chat_id FROM mail_chat_line_info i JOIN mail_chats c USING(chat_id)
                  WHERE i.request IS NOT NULL AND i.sent_id=?1 AND c.topic=?2 AND json_type(event,'$.start')='array'
-                   AND (SELECT json_group_array(lower(value->>'email')) FROM json_each(event,'$.start'))=?3",
-                 params![line.to_string(),args["topic"].as_str().unwrap_or_default(),json!(to).to_string().to_ascii_lowercase()],
+                   AND (SELECT json_group_array(address) FROM
+                       (SELECT lower(value->>'email') AS address FROM json_each(i.event,'$.start')
+                        ORDER BY address))=?3",
+                 params![line.to_string(),args["topic"].as_str().unwrap_or_default(),json!(addresses).to_string()],
                  |r|r.get::<_,String>(0)).optional().map_err(sql))?;
             return Ok(json!({"chatId":chat}))
         }

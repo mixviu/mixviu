@@ -250,7 +250,11 @@ impl Home {
             let conn = self.conn()?;
             if adding {
                 let revision: Option<i64> = conn
-                    .query_row("SELECT revision FROM chat_groups WHERE chat_id=?1", [id], |r| r.get(0))
+                    .query_row(
+                        "SELECT revision FROM chat_groups WHERE chat_id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
                     .optional()?;
                 if revision != snapshot.map(|list| list.revision) {
                     continue;
