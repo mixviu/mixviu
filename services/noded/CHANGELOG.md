@@ -1,5 +1,11 @@
 # noded changes
 
+## Unreleased
+
+An operator can allow another node's maild for good, for chat between nodes:
+`maild.peer.hello`, `.line`, `.person` and `.withdraw`, for the service `maild`
+only. Every other `maild.` command still takes only an allow that ends.
+
 ## 0.18.3
 
 Add a structured rejection body to the different-channel `noded.register`
