@@ -524,9 +524,13 @@ fn a_maximised_or_tiled_window_that_floats_again_after_the_bar_docked_comes_back
         assert!(desk.reserve("top", 40));
         let (comp, space) = desk.lp.inner.comp_space_mut();
         geometry::set_placement(comp, space, id, &window, Placement::Floating);
+        // A saved float follows the area as if the output had changed: its
+        // centre keeps its place in it and it is clamped whole inside. 104 of
+        // 2160 is 42 of 2120 under a 40 bar: clear of the bar, not at its
+        // edge as a float is when the bar docks under it.
         assert_eq!(
             rect(&desk, &window),
-            Some(Rectangle::new((500, 40).into(), (340, 200).into())),
+            Some(Rectangle::new((500, 42).into(), (340, 200).into())),
             "tiled = {tiled}"
         );
     }
