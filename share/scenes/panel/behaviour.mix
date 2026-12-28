@@ -772,22 +772,48 @@ on "settingsd.desktop.keys.default.time"
   if $state.clock.changed then schedule() end
 end
 
+-- The roster after a read (first subscription, a gap, a reconnect or a
+-- retry): every present service is read again.
 fn services_changed($live)
+  apply_services($live, nil)
+end
+
+-- A notice that carries `reregistered`: noded says which present names
+-- registered again since its last notice, so the roster is the one in `new`
+-- and noded is asked nothing. Only a listed name, or one the panel's own
+-- roster never held, is read again. `old` is no evidence here: a subscriber
+-- that read mid-burst never saw the state it describes.
+fn services_noticed($a)
+  if type($a.new) != "list" then return end
+  $again = filter($a.new, fn($name) = contains($a.reregistered, $name) or not contains($state.services, $name))
+  apply_services($a.new, $again)
+end
+
+-- Whether $name is read again: $again nil reads every present name.
+fn due($again, $name)
+  return $again == nil or contains($again, $name)
+end
+
+-- A name absent from $live has left: its local state is dropped and
+-- nothing is sent.
+fn apply_services($live, $again)
   if type($live) != "list" then return end
-  $state.registry_dirty = false
-  $state.registry_delay = 0.25
   $previous = $state.services
   $state.services = $live
   -- A successful roster read is newer evidence than a rejected call. Names
-  -- alone can hide a same-name restart, including an empty tray with no events.
-  $state.tray_rejected = false
-  -- Names-only deliveries can hide a restart even when old != new. Native
-  -- discovery rows do not yet carry registration ids, so every delivery is
-  -- conservatively a sync hint for each present service (no idle poll).
-  if contains($live, $TRAY) then fetch_tray() else $state.tray = []; $state.tray_dirty = false; $state.tray_delay = 0.25 end
+  -- alone can hide a same-name restart, including an empty tray with no
+  -- events; a notice carries the ids' answer in `reregistered`.
+  if $again == nil then
+    $state.registry_dirty = false
+    $state.registry_delay = 0.25
+    $state.tray_rejected = false
+  end
+  if contains($live, $TRAY) then
+    if due($again, $TRAY) then $state.tray_rejected = false; fetch_tray() end
+  else $state.tray = []; $state.tray_dirty = false; $state.tray_delay = 0.25 end
   notification_service_changed($previous, $live)
-  if contains($live, $APPS) then $state.icons = empty_icons() end
-  if contains($live, $COMP) then
+  if contains($live, $APPS) and due($again, $APPS) then $state.icons = empty_icons() end
+  if contains($live, $COMP) and due($again, $COMP) then
     $state.windows_watch_dirty = true
     comp_lost()
     fetch_windows()
@@ -1176,6 +1202,8 @@ on props.changed
     notification_service_back($a, gap($event))
     if gap($event) then
       queue_registry()
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" then
+      services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()
     end
