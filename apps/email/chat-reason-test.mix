@@ -148,6 +148,22 @@ $s=$refused
 go({kind:"event",account:"a",chatId:"c",seq:5,what:"state"})
 answer({chatId:"c",pages:[{chatId:"c",lines:[],lastSeq:120,more:false}]})
 check("an old line is gone",[$scene.model($s).show_notice,current().meta.stuck],[false,nil])
+-- The next one may be older than the page too, so its details are read once more.
+for $news in [line(5),line(5,"failed",why("gone"))]
+  $s=$refused
+  event($news)
+  check("then the next is asked for, "..$news.state,(current().running ?? {}).purpose,"meta")
+  answer({list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("notAllowed")}})]})
+  check("and it says so, "..$news.state,$scene.model($s).notice.initial,$sentence)
+end
+$s=$refused
+event(line(5,"failed",why("gone")))
+answer({list:[merge(row(120),{stuck:{lineId:"line-5",seq:5,state:"failed",reason:why("gone")}})]})
+answer({chatId:"c",pages:[{chatId:"c",lines:[line(5,"failed",why("gone"))],lastSeq:120,more:false}]})
+check("a failed one is not asked for again and again",current().running,nil)
+$s=$refused
+event(line(5,"waiting",why("away")))
+check("no read while it still waits",current().running,nil)
 $s=$refused
 event(line(5,"waiting",why("notAllowed")))
 check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
