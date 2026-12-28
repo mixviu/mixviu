@@ -726,8 +726,10 @@ impl Home {
         })();
         match received {
             Ok(_) => {
-                let _people = self.people();
-                remember(&*self.conn()?, &wire.from)?;
+                {
+                    let _people = self.people();
+                    remember(&*self.conn()?, &wire.from)?;
+                }
                 checkpoint("peer-filed");
                 Ok(filed)
             }
