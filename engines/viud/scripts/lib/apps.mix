@@ -770,7 +770,9 @@ fn open_file_type($path, $st, $user)
   $types = concat([$type.mime], $type.parents)
   $text = bytes_to_string($sample, {lossy: true})
   $control = re_match($text, "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]")
-  $nul = re_match($text, "\\x00")
+  -- UTF-16 text has a NUL in most characters; its byte order mark says so.
+  $utf16 = any(["fffe", "feff"], fn($mark) = bytes_starts_with($sample, bytes_from_hex($mark)))
+  $nul = re_match($text, "\\x00") and not $utf16
   $binary = ["application/x-pie-executable", "application/x-sharedlib", "application/x-ms-dos-executable", "application/x-msdownload"]
   if bytes_starts_with($sample, "\u{7f}ELF") or (bytes_starts_with($sample, "MZ") and $nul) or $type.mime == "application/x-executable" or any($types, fn($mime) = contains($binary, $mime)) then return nil end
   -- Shared-mime-info also places textual interpreters under x-executable.

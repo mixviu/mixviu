@@ -296,6 +296,9 @@ try
     chmod($tmp .. "/documents/" .. $name, 0o755)
     file_open($tmp .. "/documents/" .. $name, "text/plain", "user")
   end
+  write_file($tmp .. "/documents/utf16.txt", bytes_from_hex("fffe680069000a00"))
+  chmod($tmp .. "/documents/utf16.txt", 0o755)
+  file_open($tmp .. "/documents/utf16.txt", "text/plain", "user")
   fixture("documents/payload.sh", "#!/bin/sh\nexit\n\u{0}\u{1}")
   file_refusal({path: $tmp .. "/documents/payload.sh", source: "user"}, "PROGRAM_REFUSED")
   fixture("documents/drawing.svg", "<svg/>\n")
