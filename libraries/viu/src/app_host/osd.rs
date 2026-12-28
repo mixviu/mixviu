@@ -1633,7 +1633,8 @@ mod tests {
                 frame.anchor_to_window();
                 let r = frame.drawn();
                 if kind == "title" {
-                    near(r.center(), pos2(860., 264.));
+                    // The ink rounds one device pixel right of the middle.
+                    near(r.center(), pos2(860.4, 264.));
                 } else {
                     near(r.min, pos2(620., 224.));
                 }
@@ -1692,8 +1693,10 @@ mod tests {
                     json!({"kind":"title","text":"Short"}),
                     "top",
                     true,
-                    [810.8, 240.4, 98.8, 47.6],
-                    [823.2, 252.8, 74.4, 22.8],
+                    // One device pixel right of main since each line of a
+                    // title is centred, not only their block.
+                    [811.2, 240.4, 98.8, 47.6],
+                    [823.6, 252.8, 74.4, 22.8],
                 ),
             ] {
                 let mut frame = Frame::new(scene.clone(), edge, 72);
