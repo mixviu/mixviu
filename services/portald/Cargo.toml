@@ -56,6 +56,8 @@ wayland-protocols-wlr = { workspace = true, features = ["client"], optional = tr
 
 [dev-dependencies]
 rfd = { workspace = true }
+secret = { path = "../secret" }
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 test-broker = { path = "../../libraries/test-broker" }
 settingsd = { path = "../settingsd" }
 
