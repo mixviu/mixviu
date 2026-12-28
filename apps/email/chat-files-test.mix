@@ -153,18 +153,23 @@ try
     equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
   end
   equal(ls(path_join($root,"email-transfer")),[])
-  -- A part that is no name for a file: no note, and the file goes all the same.
-  for $odd_part in [7,"../../out"]
+  -- A part that is no UUID names no note: nothing is written or removed for it, and
+  -- the file goes all the same.
+  $victim=path_join($root,"victim-of-a-path-with-36-letters.at")
+  write_file($victim,"")
+  for $odd_part in [7,nil,"../victim-of-a-path-with-36-letters",repeat("a",35).."/"]
+    equal($files.progress_path($odd_part),nil)
+    $files.forget_progress($odd_part)
     equal($files.execute($entry,$session,"chat.file.add",{path:$source,part:$odd_part}).rc,0)
   end
-  $files.forget_progress(7)
-  equal(exists(path_join($root,"../out.at")),false)
+  equal([exists($victim),ls(path_join($root,"email-transfer"))],[true,[]])
   $part=uuid()
   equal($files.progress($part),nil)
   write_file($files.progress_path($part),json_encode({at:520000001,size:2000000000}))
   equal($files.progress($part),{percent:26,size:2000000000})
   write_file($files.progress_path($part),"{")
   equal($files.progress($part),nil)
+  write_file($files.progress_path($part)..".part","{")
   $files.forget_progress($part)
   $files.forget_progress($part)
   equal(ls(path_join($root,"email-transfer")),[])
@@ -336,6 +341,7 @@ equal(chat_owner_command("email.chat.detach",{index:5}).rc,10)
 $room=false
 chat_owner_update({kind:"retry_file",id:pane().files[0].id})
 equal([len($chat_moves.waiting),states()],[1,["adding","ready"]])
+equal(draft_texts()[0],"a · Adding file…")
 equal(contains($timers,"chat-files"),true)
 $room=true
 chat_moves_pump()

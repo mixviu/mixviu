@@ -39,8 +39,10 @@ fn trouble($answer,$words)
   return $words
 end
 
--- How far a running transfer is, for the window: the job writes it here.
+-- How far a running transfer is, for the window: the job writes it here. Nil for
+-- a part that isn't a UUID, so that nothing else is ever written or removed.
 fn progress_path($part)
+  if type($part)!="string" or not re_match($part,"^[0-9a-f-]{36}$") then return nil end
   return path_join(env("XDG_RUNTIME_DIR") ?? "","email-transfer/"..$part..".at")
 end
 fn progress($part)
@@ -55,9 +57,10 @@ fn progress($part)
   return nil
 end
 fn forget_progress($part)
-  for $end in ["",".part"]
+  $note=progress_path($part)
+  if $note==nil then return end
+  for $path in [$note,$note..".part"]
     try
-      $path=progress_path($part)..$end
       if exists($path) then remove($path) end
     catch $gone
     end
@@ -86,8 +89,6 @@ end
 -- One child for each transfer; it ends with its job. Its request holds the
 -- sign-in, so it goes in the child’s environment and never to disk.
 fn move($request)
-  -- The part names a file: without a proper one there is no note.
-  if type($request.part)!="string" or not re_match($request.part,"^[0-9a-f-]{36}$") then $request.part=nil end
   $runtime=env("XDG_RUNTIME_DIR") ?? ""
   if $runtime=="" then raise("UNAVAILABLE","No runtime directory for the file") end
   $dir=path_join($runtime,"email-transfer")
@@ -110,18 +111,18 @@ fn move($request)
     $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
     $turn=0
     $at=-1
+    $note=progress_path($request.part)
     while process_alive($pid) and not is_file($told)
       sleep(0.1)
       $turn=$turn+1
-      if $request.part!=nil and $turn%10==0 then
+      if $note!=nil and $turn%10==0 then
         $now=place($pid,$request)
         if $now!=nil and $now>$at then
           $at=$now
           -- Only to look at: a transfer never fails for it.
           try
-            $path=progress_path($request.part)
-            write_file($path..".part",json_encode({at:$at,size:$request.size}))
-            rename($path..".part",$path)
+            write_file($note..".part",json_encode({at:$at,size:$request.size}))
+            rename($note..".part",$note)
           catch $unseen
           end
         end
@@ -139,7 +140,7 @@ fn move($request)
     for $path in [$told,$told..".part"]
       if exists($path) then remove($path) end
     end
-    if $request.part!=nil then forget_progress($request.part) end
+    forget_progress($request.part)
   end
 end
 fn request($e,$s,$url,$fields)
