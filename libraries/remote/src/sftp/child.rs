@@ -61,7 +61,11 @@ pub(super) struct Process {
 impl Process {
     pub(super) fn spawn(command: &mut Command, pipe_input: bool) -> Result<Self> {
         command
-            .stdin(if pipe_input { Stdio::piped() } else { Stdio::null() })
+            .stdin(if pipe_input {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // POSIX setsid is async-signal-safe. It gives SSH no controlling TTY
@@ -86,7 +90,10 @@ impl Process {
             input,
             output,
             error,
-            leader: Arc::new(Leader { pid: child.id() as libc::pid_t, child: Mutex::new(Some(child)) }),
+            leader: Arc::new(Leader {
+                pid: child.id() as libc::pid_t,
+                child: Mutex::new(Some(child)),
+            }),
             diagnostics: Vec::new(),
             error_eof: false,
         };
@@ -109,7 +116,8 @@ impl Process {
             Ok(n) => {
                 self.diagnostics.extend_from_slice(&buffer[..n]);
                 if self.diagnostics.len() > MAX_DIAGNOSTIC {
-                    self.diagnostics.drain(..self.diagnostics.len() - MAX_DIAGNOSTIC);
+                    self.diagnostics
+                        .drain(..self.diagnostics.len() - MAX_DIAGNOSTIC);
                 }
             }
             Err(error) if retry(&error) => (),
@@ -124,13 +132,21 @@ impl Process {
             self.drain_error()?;
             match self.output.read(buffer) {
                 Ok(n) => return Ok(n),
-                Err(error) if retry(&error) => self.pause(Some((self.output.as_raw_fd(), libc::POLLIN)), step)?,
+                Err(error) if retry(&error) => {
+                    self.pause(Some((self.output.as_raw_fd(), libc::POLLIN)), step)?
+                }
                 Err(_) => return Err(ProviderError::Disconnected),
             }
         }
     }
 
-    pub(super) fn write(&mut self, mut data: &[u8], received: &mut Vec<u8>, limit: usize, step: &Step<'_>) -> Result<()> {
+    pub(super) fn write(
+        &mut self,
+        mut data: &[u8],
+        received: &mut Vec<u8>,
+        limit: usize,
+        step: &Step<'_>,
+    ) -> Result<()> {
         let mut buffer = [0; IO_BUFFER];
         while !data.is_empty() {
             step.check()?;
@@ -140,28 +156,50 @@ impl Process {
             match input.write(data) {
                 Ok(0) => return Err(ProviderError::Disconnected),
                 Ok(n) => data = &data[n..],
-                Err(error) if retry(&error) => {
-                    match self.output.read(&mut buffer) {
-                        Ok(0) => return Err(ProviderError::Disconnected),
-                        Ok(n) if n <= limit.saturating_sub(received.len()) => received.extend_from_slice(&buffer[..n]),
-                        Ok(_) => return Err(ProviderError::Protocol),
-                        Err(error) if retry(&error) => {
-                            let stderr = if self.error_eof { -1 } else { self.error.as_raw_fd() };
-                            poll(&mut [poll_fd(fd, libc::POLLOUT), poll_fd(self.output.as_raw_fd(), libc::POLLIN), poll_fd(stderr, libc::POLLIN)], step)?;
-                        }
-                        Err(_) => return Err(ProviderError::Disconnected),
+                Err(error) if retry(&error) => match self.output.read(&mut buffer) {
+                    Ok(0) => return Err(ProviderError::Disconnected),
+                    Ok(n) if n <= limit.saturating_sub(received.len()) => {
+                        received.extend_from_slice(&buffer[..n])
                     }
-                }
+                    Ok(_) => return Err(ProviderError::Protocol),
+                    Err(error) if retry(&error) => {
+                        let stderr = if self.error_eof {
+                            -1
+                        } else {
+                            self.error.as_raw_fd()
+                        };
+                        poll(
+                            &mut [
+                                poll_fd(fd, libc::POLLOUT),
+                                poll_fd(self.output.as_raw_fd(), libc::POLLIN),
+                                poll_fd(stderr, libc::POLLIN),
+                            ],
+                            step,
+                        )?;
+                    }
+                    Err(_) => return Err(ProviderError::Disconnected),
+                },
                 Err(_) => return Err(ProviderError::Disconnected),
             }
         }
         Ok(())
     }
 
-    pub(super) fn pause(&self, fd: Option<(libc::c_int, libc::c_short)>, step: &Step<'_>) -> Result<()> {
+    pub(super) fn pause(
+        &self,
+        fd: Option<(libc::c_int, libc::c_short)>,
+        step: &Step<'_>,
+    ) -> Result<()> {
         let (fd, events) = fd.unwrap_or((-1, 0));
-        let error = if self.error_eof { -1 } else { self.error.as_raw_fd() };
-        poll(&mut [poll_fd(fd, events), poll_fd(error, libc::POLLIN)], step)
+        let error = if self.error_eof {
+            -1
+        } else {
+            self.error.as_raw_fd()
+        };
+        poll(
+            &mut [poll_fd(fd, events), poll_fd(error, libc::POLLIN)],
+            step,
+        )
     }
 
     pub(super) fn wait(&mut self, step: &Step<'_>) -> Result<ExitStatus> {
@@ -192,7 +230,12 @@ impl Process {
         // WNOWAIT observes exit without releasing the process group identity.
         let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
         let rc = unsafe {
-            libc::waitid(libc::P_PID, self.leader.pid as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+            libc::waitid(
+                libc::P_PID,
+                self.leader.pid as libc::id_t,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
         };
         if rc == 0 {
             return Ok(unsafe { info.assume_init().si_pid() } != 0);
@@ -222,7 +265,10 @@ impl Process {
     pub(super) fn drain(&mut self) {
         // Cancellation fences all writes. Give already-issued requests at
         // most the drain budget, independently of the cancelled step.
-        let step = Step { deadline: Instant::now() + DRAIN, cancelled: &|| false };
+        let step = Step {
+            deadline: Instant::now() + DRAIN,
+            cancelled: &|| false,
+        };
         let _ = self.close(&step);
     }
 }
@@ -235,19 +281,31 @@ impl Drop for Process {
 
 fn nonblocking(fd: BorrowedFd<'_>) -> Result<()> {
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+    if flags < 0
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
         return Err(ProviderError::Io);
     }
     Ok(())
 }
 
 pub(super) fn poll_fd(fd: libc::c_int, events: libc::c_short) -> libc::pollfd {
-    libc::pollfd { fd, events, revents: 0 }
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
 }
 
 pub(super) fn poll(fds: &mut [libc::pollfd], step: &Step<'_>) -> Result<()> {
     let wait = step.network_wait()?;
-    let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait.as_millis() as libc::c_int) };
+    let rc = unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as libc::nfds_t,
+            wait.as_millis() as libc::c_int,
+        )
+    };
     step.check()?;
     if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
         return Err(ProviderError::Io);
@@ -256,5 +314,8 @@ pub(super) fn poll(fds: &mut [libc::pollfd], step: &Step<'_>) -> Result<()> {
 }
 
 pub(super) fn retry(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
