@@ -6374,7 +6374,10 @@ impl Evaluator {
         let mut globals = self.globals.borrow_mut();
         globals.serve_runtime = Some(runtime);
         #[cfg(feature = "native-workers")]
-        globals.native_events.workers.get_or_insert_with(Default::default);
+        globals
+            .native_events
+            .workers
+            .get_or_insert_with(Default::default);
     }
 
     /// Registration is available only to the native host of a Mix service.
@@ -6403,7 +6406,10 @@ impl Evaluator {
         if workers.is_live() {
             // A process shutdown signal may have interrupted the old pump.
             // Terminal handlers need to run against a usable evaluator.
-            self.globals.borrow().interrupted.store(false, Ordering::Relaxed);
+            self.globals
+                .borrow()
+                .interrupted
+                .store(false, Ordering::Relaxed);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
             let drain = async {
                 while tokio::time::Instant::now() < deadline {
@@ -7043,9 +7049,7 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
-        if is_native_worker_event(&event.command)
-            && self.globals.borrow().serve_runtime.is_some()
-        {
+        if is_native_worker_event(&event.command) && self.globals.borrow().serve_runtime.is_some() {
             self.refuse_unknown_command(&event).await;
             return Ok(());
         }
@@ -7289,7 +7293,9 @@ impl Evaluator {
                 globals
                     .handlers
                     .iter()
-                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK && !is_native_worker_event(name))
+                    .filter(|(name, _)| {
+                        name.as_str() != TOPIC_FALLBACK && !is_native_worker_event(name)
+                    })
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
                         // declares it a query.
@@ -7473,7 +7479,10 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
-                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK && !is_native_worker_event(cmd))
+                                    .filter(|(cmd, _)| {
+                                        cmd.as_str() != TOPIC_FALLBACK
+                                            && !is_native_worker_event(cmd)
+                                    })
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());

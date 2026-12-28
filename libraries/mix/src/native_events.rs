@@ -1018,7 +1018,11 @@ impl NativeEvents {
         self.sockets
             .retain(|_, s| !s.completed.load(std::sync::atomic::Ordering::Acquire));
         #[cfg(feature = "native-workers")]
-        if self.workers.as_ref().is_some_and(|workers| workers.is_live()) {
+        if self
+            .workers
+            .as_ref()
+            .is_some_and(|workers| workers.is_live())
+        {
             return true;
         }
         !self.timers.is_empty()

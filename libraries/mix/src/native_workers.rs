@@ -35,7 +35,12 @@ impl WorkerRegistrar {
     /// Registration fails at capacity, during passive reload preparation, or
     /// once this generation starts stopping.
     pub fn register(&self) -> MixResult<WorkerSender> {
-        let retired = || refusal("WORKER_RETIRED", "service generation is stopping or retired");
+        let retired = || {
+            refusal(
+                "WORKER_RETIRED",
+                "service generation is stopping or retired",
+            )
+        };
         let workers = self.0.upgrade().ok_or_else(retired)?;
         let mut pending = workers.pending.lock().unwrap();
         if pending.stopping {
@@ -231,7 +236,10 @@ impl Workers {
                         ),
                     };
                     drop(pending);
-                    return Some((event(command, json!({"worker": id.to_string(), "data": data})), terminal));
+                    return Some((
+                        event(command, json!({"worker": id.to_string(), "data": data})),
+                        terminal,
+                    ));
                 }
             }
             ready.await;
@@ -332,7 +340,9 @@ end
     async fn registrations_reserve_slots_until_terminal_delivery() {
         let workers = Arc::new(Workers::default());
         let registrar = WorkerRegistrar(Arc::downgrade(&workers));
-        let mut senders: Vec<_> = (0..MAX_WORKERS).map(|_| registrar.register().unwrap()).collect();
+        let mut senders: Vec<_> = (0..MAX_WORKERS)
+            .map(|_| registrar.register().unwrap())
+            .collect();
         assert!(registrar.register().is_err());
         assert!(senders.pop().unwrap().finish(json!({"done": true})));
         assert!(registrar.register().is_err());
