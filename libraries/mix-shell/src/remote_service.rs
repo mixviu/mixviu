@@ -99,7 +99,17 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     let (registry, credentials) = {
         use remote::fake::{FakePeer, FakeProvider, FakeSsh};
         let mut registry = registry;
-        let provider = FakeProvider::new("r1");
+        let mut provider = FakeProvider::new("r1");
+        if let Some(root) = std::env::var_os("REMOTED_PROOF_FAKE_ROOT") {
+            provider.attach_state(std::path::Path::new(&root)).expect("fixture state");
+        }
+        if std::env::var_os("REMOTED_PROOF_PLAIN").is_some() {
+            provider.plain_rename_only = true;
+            provider.refuse_plain_replacement = true;
+        }
+        if std::env::var_os("REMOTED_PROOF_LOSE_RENAME").is_some() {
+            provider.mutation_reply = remote::fake::FakeReply::Lost;
+        }
         if std::env::var_os("REMOTED_PROOF_NEW_PEER").is_some() {
             let mut check = FakeProvider::certificate();
             check.identity.fingerprint_sha256 = [3; 32];

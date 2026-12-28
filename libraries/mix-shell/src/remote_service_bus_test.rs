@@ -38,6 +38,11 @@ pub(super) fn install_fixture(
     registrar: WorkerRegistrar,
     credentials: FixtureCredentials,
 ) {
+    eval.register("remote_queue_fault", sync_ext(|args| {
+        let [MixValue::String(point)] = args.as_slice() else { panic!("expected a fault name") };
+        super::transfer::fixture_fault(point);
+        Ok(MixValue::Nil)
+    }));
     let held = RefCell::new(Vec::new());
     eval.register(
         "remote_fixture",
@@ -129,6 +134,10 @@ struct Fixture {
     dir: tempfile::TempDir,
     broker: test_broker::Broker,
     process: Option<Child>,
+    fault: Option<&'static str>,
+    persistent: bool,
+    plain: bool,
+    lose_rename: bool,
 }
 
 impl Fixture {
@@ -173,6 +182,10 @@ end
             dir,
             broker,
             process: None,
+            fault: None,
+            persistent: false,
+            plain: false,
+            lose_rename: false,
         }
     }
 
@@ -211,6 +224,11 @@ end
             .env_remove("MIX_BUS_SOCKET")
             .env_remove("REMOTED_PROOF_EVENTS")
             .env_remove("REMOTED_PROOF_NEW_PEER")
+            .env_remove("REMOTED_PROOF_FAULT")
+            .env_remove("REMOTED_PROOF_FAKE_ROOT")
+            .env_remove("REMOTED_PROOF_PLAIN")
+            .env_remove("REMOTED_PROOF_LOSE_RENAME")
+            .env_remove("MIX_REMOTE_CHECKPOINT_BYTES")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
         if changed {
@@ -218,6 +236,21 @@ end
         }
         if events {
             cmd.env("REMOTED_PROOF_EVENTS", "1");
+        }
+        if let Some(fault) = self.fault {
+            cmd.env("REMOTED_PROOF_FAULT", fault)
+                .env("MIX_REMOTE_CHECKPOINT_BYTES", "4");
+        }
+        if self.persistent {
+            let path = root.join("fake");
+            fs::create_dir_all(&path).unwrap();
+            cmd.env("REMOTED_PROOF_FAKE_ROOT", path);
+        }
+        if self.plain {
+            cmd.env("REMOTED_PROOF_PLAIN", "1");
+        }
+        if self.lose_rename {
+            cmd.env("REMOTED_PROOF_LOSE_RENAME", "1");
         }
         self.process = Some(cmd.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -237,6 +270,10 @@ end
     }
 
     async fn restart(&mut self, caller: &NodedClient) {
+        self.reopen(caller, true).await;
+    }
+
+    async fn reopen(&mut self, caller: &NodedClient, changed: bool) {
         self.stop();
         let deadline = Instant::now() + WAIT;
         while caller
@@ -249,7 +286,7 @@ end
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.start(caller, true, false).await;
+        self.start(caller, changed, false).await;
     }
 
     fn stop(&mut self) {
@@ -454,6 +491,81 @@ async fn queue_download_upload_and_move_round_trip() {
     let history = history.to_string();
     for private in ["private-queue-target", "private-upload-target", "fixture file payload", "L3ZpZGVvL/8="] {
         assert!(!history.contains(private), "history exposed {private}");
+    }
+}
+
+fn crash_points(root: &Path) {
+    let script = root.join("queue_runtime.mix");
+    let mut text = fs::read_to_string(&script).unwrap();
+    for (needle, addition) in [
+        ("  return submit($state, $row, \"copy\",", "  remote_queue_fault(\"reservation\")\n"),
+        ("  remote_queue_checkpoint($worker, $data.token)", "  if $data.offset != \"0\" then remote_queue_fault(\"checkpoint\") end\n"),
+        ("  return names($state, $row, \"publish_look\")", "  remote_queue_fault(\"intent\")\n"),
+        ("  $state = terminal_op(release($state, $row), $row, nil)", "  remote_queue_fault(\"done\")\n"),
+    ] {
+        assert!(text.contains(needle), "missing crash seam {needle}");
+        text = text.replacen(needle, &format!("{addition}{needle}"), 1);
+    }
+    fs::write(script, text).unwrap();
+}
+
+#[tokio::test]
+async fn queue_publication_crash_matrix() {
+    for point in ["reservation", "first_byte", "checkpoint", "sync", "intent", "rename_sent",
+        "reply_lost", "replacement_deleted", "done", "source_delete_sent"] {
+        let mut fixture = Fixture::new();
+        fixture.persistent = true;
+        fixture.fault = Some(point);
+        fixture.plain = matches!(point, "replacement_deleted");
+        fixture.lose_rename = point == "reply_lost";
+        crash_points(fixture.dir.path());
+        let desktop = fixture.client("dopus").await;
+        let client = desktop.client();
+        fixture.start(client, false, false).await;
+        let site = add_site(client, "r1", "password").await;
+        login(client, &site).await;
+        let file = fixture.dir.path().join("crash-file");
+        let remote_source = location(&site, json!({"b64":"L3ZpZGVvL/8="}));
+        let new_target = location(&site, json!({"utf8":"/video/crash-target"}));
+        let upload = matches!(point, "rename_sent" | "reply_lost" | "replacement_deleted");
+        let (source, destination) = if upload {
+            fs::write(&file, b"replacement").unwrap();
+            (local_operand(&file), if point == "replacement_deleted" { remote_source.clone() } else { new_target })
+        } else {
+            (remote_source.clone(), local_operand(&file))
+        };
+        let kind = if point == "done" { "copy" } else { "move" };
+        let ticket = execute(client, "queue.add", json!({
+            "request_id":req(),"kind":kind,"entries":[{"source":source,"destination":destination}]
+        })).await;
+        let id = &ticket["item_ids"][0];
+        if point == "replacement_deleted" {
+            let waiting = wait_queue(client, id, "waiting").await;
+            let challenge = question(client, &waiting).await;
+            execute(client, "overwrite.answer", accept(&challenge)).await;
+        }
+        let marker = fixture.dir.path().join("fault");
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !marker.is_file() {
+            assert!(Instant::now() < deadline, "crash point not reached: {point}, {}", queue_row(client, id).await);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        fixture.fault = None;
+        fixture.lose_rename = false;
+        fixture.reopen(client, false).await;
+        let early = matches!(point, "reservation" | "first_byte" | "checkpoint" | "sync");
+        let row = wait_queue(client, id, if early { "paused" } else { "done" }).await;
+        assert_eq!(row["source_deleted"], point == "source_delete_sent", "{point}: {row}");
+        if early {
+            assert_eq!(row["error_code"], "RESTART_UNCLEAN");
+            assert!(!file.exists(), "{point}");
+        } else {
+            let expected = if upload { b"replacement".as_slice() } else { b"fixture file payload".as_slice() };
+            assert_eq!(fs::read(&file).unwrap(), expected, "{point}");
+        }
+        let calls = fs::read_to_string(fixture.dir.path().join("fake/calls")).unwrap_or_default();
+        let source_deletes = calls.lines().filter(|line| line.starts_with("delete ") && line.contains("L3ZpZGVvL/8=")).count();
+        assert_eq!(source_deletes, usize::from(matches!(point, "source_delete_sent" | "replacement_deleted")), "{point}: {calls}");
     }
 }
 

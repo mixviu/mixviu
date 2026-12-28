@@ -16,6 +16,14 @@ use super::*;
 const STALL: Duration = Duration::from_secs(15);
 const OVERLAP: u64 = 64 * 1024;
 
+fn checkpoint_interval() -> u64 {
+    std::env::var("MIX_REMOTE_CHECKPOINT_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(256 * 1024 * 1024)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Operand {
@@ -68,7 +76,6 @@ enum Operation {
         paths: Box<Paths>,
         temporary: BytePath,
         source: Json,
-        checkpoint_bytes: u64,
         resume: Option<Resume>,
     },
     Inspect { session: Option<String>, item: String, location: Operand, sibling: Option<BytePath> },
@@ -147,10 +154,26 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
         let worker_id = id.clone();
         if thread::Builder::new().name("remote-transfer".into()).spawn(move || {
             let worker = Worker { started: Instant::now(), activity: AtomicU64::default(), sender: &sender, signal: &signal };
+            #[cfg(test)]
+            let fault = match &operation {
+                Operation::Rename { .. } => Some("rename_sent"),
+                Operation::Delete { sibling: Some(_), .. } => Some("replacement_deleted"),
+                Operation::Delete { source: true, .. } => Some("source_delete_sent"),
+                _ => None,
+            };
             let mut record = match worker_runtime.run(&native, operation, &worker) {
                 Ok(body) => json!({"result": body}),
                 Err(code) => json!({"code": code}),
             };
+            #[cfg(test)]
+            if let Some(point) = fault {
+                if point == "rename_sent" && record["result"]["outcome"] == "Unknown" {
+                    fixture_fault("reply_lost");
+                }
+                if matches!(record["result"]["outcome"].as_str(), Some("Renamed" | "Deleted" | "Unknown")) {
+                    fixture_fault(point);
+                }
+            }
             record["stop"] = json!(sender.is_cancelled());
             worker_runtime.jobs.lock().unwrap().remove(&worker_id);
             let session = record["result"]["session_id"].as_str().map(str::to_owned);
@@ -193,6 +216,18 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
 
 fn argument() -> MixError {
     MixError::structured("ARGUMENT", "Invalid native transfer operation.")
+}
+
+#[cfg(test)]
+pub(super) fn fixture_fault(point: &str) {
+    if std::env::var("REMOTED_PROOF_FAULT").as_deref() != Ok(point) { return; }
+    let root = std::env::var_os("XDG_STATE_HOME").unwrap();
+    std::fs::write(std::path::Path::new(&root).join("fault"), point).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("fixture did not kill service at {point}");
 }
 
 struct Worker<'a> {
@@ -266,14 +301,14 @@ impl Runtime {
             Operation::Probe { session, item, paths, nonce } => native.with_session(&session, step, |peer, step| {
                 self.probe(&item, &paths, &nonce, peer, step)
             }),
-            Operation::Copy { session, item, paths, temporary, source, checkpoint_bytes, resume } => {
+            Operation::Copy { session, item, paths, temporary, source, resume } => {
                 let handles = self.local(&item)?;
                 native.with_session(&session, step, |peer, step| {
                     if paths.source.local() {
                         upload(&handles, peer, &temporary, &source, worker, step)
                     } else {
                         let part = handles.local.sibling(&temporary)?;
-                        download(&part, peer, &paths.source.path, &source, resume, checkpoint_bytes, worker, step)
+                        download(&part, peer, &paths.source.path, &source, resume, checkpoint_interval(), worker, step)
                     }
                 })
             }
@@ -597,6 +632,8 @@ impl Write for Download<'_> {
             self.offset += written as u64;
             pending = &pending[written..];
             self.worker.touched();
+            #[cfg(test)]
+            if self.offset == written as u64 { fixture_fault("first_byte"); }
             if self.offset >= self.next_checkpoint {
                 self.worker.checkpoint(&self.file, self.offset).map_err(|_| io::Error::other("could not checkpoint download"))?;
                 self.next_checkpoint = self.offset.saturating_add(self.interval);
@@ -639,6 +676,8 @@ fn download(part: &Entry, peer: &mut dyn Session, path: &BytePath, source: &Json
         return Ok(json!({"code":"INTEGRITY","restart":true,"offset":"0"}));
     }
     sink.file.sync_all().map_err(io_code)?;
+    #[cfg(test)]
+    fixture_fault("sync");
     let file = Stamp::file(&sink.file)?;
     let bytes = sink.offset.to_string();
     if let Err(error) = &read {
