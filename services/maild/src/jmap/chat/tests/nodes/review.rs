@@ -821,7 +821,10 @@ async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
         assert_eq!(sent["state"], "waiting");
     }
     let calls = a.root.join("calls");
-    let tries = || Ok(fs::read_to_string(&calls)?.lines().filter(|l| *l == LINE).count());
+    let tries = || -> Result<usize> {
+        let log = fs::read_to_string(&calls).unwrap_or_default();
+        Ok(log.lines().filter(|l| *l == LINE).count())
+    };
     b.start("").await?;
     // Sixty lines arrive, and the receiver's minute is full.
     until(async || Ok(lines_at(&b, "b", &id).await? >= 61)).await?;

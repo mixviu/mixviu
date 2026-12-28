@@ -254,7 +254,7 @@ async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
 async fn a_panic_in_one_filing_stops_no_later_line() -> Result<()> {
-    let (a, mut b, _root) = pair().await?;
+    let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     // Before the epoch, the filing of a line panics.
     fs::write(b.root.join("clock"), "-99999999999999")?;
