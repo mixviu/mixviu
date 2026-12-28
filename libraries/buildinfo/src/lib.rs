@@ -402,9 +402,14 @@ pub fn emit() {
     );
     // The null id still has a commit's form, so env.mx can name it.
     let git = |args: &[&str]| if stamped { git(args) } else { None };
-    let none = if stamped { "unknown".to_string() } else { "0".repeat(40) };
+    let none = if stamped {
+        "unknown".to_string()
+    } else {
+        "0".repeat(40)
+    };
 
-    let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| none.chars().take(12).collect());
+    let sha = git(&["rev-parse", "--short=12", "HEAD"])
+        .unwrap_or_else(|| none.chars().take(12).collect());
     let sha_full = git(&["rev-parse", "HEAD"]).unwrap_or(none);
     let dirty = git(&["status", "--porcelain"])
         .map(|s| !s.trim().is_empty())
