@@ -4272,3 +4272,156 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     .unwrap();
     assert!(out.status.success(), "{out:?}");
 }
+
+/// Draw `scene` once on a 300 point square.
+fn scroll_key_pass(scene: &mut SceneUi, ctx: &egui::Context) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+}
+
+#[test]
+fn a_new_scroll_key_starts_the_column_at_its_top() {
+    let source = |key: Option<&str>, last: &str| {
+        let key = key.map_or(String::new(), |key| format!(" scroll_key: \"{key}\","));
+        scroll_column_source(100.0)
+            .replace("scroll: true,", &format!("scroll: true,{key}"))
+            .replace("#654321", last)
+    };
+    let mut scene = SceneUi::new(content(&source(None, "#654321"), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scroll_key_pass(&mut scene, &ctx);
+    for (key, left, why) in [
+        (None, 40.0, "without a key it keeps its place"),
+        (Some("a"), 0.0, "a first key starts at the top"),
+        (Some("a"), 40.0, "the same key keeps its place"),
+        (Some("b"), 0.0, "a new key starts at the top"),
+        (None, 0.0, "so does a column that lost its key"),
+    ] {
+        scene.scroll.insert("pane".into(), 40.0);
+        scene.update(SceneMessage::Replace(content(
+            &source(key, "#222222"),
+            None,
+            false,
+        )));
+        scroll_key_pass(&mut scene, &ctx);
+        assert_eq!(scene.scrolled("pane"), left, "{why}");
+    }
+}
+
+#[test]
+fn a_held_scroll_thumb_goes_on_from_the_top_after_a_new_scroll_key() {
+    let keyed = |key: &str| {
+        let source = scroll_column_source(100.0).replace(
+            "scroll: true,",
+            &format!("scroll: true, scroll_key: \"{key}\","),
+        );
+        content(&source, None, false)
+    };
+    let mut scene = SceneUi::new(keyed("a"));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let draw = |scene: &mut SceneUi, events| {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(&mut scene, vec![]);
+    let area = scene.layout.lists["pane"].clone();
+    let style = toolkit::style::scroll_style(&scene.theme().style());
+    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false));
+    let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
+    let at = |y: f32| bar.thumb.center() + egui::vec2(0.0, y);
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(0.0))]);
+    draw(&mut scene, vec![button(at(0.0), true)]);
+    for y in [8.0, 20.0] {
+        draw(&mut scene, vec![egui::Event::PointerMoved(at(y))]);
+    }
+    assert!((scene.scrolled("pane") - 20.0 * scale).abs() < 0.01);
+
+    scene.update(SceneMessage::Replace(keyed("b")));
+    draw(&mut scene, vec![]);
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "the new contents start at the top"
+    );
+    draw(&mut scene, vec![]);
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "and stay there under a still hand"
+    );
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(25.0))]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+    draw(&mut scene, vec![button(at(25.0), false)]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+}
+
+#[test]
+fn a_launcher_search_or_tab_starts_at_the_first_match() {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let launcher = |tab: &str, query: &str, status: &str| {
+        let mut doc = scene::parse(source).unwrap();
+        let model = doc.model.as_mut().unwrap();
+        model["empty"] = json!(false);
+        model["tab"] = json!(tab);
+        model["query"] = json!(query);
+        model["status"] = json!(status);
+        model["rows"] = json!(
+            (1..=30)
+                .map(|i| json!({
+                    "id": format!("craft:{i}"), "open": false, "remove": false,
+                    "tip": null, "update": "", "badge_color": "panel.foreground",
+                    "cells": [format!("App {i}"), "", "", "", "craft",
+                        "panel.foreground", "", "panel.background", "", ""],
+                }))
+                .collect::<Vec<_>>()
+        );
+        let tree = scene::resolve(&doc).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        Arc::new(Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        })
+    };
+    let mut scene = SceneUi::new(launcher("craft", "", ""));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scroll_key_pass(&mut scene, &ctx);
+    assert!(scene.layout.lists["list_box"].max_scroll() > 200.0);
+    for (tab, query, status, left) in [
+        ("craft", "", "Installing", 200.0),
+        ("craft", "a", "", 0.0),
+        ("craft", "a", "Installed", 200.0),
+        ("other", "a", "", 0.0),
+    ] {
+        scene.scroll.insert("list_box".into(), 200.0);
+        scene.update(SceneMessage::Replace(launcher(tab, query, status)));
+        scroll_key_pass(&mut scene, &ctx);
+        assert_eq!(
+            scene.scrolled("list_box"),
+            left,
+            "{tab:?} {query:?} {status:?}"
+        );
+    }
+}

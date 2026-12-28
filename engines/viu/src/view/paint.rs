@@ -934,6 +934,9 @@ pub(crate) fn paint(
             Sense::click_and_drag(),
         );
         let active = response.is_pointer_button_down_on();
+        // Without an entry the area was never drawn, or a new `scroll_key`
+        // has just sent it to its top.
+        let reset = !scene.scroll.contains_key(id);
         let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
         let mut bar = scroll_bar(
             rect,
@@ -947,16 +950,20 @@ pub(crate) fn paint(
                 .data_mut(|data| data.insert_temp(response_id, *offset));
         }
         if response.dragged() {
-            let from = ui
-                .ctx()
-                .data(|data| data.get_temp::<f32>(response_id))
-                .unwrap_or(*offset);
             let travel = rect.height() - bar.thumb.height();
             if travel > 0.0 {
-                *offset = (from
-                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
-                        / travel)
-                    .clamp(0.0, area.max_scroll());
+                let moved =
+                    response.total_drag_delta().unwrap_or_default().y * area.max_scroll() / travel;
+                if reset {
+                    // A thumb still held goes on from there.
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(response_id, *offset - moved));
+                }
+                let from = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<f32>(response_id))
+                    .unwrap_or(*offset);
+                *offset = (from + moved).clamp(0.0, area.max_scroll());
             }
         } else if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
