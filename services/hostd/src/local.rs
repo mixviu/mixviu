@@ -372,10 +372,18 @@ mod tests {
         let mut last = BufReader::new(callers.pop().unwrap());
         // Give the server time to close it, reply and all, before reading.
         tokio::time::sleep(REFUSAL + Duration::from_millis(200)).await;
-        let reply = frame::read(&mut last, REQUEST_LIMIT).await.unwrap().unwrap();
+        let reply = frame::read(&mut last, REQUEST_LIMIT)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(reply["rc"], 10);
         assert_eq!(reply["body"]["status"], "busy");
-        assert!(frame::read(&mut last, REQUEST_LIMIT).await.unwrap().is_none());
+        assert!(
+            frame::read(&mut last, REQUEST_LIMIT)
+                .await
+                .unwrap()
+                .is_none()
+        );
         drop(callers);
     }
 
