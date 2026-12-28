@@ -407,7 +407,7 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil and $row.kind!="group" and not $shape.kept($row.stuck) and $pending.lineId!=$row.stuck.lineId then
+    if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
     if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
@@ -599,7 +599,7 @@ fn form_step($s,$e,$effects)
       $to=$e.to ?? $form.to
       $topic=$e.topic ?? $form.topic
       if $to!=$form.to or $topic!=$form.topic then
-        $form=merge($form,{to:$to,topic:$topic,ticket:nil,note:""})
+        $form=merge($form,{to:$to,topic:$topic,ticket:nil,note:"",unreachable:false})
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
@@ -613,6 +613,7 @@ fn form_step($s,$e,$effects)
         $s.form.choice=$choice
         $s.form.ticket=$s.serial
         $s.form.note=""
+        $s.form.unreachable=false
         push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:$choice.to}})
       end
     elif $e.kind=="answer" and $e.ticket==$form.ticket and $form.ticket!=nil then

@@ -21,9 +21,13 @@ fn reason_ok($reason)
   if type($reason)!="map" then return $reason==nil or string_ok($reason,4096) end
   return string_ok($reason.code,64) and $reason.code!="" and ($reason.node==nil or string_ok($reason.node,255))
 end
--- maild keeps trying such a line by itself, or can’t take it back any more.
+-- maild keeps trying such a line by itself.
+fn waits($line)
+  return type($line.reason)=="map" and $line.state=="waiting"
+end
+-- There is nothing to retry or discard, now or any more.
 fn kept($line)
-  return type($line.reason)=="map" and ($line.state=="waiting" or $line.reason.code=="mayHaveArrived")
+  return waits($line) or (type($line.reason)=="map" and $line.reason.code=="mayHaveArrived")
 end
 fn file_ok($file)
   return (type($file)=="map" and string_ok($file.blob,67) and re_match($file.blob,"^b3:[0-9a-fA-F]{64}$") and

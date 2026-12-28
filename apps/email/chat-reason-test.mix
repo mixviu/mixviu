@@ -54,6 +54,9 @@ fn event($line)
   go({kind:"event",account:"a",chatId:"c",seq:$line.seq,what:"state"})
   answer({chatId:"c",pages:[{chatId:"c",lines:[$line],lastSeq:$line.seq,more:false}]})
 end
+fn marks($stuck)
+  return $view.chat_row("a",merge(row(2),{stuck:$stuck}),"").markers[0]
+end
 fn say($id,$text)
   go({kind:"submit",text:$text,lineId:$id})
 end
@@ -82,12 +85,12 @@ event(line(2,"waiting",why("away")))
 check("then it only waits",[title("line-2"),$scene.model($s).trouble_actions],["You · Waiting: beta is away",false])
 
 -- The chat’s details name the oldest waiting line. It needs no read of its own.
-for $case in [[why("away"),false],[nil,true]]
+for $case in [["waiting",why("away"),false],["waiting",nil,true],["failed",why("mayHaveArrived"),true]]
   open_chat([line(1),line(2)])
   go({kind:"event",account:"a",chatId:"c",what:"lines",seq:2})
-  answer({list:[merge(row(2),{stuck:{lineId:"line-0",seq:1,state:"waiting",reason:$case[0]}})]})
+  answer({list:[merge(row(2),{stuck:{lineId:"line-0",seq:1,state:$case[0],reason:$case[1]}})]})
   answer({chatId:"c",lines:[line(1),line(2)],lastSeq:2,more:false})
-  check("one read less "..json_encode($case[0]),(current().running ?? {}).purpose=="events",$case[1])
+  check("one read less "..json_encode($case[1]),(current().running ?? {}).purpose=="events",$case[2])
 end
 
 -- A page of lines, and each reason a line can have.
@@ -129,6 +132,17 @@ answer(merge(row(2),{discard:"mayHaveArrived"}))
 check("discarded too late",[title("line-2"),current().pending,$scene.model($s).notice.initial],
   ["You · Stopped: it may have arrived",nil,"The line may have arrived."])
 
+-- The same when the answer to sending was lost, so that its place isn’t known.
+open_chat([line(1)])
+say("line-2","Line 2")
+answer({error_code:"CHAT_TRANSPORT"},10)
+go({kind:"discard"})
+answer({chatId:"c"})
+answer(merge(row(2),{discard:"mayHaveArrived"}))
+check("the chat is read again",(current().running ?? {}).op,"lines")
+answer({chatId:"c",lines:[line(1),line(2,"failed",why("mayHaveArrived"))],lastSeq:2,more:false})
+check("and the line stays",[title("line-2"),current().pending],["You · Stopped: it may have arrived",nil])
+
 -- Retry forgets the old reason.
 open_chat([line(1),line(2,"failed",why("queueFull"))])
 go({kind:"retry"})
@@ -148,14 +162,25 @@ for $case in [[why("away"),"beta is away. Try again later or write an email."],[
   check("New Chat "..json_encode($case[0]),[$s.form.note,$scene.model($s).show_new_email],[$case[1],true])
 end
 
--- The list: a line that only waits is no trouble.
-fn marks($stuck)
-  return $view.chat_row("a",merge(row(2),{stuck:$stuck}),"").markers[0]
+-- Only the last answer counts: a question that failed says nothing about the person.
+$s=$chat.new(false)
+go({kind:"new",account:"a"})
+go({kind:"new_input",to:"sam@beta.example.com"})
+for $result in [{rc:0,body:{available:false,chatId:nil,reason:why("away")}},{rc:10,body:{error_code:"CHAT_TRANSPORT"}}]
+  go({kind:"new_submit"})
+  $q=filter($effects,fn($e)=$e.op=="lookup")[0]
+  go({kind:"answer",ticket:$q.ticket,result:$result})
 end
+check("New Chat, no answer",[$s.form.note,$scene.model($s).show_new_email],["Couldn’t check the addresses. Try again.",false])
+
+-- The list: a line that only waits is no trouble, unless somebody has to act.
+check("list, not allowed",marks({lineId:"line-2",seq:2,state:"waiting",reason:why("notAllowed")}),["message-square","circle-alert"])
 $stuck={lineId:"line-2",seq:2,state:"waiting"}
 check("list, waiting for a desk",marks(merge($stuck,{reason:why("away")})),["message-square"])
 check("list, waiting here",marks($stuck),["message-square","circle-alert"])
-check("list, failed",marks(merge($stuck,{state:"failed",reason:why("gone")})),["message-square","circle-alert"])
+for $code in ["gone","mayHaveArrived"]
+  check("list, failed "..$code,marks(merge($stuck,{state:"failed",reason:why($code)})),["message-square","circle-alert"])
+end
 
 -- The wire takes a string or a code with a name, nothing else.
 $session={account:"a",using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
