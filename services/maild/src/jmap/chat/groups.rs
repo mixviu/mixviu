@@ -117,6 +117,14 @@ impl List {
     fn active(&self) -> impl Iterator<Item = &Seat> {
         self.seats.iter().filter(|s| s.left.is_none())
     }
+
+    fn require_active(&self, key: &str) -> Result<()> {
+        match self.seats.iter().find(|s| s.key == key) {
+            Some(s) if s.left.is_none() => Ok(()),
+            Some(_) => Err(Refusal::Left.into()),
+            None => Err(Refusal::Recipient.into()),
+        }
+    }
 }
 
 fn removed(db: &Connection, key: &str) -> Result<bool> {
@@ -307,13 +315,8 @@ impl Home {
             (Some(list), false) => list,
             _ => return Err(Refusal::Recipient.into()),
         };
-        if !start && !list.active().any(|s| s.key == actor.key) {
-            return Err(if list.seats.iter().any(|s| s.key == actor.key) {
-                Refusal::Left
-            } else {
-                Refusal::Recipient
-            }
-            .into());
+        if !start {
+            list.require_active(&actor.key)?;
         }
         if let Some(Change::Add(add)) = change
             && list.active().any(|s| add.iter().any(|p| p.key == s.key))

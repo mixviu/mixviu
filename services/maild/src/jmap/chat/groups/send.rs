@@ -207,10 +207,12 @@ impl Home {
                     .ok_or(Refusal::Recipient)?;
                 self.complete(account, &id)?;
                 let db = self.conn()?;
-                match (args.add, args.remove) {
-                    (Some(add), _) if !add.is_empty() => Some(Change::Add(resolve(&db, &add)?)),
-                    (_, Some(out)) if !out.is_empty() => {
-                        let list = List::read(&db, &id)?.ok_or(Refusal::Recipient)?;
+                if changing {
+                    let list = List::read(&db, &id)?.ok_or(Refusal::Recipient)?;
+                    list.require_active(&actor.key)?;
+                    if let Some(add) = args.add.filter(|v| !v.is_empty()) {
+                        Some(Change::Add(resolve(&db, &add)?))
+                    } else if let Some(out) = args.remove.filter(|v| !v.is_empty()) {
                         let mut people = vec![];
                         for target in out {
                             let s = list
@@ -224,9 +226,11 @@ impl Home {
                             });
                         }
                         Some(Change::Remove(people))
+                    } else {
+                        return Err(Refusal::InvalidGroup.into());
                     }
-                    (None, None) => None,
-                    _ => return Err(Refusal::InvalidGroup.into()),
+                } else {
+                    None
                 }
             }
         } else {
