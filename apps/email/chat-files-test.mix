@@ -325,7 +325,7 @@ finish($started[1].id,{rc:0,body:$file})
 finish($started[0].id,{rc:10,body:{message:"There’s no room for this file."}})
 equal(len($started),3)
 equal(states(),["failed","ready","adding"])
-equal(any($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.text=="a · There’s no room for this file."),true)
+equal(any($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.text=="a · 1.0 KB · There’s no room for this file."),true)
 -- Remove stops a running one, and its late answer changes nothing.
 equal(chat_owner_command("email.chat.detach",{index:2}).rc,0)
 equal([$stopped,$forgotten],[[$started[2].id],[$started[2].args.args.part]])
