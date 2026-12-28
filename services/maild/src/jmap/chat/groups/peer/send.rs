@@ -319,20 +319,25 @@ impl Home {
         let set = account_id_to_setid(account);
         let id = &chat.id;
         let sender = member(&*self.conn()?, "id", account)?;
-        let stop = if !rule.neighbours.contains(node) {
-            Some("removed")
+        let address: String = self.conn()?.query_row(
+            "SELECT address FROM chat_people WHERE full_key=?1", [key], |r| r.get(0),
+        )?;
+        let blocked = if !sender.as_ref().is_some_and(|s| full_key(&s.key, &s.address) == actor.key && s.address == actor.email) {
+            Some(("dropped", "changed"))
         } else if hash.is_none() {
-            Some("deleted")
-        } else if !sender
-            .as_ref()
-            .is_some_and(|s| full_key(&s.key, &s.address) == actor.key && !s.locked)
-            || !self.policy(&actor.email, key)?
-        {
-            Some("notAllowed")
+            Some(("dropped", "deleted"))
+        } else if !rule.neighbours.contains(node) {
+            Some(("dropped", "removed"))
+        } else if sender.as_ref().is_some_and(|s| s.locked) {
+            Some(("later", "locked"))
+        } else if !self.policy(&actor.email, key)? || !crate::submission_guard::recipients_allowed(
+            sender.as_ref().and_then(|s| s.allowed.as_deref()), &[address],
+        )? {
+            Some(("later", "notAllowed"))
         } else {
             None
         };
-        let body = if let Some(hash) = hash.filter(|_| stop.is_none()) {
+        let body = if let Some(hash) = hash.filter(|_| blocked.is_none()) {
             let blob = mds::blob::from_hex(hash).ok_or_else(|| anyhow!("bad message hash"))?;
             let raw = self.store.mds().get_blob(&blob)?;
             let parsed = parse(&raw)?;
@@ -347,31 +352,32 @@ impl Home {
             tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4
                 WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND EXISTS(
                  SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND state='waiting') RETURNING flight",
-                params![id,key,seq,stop.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql)
+                params![id,key,seq,blocked.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql)
         })?;
         let Some(flight) = flight else {
             return Ok(false);
         };
         checkpoint("flight");
-        let reply = match stop {
-            Some(code) => Err(code),
+        let reply = match blocked {
+            Some((_, code)) => Err(code),
             None => self.call_peer(node, "maild.peer.line", body),
         };
         checkpoint("receipt");
-        let (state, reason) = match &reply {
+        let (state, reason) = if let Some(outcome) = blocked { outcome } else { match &reply {
             Ok(reply) if reply["to"][0]["key"] == key && reply["revision"] == 0 => {
                 let to = &reply["to"][0];
-                (
-                    to["state"].as_str().unwrap_or("later"),
-                    to["reason"].as_str().unwrap_or("invalid"),
-                )
+                match (to["state"].as_str(), to["reason"].as_str()) {
+                    (Some("filed"), Some("ok")) => ("filed", "ok"),
+                    (Some("gone"), Some("gone")) => ("gone", "gone"),
+                    (Some("dropped"), Some("tooLarge")) => ("dropped", "tooLarge"),
+                    (_, Some(reason)) => ("later", reason),
+                    _ => ("later", "update"),
+                }
             }
-            Err(code) if stop.is_some() || matches!(*code, "removed" | "invalid") => {
-                ("dropped", *code)
-            }
+            Err("removed") => ("dropped", "removed"),
             Err(code) => ("later", *code),
             _ => ("later", "update"),
-        };
+        }};
         if matches!(state, "gone" | "dropped")
             && matches!(reason, "gone" | "notAllowed" | "removed")
         {

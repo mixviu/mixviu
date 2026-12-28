@@ -480,7 +480,7 @@ impl Home {
             return Ok(filed);
         }
         if !self.policy(&target.address, &wire.from.email)? {
-            return Ok(result("dropped", "notAllowed"));
+            return Ok(result("later", "notAllowed"));
         }
         if target.locked {
             return Ok(result("later", "locked"));
@@ -501,7 +501,7 @@ impl Home {
             return Ok(filed);
         }
         if !self.policy(&target.address, &wire.from.email)? {
-            return Ok(result("dropped", "notAllowed"));
+            return Ok(result("later", "notAllowed"));
         }
         // Reserve under the shared account lock. Two recipients can be in
         // different lanes while charging the same remote author.
