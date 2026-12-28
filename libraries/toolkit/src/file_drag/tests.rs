@@ -162,7 +162,6 @@ requests!(
             assert_eq!(state.origin.as_ref(), Some(&origin));
             assert_eq!(state.source, source);
             assert!(state.copy);
-            assert_eq!(state.types, [URI, TEXT]);
             state.started = true;
         }
     }
@@ -220,6 +219,11 @@ enum Case {
     Cancel,
     Close,
     Dopus,
+    Touch,
+    Unready,
+    Newline,
+    Stale,
+    Unfinished,
 }
 fn exercise(case: Case) {
     use std::os::fd::AsFd;
@@ -236,7 +240,8 @@ fn exercise(case: Case) {
     dh.create_global::<Server, wl_compositor::WlCompositor, ()>(1, ());
     dh.create_global::<Server, seat::WlSeat, ()>(5, ());
     dh.create_global::<Server, seat::WlSeat, ()>(5, ());
-    dh.create_global::<Server, manager::WlDataDeviceManager, ()>(3, ());
+    let version = if matches!(case, Case::Unready) { 2 } else { 3 };
+    dh.create_global::<Server, manager::WlDataDeviceManager, ()>(version, ());
     let (socket, window) = if dopus {
         let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
         (UnixStream::from(fd), None)
@@ -279,7 +284,7 @@ fn exercise(case: Case) {
     let compositor: WlCompositor = globals.bind(&qh, 1..=1, ()).unwrap();
     let _target = compositor.create_surface(&qh, ());
     let seat: WlSeat = globals.bind(&qh, 1..=5, ()).unwrap();
-    let manager: WlDataDeviceManager = globals.bind(&qh, 3..=3, ()).unwrap();
+    let manager: WlDataDeviceManager = globals.bind(&qh, 2..=3, ()).unwrap();
     let _device = manager.get_data_device(&seat, &qh, ());
     let mut target = ClientApp::default();
     target_queue.roundtrip(&mut target).unwrap();
@@ -317,11 +322,15 @@ fn exercise(case: Case) {
             ready.done(11);
         }
     }
-    let paths = vec!["/tmp/a #%.txt".to_string(), "/tmp/é".to_string()];
+    let paths = if matches!(case, Case::Newline) {
+        vec!["file:///tmp/a%0Ab".to_string()]
+    } else {
+        vec!["file:///tmp/a%20%23%25.txt".to_string(), "/tmp/é".to_string()]
+    };
     if let Some(source) = &source {
         let ctx = egui::Context::default();
         let start = egui::pos2(10., 10.);
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(100., 100.),
@@ -338,6 +347,15 @@ fn exercise(case: Case) {
             ],
             ..Default::default()
         };
+        if matches!(case, Case::Touch) {
+            input.events.push(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(1),
+                phase: egui::TouchPhase::Start,
+                pos: start,
+                force: None,
+            });
+        }
         ctx.run_ui(input, |ui| {
             if ui.input(|i| i.pointer.primary_down()) {
                 egui::DragAndDrop::set_payload(ui.ctx(), paths.clone());
@@ -345,6 +363,13 @@ fn exercise(case: Case) {
             }
         })
         .drop_without_applying_deltas();
+        if matches!(case, Case::Touch | Case::Unready) {
+            assert!(ctx.input(|i| i.pointer.primary_down()));
+            assert!(egui::DragAndDrop::payload::<Vec<String>>(&ctx).is_some());
+            stop.send(()).unwrap();
+            thread.join().unwrap();
+            return;
+        }
         assert!(!ctx.input(|i| i.pointer.primary_down()));
         assert!(egui::DragAndDrop::payload::<Vec<String>>(&ctx).is_none());
     }
@@ -352,8 +377,24 @@ fn exercise(case: Case) {
     {
         let s = state.lock().unwrap();
         let src = s.source.as_ref().unwrap();
+        if matches!(case, Case::Newline) {
+            assert_eq!(s.types, [URI]);
+        } else {
+            assert_eq!(s.types, [URI, TEXT]);
+        }
         match case {
-            Case::Refuse => src.cancelled(),
+            Case::Touch | Case::Unready => unreachable!(),
+            Case::Stale | Case::Unfinished => {
+                let ptr = &s.pointers[0].1;
+                ptr.leave(46, s.origin.as_ref().unwrap());
+                if matches!(case, Case::Unfinished) {
+                    src.dnd_drop_performed();
+                }
+                ptr.enter(47, s.origin.as_ref().unwrap(), x, y);
+                ptr.button(48, 20, LEFT, pointer::ButtonState::Pressed);
+                ptr.frame();
+            }
+            Case::Newline | Case::Refuse => src.cancelled(),
             Case::Cancel => {
                 src.dnd_drop_performed();
                 src.cancelled();
@@ -422,6 +463,26 @@ fn exercise(case: Case) {
 #[test]
 fn second_client_receives_paths() {
     exercise(Case::Drop)
+}
+#[test]
+fn touch_keeps_local_drag() {
+    exercise(Case::Touch)
+}
+#[test]
+fn unavailable_manager_keeps_local_drag() {
+    exercise(Case::Unready)
+}
+#[test]
+fn newline_has_no_text_offer() {
+    exercise(Case::Newline)
+}
+#[test]
+fn stale_serial_retires_on_next_press() {
+    exercise(Case::Stale)
+}
+#[test]
+fn unfinished_drop_retires_on_next_press() {
+    exercise(Case::Unfinished)
 }
 #[test]
 fn refused_start() {

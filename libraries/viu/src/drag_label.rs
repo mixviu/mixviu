@@ -7,6 +7,17 @@ use swash::{
 };
 use toolkit::{collection, file_drag::Icon};
 
+#[test]
+fn file_drag_uri_label_matches_local_name() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        let uri = icon(ui, &["file:///tmp/First%20draft.txt".into()]).unwrap();
+        let plain = icon(ui, &["/tmp/First draft.txt".into()]).unwrap();
+        assert!(uri.pixels == plain.pixels);
+    })
+    .drop_without_applying_deltas();
+}
+
 pub(crate) fn icon(ui: &egui::Ui, paths: &[String]) -> Option<Icon> {
     let metrics = collection::metrics(ui);
     let size = collection::font(ui, metrics.body).size;
