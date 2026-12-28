@@ -162,6 +162,10 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
                 Operation::Delete { source: true, .. } => Some("source_delete_sent"),
                 _ => None,
             };
+            #[cfg(test)]
+            if matches!(operation, Operation::Rename { .. }) {
+                fixture_fault("before_rename");
+            }
             let mut record = match worker_runtime.run(&native, operation, &worker) {
                 Ok(body) => json!({"result": body}),
                 Err(code) => json!({"code": code}),
@@ -226,9 +230,14 @@ fn argument() -> MixError {
 pub(super) fn fixture_fault(point: &str) {
     if std::env::var("REMOTED_PROOF_FAULT").as_deref() != Ok(point) { return; }
     let root = std::env::var_os("XDG_STATE_HOME").unwrap();
-    std::fs::write(std::path::Path::new(&root).join("fault"), point).unwrap();
+    let root = std::path::Path::new(&root);
+    std::fs::write(root.join("fault"), point).unwrap();
+    let mut hits = std::fs::OpenOptions::new().create(true).append(true)
+        .open(root.join("fault-hits")).unwrap();
+    writeln!(hits, "{point}").unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
+        if root.join("fault-release").is_file() { return; }
         thread::sleep(Duration::from_millis(10));
     }
     panic!("fixture did not kill service at {point}");
