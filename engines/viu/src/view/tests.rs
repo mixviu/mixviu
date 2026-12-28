@@ -4244,9 +4244,17 @@ fn a_held_scroll_thumb_goes_on_from_the_top_after_a_new_scroll_key() {
 
     scene.update(SceneMessage::Replace(keyed("b")));
     draw(&mut scene, vec![]);
-    assert_eq!(scene.scrolled("pane"), 0.0, "the new contents start at the top");
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "the new contents start at the top"
+    );
     draw(&mut scene, vec![]);
-    assert_eq!(scene.scrolled("pane"), 0.0, "and stay there under a still hand");
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "and stay there under a still hand"
+    );
     draw(&mut scene, vec![egui::Event::PointerMoved(at(25.0))]);
     assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
     draw(&mut scene, vec![button(at(25.0), false)]);
