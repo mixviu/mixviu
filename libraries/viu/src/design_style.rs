@@ -384,8 +384,7 @@ fn role_visuals(
     }
     // No separators: the role keeps its colour and paints nothing.
     v.widgets.noninteractive.bg_stroke.width = 0.0;
-    v.widgets.inactive.weak_bg_fill =
-        toolkit::chrome::well(get("control"), surface, get("ink"));
+    v.widgets.inactive.weak_bg_fill = toolkit::chrome::well(get("control"), surface, get("ink"));
     // A control is marked by its fill; high contrast adds the outline.
     if !high_contrast {
         for state in [

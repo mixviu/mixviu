@@ -303,7 +303,8 @@ fn wide_frames_keep_the_main_rectangles() {
                 let caption_left = right - 138.0;
                 let toolbar_left = caption_left - if sparse { 136.0 } else { 174.0 };
                 let row = |[left, right]: [f32; 2]| {
-                    Rect::from_min_max(pos2(left, 0.0), pos2(right, 37.0))
+                    // The whole bar: no rule takes a point off its height.
+                    Rect::from_min_max(pos2(left, 0.0), pos2(right, 38.0))
                 };
                 let toolbar = row([toolbar_left, caption_left]);
                 let expected = [
@@ -333,7 +334,7 @@ fn wide_frames_keep_the_main_rectangles() {
                     .rev()
                     .map(|n| {
                         let right = caption_left - 4.0 - 34.0 * n as f32;
-                        Rect::from_min_max(pos2(right - 28.0, 4.5), pos2(right, 32.5))
+                        Rect::from_min_max(pos2(right - 28.0, 5.0), pos2(right, 33.0))
                     })
                     .collect();
                 assert_eq!(icons, expected_icons);
