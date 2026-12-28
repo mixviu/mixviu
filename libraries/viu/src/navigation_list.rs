@@ -53,8 +53,9 @@ pub fn draw(
         } else {
             toolkit::panel::section_label(ui, label);
         }
-        let metrics = collection::metrics(ui);
-        let font = collection::font(ui, metrics.body);
+        let metrics = collection::sidebar_metrics(ui);
+        let panel =
+            crate::appearance::colour(ui.ctx(), "sidebar").unwrap_or(ui.visuals().panel_fill);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -67,7 +68,10 @@ pub fn draw(
                             let selected = row["selected"] == true;
                             let label = row["cells"][0].as_str().unwrap();
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), collection::height(ui, metrics)),
+                                vec2(
+                                    ui.available_width(),
+                                    collection::height(ui, collection::metrics(ui)),
+                                ),
                                 Sense::click(),
                             );
                             response.widget_info(|| {
@@ -81,7 +85,7 @@ pub fn draw(
                             let response =
                                 response.with_tooltip(row["path"].as_str().unwrap_or(""));
                             collection::row_surface(ui, rect, selected, response.hovered());
-                            let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                            let mut content = collection::sidebar_content(rect, metrics);
                             let icon_rect = egui::Rect::from_center_size(
                                 content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                                 Vec2::splat(metrics.icon),
@@ -90,7 +94,7 @@ pub fn draw(
                                 ui.ctx(),
                                 icon,
                                 metrics.icon,
-                                collection::row_ink(ui, selected, true),
+                                collection::sidebar_icon(ui, panel, selected),
                             )
                             .paint_at(ui, icon_rect);
                             content.min.x = (icon_rect.right() + metrics.gap).min(content.right());
@@ -98,12 +102,12 @@ pub fn draw(
                                 ui,
                                 content,
                                 label,
-                                font.clone(),
+                                collection::row_font(ui, metrics.body, selected),
                                 collection::row_ink(ui, selected, false),
                                 false,
                             );
                             if response.has_focus() {
-                                collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                collection::row_focus(ui, rect);
                             }
                             if response.clicked() {
                                 events.push(crate::widgets::Intent {

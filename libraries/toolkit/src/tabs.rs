@@ -619,24 +619,6 @@ fn doc_tab(
             radius.into()
         };
         painter.rect_filled(rect, corner, p.accent_soft);
-        let hairline = chrome.style.hairline_width as f32;
-        // An attached tab opens into the body below: no bottom edge. Stroke a
-        // rect that runs past the bottom and clip it to the tab.
-        let (outline, clip) = if attached {
-            let mut open = rect;
-            open.max.y += hairline + 1.0 / ppp;
-            (open, rect)
-        } else {
-            (rect, rect.expand(hairline))
-        };
-        painter
-            .with_clip_rect(clip.intersect(painter.clip_rect()))
-            .rect_stroke(
-                outline,
-                corner,
-                Stroke::new(hairline, p.separator),
-                StrokeKind::Inside,
-            );
     } else if hovered {
         let alpha = if pro {
             crate::chrome::Chrome::of(ui.ctx())
@@ -715,17 +697,6 @@ fn doc_tab(
             .round_to_pixels(ppp);
             painter.galley(at, meta, meta_ink);
         }
-    }
-    if pro && !selected {
-        let x = painter.round_to_pixel_center(rect.right() - 0.5);
-        painter.vline(
-            x,
-            rect.y_range(),
-            Stroke::new(
-                Chrome::of(ui.ctx()).style.hairline_width as f32,
-                p.separator,
-            ),
-        );
     }
     if close_hovered && (!pro || selected) {
         painter.rect_filled(

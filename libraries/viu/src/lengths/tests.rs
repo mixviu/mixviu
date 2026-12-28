@@ -137,9 +137,9 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.menu_radius") => json!(f64::from(style.menu_radius)),
             Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
             Some("design.collection_row") => json!(24.0),
-            Some("design.collection_padding") => json!(6.0),
+            Some("design.collection_padding") => json!(10.0),
             Some("design.collection_gap") => json!(4.0),
-            Some("design.collection_radius") => json!(0.0),
+            Some("design.collection_radius") => json!(6.0),
             Some("design.collection_text") => json!(12.0),
             Some("design.collection_caption") => json!(10.5),
             _ => {
