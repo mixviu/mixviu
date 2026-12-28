@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Files live in private directories under a single process lock.
-use crate::{Error, Result, crypto::Key, format::MAX};
+use crate::{Error, Result, crypto::{self, Key}, format::MAX};
 use std::{
+    ffi::CString,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -47,18 +48,40 @@ fn checkpoint() {
     #[cfg(test)]
     crate::crash::checkpoint()
 }
-fn discard_temp(path: &Path) -> Result<()> {
-    let temp = path.with_extension("pending");
+fn discard_temp(temp: &Path) -> Result<()> {
     if temp.try_exists()? {
-        private(&temp, false)?;
-        fs::remove_file(&temp)?;
-        sync_parent(&temp)?;
+        private(temp, false)?;
+        fs::remove_file(temp)?;
+        sync_parent(temp)?;
     }
     Ok(())
 }
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temp = path.with_extension("pending");
-    discard_temp(path)?;
+#[cfg(test)]
+thread_local! {
+    pub static FAIL_SYNC_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn sync_rename(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC_AT.with(|n| n.replace(n.get().saturating_sub(1)) == 1) {
+        return Err(Error::DirectorySync);
+    }
+    sync_parent(path).map_err(|_| Error::DirectorySync)
+}
+// The key directory can outlive a collection. Even a racing creator must
+// never lose its existing key between our existence check and the rename.
+fn move_new(src: &Path, dst: &Path) -> Result<()> {
+    let name = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| Error::Unsafe);
+    let (from, to) = (name(src)?, name(dst)?);
+    // SAFETY: both C strings stay live across the syscall.
+    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(if e.kind() == ErrorKind::AlreadyExists { Error::Busy } else { Error::Io });
+    }
+    Ok(())
+}
+fn replace(path: &Path, bytes: &[u8], existing: bool) -> Result<()> {
+    let temp = path.with_added_extension("pending");
+    discard_temp(&temp)?;
     let mut f = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -69,13 +92,13 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     checkpoint();
     f.sync_all()?;
     checkpoint();
-    fs::rename(&temp, path)?;
-    checkpoint();
-    // After rename the caller must adopt the new snapshot even on a
-    // directory sync failure. Exit before another operation can use stale state.
-    if sync_parent(path).is_err() {
-        std::process::exit(1)
+    if existing {
+        fs::rename(&temp, path)?;
+    } else {
+        move_new(&temp, path)?;
     }
+    checkpoint();
+    sync_rename(path)?;
     checkpoint();
     Ok(())
 }
@@ -99,7 +122,13 @@ impl Disk {
         directory(&dir)?;
         let guard = private(&dir.join(".lock"), true)?;
         guard.try_lock().map_err(|_| Error::Busy)?;
-        discard_temp(&dir.join("login.mx"))?;
+        discard_temp(&dir.join("login.mx.pending"))?;
+        discard_temp(&dir.join("login.pending"))?;
+        if key_dir.exists() && directory(&key_dir).is_ok() {
+            for name in ["login.key.pending", "login.pending"] {
+                let _ = discard_temp(&key_dir.join(name));
+            }
+        }
         Ok(Self {
             guard,
             dir,
@@ -139,19 +168,38 @@ impl Disk {
         };
         read().map_err(|_| Error::KeyMissing)
     }
+    pub fn initial_key(&self) -> Result<Key> {
+        directory(&self.key_dir).map_err(|_| Error::KeyMissing)?;
+        if fs::canonicalize(&self.key_dir)? == fs::canonicalize(&self.dir)? {
+            return Err(Error::Unsafe);
+        }
+        match self.key().symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let key = crypto::new_key()?;
+                self.key_write(&key)?;
+                Ok(key)
+            }
+            _ => {
+                let key = self.key_read()?;
+                // A previous first use may have died just after rename.
+                private(&self.key(),false)?.sync_all()?;
+                sync_parent(&self.key())?;
+                Ok(key)
+            }
+        }
+    }
     pub fn key_write(&self, key: &Key) -> Result<()> {
         directory(&self.key_dir)?;
         if fs::canonicalize(&self.key_dir)? == fs::canonicalize(&self.dir)? {
             return Err(Error::Unsafe);
         }
-        replace(&self.key(), key.as_ref())
+        replace(&self.key(), key.as_ref(), false)
     }
     pub fn key_remove(&self) -> Result<()> {
         if !self.key_dir.try_exists()? {
             return Ok(());
         }
         directory(&self.key_dir)?;
-        discard_temp(&self.key())?;
         if self.key().try_exists()? {
             private(&self.key(), false)?;
             fs::remove_file(self.key())?;
@@ -161,20 +209,32 @@ impl Disk {
         }
         Ok(())
     }
-    pub fn save(&self, bytes: &[u8]) -> Result<()> {
-        replace(&self.login(), bytes)
+    pub fn save(&self, bytes: &[u8], existing: bool) -> Result<()> {
+        replace(&self.login(), bytes, existing)
     }
-    pub fn reset(&self) -> Result<()> {
+    pub fn reset(&self, key_file: bool) -> Result<()> {
         let path = self.login();
-        let lost = self.dir.join(format!(
-            "login.mx.lost-{}",
-            datetime::Utc::now().timestamp_millis()
-        ));
-        if lost.try_exists()? {
-            return Err(Error::Busy);
+        let stamp = datetime::Utc::now().timestamp_millis();
+        let lost = self.dir.join(format!("login.mx.lost-{stamp}"));
+        let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
+        let move_key = key_file && match self.key().symlink_metadata() {
+            Ok(meta) => {
+                directory(&self.key_dir)?;
+                if !meta.is_file() { return Err(Error::Unsafe); }
+                if lost_key.try_exists()? { return Err(Error::Busy); }
+                true
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(_) => return Err(Error::Io),
+        };
+        // A crash between renames leaves the old key at its original path.
+        // First use reuses it, so the archived store remains recoverable.
+        move_new(&path, &lost)?;
+        sync_rename(&path)?;
+        if move_key {
+            move_new(&self.key(), &lost_key).map_err(|_| Error::ResetIncomplete)?;
+            sync_rename(&lost_key)?;
         }
-        fs::rename(&path, &lost)?;
-        sync_parent(&path)?;
         Ok(())
     }
 }

@@ -24,6 +24,8 @@ pub enum Error {
     Unsafe,
     Busy,
     Io,
+    DirectorySync,
+    ResetIncomplete,
     Crypto,
     Locked,
     Missing,

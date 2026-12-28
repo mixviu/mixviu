@@ -20,10 +20,10 @@ pub struct History {
     bytes: u64,
     day: String,
     gap: bool,
+    degraded: bool,
 }
 impl History {
-    pub fn new(dir: PathBuf) -> Result<Self> {
-        disk::directory(&dir)?;
+    pub fn new(dir: PathBuf) -> Self {
         let mut h = Self {
             dir,
             name: String::new(),
@@ -32,11 +32,15 @@ impl History {
             bytes: 0,
             day: String::new(),
             gap: false,
+            degraded: false,
         };
-        h.append("local", "gap", json!({"reason":"startup"}))?;
-        Ok(h)
+        h.append("local", "gap", json!({"reason":"startup"}));
+        h
     }
-    pub fn lifecycle(&mut self, verb: &'static str, outcome: &'static str) -> Result<()> {
+    pub fn status(&self) -> &'static str {
+        if self.degraded { "degraded" } else { "ok" }
+    }
+    pub fn lifecycle(&mut self, verb: &'static str, outcome: &'static str) {
         self.append(
             "local",
             "operation",
@@ -79,7 +83,15 @@ impl History {
         self.line = 0;
         Ok(())
     }
-    pub fn append(&mut self, node: &str, kind: &str, data: Value) -> Result<()> {
+    pub fn append(&mut self, node: &str, kind: &str, data: Value) {
+        self.degraded = self.try_append(node,kind,data).is_err();
+        if self.degraded {
+            // Never append a recovery record to a possibly torn row.
+            self.day.clear();
+        }
+    }
+    fn try_append(&mut self, node: &str, kind: &str, data: Value) -> Result<()> {
+        disk::directory(&self.dir)?;
         let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         if self.day != ts[..10] || self.bytes + data.to_string().len() as u64 + 2048 > SEGMENT {
             self.rotate(&ts[..10])?;
@@ -87,6 +99,9 @@ impl History {
         if self.gap {
             self.write(node, "gap", json!({"reason":"prune"}), &ts)?;
             self.gap = false;
+        }
+        if self.degraded {
+            self.write(node, "gap", json!({"reason":"write_failure"}), &ts)?;
         }
         self.write(node, kind, data, &ts)
     }
@@ -105,6 +120,7 @@ impl History {
         Ok(())
     }
     pub fn query(&self, b: &Value) -> Result<Value> {
+        disk::directory(&self.dir)?;
         let mut rows = Vec::new();
         let limit = b["limit"].as_u64().unwrap_or(100).min(1000) as usize;
         let mut size = 0;

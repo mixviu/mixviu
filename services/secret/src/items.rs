@@ -59,12 +59,12 @@ pub fn search(store: &Store, b: &Value) -> Result<Value> {
         json!({"unlocked":[],"locked":matches})
     })
 }
-pub fn info(store: &Store, b: &Value) -> Result<Value> {
+pub fn info(store: &Store, b: &Value, agent: bool) -> Result<Value> {
     let id = string(b, "id")?;
     let attrs = store.table()?.and_then(|t| t.get(id)).ok_or(Missing)?;
     let item = store.open.as_ref().and_then(|o| o.1.get(id));
     Ok(
-        json!({"attributes":attrs,"label":item.map_or("",|i|i.label.as_str()),"locked":item.is_none(),
+        json!({"attributes":attrs,"label":item.filter(|_| !agent).map_or("",|i|i.label.as_str()),"locked":item.is_none(),
         "created":item.map_or(0,|i|i.created),"modified":item.map_or(0,|i|i.modified)}),
     )
 }

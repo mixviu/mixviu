@@ -37,16 +37,12 @@ impl Caller<'_> {
     }
     pub fn check(
         &self,
-        portal: &mut Option<Identity>,
         verb: &str,
         body: &Value,
     ) -> Result<Option<Value>> {
         let p = self.principal.as_ref().ok_or(Error::Forbidden)?;
         if self.origin != Some("local") || self.from.is_empty() || p.uid != disk::uid() {
             return Err(Error::Forbidden);
-        }
-        if self.from == "portald" {
-            portal.get_or_insert_with(|| p.clone());
         }
         if (verb == "secret.item.get" && self.from.starts_with("mcp-"))
             || (verb == "secret.reset" && self.from != "prefs")
@@ -56,7 +52,7 @@ impl Caller<'_> {
         let Some(delegation) = body.get("on_behalf_of") else {
             return Ok(None);
         };
-        if self.from != "portald" || portal.as_ref() != Some(p) {
+        if self.from != "portald" {
             return Err(Error::Forbidden);
         }
         // A D-Bus unique sender is the audit identity. Never pass arbitrary

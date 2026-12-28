@@ -49,6 +49,8 @@ impl Error {
             Self::Unsafe => "unsafe_permissions",
             Self::Busy => "busy",
             Self::Io => "io",
+            Self::DirectorySync => "directory_sync",
+            Self::ResetIncomplete => "reset_incomplete",
             Self::Crypto => "crypto",
             Self::Locked => "locked",
             Self::Missing => "not_found",
@@ -79,7 +81,6 @@ struct Prompt {
 }
 pub struct Service {
     pub store: Store,
-    portal: Option<Identity>,
     prompts: BTreeMap<String, Prompt>,
     pub events: Vec<(String, Value)>,
 }
@@ -87,13 +88,13 @@ impl Service {
     pub fn new(store: Store) -> Self {
         Self {
             store,
-            portal: None,
             prompts: BTreeMap::new(),
             events: Vec::new(),
         }
     }
-    fn props(&self) -> Value {
+    pub(crate) fn props(&self) -> Value {
         json!({"state":self.store.state(),"protection":self.store.mode().name(),
+            "history":self.store.history.status(),
             "item_count":self.store.image.as_ref().map_or(0,|i|i.table.len()),"generation":self.store.generation()})
     }
     fn dismiss(&mut self, id: &str) {
@@ -130,7 +131,8 @@ impl Service {
         if self.store.mode() == Mode::KeyFile {
             self.store.unlock_key()?
         } else if self.store.open.is_none() {
-            if self.prompts.len() >= 128 {
+            if self.prompts.len() >= 128 || self.prompts.values()
+                .filter(|p| &p.owner == owner && p.sender == sender).count() >= 8 {
                 return Err(Error::Busy);
             }
             let id = hex::encode(crypto::random::<16>()?);
@@ -158,11 +160,12 @@ impl Service {
         b: &Value,
         owner: &Identity,
         sender: Option<Value>,
+        agent: bool,
     ) -> Result<Value> {
         match verb {
             "secret.props.get" => Ok(self.props()),
             "secret.search" => items::search(&self.store, b),
-            "secret.item.info" => items::info(&self.store, b),
+            "secret.item.info" => items::info(&self.store, b, agent),
             "secret.item.get" => items::get(&self.store, b),
             "secret.item.create" | "secret.item.set" | "secret.item.delete" => {
                 let (reply, event) = items::mutate(&mut self.store, verb, b)?;
@@ -209,7 +212,7 @@ impl Service {
             .map_or("unknown", |v| v.0);
         let mut data = json!({"principal":caller.audit(),"ids":[]});
         let result = (|| {
-            let sender = caller.check(&mut self.portal, verb, body)?;
+            let sender = caller.check(verb, body)?;
             if !body.is_object() {
                 return Err(Error::Invalid);
             }
@@ -231,7 +234,7 @@ impl Service {
                 }
             }
             let principal = caller.principal.as_ref().ok_or(Error::Forbidden)?;
-            let reply = self.dispatch(verb, b, principal, sender)?;
+            let reply = self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?;
             data["ids"] = match verb {
                 "secret.item.create" => json!([reply["id"]]),
                 "secret.item.info" | "secret.item.set" => json!([b["id"]]),
@@ -248,24 +251,20 @@ impl Service {
             };
             Ok(reply)
         })();
-        let after = self.props();
-        if after != before {
-            self.events
-                .push((props::publish::props_changed_topic("secret"), after))
-        }
         data["verb"] = json!(verb);
         data["outcome"] = json!(result.as_ref().map_or_else(|e| e.code(), |_| "ok"));
         let node = caller
             .principal
             .as_ref()
             .map_or("local", |p| p.node.as_str());
-        if self.store.history.append(node, "operation", data).is_err() {
-            if let Ok(mut reply) = result {
-                wipe(&mut reply);
-            }
-            return (10, Error::Io.reply());
+        self.store.history.append(node, "operation", data);
+        let after = self.props();
+        if after != before {
+            self.events
+                .push((props::publish::props_changed_topic("secret"), after.clone()))
         }
         match result {
+            Ok(_) if verb == "secret.props.get" => (0, after),
             Ok(reply) => (0, reply),
             Err(e) => (10, e.reply()),
         }

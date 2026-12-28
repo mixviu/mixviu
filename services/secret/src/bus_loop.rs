@@ -58,6 +58,43 @@ pub fn run() -> anyhow::Result<()> {
         })
 }
 type Event = (String, serde_json::Value);
+
+#[derive(Default)]
+struct Outbox {
+    props: Option<Event>,
+}
+impl Outbox {
+    fn drain(&mut self, service: &mut Service, tx: &mpsc::Sender<Event>) {
+        for event in service.events.drain(..) {
+            let snapshot = event.0 == "secret.props.changed";
+            if snapshot {
+                self.props = None;
+            }
+            if let Err(mpsc::error::TrySendError::Full(event)) = tx.try_send(event)
+                && snapshot
+            {
+                self.props = Some(event);
+            }
+        }
+    }
+    fn flush(&mut self, permit: mpsc::Permit<'_, Event>) {
+        if let Some(event) = self.props.take() {
+            permit.send(event);
+        }
+    }
+}
+
+// A watch can coalesce a whole disconnect/reconnect into one Connected
+// notification. Compare generations too. No new commands are processed
+// offline, so the retained dismissals are bounded by the prompt limit.
+fn connection(service: &mut Service, generation: &mut u64, next: u64, state: ConnState) -> bool {
+    if state != ConnState::Connected || next != *generation {
+        service.expire(None);
+    }
+    *generation = next;
+    state == ConnState::Connected
+}
+
 async fn publish(client: Arc<SupervisedClient>, mut rx: mpsc::Receiver<Event>) {
     while let Some((topic, body)) = rx.recv().await {
         let inner = bus::wire::BusMessage::new()
@@ -76,6 +113,9 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
         .deliveries_bounded()
         .ok_or_else(|| anyhow::anyhow!("no delivery stream"))?;
     let mut state = client.subscribe_state();
+    let mut generation = client.connection_generation();
+    let mut online = *state.borrow() == ConnState::Connected;
+    let mut outbox = Outbox::default();
     let mut stop = signal(SignalKind::terminate())?;
     let (tx, rx) = mpsc::channel(256);
     let publisher = tokio::spawn(publish(client.clone(), rx));
@@ -87,10 +127,14 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
             _ = stop.recv() => break,
             changed = state.changed() => {
                 if changed.is_err() { break }
-                if *state.borrow_and_update() == ConnState::Fatal {
+                let current = *state.borrow_and_update();
+                if current == ConnState::Fatal {
                     anyhow::bail!("registration failed")
                 }
+                if current == ConnState::ShuttingDown { break }
+                online = connection(&mut service, &mut generation, client.connection_generation(),current);
             }
+            permit = tx.reserve(), if online && outbox.props.is_some() => outbox.flush(permit?),
             _ = async {
                 match deadline {
                     Some(t) => tokio::time::sleep_until(t.into()).await,
@@ -100,13 +144,13 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
                 service.expire(Some(Instant::now()));
             }
             Some(_) = replies.join_next(), if !replies.is_empty() => {}
-            event = incoming.recv(), if replies.len() < 32 => match event {
+            event = incoming.recv(), if online && replies.len() < 32 => match event {
                 None => break,
                 Some(BoundedDeliveryEvent::Overflow { .. }) => continue,
                 Some(BoundedDeliveryEvent::Command(delivery)) => {
                     let principal = delivery.principal().map(Identity::from);
                     let mut cmd = delivery.into_command();
-                    if cmd.is_topic_delivery() { continue }
+                    if cmd.is_topic_delivery() || cmd.generation != generation { continue }
                     let caller = Caller {
                         origin: cmd.header("broker_origin"),
                         from: &cmd.from,
@@ -123,6 +167,11 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
                     cmd.body.zeroize();
                     let reply = Zeroizing::new(value.to_string());
                     wipe(&mut value);
+                    if service.store.fatal() {
+                        service.store.lock();
+                        let _ = timeout(TIMEOUT, client.respond(&cmd, rc, &reply)).await;
+                        anyhow::bail!("storage durability failure");
+                    }
                     let client = client.clone();
                     replies.spawn(async move {
                         let _ = timeout(TIMEOUT, client.respond(&cmd, rc, &reply)).await;
@@ -130,16 +179,14 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
                 }
             }
         }
-        for event in service.events.drain(..) {
-            tx.send(event).await?;
+        if online {
+            outbox.drain(&mut service, &tx);
         }
     }
     service.store.lock();
     service.expire(None);
+    outbox.drain(&mut service, &tx);
     let _ = timeout(TIMEOUT, async move {
-        for event in service.events {
-            let _ = tx.send(event).await;
-        }
         drop(tx);
         let _ = publisher.await;
     })

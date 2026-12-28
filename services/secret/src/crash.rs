@@ -78,7 +78,13 @@ async fn exercise(op: &str, steps: usize) {
         );
         if op == "create" && !committed {
             assert_eq!(recovered.state(), "absent");
+            let key = dir.join("keys/login.key");
+            let prior = std::fs::read(&key).ok();
+            assert_eq!(prior.is_some(), step >= 4);
             create(&mut recovered);
+            if let Some(bytes) = prior {
+                assert!(std::fs::read(&key).unwrap() == bytes);
+            }
         }
         if recovered.state() == "locked" {
             let n = if op == "change" && committed { 2 } else { 1 };

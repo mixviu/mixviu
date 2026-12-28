@@ -10499,9 +10499,16 @@ pub(crate) mod tests {
                 if let Some(name) = claimed {
                     msg.set("from", name);
                 }
+                msg.set("broker_origin", "mesh");
+                msg.set("Broker_Origin", "mesh");
                 super::canonicalize_routed_from_in_place(&mut msg, Some(caller));
+                assert!(msg.get("broker_origin").is_none());
+                assert!(msg.get("Broker_Origin").is_none());
+                super::stamp_broker_origin(&mut msg, super::BrokerOrigin::Local);
                 let delivered = bus_mod::parse(&msg.to_wire()).unwrap();
                 assert_eq!(delivered.get("from"), Some(caller));
+                assert_eq!(delivered.get("broker_origin"), Some("local"));
+                assert!(delivered.get("Broker_Origin").is_none());
             }
         }
     }

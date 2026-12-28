@@ -24,7 +24,7 @@ impl Store {
     pub fn load(dir: PathBuf, key_dir: PathBuf) -> Result<Self> {
         let disk = Disk::new(dir, key_dir)?;
         let mut store = Self {
-            history: History::new(disk.dir.join("history"))?,
+            history: History::new(disk.dir.join("history")),
             disk,
             image: None,
             open: None,
@@ -41,7 +41,7 @@ impl Store {
                 Err(e) => store.fault = Some(e),
             }
         }
-        store.history.lifecycle("start", store.state())?;
+        store.history.lifecycle("start", store.state());
         Ok(store)
     }
     pub fn state(&self) -> &'static str {
@@ -79,7 +79,7 @@ impl Store {
         match image.unlock(key) {
             Ok(open) => {
                 if image.mode == Mode::Passphrase {
-                    self.disk.key_remove()?
+                    let _ = self.disk.key_remove();
                 }
                 self.open = Some(open);
                 self.fault = None;
@@ -94,8 +94,8 @@ impl Store {
         }
     }
     pub fn unlock_key(&mut self) -> Result<()> {
-        if self.fault == Some(Error::Tampered) {
-            return Err(Error::Tampered);
+        if let Some(e) = self.fault && e != Error::KeyMissing {
+            return Err(e);
         }
         if self.mode() != Mode::KeyFile {
             return Err(Error::Invalid);
@@ -120,7 +120,7 @@ impl Store {
         let key = crypto::derive(pass, image.salt, image.rounds).await?;
         let result = self.verify(&key);
         let outcome = result.as_ref().map_or_else(|e| e.code(), |_| "ok");
-        self.history.lifecycle("secret.unlock", outcome)?;
+        self.history.lifecycle("secret.unlock", outcome);
         result
     }
     fn unchanged(&self) -> Result<()> {
@@ -134,6 +134,16 @@ impl Store {
         }
         Ok(())
     }
+    pub(crate) fn fatal(&self) -> bool {
+        matches!(self.fault, Some(Error::DirectorySync | Error::ResetIncomplete))
+    }
+    fn written<T>(&mut self, result: Result<T>) -> Result<T> {
+        if let Err(e @ (Error::DirectorySync | Error::ResetIncomplete)) = result {
+            self.lock();
+            self.fault = Some(e);
+        }
+        result
+    }
     pub(crate) fn commit(&mut self, table: Table, items: Items) -> Result<()> {
         if let Some(e) = self.fault {
             return Err(e);
@@ -143,17 +153,16 @@ impl Store {
             self.fault = Some(e);
             return Err(e);
         }
-        if let (Some(image), Some((keys, current))) = (&self.image, &mut self.open) {
+        if let (Some(image), Some((keys, _))) = (&self.image, &self.open) {
             let next = image.update(keys, &table, &items)?;
-            self.disk.save(&next.bytes)?;
+            self.written(self.disk.save(&next.bytes, true))?;
             self.image = Some(next);
-            *current = items;
+            self.open.as_mut().unwrap().1 = items;
         } else if self.image.is_none() && !items.is_empty() {
-            let key = crypto::new_key()?;
+            let key = self.written(self.disk.initial_key())?;
             let (next, keys) =
                 Image::fresh(Mode::KeyFile, crypto::random()?, &key, 0, &table, &items)?;
-            self.disk.key_write(&key)?;
-            self.disk.save(&next.bytes)?;
+            self.written(self.disk.save(&next.bytes, false))?;
             self.image = Some(next);
             self.open = Some((keys, items));
         } else {
@@ -166,7 +175,7 @@ impl Store {
     pub async fn change_protection(&mut self, pass: Option<Zeroizing<Vec<u8>>>) -> Result<()> {
         let generation = self.generation();
         let image = self.image.as_ref().ok_or(Error::Locked)?;
-        let (keys, items) = self.open.as_mut().ok_or(Error::Locked)?;
+        let (_, items) = self.open.as_ref().ok_or(Error::Locked)?;
         let salt = crypto::random()?;
         let (mode, kek) = match pass {
             Some(pass) if !pass.is_empty() => {
@@ -185,26 +194,27 @@ impl Store {
             _ => return Err(Error::Invalid),
         };
         let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
-        if self.disk.read()?.as_deref() != Some(image.bytes.as_slice()) {
-            return Err(Error::Tampered);
-        }
+        self.unchanged()?;
         if mode == Mode::KeyFile {
-            self.disk.key_write(&kek)?;
+            self.written(self.disk.key_write(&kek))?;
         }
-        self.disk.save(&next.bytes)?;
+        self.written(self.disk.save(&next.bytes, true))?;
         self.image = Some(next);
-        *keys = new_keys;
+        self.open.as_mut().unwrap().0 = new_keys;
         if mode == Mode::Passphrase {
-            self.disk.key_remove()?;
+            let _ = self.disk.key_remove();
         }
-        self.history.lifecycle("change_protection", "ok")?;
+        self.history.lifecycle("change_protection", "ok");
         Ok(())
     }
     pub(crate) fn reset(&mut self) -> Result<()> {
         if self.state() == "absent" {
             return Err(Error::Missing);
         }
-        self.disk.reset()?;
+        if self.fatal() {
+            return Err(self.fault.unwrap());
+        }
+        self.written(self.disk.reset(self.mode() == Mode::KeyFile))?;
         self.lock();
         self.image = None;
         self.fault = None;
