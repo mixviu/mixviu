@@ -239,7 +239,7 @@ try
   equal([$r.rc,$r.body.error_code,$r.body.message,len(ls($cached))],[10,"UNAVAILABLE",
     "No answer from the application service, so it may not have opened. You can save it instead.",1])
 finally
-  kill($server)
+  $stopped=kill($server)
   remove_dir($root)
 end
 -- Shown as saved: no folders, control or direction marks.
