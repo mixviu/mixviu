@@ -246,7 +246,7 @@ fn scan_ready($state, $saved, $entries)
     $child.entry_type = if $entry.directory then "directory" else nil end
     push($children, $child)
   end
-  $saved = $store.save($state.db, $saved, {folder: "creating"}, $children)
+  $saved = $store.save($state.db, $saved, {folder: "creating", started_bytes: true}, $children)
   return submit($state, $saved.row, "mkdir", {op: "mkdir", session: session_id($state, $row), location: $row.destination})
 end
 
@@ -591,6 +591,15 @@ fn checkpoint($state, $worker, $data)
   return $state
 end
 
+fn bind_endpoint($state, $saved, $binding)
+  $row = $saved.row
+  if $binding == nil or ($row.bound_endpoint != nil and not deep_eq($row.bound_endpoint, $binding)) then
+    return nil
+  end
+  if $row.bound_endpoint == nil then return $store.save($state.db, $saved, {bound_endpoint: $binding}, []) end
+  return $saved
+end
+
 fn terminal($state, $worker, $data)
   $job = $state.queue_jobs[$worker]
   if $job == nil then return $state end
@@ -603,6 +612,17 @@ fn terminal($state, $worker, $data)
   $code = $data.code
   if $job.stage == "copy" then $code = $code ?? $body.code end
   if $code == "WORKER_ABANDONED" then $code = "WORKER_DIED" end
+  if $body.session_id != nil and $code == nil then
+    $bound = bind_endpoint($state, $saved, $body.bound_endpoint)
+    if $bound == nil then
+      if $row.intent != nil then return settle_later($state, $saved, "STALE") end
+      if $state.queue_work[$row.item_id] != nil then return finish_work(release($state, $row), $row, "STALE") end
+      $row = $store.save($state.db, $saved, {state: "paused", error_code: "STALE"}, []).row
+      return terminal_op(release($state, $row), $row, "STALE")
+    end
+    $saved = $bound
+    $row = $saved.row
+  end
   $extra = {}
   if $job.stage == "copy" and $body.offset != nil then
     $part = merge($row.partial, {offset: $body.offset})

@@ -557,6 +557,12 @@ impl Runtime {
                 if !agrees(&seen, &expected) {
                     return Ok(json!({"guard":"target","target":seen}));
                 }
+            } else if directory {
+                let seen = remote_stat(peer, &location.path, step);
+                if seen["present"] == false { return Ok(json!({"outcome":"NotFound"})); }
+                if seen["type"] != "directory" {
+                    return Ok(json!({"guard":"target","target":seen}));
+                }
             }
             Ok(json!({"outcome":format!("{:?}", peer.delete(&location.path, step)?)}))
         })

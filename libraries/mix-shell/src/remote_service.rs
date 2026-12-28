@@ -795,6 +795,13 @@ impl Native {
 
     fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
         let caps = session.capabilities();
+        let binding = (session.identity().role == SessionRole::Transfer).then(|| {
+            let identity = session.identity();
+            json!({
+                "scheme": identity.scheme, "host": identity.endpoint.host,
+                "port": identity.endpoint.port, "user": identity.endpoint.user
+            })
+        });
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.contains_key(&id) {
             return Err(ErrorCode::Busy);
@@ -813,7 +820,11 @@ impl Native {
                 _permit: permit,
             }),
         );
-        Ok(json!({"session_id": id, "effective_caps": caps}))
+        let mut result = json!({"session_id": id, "effective_caps": caps});
+        if let Some(binding) = binding {
+            result["bound_endpoint"] = binding;
+        }
+        Ok(result)
     }
 
     fn connect(
