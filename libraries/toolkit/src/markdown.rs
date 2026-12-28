@@ -29,9 +29,8 @@
 //! Every run of text is one selectable label, so a person selects and
 //! copies across a paragraph (and, as far as egui allows, across labels).
 //! A link opens with [`egui::Context::open_url`] only when [`openable`]
-//! (http, https or mailto); the app's shell calls [`open_links`] to hand
-//! those requests to the desktop. [`show`] also returns the link activated
-//! this frame.
+//! (http, https or mailto). The app host takes these requests with
+//! [`open_links`]. [`show`] also returns the link activated this frame.
 
 mod detect;
 mod html;
@@ -243,39 +242,10 @@ pub fn openable(url: &str) -> bool {
     })
 }
 
-/// Hand the frame's link requests to the desktop's handler, detached.
-/// eframe without its browser launcher leaves these in egui's output;
-/// take every OpenUrl request, but open only http, https and mailto, as
-/// one argument and never through a shell. `app_name` labels errors and
-/// the thread that reaps the child (`<app_name>-xdg-open-reap`).
-/// Dropped requests are logged by scheme only. An app with its own URL
-/// schemes must take those requests out of the output before calling this.
-pub fn open_links(ctx: &egui::Context, app_name: &str) {
-    let urls = ctx.output_mut(|output| {
-        take_open_links(&mut output.commands, |scheme| {
-            eprintln!("{app_name}: ignored link: {scheme}:");
-        })
-    });
-    for url in urls {
-        match std::process::Command::new("xdg-open")
-            .arg(url.trim())
-            .spawn()
-        {
-            Ok(mut child) => {
-                // Reaped off the UI thread, so it never lingers as a zombie.
-                let reaped = std::thread::Builder::new()
-                    .name(format!("{app_name}-xdg-open-reap"))
-                    .spawn(move || drop(child.wait()));
-                if reaped.is_err() {
-                    eprintln!("{app_name}: the link opener's reaper did not start");
-                }
-            }
-            Err(error) => eprintln!("{app_name}: opening a link: {error}"),
-        }
-    }
-}
-
-fn take_open_links(
+/// Remove every link request from the frame and return the HTTP, HTTPS and
+/// mail links. Call `ignored` with only the scheme of each dropped request,
+/// or an empty string if it has no valid scheme.
+pub fn open_links(
     commands: &mut Vec<egui::OutputCommand>,
     mut ignored: impl FnMut(&str),
 ) -> Vec<String> {
@@ -336,7 +306,7 @@ mod tests {
 
         let mut ignored = Vec::new();
         assert_eq!(
-            take_open_links(&mut commands, |scheme| ignored.push(scheme.to_owned())),
+            open_links(&mut commands, |scheme| ignored.push(scheme.to_owned())),
             allowed
         );
         assert_eq!(
@@ -355,7 +325,7 @@ mod tests {
         assert_eq!(commands.len(), 2);
         assert!(matches!(&commands[0], OutputCommand::CopyText(text) if text == "before"));
         assert!(matches!(&commands[1], OutputCommand::CopyText(text) if text == "after"));
-        assert!(take_open_links(&mut commands, |_| panic!("no requests left")).is_empty());
+        assert!(open_links(&mut commands, |_| panic!("no requests left")).is_empty());
     }
 
     #[test]

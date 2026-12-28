@@ -4,8 +4,8 @@ $p = require("capture_plan.mix")
 fn assert($ok, $message)
   if not $ok then raise("CAPTURE_TEST", $message) end
 end
-$names = $p.inventory("z: test\na: test\nhelper: benchmark\n", "review_one: test\nbenchmark_alone: test\nplacement_two: test\nmoved_window_clip_three: test\n")
-assert(deep_eq($names, ["a", "moved_window_clip_three", "placement_two", "review_one", "z"]), "legacy selection includes exactly the same ignored filters")
+$names = $p.inventory("z: test\na: test\nhelper: benchmark\n", "review_one: test\nbenchmark_alone: test\nplacement_two: test\nmoved_window_clip_three: test\nfocus::window_menu_four: test\n")
+assert(deep_eq($names, ["a", "focus::window_menu_four", "moved_window_clip_three", "placement_two", "review_one", "z"]), "selection is the unignored pass plus the four ignored filters")
 for $n in [1, 2, 3, 8]
   $bins = $p.assign($names, $n, {z: 10000, a: 1000})
   $union = []

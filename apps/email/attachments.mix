@@ -61,6 +61,17 @@ fn place($partial,$dir,$name)
   end
   raise("UNAVAILABLE","No unused attachment name")
 end
+fn request_open($body)
+  send "apps" "apps.open" body=$body timeout=10
+  return {rc:$rc,body:$reply}
+end
+fn open_saved($path)
+  try $r=request_open({path:$path})
+  catch $why $r={rc:-1} end
+  if $r.rc==0 and type($r.body)=="map" and type($r.body.handle)=="string" then return {path:$path} end
+  $message=$r.rc!=0 and type($r.body)=="map" ? $r.body.message : nil
+  return {path:$path,open_error:if $message==nil then "No answer from the application service, so it may not have opened." else "Could not open it. "..$message end}
+end
 fn save($e,$s,$a)
   $email=$protocol.get($e,$s,$arguments.required($a,"id"));$part=$arguments.required($a,"part")
   $parts=filter($email.attachments ?? [],fn($p)=$p.partId==$part)
@@ -83,7 +94,7 @@ fn save($e,$s,$a)
     $r=viu_http($request)
     if $r.status!=200 then raise("UNAVAILABLE","Download HTTP "..to_string($r.status)) end
     $path=place($partial,$dir,$name)
-    if $a._open==true then $pid=spawn(["xdg-open",$path],{detach:true}) end
+    if $a._open==true then return open_saved($path) end
     return {path:$path}
   finally
     if exists($partial) then viu_files("remove",{path:$partial}) end

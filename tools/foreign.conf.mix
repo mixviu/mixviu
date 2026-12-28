@@ -12,6 +12,7 @@
 --         shell is every server's login shell).
 foreign: {
   allow: {
+    "zeroize": {reason: "1.9.2 Apache-2.0 OR MIT, pure Rust buffer erasure for secret", exit: "none needed: pure Rust"},
     "rustybuzz": {reason: "Pure-Rust OpenType shaping for SVG text via usvg", exit: "none needed: pure Rust"},
     "unicode-bidi-mirroring": {reason: "Pure-Rust Unicode mirroring data for rustybuzz", exit: "none needed: pure Rust"},
     "unicode-ccc": {reason: "Pure-Rust Unicode combining class data for rustybuzz", exit: "none needed: pure Rust"},
@@ -57,6 +58,9 @@ foreign: {
       exit: "a pure-Rust rustls crypto provider when one is mature"}
   },
   admitted: {
+    "aes": {kind: "rust", via: "portald Secret Service sessions", exit: "remove when clients no longer require the DH session", only: ["portald"], by: "Mark", on: "2026-12-09"},
+    "cbc": {kind: "rust", via: "portald Secret Service sessions", exit: "remove when clients no longer require the DH session", only: ["portald"], by: "Mark", on: "2026-12-09"},
+    "block-padding": {kind: "rust", via: "cbc PKCS#7 padding", exit: "remove with cbc", only: ["portald"], by: "Mark", on: "2026-12-09"},
     "mailcraft-ber": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
       exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
     "mailcraft-charset": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",

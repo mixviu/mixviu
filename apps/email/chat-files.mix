@@ -237,7 +237,6 @@ fn open($e,$s,$a)
   if $attachments.refuses_open($name,$a.file.type) then
     raise("REFUSED","Programs and scripts are never opened from a chat: save it and check it first")
   end
-  if which("xdg-open")==nil then raise("UNAVAILABLE","Nothing on this computer can open files. Save it instead.") end
   $root=cache_root()
   mkdir(dirname($root),{parents:true})
   viu_private_directory($root)
@@ -260,7 +259,9 @@ fn open($e,$s,$a)
     if is_file($path) then viu_files("remove",{path:$path}) end
     $path=fetch($e,$s,$a.file,$dir,$name,$a.part ?? uuid())
   end
-  spawn(["xdg-open",$path],{detach:true})
+  $opened=$attachments.open_saved($path)
+  -- The copy is in the cache, where nobody would look for it.
+  if $opened.open_error!=nil then raise("UNAVAILABLE",$opened.open_error.." You can save it instead.") end
   return {path:$path}
 end
 
