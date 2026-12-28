@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
-use crypto_bigint::{Encoding, U256, U1024, const_monty_params, modular::ConstMontyForm};
+use crypto_bigint::{U256, U1024, const_monty_params, modular::ConstMontyForm};
 use ring::{
     hkdf,
     rand::{SecureRandom, SystemRandom},
@@ -33,7 +33,7 @@ pub(super) fn exchange(peer: &[u8]) -> Result<([u8; 128], Key), CryptoError> {
     let random = SystemRandom::new();
     let exponent = loop {
         random.fill(&mut *bytes).map_err(|_| CryptoError)?;
-        let candidate = Zeroizing::new(U256::from_be_bytes(*bytes));
+        let candidate = Zeroizing::new(U256::from_be_slice(&*bytes));
         if *candidate > U256::ONE {
             break candidate;
         }
@@ -46,7 +46,7 @@ fn peer_key(bytes: &[u8]) -> Result<U1024, CryptoError> {
     let mut padded = [0; 128];
     let start = padded.len().checked_sub(bytes.len()).ok_or(CryptoError)?;
     padded[start..].copy_from_slice(bytes);
-    let peer = U1024::from_be_bytes(padded);
+    let peer = U1024::from_be_slice(&padded);
     let upper = Group::MODULUS.as_ref().wrapping_sub(&U1024::ONE);
     if peer <= U1024::ONE || peer >= upper {
         return Err(CryptoError);
@@ -76,7 +76,7 @@ fn derive<const LIMBS: usize>(
         .map_err(|_| CryptoError)?
         .fill(&mut *key)
         .map_err(|_| CryptoError)?;
-    Ok((public.to_be_bytes(), key))
+    Ok((public.to_be_bytes().into(), key))
 }
 
 pub(super) fn seal(

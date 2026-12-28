@@ -37,7 +37,7 @@ fn oakley_known_answers() {
         117, 141, 255, 153, 106, 123, 28, 152, 200, 237, 189, 176, 20, 80, 211, 33, 158, 232, 194,
         145, 45, 194, 35, 108, 106, 214, 221, 159, 137,
     ];
-    let private = U1024::from_be_bytes(PRIVATE);
+    let private = U1024::from_be_slice(&PRIVATE);
     let (public, key) = derive(&private, peer_key(&peer).unwrap()).unwrap();
     assert!(public == expected);
     assert!(*key == KEY);

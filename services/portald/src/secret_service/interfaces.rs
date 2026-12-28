@@ -58,14 +58,14 @@ async fn get_secrets(
 ) -> Result<Secrets> {
     let mut objects = face.objects.lock().await;
     // This also gives the correct fault precedence for an empty batch.
-    face.health(who).await?;
+    let props = face.health(who).await?;
     objects.cipher(who, session)?;
     let mut requested: BTreeSet<_> = items
         .iter()
         .filter_map(item_id)
         .filter(|id| !skip_unknown || objects.items.contains(*id))
         .collect();
-    if requested.is_empty() {
+    if requested.is_empty() || props.0["state"] == "absent" {
         return if skip_unknown {
             Ok(HashMap::new())
         } else {

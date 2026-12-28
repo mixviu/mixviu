@@ -125,6 +125,25 @@ async fn refresh(
         }
         if face.owned.load(Ordering::Acquire) {
             collection_changed(conn).await?;
+            if status.snapshot.as_ref().is_none_or(|(old, _)| old != state) {
+                let paths: Paths = face
+                    .objects
+                    .lock()
+                    .await
+                    .items
+                    .iter()
+                    .map(|id| item_path(id))
+                    .collect();
+                for path in paths {
+                    changed(
+                        conn,
+                        path.as_str(),
+                        ITEM,
+                        &["Locked", "Label", "Created", "Modified"],
+                    )
+                    .await?;
+                }
+            }
         }
         status.snapshot = Some(next);
     }
