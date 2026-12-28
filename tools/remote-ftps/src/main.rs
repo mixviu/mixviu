@@ -85,12 +85,17 @@ fn reply(wire: &mut impl Write, line: &str) -> io::Result<()> {
 }
 
 fn retryable(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 fn stamp(metadata: &fs::Metadata) -> io::Result<String> {
     OffsetDateTime::from(metadata.modified()?)
-        .format(format_description!("[year][month][day][hour][minute][second]"))
+        .format(format_description!(
+            "[year][month][day][hour][minute][second]"
+        ))
         .map_err(io::Error::other)
 }
 
@@ -100,13 +105,18 @@ fn listing(path: &Path, name: &str, machine: bool) -> io::Result<String> {
     let size = metadata.len();
     if machine {
         let kind = if directory { "dir" } else { "file" };
-        return Ok(format!("type={kind};size={size};modify={}; {name}", stamp(&metadata)?));
+        return Ok(format!(
+            "type={kind};size={size};modify={}; {name}",
+            stamp(&metadata)?
+        ));
     }
     let kind = if directory { 'd' } else { '-' };
     let date = OffsetDateTime::from(metadata.modified()?)
         .format(format_description!("[month repr:short] [day] [year]"))
         .map_err(io::Error::other)?;
-    Ok(format!("{kind}rw-r--r-- 1 fixture fixture {size} {date} {name}"))
+    Ok(format!(
+        "{kind}rw-r--r-- 1 fixture fixture {size} {date} {name}"
+    ))
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -160,7 +170,10 @@ fn copy_data(
     let deadline = Instant::now() + SESSION_LIMIT;
     while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
         if bytes == limit {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "fixture byte limit"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "fixture byte limit",
+            ));
         }
         if faults.stall && bytes > 0 {
             thread::sleep(POLL);
@@ -321,7 +334,11 @@ impl Session {
         if extended {
             self.reply(&format!("229 Entering Extended Passive Mode (|||{port}|)"))
         } else {
-            self.reply(&format!("227 Entering Passive Mode (127,0,0,1,{},{})", port / 256, port % 256))
+            self.reply(&format!(
+                "227 Entering Passive Mode (127,0,0,1,{},{})",
+                port / 256,
+                port % 256
+            ))
         }
     }
 
@@ -345,17 +362,25 @@ impl Session {
         let path = self.path(arg)?;
         match command {
             "CWD" if path.is_dir() => {
-                self.directory = path.strip_prefix(&self.fixture.root).map_err(io::Error::other)?.into();
+                self.directory = path
+                    .strip_prefix(&self.fixture.root)
+                    .map_err(io::Error::other)?
+                    .into();
                 self.reply("250 Directory changed")
             }
-            "MLST" | "MLSD" if self.fixture.faults.no_mlsd => self.reply("502 Machine listing disabled"),
+            "MLST" | "MLSD" if self.fixture.faults.no_mlsd => {
+                self.reply("502 Machine listing disabled")
+            }
             "MLST" => {
                 let entry = listing(&path, arg, true)?;
                 self.reply(&format!("250-Listing\r\n {entry}\r\n250 End"))
             }
-            "LIST" | "MLSD" if path.is_dir() => {
-                self.start_transfer(path, DataCommand::List { machine: command == "MLSD" })
-            }
+            "LIST" | "MLSD" if path.is_dir() => self.start_transfer(
+                path,
+                DataCommand::List {
+                    machine: command == "MLSD",
+                },
+            ),
             "SIZE" if path.is_file() => self.reply(&format!("213 {}", path.metadata()?.len())),
             "MDTM" => self.reply(&format!("213 {}", stamp(&path.metadata()?)?)),
             "RETR" | "STOR" if self.binary => {
@@ -423,7 +448,11 @@ impl Session {
             }
             "PASS" if secure => {
                 self.logged_in = self.user_ok && arg == PASSWORD;
-                self.reply(if self.logged_in { "230 Logged in" } else { "530 Login incorrect" })?;
+                self.reply(if self.logged_in {
+                    "230 Logged in"
+                } else {
+                    "530 Login incorrect"
+                })?;
             }
             "PBSZ" if secure && arg == "0" => {
                 self.pbsz = true;
@@ -477,16 +506,38 @@ impl Session {
         self.reply("220 Explicit FTPS fixture")?;
         let deadline = Instant::now() + SESSION_LIMIT;
         while Instant::now() < deadline {
-            if self.transfer.as_ref().is_some_and(|transfer| transfer.task.is_finished()) {
+            if self
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.task.is_finished())
+            {
                 let transfer = self.transfer.take().expect("checked above");
-                let ok = transfer.task.join().is_ok_and(|result| result.is_ok());
-                self.reply(if ok { "226 Transfer complete" } else { "426 Transfer interrupted" })?;
+                let ok = match transfer.task.join() {
+                    Ok(Ok(())) => true,
+                    Ok(Err(error)) => {
+                        eprintln!("FTPS data transfer: {error}");
+                        false
+                    }
+                    Err(_) => false,
+                };
+                self.reply(if ok {
+                    "226 Transfer complete"
+                } else {
+                    "426 Transfer interrupted"
+                })?;
             }
-            match self.control.read_until(b'\n', &mut self.pending) {
+            let remaining = 4097 - self.pending.len();
+            match self
+                .control
+                .by_ref()
+                .take(remaining as u64)
+                .read_until(b'\n', &mut self.pending)
+            {
                 Ok(0) => break,
                 Ok(_) if self.pending.ends_with(b"\r\n") && self.pending.len() <= 4096 => {
                     let bytes = std::mem::take(&mut self.pending);
-                    let line = std::str::from_utf8(&bytes[..bytes.len() - 2]).map_err(io::Error::other)?;
+                    let line =
+                        std::str::from_utf8(&bytes[..bytes.len() - 2]).map_err(io::Error::other)?;
                     if !self.command(line)? {
                         break;
                     }
@@ -510,7 +561,10 @@ impl Drop for Session {
 
 fn main() -> io::Result<()> {
     let mut args = env::args().skip(1);
-    let work = PathBuf::from(args.next().ok_or_else(|| invalid("expected fixture workspace"))?);
+    let work = PathBuf::from(
+        args.next()
+            .ok_or_else(|| invalid("expected fixture workspace"))?,
+    );
     let ready = PathBuf::from(args.next().ok_or_else(|| invalid("expected ready file"))?);
     let mut certificate = "valid";
     let mut faults = Faults::default();
@@ -529,7 +583,11 @@ fn main() -> io::Result<()> {
     }
     let leaf = CertificateDer::from(fs::read(work.join(format!("certs/{certificate}.der")))?);
     let key = PrivatePkcs8KeyDer::from(fs::read(work.join(format!("certs/{certificate}.key")))?);
-    let tls = ServerConfig::builder()
+    #[expect(deprecated, reason = "Use the workspace's ring provider for the fixture")]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
         .with_no_client_auth()
         .with_single_cert(vec![leaf], key.into())
         .map_err(io::Error::other)?;
