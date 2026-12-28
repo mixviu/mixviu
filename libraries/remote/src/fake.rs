@@ -159,6 +159,9 @@ pub struct FakeProvider {
     peer: Arc<Mutex<FakePeer>>,
     pub mutation_reply: FakeReply,
     pub confirm_upload_size: bool,
+    pub plain_rename_only: bool,
+    /// Number of working sessions to disconnect before their first call.
+    pub dead_sessions: Arc<AtomicUsize>,
 }
 
 impl FakeProvider {
@@ -185,6 +188,8 @@ impl FakeProvider {
             peer: Arc::new(Mutex::new(FakePeer::Ftps(Self::certificate()))),
             mutation_reply: FakeReply::Received,
             confirm_upload_size: true,
+            plain_rename_only: false,
+            dead_sessions: Arc::default(),
         }
     }
 
@@ -259,6 +264,9 @@ impl Provider for FakeProvider {
             login_attempts: Arc::clone(&self.login_attempts),
             mutation_reply: self.mutation_reply,
             confirm_upload_size: self.confirm_upload_size,
+            plain_rename_only: self.plain_rename_only,
+            dead_sessions: Arc::clone(&self.dead_sessions),
+            disconnected: false,
             identity: SessionIdentity {
                 scheme: self.scheme,
                 endpoint: request.endpoint.clone(),
@@ -370,11 +378,14 @@ struct FakeSession {
     login_attempts: Arc<AtomicUsize>,
     mutation_reply: FakeReply,
     confirm_upload_size: bool,
+    plain_rename_only: bool,
+    dead_sessions: Arc<AtomicUsize>,
+    disconnected: bool,
 }
 
 impl FakeSession {
     fn login(
-        self,
+        mut self,
         credentials: &dyn CredentialSource,
         step: &Step<'_>,
     ) -> Result<Box<dyn Session>> {
@@ -394,7 +405,18 @@ impl FakeSession {
         } else {
             self.login_attempts.fetch_add(1, Ordering::Relaxed);
         }
+        self.disconnected = self
+            .dead_sessions
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1))
+            .is_ok();
         Ok(Box::new(self))
+    }
+
+    fn check(&self, step: &Step<'_>) -> Result<()> {
+        if self.disconnected {
+            return Err(ProviderError::Disconnected);
+        }
+        step.check()
     }
 }
 
@@ -483,14 +505,14 @@ impl Session for FakeSession {
             write: true,
             mkdir: true,
             delete: true,
-            atomic_rename: true,
-            no_clobber_rename: true,
+            atomic_rename: !self.plain_rename_only,
+            no_clobber_rename: !self.plain_rename_only,
             download_resume: true,
         }
     }
 
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities> {
-        step.check()?;
+        self.check(step)?;
         Ok(Capabilities {
             delete: path.as_bytes() != b"/",
             ..self.capabilities()
@@ -498,7 +520,7 @@ impl Session for FakeSession {
     }
 
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>> {
-        step.check()?;
+        self.check(step)?;
         let files = self.files.lock().unwrap();
         directory(&files, path)?;
         self.listings.fetch_add(1, Ordering::Relaxed);
@@ -517,12 +539,12 @@ impl Session for FakeSession {
     }
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
-        step.check()?;
+        self.check(step)?;
         lookup(&self.files.lock().unwrap(), path)?.metadata()
     }
 
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {
-        step.check()?;
+        self.check(step)?;
         let mut files = self.files.lock().unwrap();
         new_path(&files, path)?;
         files.insert(path.clone(), Node::Directory);
@@ -540,7 +562,10 @@ impl Session for FakeSession {
         mode: RenameMode,
         step: &Step<'_>,
     ) -> Result<RenameOutcome> {
-        step.check()?;
+        self.check(step)?;
+        if self.plain_rename_only && mode != RenameMode::Plain {
+            return Ok(RenameOutcome::Unsupported);
+        }
         let reply = rename_file(&mut self.files.lock().unwrap(), from, to, mode);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => reply,
@@ -549,7 +574,7 @@ impl Session for FakeSession {
     }
 
     fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<DeleteOutcome> {
-        step.check()?;
+        self.check(step)?;
         if path.as_bytes() == b"/" {
             return Err(ProviderError::Permission);
         }
@@ -573,7 +598,7 @@ impl Session for FakeSession {
         sink: &mut (dyn Write + Send),
         step: &Step<'_>,
     ) -> Result<ReadCompletion> {
-        step.check()?;
+        self.check(step)?;
         let files = self.files.lock().unwrap();
         let Node::File(bytes) = lookup(&files, path)? else {
             return Err(ProviderError::Argument);
@@ -597,7 +622,7 @@ impl Session for FakeSession {
         source: &mut (dyn Read + Send),
         step: &Step<'_>,
     ) -> Result<WriteCompletion> {
-        step.check()?;
+        self.check(step)?;
         let mut bytes = Vec::new();
         source
             .read_to_end(&mut bytes)
