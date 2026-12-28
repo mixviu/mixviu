@@ -174,7 +174,11 @@ impl Wire {
     pub(super) fn keepalive(&self) -> Result<()> {
         let interval = std::time::Duration::from_secs(5);
         SockRef::from(&self.tcp)
-            .set_tcp_keepalive(&TcpKeepalive::new().with_time(interval).with_interval(interval))
+            .set_tcp_keepalive(
+                &TcpKeepalive::new()
+                    .with_time(interval)
+                    .with_interval(interval),
+            )
             .map_err(|_| ProviderError::Unavailable)
     }
 

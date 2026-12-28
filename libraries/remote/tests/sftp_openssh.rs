@@ -73,7 +73,15 @@ fn main() -> ExitCode {
     let root = &scratch.0;
     let exe = std::env::current_exe().unwrap();
     let mut fixture = namespace(root, &exe);
-    assert!(fixture.arg("--inside").arg(root).status().unwrap().success(), "private OpenSSH fixture failed");
+    assert!(
+        fixture
+            .arg("--inside")
+            .arg(root)
+            .status()
+            .unwrap()
+            .success(),
+        "private OpenSSH fixture failed"
+    );
     ExitCode::SUCCESS
 }
 
@@ -149,7 +157,8 @@ pub(crate) fn queue_namespace(test: &str) {
     let status = namespace(root, &exe)
         .env("REMOTED_PROOF_REAL_SFTP_ROOT", root)
         .args(["--exact", test, "--nocapture"])
-        .status().unwrap();
+        .status()
+        .unwrap();
     assert!(status.success(), "private OpenSSH queue proof failed");
 }
 

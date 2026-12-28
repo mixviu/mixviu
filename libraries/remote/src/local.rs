@@ -24,10 +24,15 @@ const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
-const FILE: OFlags = OFlags::CLOEXEC.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK);
+const FILE: OFlags = OFlags::CLOEXEC
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
 
 pub fn io_code(error: io::Error) -> ProviderError {
-    error.raw_os_error().map(Errno::from_raw_os_error).map_or(ProviderError::Io, errno_code)
+    error
+        .raw_os_error()
+        .map(Errno::from_raw_os_error)
+        .map_or(ProviderError::Io, errno_code)
 }
 
 fn errno_code(error: Errno) -> ProviderError {
@@ -87,15 +92,28 @@ impl Entry {
     pub fn open(path: &BytePath) -> Result<Self> {
         let (parent, name) = path.as_bytes().rsplit_once_byte().unwrap_or((b"/", b"."));
         let mut fd = fs::openat(CWD, "/", DIR, Mode::empty()).map_err(errno_code)?;
-        for segment in parent.split(|&byte| byte == b'/').filter(|segment| !segment.is_empty()) {
-            fd = fs::openat(&fd, OsStr::from_bytes(segment), DIR, Mode::empty()).map_err(errno_code)?;
+        for segment in parent
+            .split(|&byte| byte == b'/')
+            .filter(|segment| !segment.is_empty())
+        {
+            fd = fs::openat(&fd, OsStr::from_bytes(segment), DIR, Mode::empty())
+                .map_err(errno_code)?;
         }
-        Ok(Self { parent: Arc::new(fd), name: OsStr::from_bytes(name).into() })
+        Ok(Self {
+            parent: Arc::new(fd),
+            name: OsStr::from_bytes(name).into(),
+        })
     }
 
     pub fn sibling(&self, path: &BytePath) -> Result<Self> {
-        let (_, name) = path.as_bytes().rsplit_once_byte().ok_or(ProviderError::Argument)?;
-        Ok(Self { parent: Arc::clone(&self.parent), name: OsStr::from_bytes(name).into() })
+        let (_, name) = path
+            .as_bytes()
+            .rsplit_once_byte()
+            .ok_or(ProviderError::Argument)?;
+        Ok(Self {
+            parent: Arc::clone(&self.parent),
+            name: OsStr::from_bytes(name).into(),
+        })
     }
 
     pub fn stat(&self) -> Result<Stamp> {
@@ -117,7 +135,15 @@ impl Entry {
     }
 
     fn open_file(&self, access: OFlags) -> Result<File> {
-        let file = File::from(fs::openat(&*self.parent, &self.name, FILE | access, Mode::RUSR | Mode::WUSR).map_err(errno_code)?);
+        let file = File::from(
+            fs::openat(
+                &*self.parent,
+                &self.name,
+                FILE | access,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(errno_code)?,
+        );
         if Stamp::file(&file)?.kind != "file" {
             return Err(ProviderError::Unsupported);
         }
@@ -137,8 +163,10 @@ impl Entry {
     }
 
     pub fn list(&self) -> Result<Vec<Vec<u8>>> {
-        let child = fs::openat(&*self.parent, &self.name, DIR, Mode::empty()).map_err(errno_code)?;
-        fs::Dir::read_from(&child).map_err(errno_code)?
+        let child =
+            fs::openat(&*self.parent, &self.name, DIR, Mode::empty()).map_err(errno_code)?;
+        fs::Dir::read_from(&child)
+            .map_err(errno_code)?
             .filter_map(|entry| match entry {
                 Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..") => None,
                 Ok(entry) => Some(Ok(entry.file_name().to_bytes().to_vec())),
@@ -151,7 +179,11 @@ impl Entry {
         if self.name == "." {
             return Err(ProviderError::Permission);
         }
-        let flags = if directory { AtFlags::REMOVEDIR } else { AtFlags::empty() };
+        let flags = if directory {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
         match fs::unlinkat(&*self.parent, &self.name, flags) {
             Ok(()) => {
                 self.sync_parent()?;
@@ -167,13 +199,17 @@ impl Entry {
         let result = match mode {
             #[cfg(target_os = "linux")]
             RenameMode::NoClobber => fs::renameat_with(
-                &*self.parent, &self.name, &*target.parent, &target.name, fs::RenameFlags::NOREPLACE,
+                &*self.parent,
+                &self.name,
+                &*target.parent,
+                &target.name,
+                fs::RenameFlags::NOREPLACE,
             ),
             #[cfg(not(target_os = "linux"))]
             RenameMode::NoClobber => return Ok(RenameOutcome::Unsupported),
-            RenameMode::AtomicReplace | RenameMode::Plain => fs::renameat(
-                &*self.parent, &self.name, &*target.parent, &target.name,
-            ),
+            RenameMode::AtomicReplace | RenameMode::Plain => {
+                fs::renameat(&*self.parent, &self.name, &*target.parent, &target.name)
+            }
         };
         match result {
             Ok(()) => Ok(RenameOutcome::Renamed),

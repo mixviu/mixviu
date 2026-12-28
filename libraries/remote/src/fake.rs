@@ -450,20 +450,34 @@ impl FakeSession {
     }
 
     fn record(&self, action: &str, path: &BytePath) -> Result<()> {
-        let Some(root) = &self.fixture_root else { return Ok(()) };
-        let mut log = std::fs::OpenOptions::new().append(true).create(true)
-            .open(root.join("calls")).map_err(|_| ProviderError::Io)?;
-        writeln!(log, "{action} {}", serde_json::to_string(path).map_err(|_| ProviderError::Io)?)
-            .map_err(|_| ProviderError::Io)
+        let Some(root) = &self.fixture_root else {
+            return Ok(());
+        };
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join("calls"))
+            .map_err(|_| ProviderError::Io)?;
+        writeln!(
+            log,
+            "{action} {}",
+            serde_json::to_string(path).map_err(|_| ProviderError::Io)?
+        )
+        .map_err(|_| ProviderError::Io)
     }
 
     fn persist(&self, files: &BTreeMap<BytePath, Node>) -> Result<()> {
-        let Some(root) = &self.fixture_root else { return Ok(()) };
-        let rows = files.iter().filter_map(|(path, node)| match node {
-            Node::File(bytes) => Some((path, Some(bytes))),
-            Node::Directory => Some((path, None)),
-            Node::Failure(_) => None,
-        }).collect::<Vec<_>>();
+        let Some(root) = &self.fixture_root else {
+            return Ok(());
+        };
+        let rows = files
+            .iter()
+            .filter_map(|(path, node)| match node {
+                Node::File(bytes) => Some((path, Some(bytes))),
+                Node::Directory => Some((path, None)),
+                Node::Failure(_) => None,
+            })
+            .collect::<Vec<_>>();
         let temporary = root.join("files.new");
         let mut file = std::fs::File::create(&temporary).map_err(|_| ProviderError::Io)?;
         serde_json::to_writer(&mut file, &rows).map_err(|_| ProviderError::Io)?;
@@ -630,11 +644,13 @@ impl Session for FakeSession {
         }
         self.record("rename", to)?;
         let mut files = self.files.lock().unwrap();
-        let reply = if self.refuse_plain_replacement && mode == RenameMode::Plain && files.contains_key(to) {
-            RenameOutcome::Refused
-        } else {
-            rename_file(&mut files, from, to, mode)
-        };
+        let reply =
+            if self.refuse_plain_replacement && mode == RenameMode::Plain && files.contains_key(to)
+            {
+                RenameOutcome::Refused
+            } else {
+                rename_file(&mut files, from, to, mode)
+            };
         if reply == RenameOutcome::Renamed {
             self.persist(&files)?;
         }

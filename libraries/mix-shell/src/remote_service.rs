@@ -106,7 +106,9 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         let mut registry = registry;
         let mut provider = FakeProvider::new("r1");
         if let Some(root) = std::env::var_os("REMOTED_PROOF_FAKE_ROOT") {
-            provider.attach_state(std::path::Path::new(&root)).expect("fixture state");
+            provider
+                .attach_state(std::path::Path::new(&root))
+                .expect("fixture state");
         }
         if std::env::var_os("REMOTED_PROOF_PLAIN").is_some() {
             provider.plain_rename_only = true;
@@ -134,13 +136,21 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         ssh.set_peer(FakePeer::Sftp(peer));
         registry.register(Box::new(ssh)).expect("fixture scheme");
         if std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some() {
-            registry.register(Box::new(remote::ftps::FtpsProvider::default())).expect("fixture FTPS scheme");
+            registry
+                .register(Box::new(remote::ftps::FtpsProvider::default()))
+                .expect("fixture FTPS scheme");
         }
         if let Some(config) = std::env::var_os("REMOTED_PROOF_REAL_SFTP") {
             let provider = remote::sftp::SftpProvider::new(
-                "/usr/bin/ssh".into(), std::env::current_exe().unwrap(), Some(config.into()), None,
-            ).expect("fixture SFTP provider");
-            registry.register(Box::new(provider)).expect("fixture SFTP scheme");
+                "/usr/bin/ssh".into(),
+                std::env::current_exe().unwrap(),
+                Some(config.into()),
+                None,
+            )
+            .expect("fixture SFTP provider");
+            registry
+                .register(Box::new(provider))
+                .expect("fixture SFTP scheme");
         }
         (registry, FixtureCredentials::default())
     };
