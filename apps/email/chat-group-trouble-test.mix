@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- Refusals, bare receipts and words other people choose.
+include "chat-group-owner-fixture.mix"
+$shape=require("chat-shape.mix")
+$view=require("chat-view.mix")
+fn texts()
+  return map(show_chat().lines.initial,fn($row)=$row.text)
+end
+fn refuse($code)
+  chat_owner_answer(latest(),{rc:10,body:{error_code:$code}})
+end
+fn command_chat($name,$args={})
+  return chat_owner_command("email.chat."..$name,merge({account:"local",id:"g"},$args))
+end
+
+-- A refused first line, while another New Chat covers the pane, is told in the
+-- pane. It doesn't open a form after a later send went through.
+equal(chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email]}).rc,0)
+respond({available:true})
+click_chat("editor","Hello","set")
+click_chat("send")
+$first=latest()
+equal(chat_owner_command("email.chat.new",{}).rc,0)
+chat_owner_answer($first,{rc:10,body:{error_code:"RATE"}})
+equal(show_chat().form,true)
+equal(show_chat().new_note.initial,"")
+chat_owner_update({kind:"close"})
+chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email]})
+respond({available:true})
+equal(show_chat().editor.initial,"Hello")
+equal(contains(show_chat().notice.initial,"shortly"),true)
+click_chat("send")
+respond({id:"e",lineId:latest().args.lineId,chatId:"new",state:"waiting",seq:1})
+equal(show_chat().form,false)
+equal(chat_owner_pane().id,"new")
+
+-- maild's receipt has no event. The divider is there at once.
+load_chat($group,[$theirs])
+$before=len($calls)
+equal(command_chat("add",{email:"c@example.com"}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"add",seq:5,state:"waiting"})
+equal(contains(texts(),"You added c@example.com"),true)
+equal(command_chat("remove",{memberId:"b",confirm:true}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"out",seq:6,state:"delivered"})
+equal(contains(texts(),"You took Bob out"),true)
+equal(len($calls),$before+2)
+
+-- A change refused later is told where it can be seen.
+equal(command_chat("add",{email:"d@example.com"}).rc,0)
+refuse("FULL")
+equal(contains(show_chat().notice.initial,"Six people"),true)
+equal(contains(chat_owner_info().message,"Six people"),true)
+click_chat("people")
+click_chat("member","d@example.com","set")
+click_chat("member_add")
+refuse("RATE")
+equal(contains(show_chat().notice.initial,"shortly"),true)
+click_chat("people")
+equal(command_chat("add",{email:"d@example.com"}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"late",seq:7,state:"failed"})
+equal(contains(show_chat().notice.initial,"didn’t go through"),true)
+equal(any(texts(),fn($text)=contains($text,"added d@")),false)
+
+-- Taken out while a line is on its way: its text stays readable.
+click_chat("editor","Not yet sent","set")
+click_chat("send")
+click_chat("editor","Next","set")
+refuse("LEFT")
+equal(chat_owner_info().left,true)
+equal(show_chat().editor.properties.enabled,false)
+equal(show_chat().editor.initial,"Not yet sent\nNext")
+
+-- A change that maild has filed and not made yet has no copies.
+$page=fn($line)=$shape.page(page_of([$line]),{chatId:"g",limit:1},true)
+$asked=merge($mine,{text:"",event:{add:[$bob]},copies:nil})
+$page($asked)
+for $bad in [merge($asked,{event:nil}),merge($asked,{state:"delivered"})]
+  $refused=false
+  try $page($bad) catch $odd $refused=true end
+  equal($refused,true)
+end
+$row=merge($mine,{text:"",state:"failed",reason:"Full",copies:{of:0,delivered:0,missing:[]}})
+equal($owned_chat_scene.message_rows($row,"",true,nil,{},"10:00",$group.members)[0].text,"You · The change wasn’t made")
+
+-- Nobody's name or topic can pass for one of my rows or break one.
+fn who($name)
+  return $owned_groups.person(merge($ann,{name:$name}),$group.members)
+end
+for $name in ["You","you · Delivered to 4 of 5","YOU 10:00","Bob · Delivered"]
+  equal(ends_with(who($name)," (a@example.com)"),true)
+end
+equal(who("Young Lee"),"Young Lee")
+$odd=merge($group,{id:"odd",topic:"Lu\nnch\u{202e}"})
+load_chat($odd)
+equal(show_chat().topic.initial,"Lunch")
+$cells=fn($chat)=$view.rows("local",{ids:["e"],chats:{e:$chat}},[],fn($stamp)="Today")[0].cells
+equal($cells($odd)[0],"Lunch")
+equal($cells(merge($group,{topic:"\u{202e}"}))[0],"Chat")
+print("Refusals, bare receipts, kept text and forged names pass")

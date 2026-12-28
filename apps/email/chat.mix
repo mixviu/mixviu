@@ -449,8 +449,12 @@ fn sent($p,$body)
     $line=merge($line,{copies:$body.copies,from:$body.from,event:$body.event})
     $shape.group_fields($line,true)
   end
+  -- maild’s receipt doesn’t say who came or went, but the request does.
+  if $change and $line.event==nil and $line.state!="failed" then
+    $line=merge($line,{from:$p.self,event:$groups.asked($p,$p.pending.target)})
+  end
   if $change then
-    if $line.state=="failed" then $p.people_note="The change didn’t go through. Check the list and try again."
+    if $line.state=="failed" then $p=$groups.tell($p,"The change didn’t go through. Check the list and try again.")
     elif $p.pending.target.add!=nil then $p.add_text="" end
   end
   $p=exact($p,$line.seq,$line)
@@ -512,12 +516,11 @@ fn refused($p,$q,$code)
       -- A definite refusal returns to the addresses. A lost answer must
       -- keep its exact request instead, including the original line ID.
       $p.start_note=$groups.lookup_note($code)
-      $p.draft=join(filter([$p.pending.text,$p.draft],fn($part)=$part!=""),"\n")
+      $p=$groups.take_back($p)
       $p.files=concat($p.start_files ?? [],$p.files)
       $p.start_files=nil
-      $p.pending=nil
     elif $p.pending.membership and $p.pending.local_only then
-      $p.people_note=$groups.lookup_note($code)
+      $p=$groups.tell($p,$groups.lookup_note($code))
       $p.pending=nil
     end
   elif contains(["discard","find-discard"],$q.purpose) then
@@ -893,9 +896,13 @@ fn update_pane($s,$e,$now)
     $p=$s.panes[$slot]
     if $kind=="answer" and $p.running!=nil and $p.running.ticket==$e.ticket then
       $p=answer($p,$e)
-      if $p.start_note!=nil and $slot==$s.active and $s.form==nil then
-        $s.serial=$s.serial+1
-        $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note}
+      if $p.start_note!=nil then
+        if $slot==$s.active and $s.form==nil then
+          $s.serial=$s.serial+1
+          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note}
+        else
+          $p.note=$p.start_note
+        end
         $p.start_note=nil
       end
       if $p.left and $p.self==nil and $s.address!=nil then $p.self={me:true,email:$s.address} end

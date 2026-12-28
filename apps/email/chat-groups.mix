@@ -49,7 +49,8 @@ fn person($m,$members)
   $name=short_name($m)
   $email=clean($m.email)
   if $name=="" then return $email end
-  if lower($name)=="you" or any($members,fn($other)=$other.email!=$m.email and lower(short_name($other))==lower($name)) then
+  -- Not to be taken for one of my own rows, "You · Delivered".
+  if re_match(lower($name),"^you\\b") or contains($name,"·") or any($members,fn($other)=$other.email!=$m.email and lower(short_name($other))==lower($name)) then
     return $name.." ("..$email..")"
   end
   return $name
@@ -61,6 +62,24 @@ end
 fn member($p,$id)
   return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
 end
+-- Text that isn’t known to have arrived goes back into the box.
+fn take_back($p)
+  $line=$p.pending
+  if $line!=nil and not any($p.lines,fn($old)=$old.mine and $old.lineId==$line.lineId) then
+    $p.draft=join(filter([$line.text,$p.draft],fn($part)=($part ?? "")!=""),"\n")
+  end
+  $p.pending=nil
+  return $p
+end
+-- The list of people has its own note, seen only while it is open.
+fn tell($p,$note)
+  if $p.people==true then $p.people_note=$note else $p.note=$note end
+  return $p
+end
+fn asked($p,$target)
+  if $target.add!=nil then return {add:map($target.add,fn($email)={id:$email,email:$email,name:nil})} end
+  return {remove:map(filter($p.meta.members,fn($m)=contains($target.remove,$m.id)),fn($m)={id:$m.id,email:$m.email,name:$m.name})}
+end
 fn departed($p,$own)
   $p.left=true
   $p.left_self=$own
@@ -68,7 +87,7 @@ fn departed($p,$own)
   $p.people=false
   $p.question=nil
   $p.mutation=nil
-  $p.pending=nil
+  $p=take_back($p)
   $p.recoveries=[]
   return $p
 end
@@ -150,6 +169,7 @@ fn change_text($line,$members)
   return if $event.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
 end
 fn delivery($line,$members,$fallback)
+  if $line.reason!=nil then return "The change wasn’t made" end
   $c=$line.copies
   if $c==nil or $c.of==0 then return $fallback end
   if $c.delivered==$c.of then return "Delivered" end

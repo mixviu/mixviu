@@ -389,7 +389,8 @@ fn chat_owner_info()
     $info.members=($pane.meta ?? {}).members ?? []
     $info.left=$pane.left==true
     $info.parentId=if $pane.id==nil then $pane.parentId else ($pane.parent ?? {}).id end
-    if $pane.people_note!="" and $pane.people_note!=nil then $info.message=$pane.people_note end
+    $message=if ($pane.people_note ?? "")!="" then $pane.people_note else $pane.note ?? "" end
+    if $message!="" then $info.message=$message end
     $info.copies=map(filter($pane.lines,fn($line)=$line.mine and $line.copies!=nil),
       fn($line)={seq:$line.seq,lineId:$line.lineId,state:$line.state,copies:$line.copies})
   end

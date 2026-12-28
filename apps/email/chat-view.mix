@@ -140,9 +140,10 @@ fn fetch_list($entry,$session,$args)
   return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
 end
 fn chat_row($account,$r,$date)
-  $topic=if trim($r.topic)=="" then "Chat" else $r.topic end
+  $topic=$groups.clean($r.topic)
+  if $topic=="" then $topic="Chat" end
   $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
-  if $r.kind=="group" then $peer=$groups.names($r.members) end
+  $peer=if $r.kind=="group" then $groups.names($r.members) else $groups.clean($peer) end
   $markers=["message-square"]
   if $r.stuck!=nil then push($markers,"circle-alert") end
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,

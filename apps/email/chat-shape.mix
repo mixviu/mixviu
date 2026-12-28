@@ -56,6 +56,8 @@ fn group_fields($line,$group=nil)
   end
   $c=$line.copies
   if not $line.mine then need($c==nil);return end
+  -- maild files a change first and makes it second. Until then it has no copies.
+  if $c==nil then need($line.event!=nil and $line.state=="waiting");return end
   need(type($c)=="map" and seq_ok($c.of) and $c.of<=5 and seq_ok($c.delivered) and $c.delivered<=$c.of)
   need(type($c.missing)=="list" and len($c.missing)==$c.of-$c.delivered)
   for $m in $c.missing

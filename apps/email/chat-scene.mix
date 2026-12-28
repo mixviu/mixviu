@@ -188,7 +188,8 @@ fn model($state)
   $people=$has_people and $p.people==true
   $enabled=$state.files_enabled
   $address=$p.to ?? ""
-  $name=(($p.meta ?? {}).peer ?? {}).name ?? $address
+  $topic=$groups.clean($p.topic)
+  $name=$groups.clean((($p.meta ?? {}).peer ?? {}).name ?? $address)
   if $name=="" then $name="Other person" end
   $members=($p.meta ?? {}).members ?? []
   if len($members)>0 then $address=$groups.names($members) end
@@ -239,7 +240,7 @@ fn model($state)
     member_add:button("chat-member-add","Add somebody"),
     writing:not $people,
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
-    route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
+    route:heading("chat-route",$route),topic:heading("chat-topic",$topic),has_topic:$topic!="",
     lines:control("chat-lines","block-list",if $people then "People" else "Chat lines" end,$rows,$scroll),
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
     editor:control("chat-editor","editor","Message",editor_text($text),{
