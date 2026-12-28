@@ -72,6 +72,7 @@ enum Operation {
         resume: Option<Resume>,
     },
     Inspect { session: Option<String>, item: String, location: Operand, sibling: Option<BytePath> },
+    Names { session: Option<String>, item: String, destination: Operand, temporary: BytePath },
     Scan { session: String, paths: Box<Paths> },
     Mkdir { session: Option<String>, location: Operand },
     Rename {
@@ -279,6 +280,19 @@ impl Runtime {
             Operation::Inspect { session, item, location, sibling } => {
                 self.inspect(native, session.as_deref(), &item, &location, sibling.as_ref(), step)
             }
+            Operation::Names { session, item, destination, temporary } => {
+                if destination.local() {
+                    let target = self.entry(&item, &destination.path, None)?;
+                    let part = target.sibling(&temporary)?;
+                    Ok(json!({"temporary":local_stat(&part),"target":local_stat(&target)}))
+                } else {
+                    native.with_session(session.as_deref().ok_or(ErrorCode::Stale)?, step, |peer, step| {
+                        let part = remote_stat(peer, &temporary, step);
+                        let final_name = remote_stat(peer, &destination.path, step);
+                        Ok(json!({"temporary":part,"target":final_name}))
+                    })
+                }
+            }
             Operation::Mkdir { session, location } => {
                 if location.local() {
                     Entry::open(&location.path)?.mkdir()?;
@@ -450,7 +464,11 @@ impl Runtime {
             let entry = self.entry(item, &location.path, None)?;
             if let Some(expected) = expected {
                 let seen = local_stat(&entry);
-                if seen != expected {
+                let same = if source { seen == expected } else {
+                    seen["present"] == false || (seen["present"] == true && seen["inode"] == expected["inode"]
+                        && seen["device"] == expected["device"] && seen["type"] == expected["type"])
+                };
+                if !same {
                     return Ok(json!({"guard":"target","target":seen}));
                 }
                 if source && !directory {

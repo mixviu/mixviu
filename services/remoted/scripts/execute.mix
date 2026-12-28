@@ -118,6 +118,7 @@ end
 
 fn connect_site($state, $p)
   $site = $s.site_record($state, $p.site_id, $p.if_rev)
+  $state = $transfer.wake($state, $site.site_id)
   for $op in values($state.ops)
     if $op.action == "connect" and $op.site_id == $site.site_id and contains(["accepted", "running", "waiting"], $op.state) then
       raise("BUSY", "A connection attempt is already active for this site.")

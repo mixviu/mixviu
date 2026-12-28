@@ -19,7 +19,8 @@ fn initialise()
     seq: 0, action_seq: 0, dropped_actions: 0, node: hostname(),
     ops: {}, completed: [], jobs: {}, receipts: {}, sessions: {},
     questions: {}, pages: {}, refusals: {}, publish: remote_event_stream(),
-    queue_enabled: false, queue_active: {}, queue_jobs: {}, queue_work: {}, queue_connections: {}
+    queue_enabled: false, queue_initialised: false, queue_active: {}, queue_jobs: {}, queue_work: {},
+    queue_connections: {}, queue_deferred: {}, watermark: "0"
   }
 end
 
@@ -52,6 +53,7 @@ fn phase($state, $op, $kind, $required = false, $history_written = false)
   end
   $state.seq = $state.seq + 1
   $op.seq = to_string($state.seq)
+  $state.watermark = $op.seq
   $state.ops[$op.op_id] = $op
   if $saved and $state.publish then
     try

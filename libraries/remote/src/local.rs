@@ -34,7 +34,7 @@ fn errno_code(error: Errno) -> ProviderError {
     match error {
         Errno::NOENT => ProviderError::NotFound,
         Errno::EXIST => ProviderError::Exists,
-        Errno::ACCES | Errno::PERM | Errno::ROFS => ProviderError::Permission,
+        Errno::ACCESS | Errno::PERM | Errno::ROFS => ProviderError::Permission,
         Errno::NOSPC | Errno::DQUOT => ProviderError::NoSpace,
         Errno::NOTEMPTY => ProviderError::NotEmpty,
         Errno::LOOP | Errno::NOTDIR => ProviderError::Unsupported,
@@ -178,7 +178,7 @@ impl Entry {
         match result {
             Ok(()) => Ok(RenameOutcome::Renamed),
             Err(Errno::EXIST) => Ok(RenameOutcome::TargetExists),
-            Err(Errno::ACCES | Errno::PERM | Errno::ROFS) => Ok(RenameOutcome::PermissionDenied),
+            Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(RenameOutcome::PermissionDenied),
             Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => Ok(RenameOutcome::Unsupported),
             Err(Errno::NOENT) => Ok(RenameOutcome::Unknown),
             Err(error) => Err(errno_code(error)),

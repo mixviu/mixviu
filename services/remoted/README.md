@@ -8,8 +8,12 @@ Bus. The engine registers providers only in its test binary.
 to save a site, connect, list, stat, mkdir, rename, delete or disconnect.
 Worker requests return a ticket. Read its status with `op.get`, using the
 ticket and the echoed pane generation to associate results with a pane.
-Tickets and cursors belong to one service run. The queue and overwrite
-verbs return `UNSUPPORTED` until PR 5.
+Tickets and cursors belong to one service run. Use the queue actions to
+copy or move between a saved site and a local path. Queue records and
+publication evidence survive service restarts.
+
+On servers without no-clobber rename, another writer can put a target in
+place between the final check and a replacing rename.
 
 Sites live in a private SQLite database under
 `$XDG_STATE_HOME/mix/remoted`, with the normal home-state fallback.

@@ -53,7 +53,7 @@ fn page($state, $p, $caller)
       $records = filter($records, fn($saved) = $saved.row.state != "removed")
       $rows = map($records, fn($saved) = public_row($saved.row))
     end
-    $seq = to_string($state.seq)
+    $seq = $state.watermark
   else
     $snapshot = $state.pages[$p.cursor]
     if ($snapshot == nil or $snapshot.until <= $now or $snapshot.caller != $caller
@@ -173,7 +173,8 @@ fn control($state, $action, $p)
   if $next == "queued" then
     $patch = merge($patch, {error_code: nil, budget: 3, due: nil, settled: false,
       source_deleted: false, resumed_after_begin: $row.started_bytes == true, agreed: nil,
-      intent: nil, review: nil})
+      resume_verified: $row.copy_verified == true and $row.error_code == "OVERWRITE_REQUIRED",
+      copy_verified: false, intent: nil, review: nil})
   end
   if $next == "removed" then $patch = merge($patch, {intent: nil, agreed: nil, review: nil}) end
   $needs_io = $command == "recheck" or ($command == "delete-partial" and ($row.partial != nil or len($row.leftovers) > 0))
@@ -264,7 +265,8 @@ fn overwrite_answer($state, $p, $connection)
   $op = merge($new.op, {item_id: $row.item_id, attempt: $row.attempt})
   $logged = $s.checked_record($state, $op, $decision, $accept)
   $patch = if $accept then {state: $policy.advance($row, "accept", {history_ok: $logged}),
-    agreed: $question.observation, question_code: nil, error_code: nil}
+    agreed: $question.observation, intent: if $row.intent == nil then nil else merge($row.intent, {agreed: $question.observation}) end,
+    question_code: nil, error_code: nil}
   else {state: "failed", intent: nil, agreed: nil, question_code: nil, error_code: "OVERWRITE_REFUSED"} end
   $store.save($state.db, $saved, $patch, [])
   $state = $s.drop_question($state, $p.challenge_id)
