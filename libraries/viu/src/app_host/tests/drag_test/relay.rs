@@ -307,10 +307,8 @@ fn relay(mode: &str) {
             serde_json::json!({"paths":paths})
         );
         if mode != "reload" {
-            assert_eq!(
-                app.host.model["info"],
-                format!("Dropped {} item(s)", paths.len())
-            );
+            let said = ["", "Dropped 1 item", "Dropped 2 items"][paths.len()];
+            assert_eq!(app.host.model["info"], said);
         }
     } else {
         if mode == "stall" {

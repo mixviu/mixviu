@@ -138,7 +138,7 @@ fn dopus_drag_to_another_wayland_client() {
         std::thread::yield_now();
     }
     app.settle();
-    assert_eq!(app.host.model["info"], "Dropped 1 item(s)");
+    assert_eq!(app.host.model["info"], "Dropped 1 item");
     app.host.file_drag = None;
     drop(guard);
     surface.destroy();

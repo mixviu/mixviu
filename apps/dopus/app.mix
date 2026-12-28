@@ -330,7 +330,7 @@ $row_cache=dp_publish($state,$contract,$row_cache)
 end
 on viu.files.drag_ended
   if not $state.busy and not $state.form.open then
-    $state.info=if $event.args.result=="dropped" then "Dropped "..to_string(len($event.args.paths)).." item(s)" else "Drag cancelled" end
+    $state.info=if $event.args.result=="dropped" then "Dropped "..$core.dp_count(len($event.args.paths)) else "Drag cancelled" end
     $row_cache=dp_publish($state,$contract,$row_cache)
   end
 end
