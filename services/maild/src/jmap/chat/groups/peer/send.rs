@@ -33,8 +33,9 @@ fn refusal(command: &str, message: &str) -> &'static str {
         "rate" => "rate",
         "Service 'maild' not found" => "away",
         // These broker replies describe failure before any peer answer.
-        message if message.starts_with("Mesh bridge error: ")
-            || message.starts_with("Unknown mesh node: ") =>
+        message
+            if message.starts_with("Mesh bridge error: ")
+                || message.starts_with("Unknown mesh node: ") =>
         {
             "away"
         }
