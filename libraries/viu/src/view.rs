@@ -1979,7 +1979,8 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
-                            if route.map_or(node, |(_, list, _)| list).ports.contains_key("on_click") {
+                            let acts: &Node = route.map_or(node, |(_, list, _)| list);
+                            if acts.ports.contains_key("on_click") {
                                 hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes)));
                             }
                             if hit.has_focus() && hit.enabled() {
