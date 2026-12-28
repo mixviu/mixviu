@@ -26,7 +26,7 @@ async fn child() {
         return;
     };
     let mut s = load(std::path::Path::new("."));
-    if s.state() == "locked" {
+    if s.state() == "locked" && operation != "reset" {
         s.unlock_passphrase(pass(1)).await.unwrap()
     }
     REMAINING.store(
@@ -86,9 +86,33 @@ async fn kill_reset_and_first_use_repair() {
             assert!(!key.exists());
             assert!(fs::read(&archived).unwrap() == original);
             fs::rename(archived, key).unwrap();
-            fs::rename(dir.join(format!("collection/login.mx.lost-{stamp}")),login).unwrap();
+            fs::rename(dir.join(format!("collection/login.mx.lost-{stamp}")), login).unwrap();
             assert!(load(dir).items().unwrap().contains_key(&old));
         }
+    }
+}
+
+#[tokio::test]
+async fn kill_passphrase_reset_retires_obsolete_key_first() {
+    for step in 1..=4 {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut s = load(dir);
+        let old = create(&mut s);
+        crate::disk::FAIL_REMOVE.with(|f| f.set(true));
+        s.change_protection(Some(pass(1))).await.unwrap();
+        drop(s);
+        kill(dir, "reset", step);
+        assert!(!dir.join("keys/login.key").exists());
+        let login = dir.join("collection/login.mx");
+        assert_eq!(login.exists(), step < 3);
+        if step >= 3 {
+            let stamp = crate::review_tests::archived_stamp(dir);
+            fs::rename(dir.join(format!("collection/login.mx.lost-{stamp}")), login).unwrap();
+        }
+        let mut recovered = load(dir);
+        recovered.unlock_passphrase(pass(1)).await.unwrap();
+        assert!(recovered.items().unwrap().contains_key(&old));
     }
 }
 

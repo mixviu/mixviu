@@ -7,13 +7,22 @@ use crate::{
     tests::*,
 };
 use serde_json::json;
-use std::{fs, os::unix::fs::{PermissionsExt,symlink}, path::Path};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+};
 
 pub(crate) fn archived_stamp(root: &Path) -> String {
     fs::read_dir(root.join("collection"))
         .unwrap()
         .find_map(|entry| {
-            entry.unwrap().file_name().to_str()?.strip_prefix("login.mx.lost-").map(str::to_owned)
+            entry
+                .unwrap()
+                .file_name()
+                .to_str()?
+                .strip_prefix("login.mx.lost-")
+                .map(str::to_owned)
         })
         .unwrap()
 }
@@ -78,7 +87,11 @@ fn missing_store_reuses_key_and_refuses_unusable_key() {
     fs::write(damaged, bytes).unwrap();
     let other = tempfile::tempdir().unwrap();
     create(&mut load(other.path()));
-    fs::copy(other.path().join("collection/login.mx"), root.join("collection/login.mx.lost-2")).unwrap();
+    fs::copy(
+        other.path().join("collection/login.mx"),
+        root.join("collection/login.mx.lost-2"),
+    )
+    .unwrap();
     create(&mut load(root));
     assert!(fs::read(&key).unwrap() == saved);
     fs::rename(&backup, &login).unwrap();
@@ -139,10 +152,10 @@ async fn disable_retries_after_failed_cleanup_and_failed_save() {
     disk::FAIL_REMOVE.with(|f| f.set(true));
     s.change_protection(Some(pass(1))).await.unwrap();
     assert!(key.exists());
-    fs::hard_link(&key,root.join("extra")).unwrap();
+    fs::hard_link(&key, root.join("extra")).unwrap();
     let pending = root.join("collection/login.mx.pending");
     fs::create_dir(&pending).unwrap();
-    assert_eq!(s.change_protection(None).await,Err(Error::Unsafe));
+    assert_eq!(s.change_protection(None).await, Err(Error::Unsafe));
     let failed = fs::read(&key).unwrap();
     assert!(failed != old);
     fs::remove_dir(pending).unwrap();
@@ -154,7 +167,7 @@ async fn disable_retries_after_failed_cleanup_and_failed_save() {
 
 #[tokio::test]
 async fn protection_sync_failures_lock_and_stop_at_each_rename() {
-    for (op,step) in [("enable",1),("change",1),("disable",1),("disable",2)] {
+    for (op, step) in [("enable", 1), ("change", 1), ("disable", 1), ("disable", 2)] {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = load(tmp.path());
         let id = create(&mut s);
@@ -162,13 +175,18 @@ async fn protection_sync_failures_lock_and_stop_at_each_rename() {
             s.change_protection(Some(pass(1))).await.unwrap();
         }
         disk::FAIL_SYNC_AT.with(|n| n.set(step));
-        let result = s.change_protection((op != "disable").then(|| pass(2))).await;
-        assert_eq!(result,Err(Error::DirectorySync));
+        let result = s
+            .change_protection((op != "disable").then(|| pass(2)))
+            .await;
+        assert_eq!(result, Err(Error::DirectorySync));
         assert!(s.fatal() && s.open.is_none());
         drop(s);
         let mut reopened = load(tmp.path());
         if step == 1 {
-            reopened.unlock_passphrase(pass(if op=="disable" {1} else {2})).await.unwrap();
+            reopened
+                .unlock_passphrase(pass(if op == "disable" { 1 } else { 2 }))
+                .await
+                .unwrap();
         }
         assert!(reopened.items().unwrap().contains_key(&id));
     }
@@ -183,15 +201,18 @@ fn prune_unsafe_old_segments_without_following_links() {
     let linked = dir.join("linked.jsonl");
     let public = dir.join("public.jsonl");
     let target = root.join("target");
-    for path in [&linked,&public,&target] {
-        disk::private(path,true).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    for path in [&linked, &public, &target] {
+        disk::private(path, true)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
     }
-    fs::hard_link(&linked,root.join("extra")).unwrap();
-    fs::set_permissions(&public,fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(&linked, root.join("extra")).unwrap();
+    fs::set_permissions(&public, fs::Permissions::from_mode(0o644)).unwrap();
     let link = dir.join("link.jsonl");
-    symlink(&target,&link).unwrap();
+    symlink(&target, &link).unwrap();
     let s = load(root);
-    assert_eq!(s.history.status(),"ok");
+    assert_eq!(s.history.status(), "ok");
     assert!(!public.exists() && !linked.exists());
     assert!(target.exists() && link.is_symlink() && root.join("extra").exists());
 }
@@ -202,16 +223,16 @@ fn duplicate_delete_once_and_bounded_registered_caller() {
     let mut s = Service::new(load(tmp.path()));
     let id = create(&mut s.store);
     let request = json!({"ids":[id,id],"from":"forged"});
-    call(&mut s,"secret.item.delete",request);
+    call(&mut s, "secret.item.delete", request);
     assert!(s.store.items().unwrap().is_empty());
-    assert_eq!(s.store.generation(),2);
-    assert_eq!(s.events[0].1["ids"],json!([id]));
+    assert_eq!(s.store.generation(), 2);
+    assert_eq!(s.events[0].1["ids"], json!([id]));
     let name = "a".repeat(127);
     let long = format!("{name}éxxx");
-    s.handle(&local(&long),"secret.props.get",&json!({}));
-    let rows = call(&mut s,"secret.history",json!({"limit":2}));
-    assert_eq!(rows["rows"][0]["data"]["principal"]["from"],"app");
-    assert_eq!(rows["rows"][1]["data"]["principal"]["from"],name);
+    s.handle(&local(&long), "secret.props.get", &json!({}));
+    let rows = call(&mut s, "secret.history", json!({"limit":2}));
+    assert_eq!(rows["rows"][0]["data"]["principal"]["from"], "app");
+    assert_eq!(rows["rows"][1]["data"]["principal"]["from"], name);
 }
 
 #[tokio::test]

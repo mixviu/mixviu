@@ -26,23 +26,23 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 | `item.get` | Supply ids for an items array of id, secret and content_type. |
 | `item.create` | Supply label, attributes, secret and content_type. Optional replace matches the full attribute set. Returns id. |
 | `item.set` | Supply id and any of label, attributes and secret. |
-| `item.delete` | Supply ids. The batch is atomic. |
+| `item.delete` | Supply ids. The batch is atomic and repeated IDs count once. |
 | `unlock` | Optional ids. Returns all unlocked IDs or a prompt ID. |
 | `prompt.show`, `prompt.cancel` | Supply prompt. Show returns prompt_unavailable. Cancel, lock, disconnect, shutdown and the 120-second deadline dismiss outstanding prompts. |
 | `lock` | Drops plaintext and keys. |
 | `history` | Optional UTC since and until strings and limit (default 100, maximum 1000). An unreadable history returns empty rows with `history` set to `degraded`. |
 | `actions`, `execute` | List actions or send id and params for lock, unlock, search, delete or history. |
 
-Only `prefs` may call `secret.reset`. It archives a key-file store as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. Keep the pair together. If interrupted between renames, the key remains at its original path. A passphrase store needs only the archived collection.
+Only `prefs` may call `secret.reset`. It archives a key-file store as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. Keep the pair together. If interrupted between renames, first use checks whether the remaining key opens an unpaired archive. On a match it finishes archiving that key before creating a fresh one. Otherwise it reuses the key. A passphrase reset moves any obsolete key aside first. Only the archived collection and its passphrase are needed to open it.
 
 Only a verified local caller registered as `portald` can supply top-level `on_behalf_of`, including after a restart. The numeric D-Bus unique name in `sender` is audit information and grants no authority. Free-form app hints are ignored. Prompts belong to the connection and delegated sender that requested them. Each such caller can have eight open, with a service limit of 128. Disconnect dismissals are published after reconnection.
 
 Follow `secret.props.changed` for state snapshots, `secret.changed` for kind and IDs, and `secret.prompt.done` for prompt, dismissed and unlocked. Only this service can publish those topics. A full publisher queue drops events and retains the newest pending props. Refresh with `props.get` after a gap.
 
-History under `<Var>/secret/history` retains operator metadata for up to 30 days in 1 MiB segments within 8 MiB. It records gaps at startup, after pruning and when writing resumes after an outage. During a write failure, history is `degraded`. Reads and committed changes keep their normal results.
+History under `<Var>/secret/history` retains operator metadata for up to 30 days in 1 MiB segments within 8 MiB. The principal includes the broker's registered caller name in `from`, limited to 128 UTF-8 bytes. History records gaps at startup, after pruning and when writing resumes after an outage. During a write failure, history is `degraded`. Reads and committed changes keep their normal results.
 
 ## Storage
 
-Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure after rename locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup.
+Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure after rename or an incomplete reset locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup. Turning the passphrase off removes any obsolete key before installing the fresh one.
 
 Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before removing the key. Disabling it commits the new key first.
