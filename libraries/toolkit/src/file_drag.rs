@@ -3,6 +3,8 @@
 //! serial never leave the pointer queue. The UI supplies the press position
 //! and origin surface, never a "last serial" from the keyboard or another seat.
 
+mod incoming;
+use std::sync::atomic::AtomicU64;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
     calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
@@ -63,6 +65,8 @@ struct Request {
 }
 
 pub struct Source {
+    receiver:Arc<AtomicU64>,
+    drops:mpsc::Receiver<(u64,Vec<String>)>,
     ready: Arc<AtomicBool>,
     tx: channel::Sender<Option<Request>>,
     rx: mpsc::Receiver<Outcome>,
@@ -96,6 +100,9 @@ impl Source {
         let conn = Connection::from_backend(backend);
         let (tx, requests) = channel::channel();
         let (answers, rx) = mpsc::channel();
+        let (drops,incoming)=mpsc::sync_channel(8);
+        let receiver=Arc::new(AtomicU64::new(0));
+        let target=receiver.clone();
         let ready = Arc::new(AtomicBool::new(false));
         let available = ready.clone();
         let thread = std::thread::Builder::new()
@@ -118,6 +125,8 @@ impl Source {
                     compositor: None,
                     shm: None,
                     answers,
+                    drops,
+                    receiver:target,
                     wake,
                     current: HashMap::new(),
                     ready: available,
@@ -147,10 +156,13 @@ impl Source {
                 for seat in worker.current.keys().copied().collect::<Vec<_>>() {
                     worker.finish(seat, false);
                 }
+                for seat in worker.seats.values_mut(){seat.close(&worker.handle);}
                 let _ = worker.conn.flush();
             })
             .ok()?;
         Some(Self {
+            receiver,
+            drops:incoming,
             ready,
             tx,
             rx,
@@ -200,6 +212,15 @@ impl Source {
     pub fn outcomes(&self) -> impl Iterator<Item = Outcome> + '_ {
         self.rx.try_iter()
     }
+
+    /// Zero disables reception. An old app's drops must not cross a reload.
+    pub fn set_receiver(&self,generation:u64) {
+        self.receiver.store(generation,Ordering::Release);
+    }
+
+    pub fn dropped_files(&self,generation:u64)->Option<Vec<String>> {
+        self.drops.try_iter().find_map(|(owner,paths)|(owner==generation).then_some(paths))
+    }
 }
 
 impl Drop for Source {
@@ -212,11 +233,22 @@ impl Drop for Source {
 }
 
 struct Seat {
+    device:Option<WlDataDevice>,
+    target:incoming::Target,
     seat: WlSeat,
     pointer: Option<WlPointer>,
     surface: Option<WlSurface>,
     pos: egui::Pos2,
     press: Option<(u32, egui::Pos2)>,
+}
+
+impl Seat {
+    fn close(&mut self,handle:&LoopHandle<'static,Worker>){
+        self.target.close(handle);
+        if let Some(device)=self.device.take(){device.release()}
+        if let Some(pointer)=self.pointer.take() && pointer.version()>=3 {pointer.release()}
+        if self.seat.version()>=5 {self.seat.release()}
+    }
 }
 
 struct Drag {
@@ -229,6 +261,8 @@ struct Drag {
 }
 
 struct Worker {
+    drops:mpsc::SyncSender<(u64,Vec<String>)>,
+    receiver:Arc<AtomicU64>,
     handle: LoopHandle<'static, Self>,
     conn: Connection,
     qh: QueueHandle<Self>,
@@ -299,16 +333,12 @@ impl Worker {
             source.offer(TEXT.into());
         }
         source.set_actions(DndAction::Copy);
-        // Only need a device to issue this request. Leave incoming offers
-        // entirely to the window and clipboard handlers.
-        let device = manager.get_data_device(&seat.seat, &self.qh, ());
-        device.start_drag(
+        seat.device.as_ref()?.start_drag(
             Some(&source),
             surface,
             icon.as_ref().map(|(s, _)| s),
             serial,
         );
-        device.release();
         let icon = icon.map(|(s, b)| {
             s.attach(Some(&b), 0, 0);
             s.damage(0, 0, i32::MAX, i32::MAX);
@@ -433,6 +463,8 @@ impl Dispatch<WlRegistry, ()> for Worker {
                     state.seats.insert(
                         name,
                         Seat {
+                            device:None,
+                            target:Default::default(),
                             seat,
                             pointer: None,
                             surface: None,
@@ -445,7 +477,7 @@ impl Dispatch<WlRegistry, ()> for Worker {
             },
             wl_registry::Event::GlobalRemove { name } => {
                 state.finish(name, false);
-                state.seats.remove(&name);
+                if let Some(mut seat)=state.seats.remove(&name) {seat.close(&state.handle);}
             }
             _ => (),
         }
@@ -454,7 +486,12 @@ impl Dispatch<WlRegistry, ()> for Worker {
 }
 
 impl Worker {
-    fn update_ready(&self) {
+    fn update_ready(&mut self) {
+        if let Some(manager)=&self.manager {
+            for (&id,seat) in &mut self.seats {
+                seat.device.get_or_insert_with(||manager.get_data_device(&seat.seat,&self.qh,id));
+            }
+        }
         self.ready.store(
             self.manager.is_some() && self.seats.values().any(|s| s.pointer.is_some()),
             Ordering::Release,
@@ -613,28 +650,12 @@ impl Dispatch<WlDataSource, u32> for Worker {
     }
 }
 
-impl Dispatch<WlDataDevice, ()> for Worker {
-    fn event(
-        _: &mut Self,
-        _: &WlDataDevice,
-        event: wl_data_device::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_data_device::Event::DataOffer { id } = event {
-            id.destroy()
-        }
-    }
-    event_created_child!(Worker,WlDataDevice,[wl_data_device::EVT_DATA_OFFER_OPCODE=>(WlDataOffer,())]);
-}
 delegate_noop!(Worker: ignore WlCompositor);
 delegate_noop!(Worker: ignore WlSurface);
 delegate_noop!(Worker: ignore WlShm);
 delegate_noop!(Worker: ignore WlShmPool);
 delegate_noop!(Worker: ignore WlBuffer);
 delegate_noop!(Worker: ignore WlDataDeviceManager);
-delegate_noop!(Worker: ignore WlDataOffer);
 
 #[cfg(test)]
 mod tests;

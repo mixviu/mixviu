@@ -856,12 +856,7 @@ impl eframe::App for Host {
                 .map(|f| f.path().to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             if !paths.is_empty() {
-                self.dispatch(
-                    "viu.files.dropped".into(),
-                    json!({"paths":paths}),
-                    BTreeMap::new(),
-                    None,
-                );
+                self.files_dropped(paths);
             }
         }
         if raw.events.contains(&egui::Event::WindowFocused(true)) {

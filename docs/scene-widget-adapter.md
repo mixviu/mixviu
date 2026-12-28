@@ -137,6 +137,16 @@ A refused start counts as cancellation. A drop confirms the target finished
 the offer and gives no permission to remove files. Incoming drops still
 use `viu.files.dropped`.
 
+### Dropping files into a window
+
+Register `on viu.files.dropped` to accept a copy on the main Wayland window.
+The event carries `$event.args.paths`, a list of absolute local paths.
+Treat them as untrusted input. The host reads only the `text/uri-list`
+offer, with limits of two seconds, 4 MiB, 1,024 entries and 4,096 bytes per
+decoded path. It rejects the whole list if any URI is invalid, remote or
+cannot be decoded to UTF-8. Plain text and drags returning to their source
+window are refused.
+
 A `property-grid` takes fields with string `label` and `value` keys. Values
 wrap by default using the ordinary label font. Set `properties.values` to
 `"body"` to use the collection body font, which also sizes Places rows. A
