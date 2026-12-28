@@ -590,14 +590,17 @@ fn a_confirmation_is_centred_with_one_row_of_buttons_and_answers_keys() {
         let accept = h.state().widgets.geometry["confirm.Accept"];
         let cancel = h.state().widgets.geometry["confirm.Cancel"];
         assert_eq!(accept.center().y, cancel.center().y, "one row");
-        let title = h.get_by_label("Confirm").rect();
-        assert!((title.center().x - 400.0).abs() < 2.0, "{title:?}");
+        let title = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Confirm")
+            .rect();
+        let middle = (title.left() + accept.max.x.max(cancel.max.x)) / 2.0;
+        assert!((middle - 400.0).abs() < 2.0, "{title:?} {accept:?}");
         assert!(title.top() > 100.0, "clear of the title bar: {title:?}");
         h.state_mut().events.clear();
         h.key_press(key);
         h.run_steps(2);
         let said: Vec<_> = h.state().events.iter().map(|e| e.action.as_str()).collect();
-        assert_eq!(said.first(), Some(&answer), "{said:?}");
+        assert_eq!(said, [answer]);
     }
 }
 
