@@ -11,13 +11,14 @@ use anyhow::Context;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io::Write,
     os::{fd::FromRawFd, unix::fs::PermissionsExt},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::BufReader,
+    io::{AsyncReadExt, BufReader},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     sync::Semaphore,
 };
@@ -37,6 +38,11 @@ const CONNECTIONS: usize = 32;
 const PER_UID: usize = 8;
 /// No connection lives longer than this, however busy.
 const LIFETIME: Duration = Duration::from_secs(600);
+/// Refused callers whose request is read and thrown away at once. They hold
+/// no service slot; past this many, a refused connection closes straight away.
+const REFUSALS: usize = 8;
+/// How long a refused caller has to send its request and read the refusal.
+const REFUSAL: Duration = Duration::from_millis(500);
 
 /// The listener systemd passed (`LISTEN_PID`/`LISTEN_FDS`, fd 3), else a
 /// socket bound at `path` for a run without socket activation.
@@ -70,19 +76,26 @@ pub fn listener(path: &Path) -> anyhow::Result<UnixListener> {
 pub async fn serve(listener: UnixListener, host: Host) -> anyhow::Result<()> {
     let slots = Arc::new(Semaphore::new(CONNECTIONS));
     let per_uid: Arc<Mutex<HashMap<u32, usize>>> = Arc::default();
+    let refusals = Arc::new(Semaphore::new(REFUSALS));
     loop {
         let permit = slots.clone().acquire_owned().await?;
         let (stream, _) = listener.accept().await?;
         let uid = stream.peer_cred().map(|c| c.uid()).unwrap_or(u32::MAX);
-        {
+        let admitted = {
             let mut held = per_uid.lock().unwrap_or_else(|p| p.into_inner());
             let count = held.entry(uid).or_default();
-            if *count >= PER_UID {
-                // Dropping the stream closes it; the slot frees at once.
-                tracing::warn!(uid, "connection refused: per-uid limit");
-                continue;
+            let admitted = *count < PER_UID;
+            if admitted {
+                *count += 1;
             }
-            *count += 1;
+            admitted
+        };
+        if !admitted {
+            tracing::warn!(uid, "connection refused: per-uid limit");
+            // The service slot frees at once, before the caller is told.
+            drop(permit);
+            refuse(stream, &refusals);
+            continue;
         }
         let (host, per_uid) = (host.clone(), per_uid.clone());
         tokio::spawn(async move {
@@ -101,6 +114,45 @@ pub async fn serve(listener: UnixListener, host: Host) -> anyhow::Result<()> {
             drop(permit);
         });
     }
+}
+
+/// Tells a caller over its limit why, without holding up the accept loop:
+/// the reply is one write that never waits. The request is then read and
+/// thrown away, because closing with unread input resets the connection and
+/// the caller would see that in place of the reply.
+fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
+    let reply = json!({"rc": 10, "body": {
+        "status": "busy",
+        "message": format!(
+            "this account already has {PER_UID} connections to hostd, the most it may hold; \
+             the request was not run"
+        ),
+        "hint": "close a connection, or try again in a moment",
+    }});
+    let mut frame = reply.to_string().into_bytes();
+    frame.push(0);
+    // The std socket stays non-blocking, and a new one has room for this.
+    let Ok(mut stream) = stream.into_std() else {
+        return;
+    };
+    if !matches!(stream.write(&frame), Ok(sent) if sent == frame.len()) {
+        return;
+    }
+    let Ok(permit) = refusals.clone().try_acquire_owned() else {
+        return;
+    };
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let Ok(mut stream) = UnixStream::from_std(stream) else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut unread = [0; 4096];
+        let _ = tokio::time::timeout(REFUSAL, async {
+            while matches!(stream.read(&mut unread).await, Ok(read) if read > 0) {}
+        })
+        .await;
+        drop(permit);
+    });
 }
 
 async fn connection(stream: UnixStream, host: &Host) -> anyhow::Result<()> {
@@ -265,9 +317,11 @@ mod tests {
         let reply = tokio::time::timeout(WRITE + Duration::from_secs(10), async {
             loop {
                 match call(&socket, "HELP", json!({})).await {
+                    Ok((10, body)) if body["status"] == "busy" => {}
                     Ok(reply) => break reply,
-                    Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                    Err(_) => {}
                 }
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         })
         .await
@@ -276,7 +330,7 @@ mod tests {
         drop(stalled);
     }
 
-    /// One uid can hold at most PER_UID connections; the next is closed
+    /// One uid can hold at most PER_UID connections; the next is told so
     /// at once instead of waiting for a slot.
     #[tokio::test]
     async fn one_uid_cannot_take_every_slot() {
@@ -289,10 +343,71 @@ mod tests {
         }
         // Give the server time to account for every held connection.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(call(&socket, "HELP", json!({})).await.is_err());
+        for _ in 0..REFUSALS * 2 {
+            let (rc, body) = call(&socket, "HELP", json!({})).await.unwrap();
+            assert_eq!((rc, &body["status"]), (10, &json!("busy")));
+            assert!(body["hint"].is_string());
+        }
         drop(held.pop());
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(call(&socket, "HELP", json!({})).await.unwrap().0, 0);
+    }
+
+    /// A request sent before hostd accepts the connection is still unread
+    /// when the caller is refused. The caller must get the reply, not a reset.
+    #[tokio::test]
+    async fn a_refused_caller_that_already_sent_gets_the_reply() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hostd.sock");
+        let bound = listener(&socket).unwrap();
+        let mut callers = Vec::new();
+        for _ in 0..PER_UID + 1 {
+            let mut stream = UnixStream::connect(&socket).await.unwrap();
+            stream.write_all(b"{\"command\":\"HELP\"}\0").await.unwrap();
+            callers.push(stream);
+        }
+        tokio::spawn(serve(bound, Host::fixture(dir.path())));
+        // The first callers keep their connections open, so the last is over.
+        let mut last = BufReader::new(callers.pop().unwrap());
+        // Give the server time to close it, reply and all, before reading.
+        tokio::time::sleep(REFUSAL + Duration::from_millis(200)).await;
+        let reply = frame::read(&mut last, REQUEST_LIMIT).await.unwrap().unwrap();
+        assert_eq!(reply["rc"], 10);
+        assert_eq!(reply["body"]["status"], "busy");
+        assert!(frame::read(&mut last, REQUEST_LIMIT).await.unwrap().is_none());
+        drop(callers);
+    }
+
+    /// Refused callers that send nothing and never hang up use up neither
+    /// the service slots nor the accept loop: each is answered at once.
+    #[tokio::test]
+    async fn silent_refused_callers_hold_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hostd.sock");
+        tokio::spawn(serve(listener(&socket).unwrap(), Host::fixture(dir.path())));
+        let mut held = Vec::new();
+        for _ in 0..PER_UID {
+            held.push(UnixStream::connect(&socket).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut silent = Vec::new();
+        for _ in 0..CONNECTIONS + REFUSALS {
+            silent.push(BufReader::new(UnixStream::connect(&socket).await.unwrap()));
+        }
+        // Waiting for each in turn would take 20 s.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for caller in &mut silent {
+                let reply = frame::read(caller, REQUEST_LIMIT).await.unwrap().unwrap();
+                assert_eq!(reply["body"]["status"], "busy");
+            }
+        })
+        .await
+        .expect("a refusal waited");
+        drop(held.pop());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(call(&socket, "HELP", json!({})).await.unwrap().0, 0);
+        drop(silent);
     }
 
     #[test]
