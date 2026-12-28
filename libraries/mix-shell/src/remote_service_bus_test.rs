@@ -148,6 +148,9 @@ impl Fixture {
             "policy.mix",
             "state.mix",
             "execute.mix",
+            "queue.mix",
+            "queue_policy.mix",
+            "queue_store.mix",
         ] {
             fs::copy(scripts.join(file), root.join(file)).unwrap();
         }
@@ -439,8 +442,8 @@ async fn fake_provider_bus_round_trip() {
     assert_eq!(
         call(client, "queue.list", json!({"cursor":null,"limit":1}))
             .await
-            .1["error_code"],
-        "UNSUPPORTED"
+            .1["items"],
+        json!([])
     );
 
     let mut params = json!({
@@ -926,17 +929,17 @@ async fn refusal_is_recorded_as_soon_as_history_recovers() {
     let root = fixture.dir.path().join("mix/remoted");
     fs::rename(root.join("history"), root.join("saved-history")).unwrap();
     fs::write(root.join("history"), "").unwrap();
-    let params = json!({"cursor":null,"limit":1});
+    let params = json!({"cursor":null,"limit":1,"item_id":"missing"});
     assert_eq!(
         call(client, "queue.list", params.clone()).await.1["error_code"],
-        "UNSUPPORTED"
+        "NOT_FOUND"
     );
     fs::remove_file(root.join("history")).unwrap();
     fs::rename(root.join("saved-history"), root.join("history")).unwrap();
     for _ in 0..2 {
         assert_eq!(
             call(client, "queue.list", params.clone()).await.1["error_code"],
-            "UNSUPPORTED"
+            "NOT_FOUND"
         );
     }
     let (rc, journal) = raw(client, "remote.history", json!({"limit":100}))
@@ -947,7 +950,7 @@ async fn refusal_is_recorded_as_soon_as_history_recovers() {
     assert_eq!(
         rows.iter()
             .filter(
-                |row| row["data"]["action"] == "queue.list" && row["data"]["code"] == "UNSUPPORTED"
+                |row| row["data"]["action"] == "queue.list" && row["data"]["code"] == "NOT_FOUND"
             )
             .count(),
         1
@@ -1314,17 +1317,17 @@ async fn broker_refuses_forged_trust_headers_and_history_limits_refusals() {
     .unwrap();
     for _ in 0..3 {
         assert_eq!(
-            call(client, "queue.list", json!({"cursor":null,"limit":1}))
+            call(client, "queue.list", json!({"cursor":null,"limit":1,"item_id":"missing"}))
                 .await
                 .1["error_code"],
-            "UNSUPPORTED"
+            "NOT_FOUND"
         );
     }
     let (_, history) = raw(client, "remote.history", json!({"limit":1000}))
         .await
         .unwrap();
     let rows = history["rows"].as_array().unwrap();
-    for (action, code) in [("trust.answer", "FORBIDDEN"), ("queue.list", "UNSUPPORTED")] {
+    for (action, code) in [("trust.answer", "FORBIDDEN"), ("queue.list", "NOT_FOUND")] {
         assert_eq!(
             rows.iter()
                 .filter(|row| row["data"]["action"] == action && row["data"]["code"] == code)

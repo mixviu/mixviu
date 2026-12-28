@@ -98,6 +98,16 @@ fn site_busy($db, $site_id)
     AND state NOT IN ('done','failed','cancelled','removed') LIMIT 1", [$site_id])) != 0
 end
 
+fn rows($db)
+  return map(sqlexec($db, "SELECT revision, record FROM queue_items ORDER BY rowid"),
+    fn($saved) = {revision: $saved.revision, row: json_parse($saved.record)})
+end
+
+fn at_state($db, $site_id, $state)
+  return map(sqlexec($db, "SELECT revision, record FROM queue_items WHERE site_id = ? AND state = ? ORDER BY rowid",
+    [$site_id, $state]), fn($saved) = {revision: $saved.revision, row: json_parse($saved.record)})
+end
+
 fn check_destination($db, $row)
   if contains(["done", "failed", "cancelled", "removed"], $row.state) then return end
   $live = sqlexec($db, "SELECT 1 AS live FROM queue_items WHERE destination_key = ? AND item_id != ?
