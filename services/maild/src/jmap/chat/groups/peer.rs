@@ -181,9 +181,11 @@ impl Session {
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
         let mut previous = Rule::default();
+        let mut unreadable = false;
         loop {
             let rule = settings.borrow_and_update().clone();
             if rule.unreadable {
+                unreadable = true;
                 if settings.changed().await.is_err() {
                     break;
                 }
@@ -195,8 +197,13 @@ impl Session {
             for node in previous.neighbours.difference(&rule.neighbours) {
                 self.home.online(node);
             }
-            for node in rule.neighbours.difference(&previous.neighbours) {
-                self.home.hello(node);
+            // A node that came back while the setting could not be read was
+            // turned away, so its timer still runs. Ask each one again.
+            let asked = std::mem::take(&mut unreadable);
+            for node in &rule.neighbours {
+                if asked || !previous.neighbours.contains(node) {
+                    self.home.hello(node);
+                }
             }
             self.home.refresh_routes();
             previous = rule;
@@ -306,8 +313,7 @@ impl Session {
             return Err("later");
         }
         // Observe mode may omit the verified remote principal entirely.
-        if !rule.neighbours.is_empty() && !self.identity().await.is_some_and(|local| local.enforce)
-        {
+        if !rule.neighbours.is_empty() && !self.identity().await.ok_or("later")?.enforce {
             return Err("policy");
         }
         let Caller::Remote(peer) = cmd.caller() else {
@@ -319,7 +325,7 @@ impl Session {
         if peer.service.as_deref() != Some("maild") {
             return Err("service");
         }
-        let local = self.identity().await.ok_or("policy")?;
+        let local = self.identity().await.ok_or("later")?;
         if peer.node == local.node {
             return Err("remoteOnly");
         }
@@ -332,10 +338,7 @@ impl Session {
         {
             return Err("allow");
         }
-        let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
-        if body["v"] != 1 || body["kind"] != "pair" {
-            return Err("update");
-        }
+        let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid");
         let node = peer.node.clone();
         let incoming = if peer.allow.as_deref().unwrap().starts_with("standing-") {
             "standing"
@@ -355,6 +358,11 @@ impl Session {
             }
             home.contact(&node, Some(incoming), None);
             home.online(&node);
+            // Whatever it asks, the node is back.
+            let body = body?;
+            if body["v"] != 1 || body["kind"] != "pair" {
+                return Err("update");
+            }
             match command.as_str() {
                 "maild.peer.hello" => Ok(json!({"allowed":true})),
                 "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
