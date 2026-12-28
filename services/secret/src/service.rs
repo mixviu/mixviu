@@ -5,6 +5,7 @@ use crate::{
     access::{Caller, Identity},
     crypto,
     format::Mode,
+    history::MAX_LIMIT,
     items,
 };
 use serde_json::{Value, json};
@@ -191,12 +192,20 @@ impl Service {
         sender: Option<Value>,
         agent: bool,
     ) -> Result<Value> {
+        if agent
+            && matches!(
+                verb,
+                "secret.item.get" | "secret.item.create" | "secret.item.set" | "secret.item.delete"
+            )
+        {
+            return Err(Error::Forbidden);
+        }
+        if let Err(e) = self.store.check_absence()
+            && verb != "secret.props.get"
+        {
+            return Err(e);
+        }
         match verb {
-            "secret.item.get" | "secret.item.create" | "secret.item.set" | "secret.item.delete"
-                if agent =>
-            {
-                Err(Error::Forbidden)
-            }
             "secret.props.get" => {
                 self.store.count_keys();
                 Ok(self.props())
@@ -229,6 +238,11 @@ impl Service {
                 Ok(json!({}))
             }
             "secret.history" => {
+                if b.get("limit")
+                    .is_some_and(|v| v.as_u64().is_none_or(|n| n > MAX_LIMIT))
+                {
+                    return Err(Error::Invalid);
+                }
                 for field in ["since", "until"] {
                     if b.get(field).is_some() {
                         items::string(b, field)?;
@@ -258,7 +272,7 @@ impl Service {
             .find(|v| v.0 == name)
             .map_or("unknown", |v| v.0);
         let mut data = json!({"principal":caller.audit(),"ids":[]});
-        let mut reloaded = false;
+        let reloads = self.store.reloads;
         let result = (|| {
             let sender = caller.check(verb, body)?;
             if !body.is_object() {
@@ -283,7 +297,11 @@ impl Service {
             }
             let principal = caller.principal.as_ref().ok_or(Error::Forbidden)?;
             let reply = if verb == "secret.unlock" {
-                reloaded = self.store.refresh_for_unlock()?;
+                let result = self.store.refresh_for_unlock();
+                if self.store.reloads != reloads {
+                    self.expire(None);
+                }
+                result?;
                 self.unlock(principal, sender, b)?
             } else {
                 self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?
@@ -312,7 +330,7 @@ impl Service {
             .map_or("local", |p| p.node.as_str());
         self.store.history.append(node, "operation", data);
         let after = self.props();
-        if reloaded || after != before {
+        if self.store.reloads != reloads || after != before {
             self.events
                 .push((props::publish::props_changed_topic("secret"), after.clone()))
         }

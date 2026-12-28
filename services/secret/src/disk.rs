@@ -40,9 +40,12 @@ pub fn private(path: &Path, create: bool) -> Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|e| match e.kind() {
-            ErrorKind::PermissionDenied => Error::Unsafe,
-            _ => Error::Io,
+        .map_err(|e| {
+            if e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(libc::ELOOP) {
+                Error::Unsafe
+            } else {
+                Error::Io
+            }
         })?;
     let m = f.metadata()?;
     if !m.is_file() || m.uid() != uid() || m.mode() & 0o7777 != 0o600 || m.nlink() != 1 {
@@ -71,6 +74,7 @@ thread_local! {
     pub static FAIL_SYNC_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static FAIL_MOVE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static FAIL_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static FAIL_KEY_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn sync_rename(path: &Path) -> Result<()> {
     #[cfg(test)]
@@ -197,10 +201,17 @@ impl Disk {
     fn key(&self) -> PathBuf {
         self.key_dir.join("login.key")
     }
+    pub fn login_present(&self) -> Result<bool> {
+        present(&self.login())
+    }
     pub fn read(&self) -> Result<Option<Vec<u8>>> {
         let path = self.login();
-        if !present(&path)? {
-            return Ok(None);
+        let meta = match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        if !meta.is_file() {
+            return Err(Error::Unsafe);
         }
         #[cfg(test)]
         if FAIL_READ.with(|v| v.get()) {
@@ -213,27 +224,29 @@ impl Disk {
         Ok(Some(bytes))
     }
     pub fn key_read(&self) -> Result<Key> {
-        let meta = self.key_dir.symlink_metadata().map_err(|e| {
+        let missing_key = |e: std::io::Error| {
             if e.kind() == ErrorKind::NotFound {
                 Error::KeyMissing
             } else {
                 e.into()
             }
-        })?;
-        check_directory(meta)?;
-        let read = || -> Result<Key> {
-            let mut f = private(&self.key(), false)?;
-            if f.metadata()?.len() != 32 {
-                return Err(Error::KeyMissing);
-            }
-            let mut key = Key::default();
-            f.read_exact(key.as_mut())?;
-            Ok(key)
         };
-        read().map_err(|e| match e {
-            Error::Unsafe => Error::Unsafe,
-            _ => Error::KeyMissing,
-        })
+        check_directory(self.key_dir.symlink_metadata().map_err(missing_key)?)?;
+        let path = self.key();
+        if path.symlink_metadata().map_err(missing_key)?.is_symlink() {
+            return Err(Error::KeyMissing);
+        }
+        let mut f = private(&path, false)?;
+        if f.metadata()?.len() != 32 {
+            return Err(Error::KeyMissing);
+        }
+        let mut key = Key::default();
+        #[cfg(test)]
+        if FAIL_KEY_READ.with(|v| v.get()) {
+            return Err(Error::Io);
+        }
+        f.read_exact(key.as_mut())?;
+        Ok(key)
     }
     pub fn initial_key(&self) -> Result<Key> {
         directory(&self.key_dir)?;
@@ -270,27 +283,30 @@ impl Disk {
             Err(e) => Err(e.into()),
         }
     }
-    pub fn old_keys(&self) -> usize {
-        if !self
-            .key_dir
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.uid() == uid())
-        {
-            return 0;
+    pub fn old_keys(&self) -> Option<usize> {
+        match self.key_dir.symlink_metadata() {
+            Ok(m) if m.is_dir() && m.uid() == uid() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Some(0),
+            _ => return None,
         }
-        let Ok(entries) = fs::read_dir(&self.key_dir) else {
-            return 0;
+        let mut count = 0;
+        let entries = match fs::read_dir(&self.key_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Some(0),
+            Err(_) => return None,
         };
-        entries
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .as_encoded_bytes()
-                    .starts_with(b"login.key.lost-")
-                    && entry.file_type().is_ok_and(|t| t.is_file())
-            })
-            .count()
+        for entry in entries {
+            let entry = entry.ok()?;
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"login.key.lost-")
+                && entry.file_type().ok()?.is_file()
+            {
+                count += 1;
+            }
+        }
+        Some(count)
     }
     pub fn retire_key(&self) -> Result<()> {
         if self.key_present()? {
