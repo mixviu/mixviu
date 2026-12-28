@@ -52,6 +52,15 @@ try
   if len($event_state.action_queue)!=256 or $event_state.action_lost!=2 or $event_state.action_queue[0].seq!=3 then raise("JOURNAL","bounded action journal lost sequence or drop accounting") end
   $large=$journal.bounded(repeat("x",4097))
   if $large.bytes!=4099 or len($large.sha256)!=64 then raise("JOURNAL","large action payload was not bounded") end
+  $chooser=require("chooser.mix")
+  $asking=merge($s,{ui:merge($s.ui,{dialog:"save_as",path:"/tmp/shot one.png"}),dialog_serial:4})
+  $request=$chooser.body($asking,"c")
+  if $request.mode!="save" or $request.current_folder!="/tmp" or $request.current_name!="shot one.png" then raise("CHOOSER","Save As must start at the suggested file") end
+  if not $model.dialog_form($asking).open then raise("CHOOSER","without a requester the app's own dialog must show") end
+  $asking.chooser={id:"r1",kind:"save_as",serial:4}
+  if $model.dialog_form($asking).open then raise("CHOOSER","two file dialogs at once") end
+  if not deep_eq($chooser.chosen($asking,{request:"other",response:0}),$asking) then raise("CHOOSER","another request's answer was taken") end
+  if $chooser.local_path("file:///tmp/a%20b+c.png")!="/tmp/a b+c.png" or $chooser.local_path("sftp://example.org/a.png")!=nil then raise("CHOOSER","wrong path from the requester") end
   $view=$model.render($s)
   $shot={path:"/tmp/a.png",width:0,height:4294967295,annotated:false,saved_at:"",ignored:1}
   if len(keys($storage.ledger_shot($shot)))!=5 then raise("LEDGER","unknown fields must be removed like gold's Saved type") end
