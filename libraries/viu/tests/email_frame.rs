@@ -531,8 +531,6 @@ end
     }
 }
 
-/// The autosave removes the file of a message whose every field was cleared, so
-/// a crash after that does not offer an empty draft at the next start.
 /// A new message can be typed into at once: the first empty field has the
 /// keyboard, and a message that has both leaves it alone.
 #[test]
@@ -578,6 +576,8 @@ end
     );
 }
 
+/// The autosave removes the file of a message whose every field was cleared, so
+/// a crash after that does not offer an empty draft at the next start.
 #[test]
 fn a_cleared_message_leaves_no_autosaved_draft() {
     let bundle = Bundle::load(
