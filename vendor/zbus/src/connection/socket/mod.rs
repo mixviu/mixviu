@@ -203,8 +203,8 @@ pub trait ReadHalf: std::fmt::Debug + Send + Sync + 'static {
             let num_pending = num_required_fds
                 .checked_sub(fds.len())
                 .ok_or_else(|| crate::Error::ExcessData)?;
-            // If we had previously received FDs, `num_pending` has to be > 0
-            if num_pending == 0 {
+            // Previously received FDs must cover the pending count.
+            if num_pending == 0 || num_pending > already_received_fds.len() {
                 return Err(crate::Error::MissingParameter("Missing file descriptors"));
             }
             // All previously received FDs must go first in the list.
