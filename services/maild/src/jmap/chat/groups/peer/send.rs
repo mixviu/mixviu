@@ -33,10 +33,11 @@ impl Home {
                 Ok(Ok(::bus::PortReply::Ok {value,..})) => Ok(value),
                 Ok(Ok(::bus::PortReply::AppError {message,..})) => {
                     let message = message.to_ascii_lowercase();
-                    Err(if message.contains("unavailable") { "unavailable" }
-                        else if message.contains("unknown") || message.contains("update") { "update" }
+                    Err(if message=="unavailable" { "unavailable" }
+                        else if message.contains("unknown command") || message.contains("unknown action") || message=="update" { "update" }
                         else if message.contains("later") || message.contains("work_limit") { "later" }
-                        else if message.contains("not_allowed") || message.contains("policy") || message.contains("allow") || message.contains("neighbour") || message.contains("service\"") || message.contains("account") { "notAllowed" }
+                        else if matches!(message.as_str(),"service"|"account"|"policy"|"allow"|"notneighbour"|"remoteonly") || message.contains("not_allowed") { "notAllowed" }
+                        else if matches!(message.as_str(),"chat"|"remotefiles"|"invalid"|"sender"|"target"|"text"|"topic") { "invalid" }
                         else { "away" })
                 }
                 _ => Err("away")
@@ -176,11 +177,11 @@ impl Home {
                 let to=&reply["to"][0];
                 (to["state"].as_str().unwrap_or("later"),to["reason"].as_str().unwrap_or("invalid"))
             }
-            Err(code) if stop.is_some() || *code=="removed"=>("dropped",*code),
+            Err(code) if stop.is_some() || matches!(*code,"removed"|"invalid")=>("dropped",*code),
             Err(code)=>("later",*code),
             _=>("later","update")
         };
-        if matches!(state,"gone"|"dropped") && matches!(reason,"gone"|"notAllowed"){
+        if matches!(state,"gone"|"dropped") && matches!(reason,"gone"|"notAllowed"|"removed"){
             self.conn()?.execute("UPDATE chat_people SET last_answer=?2 WHERE full_key=?1",params![key,reason])?;
         }
         let waiting=!matches!(state,"filed"|"dropped"|"gone");

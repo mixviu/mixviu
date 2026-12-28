@@ -225,7 +225,8 @@ fn valid_sender(from: &Person, node: &str, rule: &Rule) -> bool {
 fn remember(db: &Connection, p: &Person) -> Result<()> {
     let changed = db.execute(
         "INSERT INTO chat_people(full_key,domain,address,name,answered_at) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(full_key) DO UPDATE SET name=excluded.name,answered_at=excluded.answered_at
+         ON CONFLICT(full_key) DO UPDATE SET name=excluded.name,answered_at=excluded.answered_at,
+            last_answer=CASE WHEN last_answer='gone' THEN last_answer END
          WHERE address=excluded.address",
         params![p.key,domain(&p.email),p.email,p.name,datetime::Utc::now().timestamp_millis()])?;
     anyhow::ensure!(changed == 1, "senderMismatch");
@@ -267,8 +268,16 @@ impl Home {
         if wire.topic.chars().count()>MAX_TOPIC_CHARS || email::header_value(&wire.topic).is_err() { return Ok(reject("topic")); }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
         let key = to.split_once('@').unwrap().0;
-        let Some(target) = member(&*self.conn()?, "chat_key", key)? else {
-            return Ok(if removed(&*self.conn()?,key)? { result("gone","gone") } else { result("later","unknown") });
+        let target = {
+            let db=self.conn()?;
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM chat_people WHERE full_key=?1 AND address<>?2)",
+                params![wire.from.key,wire.from.email],|r|r.get::<_,bool>(0))? { return Ok(reject("sender")); }
+            let Some(m)=member(&db,"chat_key",key)? else {
+                let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
+                    params![key,domain(to)],|r|r.get::<_,bool>(0))?;
+                return Ok(if gone {result("gone","gone")}else{result("later","unknown")});
+            };
+            m
         };
         if full_key(key,&target.address)!=to { return Ok(reject("target")); }
         let chat = Chat { id:id.to_string(), topic:wire.topic, peer_key:wire.from.key.clone() };
@@ -287,30 +296,39 @@ impl Home {
         if raw.len()>self.store.max_message_size || (target.quota>0 && raw.len() as u64>target.quota) {
             return Ok(result("dropped","tooLarge"));
         }
-        let blob = self.store.put_blob(&raw)?;
-        let message = import(blob,&parse(&raw)?,wire.time.clamp(0,now));
         let _lane = self.store.groups.lane(target.account);
         if self.store.chat_receipt(target.account,&chat,&chat.peer_key,&line)? { return Ok(filed); }
-        {
+        if !self.policy(&target.address,&wire.from.email)? {return Ok(result("dropped","notAllowed"));}
+        // Reserve under the shared account lock. Two recipients can be in
+        // different lanes while charging the same remote author.
+        let slot={
             let db = self.conn()?;
             if member(&db,"id",target.account)?.as_ref()!=Some(&target) { return Ok(result("later","changed")); }
-            if remember(&db,&wire.from).is_err() { return Ok(reject("sender")); }
+            remember(&db,&wire.from)?;
             db.execute("DELETE FROM chat_peer_rate WHERE received<=?1",[now-60_000])?;
             if db.query_row("SELECT count(*) FROM chat_peer_rate WHERE sender=?1",[&sender.key],|r|r.get::<_,i64>(0))? >=60 {
                 return Ok(result("later","rate"));
             }
-        }
+            db.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",params![sender.key,now])?;
+            db.last_insert_rowid()
+        };
         checkpoint("peer-before-file");
-        let received = self.store.file_line(target.account,target.quota,&chat,&line,&message,&[],false,|db,seq|{
+        let received = (||{
+        let blob=self.store.put_blob(&raw)?;
+        let message=import(blob,&parse(&raw)?,wire.time.clamp(0,now));
+        self.store.file_line(target.account,target.quota,&chat,&line,&message,&[],false,|db,seq|{
             if wire.quiet {
                 db.execute("UPDATE mail_chat_pending SET notify=0 WHERE chat_id=?1 AND seq=?2",params![chat.id,seq]).map_err(sql)?;
             }
             Ok(())
-        });
+        })
+        })();
+        if received.is_err(){
+            self.conn()?.execute("DELETE FROM chat_peer_rate WHERE rowid=?1 AND sender=?2 AND received=?3",params![slot,sender.key,now])?;
+        }
         match received {
             Ok(_) => {
                 checkpoint("peer-filed");
-                self.conn()?.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",params![sender.key,now])?;
                 Ok(filed)
             }
             Err(e) if matches!(e.downcast_ref(),Some(Refusal::OverQuota)) => Ok(result("later","mailboxFull")),

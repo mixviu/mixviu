@@ -125,6 +125,7 @@ impl Home {
             tokio::runtime::Handle::current().block_on(pins.finish());
         }
         let id = id?;
+        if prior.is_some() {self.repeat(account,&id);}
         self.wake(account, &id);
         self.answer(account, &id, &line).map(Some)
     }

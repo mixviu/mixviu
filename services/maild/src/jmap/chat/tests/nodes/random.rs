@@ -5,8 +5,32 @@ use super::*;
 #[tokio::test(flavor="multi_thread")]
 #[ignore="two loopback brokers and previous maild"]
 async fn rollback()->Result<()>{
-    let old=PathBuf::from(std::env::var("MIX_TEST_OLD_MAILD")?);
+    let old=PathBuf::from(std::env::var("MIX_TEST_NATIVE_MAIL_FIXTURE_DIR")?).join("old");
     let (mut a,mut b,_root)=pair().await?;
+    // Exercise the same visible local state on both versions before
+    // creating remote copies. Session tokens change across restarts.
+    a.neighbours(json!([])).await?;
+    b.neighbours(json!([])).await?;
+    let local=a.send("a",&start("b@alpha.example.com","local")).await?;
+    let group=a.send("a",&json!({"to":["b@alpha.example.com","c@alpha.example.com"],"text":"group","lineId":Uuid::new_v4()})).await?;
+    let queries=[
+        ("Chat/get",json!({})),
+        ("Chat/lookup",json!({"to":"b@alpha.example.com"})),
+        ("Chat/lookup",json!({"to":B})),
+        ("Chat/lines",json!({"chatId":local["chatId"]})),
+        ("Chat/lines",json!({"chatId":group["chatId"]})),
+    ];
+    let mut current=Vec::new();
+    for (method,args) in &queries{current.push(a.api("a",method,args.clone()).await?);}
+    a.start_with(&old,"").await?;
+    for ((method,args),expected) in queries.into_iter().zip(current){
+        assert_eq!(a.api("a",method,args).await?,expected,"{method}");
+    }
+    a.start("").await?;
+    let last=a.client().call("maild","maild.history",json!({})).await?;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(a.client().call("maild","maild.history",json!({})).await?,last);
+    tokio::try_join!(a.neighbours(json!(["beta"])),b.neighbours(json!(["alpha"])))?;
     let id=a.send("a",&start(B,"first")).await?["chatId"].clone();
     for node in [&a,&b] {
         node.db().execute("UPDATE accounts SET password='!locked' WHERE email=?1",[if node.name=="alpha"{A}else{B}])?;

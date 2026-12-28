@@ -4,24 +4,43 @@ use super::*;
 use super::super::queue::Route;
 use std::collections::HashSet;
 use tokio::sync::Notify;
-use tokio::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Clock {
-    since: Option<Instant>,
+    since: Option<i64>,
+    due: i64,
     delay: u64,
     timer: Option<Arc<Notify>>,
     hello: bool,
     routes: HashSet<Route>,
+    repeat: HashSet<Route>,
 }
 
 impl Home {
+    pub(in crate::jmap::chat::groups) fn repeat(&self,account:i32,id:&str) {
+        let mut clocks=self.store.groups.peers.clocks.lock().unwrap();
+        for clock in clocks.values_mut(){
+            for route in &clock.routes {
+                if route.0==account && route.1==id {
+                    clock.repeat.insert(route.clone());
+                    break;
+                }
+            }
+        }
+    }
     pub(in crate::jmap::chat::groups) fn park(&self, route: &Route) -> bool {
         let rule=self.rule();
         let Some(node)=rule.node(domain(&route.2)).filter(|n|rule.neighbours.contains(*n)) else {return false};
         let mut clocks=self.store.groups.peers.clocks.lock().unwrap();
         let Some(clock)=clocks.get_mut(node).filter(|c|c.timer.is_some()) else{return false};
+        if clock.repeat.remove(route) {
+            return false;
+        }
         clock.routes.insert(route.clone());
+        #[cfg(test)]
+        if now_ms()>=clock.due {
+            clock.timer.as_ref().unwrap().notify_one();
+        }
         true
     }
 
@@ -45,17 +64,19 @@ impl Home {
         let mut clocks=self.store.groups.peers.clocks.lock().unwrap();
         let clock=clocks.entry(node.into()).or_default();
         if clock.timer.is_some(){return;}
-        let since=clock.since.get_or_insert_with(Instant::now);
-        let cap=if since.elapsed()>=Duration::from_secs(86400){3600}else{300};
+        let now=now_ms();
+        let since=clock.since.get_or_insert(now);
+        let cap=if now-*since>=86400000{3600}else{300};
         let delay=(clock.delay*2).clamp(1,cap);
         clock.delay=delay;
+        clock.due=now+(delay as i64)*1000;
         let cancel=Arc::new(Notify::new());
         clock.timer=Some(cancel.clone());
         let node=node.to_owned();
         let home=self.clone();
         tokio::spawn(async move {
             tokio::select!{
-                ()=cancel.notified()=>return,
+                ()=cancel.notified()=>{},
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
             }
             let (hello,routes)={

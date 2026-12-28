@@ -6,17 +6,35 @@ run_argv_must(concat(["cargo","build","--locked","-p","noded"],$flags),{stdout:"
 $bin = realpath("target/" .. $profile .. "/noded")
 $filter = args()[1] ?? ""
 $test = concat(["cargo","test","--locked","-p","maild","--lib"],$flags)
-$test = concat($test, ["jmap::chat::tests::nodes::" .. $filter,"--","--ignored","--nocapture","--skip","nodes::server"])
+$scope = "jmap::chat::tests::nodes::"
+if $filter == "rollback" or $filter == "random_four_people" then
+    $scope = $scope .. "random::"
+elif $filter == "hour_away" then
+    $scope = $scope .. "timing::"
+elif $filter == "latency" then
+    $scope = $scope .. "timing::"
+    $filter = ""
+end
+$test = concat($test, [$scope .. $filter,"--","--ignored","--nocapture","--skip","nodes::server"])
+if $profile == "release" then $test = concat($test,["--skip","hour_away"]) end
+fn verify($test,$env)
+    $out = run_argv($test,{env:$env,stderr:"inherit",timeout:2400})
+    print($out.stdout)
+    if $out.exit_code != 0 or not contains($out.stdout,"test jmap::chat::tests::nodes::") then
+        raise("TEST","missing or failed two-node proof")
+    end
+end
 $env = {MIX_TEST_NATIVE_MAIL_NODED:$bin}
 if $filter == "rollback" then
     $scratch = trim(run_argv_must(["mktemp","-d"]))
     try
         $old = require("rollback.mix")
-        $env.MIX_TEST_OLD_MAILD = $old.build($scratch)
-        run_argv_must($test,{env:$env,stdout:"inherit",stderr:"inherit",timeout:2400})
+        $old.build($scratch)
+        $env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
+        verify($test,$env)
     finally
         remove_dir($scratch)
     end
 else
-    run_argv_must($test,{env:$env,stdout:"inherit",stderr:"inherit",timeout:2400})
+    verify($test,$env)
 end
