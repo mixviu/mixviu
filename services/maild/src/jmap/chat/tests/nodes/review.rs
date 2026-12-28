@@ -51,12 +51,7 @@ async fn set_rule(node: &Node, fields: Value) -> Result<()> {
     ]
     .into();
     node.client()
-        .call_with_headers(
-            "maild",
-            "maild.props.set",
-            &headers,
-            &fields.to_string(),
-        )
+        .call_with_headers("maild", "maild.props.set", &headers, &fields.to_string())
         .await?;
     Ok(())
 }
