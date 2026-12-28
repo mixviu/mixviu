@@ -108,7 +108,15 @@ async fn publish(client: Arc<SupervisedClient>, mut rx: mpsc::Receiver<Event>) {
         .await;
     }
 }
-pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyhow::Result<()> {
+pub async fn serve(service: Service, client: Arc<SupervisedClient>) -> anyhow::Result<()> {
+    let (tx, rx) = mpsc::channel(256);
+    let publisher = tokio::spawn(publish(client.clone(), rx));
+    let result = serve_with(service, client, tx).await;
+    let _ = timeout(TIMEOUT, publisher).await;
+    result
+}
+
+pub(crate) async fn serve_with(mut service: Service, client: Arc<SupervisedClient>, tx:mpsc::Sender<Event>) -> anyhow::Result<()> {
     let mut incoming = client
         .deliveries_bounded()
         .ok_or_else(|| anyhow::anyhow!("no delivery stream"))?;
@@ -117,8 +125,9 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
     let mut online = *state.borrow() == ConnState::Connected;
     let mut outbox = Outbox::default();
     let mut stop = signal(SignalKind::terminate())?;
-    let (tx, rx) = mpsc::channel(256);
-    let publisher = tokio::spawn(publish(client.clone(), rx));
+    if *state.borrow() == ConnState::Fatal {
+        anyhow::bail!("registration failed")
+    }
     let mut replies = tokio::task::JoinSet::new();
     loop {
         let deadline = service.deadline();
@@ -186,10 +195,5 @@ pub async fn serve(mut service: Service, client: Arc<SupervisedClient>) -> anyho
     service.store.lock();
     service.expire(None);
     outbox.drain(&mut service, &tx);
-    let _ = timeout(TIMEOUT, async move {
-        drop(tx);
-        let _ = publisher.await;
-    })
-    .await;
     Ok(())
 }

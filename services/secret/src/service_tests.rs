@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn local(from: &str) -> Caller<'_> {
+pub(super) fn local(from: &str) -> Caller<'_> {
     Caller {
         origin: Some("local"),
         from,
@@ -25,7 +25,7 @@ fn local(from: &str) -> Caller<'_> {
         }),
     }
 }
-fn call(s: &mut Service, verb: &str, b: Value) -> Value {
+pub(super) fn call(s: &mut Service, verb: &str, b: Value) -> Value {
     let (rc, v) = s.handle(&local("app"), verb, &b);
     assert_eq!(rc, 0, "{verb}");
     v

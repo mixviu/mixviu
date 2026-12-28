@@ -59,6 +59,7 @@ fn discard_temp(temp: &Path) -> Result<()> {
 #[cfg(test)]
 thread_local! {
     pub static FAIL_SYNC_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FAIL_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn sync_rename(path: &Path) -> Result<()> {
     #[cfg(test)]
@@ -196,6 +197,10 @@ impl Disk {
         replace(&self.key(), key.as_ref(), false)
     }
     pub fn key_remove(&self) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_REMOVE.with(|f| f.replace(false)) {
+            return Err(Error::Io);
+        }
         if !self.key_dir.try_exists()? {
             return Ok(());
         }

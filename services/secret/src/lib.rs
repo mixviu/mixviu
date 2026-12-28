@@ -70,6 +70,10 @@ mod crash;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
+mod loop_tests;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod service_tests;
 #[cfg(test)]
 mod tests;
