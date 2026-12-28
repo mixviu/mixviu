@@ -1775,7 +1775,10 @@ mod tests {
             .unwrap();
         // The second round has no domain rows, which is how older servers run.
         for domains in [runtime, build_runtime()] {
-            for (addr, accepted) in [("k4m9p2@example.com", true), ("k4m9p2@example.net", false)] {
+            for (addr, accepted) in [
+                ("k4m9p2@example.com", true),
+                ("k4m9p2@example.net", false),
+            ] {
                 let outcome = decide_rcpt_to(
                     &domains,
                     &build_aliases_runtime(),
