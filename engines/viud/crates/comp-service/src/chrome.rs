@@ -1033,7 +1033,12 @@ mod tests {
         broker: test_broker::Broker,
     }
     /// The roster of the desk, as noded sorts it.
-    const DESK: [&str; 4] = ["chrome-observer", "comp-idle", "example-app", "settingsd"];
+    const DESK: [&str; 4] = [
+        "chrome-observer",
+        "comp-idle",
+        "example-app",
+        "settingsd",
+    ];
     /// Long enough for a failed read's first retry; an idle comp is silent.
     const SETTLED: std::time::Duration = std::time::Duration::from_millis(1200);
     /// Long enough for a row noded wrote before the worker's last reply.
@@ -1168,7 +1173,13 @@ mod tests {
         let mut desk = Desk::start().await;
         let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
         desk.notice(
-            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[
+                "chrome-observer",
+                "comp-idle",
+                "example-app",
+                "late-app",
+                "settingsd",
+            ],
             &[],
         )
         .await;
@@ -1210,7 +1221,13 @@ mod tests {
         desk.assert_calls(2, 2).await;
         let late = idle_bus::Service::start(&desk.broker, "late-app").await;
         desk.notice(
-            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[
+                "chrome-observer",
+                "comp-idle",
+                "example-app",
+                "late-app",
+                "settingsd",
+            ],
             &[],
         )
         .await;
@@ -1326,7 +1343,13 @@ mod tests {
         // noded says it arrived, with the field: no read, and it is no
         // target yet.
         desk.notice(
-            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[
+                "chrome-observer",
+                "comp-idle",
+                "example-app",
+                "late-app",
+                "settingsd",
+            ],
             &[],
         )
         .await;
