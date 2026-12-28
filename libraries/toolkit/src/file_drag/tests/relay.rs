@@ -11,6 +11,7 @@ pub(super) struct Relay {
     pub devices: Vec<(seat::WlSeat, device::WlDataDevice)>,
     pub callbacks: Vec<s::wl_callback::WlCallback>,
     selections: Vec<offer::WlDataOffer>,
+    offers: Vec<offer::WlDataOffer>,
     accepted: Option<bool>,
     chosen: Option<offer::WlDataOffer>,
     stalled: Option<File>,
@@ -65,11 +66,14 @@ impl Relay {
                 self.finished = true;
                 src.dnd_finished();
             }
-            offer::Request::Destroy
-                if self.stalled.is_some() && Some(item) == self.chosen.as_ref() =>
-            {
-                self.timed_out = true;
-                src.cancelled();
+            offer::Request::Destroy => {
+                // An unfinished transfer is cancelled on the last device's
+                // destroy, even if the other device never asked for data.
+                self.offers.retain(|o| o != item);
+                if self.offers.is_empty() && self.stalled.is_some() && !self.timed_out {
+                    self.timed_out = true;
+                    src.cancelled();
+                }
             }
             _ => (),
         }
@@ -157,11 +161,11 @@ fn relay_between_apps() {
     let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return");
     let target = if mode == "return" { &sender } else { &receiver };
     let devices = {
-        let s = state.lock().unwrap();
+        let mut s = state.lock().unwrap();
         let surface = if mode == "return" {
-            &s.origin
+            s.origin.clone()
         } else {
-            &s.target
+            s.target.clone()
         };
         let devices = s
             .relay
@@ -187,6 +191,7 @@ fn relay_between_apps() {
             }
             offer.source_actions(manager::DndAction::Copy);
             device.enter(45, surface.as_ref().unwrap(), 1., 1., Some(&offer));
+            s.relay.offers.push(offer);
         }
         devices
     };
