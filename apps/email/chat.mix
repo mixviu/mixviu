@@ -96,6 +96,7 @@ fn meta($p,$row)
     $p.note="This chat is no longer available."
     return $p
   end
+  $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
   $p.to=$row.peer.email ?? $p.to
@@ -113,7 +114,9 @@ fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
   if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
-  if $line.state=="delivered" then
+  -- maild owns each group's delivery queue. Once filed, the line and its
+  -- copies live in the document. Only unacknowledged writes need Retry.
+  if $line.state=="delivered" or $p.group==true then
     $p.pending=nil
     $p.mutation=nil
   else
@@ -396,6 +399,10 @@ fn sent($p,$body)
   $p.mutation=nil
   $line={seq:$body.seq,id:$body.id,lineId:$body.lineId,mine:true,state:$body.state,
     text:$p.pending.text,files:$p.pending.files,at_ms:$p.pending.at_ms}
+  if $p.group and ($body.copies!=nil or $body.from!=nil or $body.event!=nil) then
+    $line=merge($line,{copies:$body.copies,from:$body.from,event:$body.event})
+    $shape.group_fields($line,true)
+  end
   $p=exact($p,$line.seq,$line)
   return $p
 end
@@ -704,16 +711,34 @@ end
 
 -- Owner supplies an opaque local account key, tickets from effects, and UTC ms.
 -- The slot is stable across the first send, so widget identity and late answers survive.
+fn close_group($s)
+  $slot=$s.active ?? ""
+  $p=$s.panes[$slot]
+  if $p==nil or not $p.group then return $s end
+  if $p.running!=nil then
+    if $p.running.purpose=="send" then $p=refused($p,$p.running,"OUTCOME_UNKNOWN") end
+    $p.running=nil
+    $p.scan=nil
+    $p.meta_due=$p.id!=nil
+  end
+  $s.panes[$slot]=$p
+  return $s
+end
 fn update_pane($s,$e,$now)
   $before=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
   $effects=[]
   $slot=$e.slot ?? $s.active
   if $slot!=nil then $slot=$s.redirects[$slot] ?? $slot end
   $kind=$e.kind
+  if $kind=="answer" and $e.slot!=nil and ((($s.panes[$slot] ?? {}).running ?? {}).ticket!=$e.ticket or $e.ticket==nil) then
+    return {state:$s,effects:[]}
+  end
   if $kind=="open" then
+    if ($s.panes[$s.active ?? ""] ?? {}).id!=$e.chatId then $s=close_group($s) end
     $s=open_pane($s,$e)
     $slot=$s.active
   elif $kind=="close" then
+    $s=close_group($s)
     $s.active=nil
     $s.form=nil
     $slot=nil
