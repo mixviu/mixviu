@@ -157,6 +157,9 @@ impl Home {
     }
 
     fn file(&self, account: i32, args: Args, hash: &str, files: &[ChatFile]) -> Result<String> {
+        // The lane has ruled out a replay. Refused attempts keep their slot.
+        let reserved = datetime::Utc::now().timestamp_millis();
+        let slot = reserve(&self.db, account, reserved)?;
         let line = args.line_id.to_string();
         let mut parent = args.parent_id.map(|p| p.to_string());
         let mut topic = args.topic.clone().unwrap_or_default();
@@ -275,7 +278,6 @@ impl Home {
         let parsed = parse(&raw)?;
         let now = datetime::Utc::now().timestamp_millis();
         checkpoint("checked");
-        let slot = reserve(&self.db, account, now)?;
         let filed = (|| -> Result<()> {
             let mut message = import(self.store.put_blob(&raw)?, &parsed, now);
             message.flags = Flags(Flags::SEEN);
@@ -298,8 +300,10 @@ impl Home {
             Ok(())
         })();
         if let Err(e) = filed {
-            self.conn()?
-                .execute("DELETE FROM mail_chat_rate WHERE rowid=?1", [slot])?;
+            self.conn()?.execute(
+                "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
+                params![slot, account, reserved],
+            )?;
             return Err(e);
         }
         checkpoint("filed");

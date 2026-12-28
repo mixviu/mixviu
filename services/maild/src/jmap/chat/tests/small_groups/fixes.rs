@@ -4,6 +4,41 @@ use super::*;
 use crate::jmap::types::JmapMethodError;
 
 #[tokio::test]
+async fn refused_sends_and_both_lookups_spend_the_budget() {
+    let f = Fixture::new().await;
+    create_account(&f.db, C);
+    let start = first(&[BOB, C]);
+    let id = f.send(f.alice, start.clone()).await["chatId"].clone();
+    f.update_quota(f.alice, 1);
+    assert_eq!(f.refuse(f.alice, say(&id, "full")).await["type"], "overQuota");
+    f.update_quota(f.alice, 0);
+    for _ in 0..59 {
+        assert_eq!(
+            f.refuse(f.alice, first(&[BOB, D])).await["description"],
+            Refusal::Recipient.to_string()
+        );
+    }
+    assert_eq!(f.send(f.alice, start.clone()).await["chatId"], id);
+    assert_eq!(
+        f.refuse(f.alice, say(&id, "limited")).await["description"],
+        Refusal::Rate.to_string()
+    );
+    let lookup = |args| f.chat_call(f.alice, "Chat/lookup", args);
+    let check = json!({"to":[BOB,C]});
+    for _ in 0..15 {
+        assert_eq!(lookup(check.clone()).await.unwrap()["available"], true);
+        assert_eq!(lookup(start.clone()).await.unwrap()["chatId"], id);
+    }
+    for args in [start, check] {
+        let error = lookup(args).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+            "rateLimit"
+        );
+    }
+}
+
+#[tokio::test]
 async fn bounds_before_lookup() {
     let f = Fixture::new().await;
     let target = Uuid::new_v4().to_string();
