@@ -13,8 +13,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,13 +30,20 @@ const ACCOUNT: &str = "fixture-sftp";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
-    if let [_, mode, prompt] = args.as_slice() && mode == "--probe-parent" {
+    if let [_, mode, prompt] = args.as_slice()
+        && mode == "--probe-parent"
+    {
         let path = std::env::var_os("MIXD_SFTP_ASKPASS_SOCKET").unwrap();
         let token = std::env::var("MIXD_SFTP_ASKPASS_TOKEN").unwrap();
         refuse_helper(Path::new(&path), &token, prompt.as_encoded_bytes());
         return ExitCode::SUCCESS;
     }
-    if let Some(mode) = args.first().and_then(|name| Path::new(name).file_name()).and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("sftp-peer-")) {
+    if let Some(mode) = args
+        .first()
+        .and_then(|name| Path::new(name).file_name())
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("sftp-peer-"))
+    {
         protocol_peer(mode, &args);
         return ExitCode::SUCCESS;
     }
@@ -124,7 +131,9 @@ fn main() -> ExitCode {
 
 fn protocol_peer(mode: &str, args: &[OsString]) {
     if args.iter().any(|arg| arg == "-G") {
-        println!("hostname 127.0.0.1\nuser fixture-sftp\nport 22\nidentityfile /home/user/fixture-key");
+        println!(
+            "hostname 127.0.0.1\nuser fixture-sftp\nport 22\nidentityfile /home/user/fixture-key"
+        );
         return;
     }
     let mut input = std::io::stdin().lock();
@@ -134,9 +143,12 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
     let mut negotiated = false;
     let mut opened = false;
     let mut size = 0u64;
+    let mut held = Vec::<[u8; 4]>::new();
     loop {
         let mut header = [0; 4];
-        if input.read_exact(&mut header).is_err() { break; }
+        if input.read_exact(&mut header).is_err() {
+            break;
+        }
         let n = u32::from_be_bytes(header) as usize;
         assert!((5..=4096).contains(&n));
         packet.resize(n, 0);
@@ -149,14 +161,21 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
             hello = false;
         } else {
             let id = &packet[1..5];
-            if !negotiated { assert_eq!(kind, 200); }
+            if !negotiated {
+                assert_eq!(kind, 200);
+            }
             if kind == 200 {
                 reply.push(201);
                 reply.extend_from_slice(id);
-                for limit in [4096u64, 64, 64, 1] { reply.extend_from_slice(&limit.to_be_bytes()); }
+                for limit in [4096u64, 64, 64, 1] {
+                    reply.extend_from_slice(&limit.to_be_bytes());
+                }
                 negotiated = true;
             } else if kind == 3 {
-                assert_eq!(&packet[packet.len()-8..packet.len()-4], &0x2au32.to_be_bytes());
+                assert_eq!(
+                    &packet[packet.len() - 8..packet.len() - 4],
+                    &0x2au32.to_be_bytes()
+                );
                 opened = true;
                 reply.push(102);
                 reply.extend_from_slice(id);
@@ -170,13 +189,34 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
                 let status = match kind {
                     7 => 2u32,
                     6 => {
-                        let data_len = u32::from_be_bytes(packet[18..22].try_into().unwrap()) as usize;
+                        let data_len =
+                            u32::from_be_bytes(packet[18..22].try_into().unwrap()) as usize;
                         assert!(data_len <= 64);
                         assert_eq!(packet.len(), 22 + data_len);
                         size += data_len as u64;
+                        if mode == "window" && size <= 129 * 64 {
+                            held.push(id.try_into().unwrap());
+                            if held.len() == 128 {
+                                peer_status(&mut output, &held[0]);
+                            } else if held.len() == 129 {
+                                // The client must send one new request as soon
+                                // as the first slot frees. Only then release
+                                // the rest of the first window in reverse order.
+                                for id in held[1..].iter().rev() {
+                                    peer_status(&mut output, id);
+                                }
+                            }
+                            continue;
+                        }
                         if mode == "write-error" { 4 } else { 0 }
                     }
-                    4 => if mode == "close-error" { 4 } else { 0 },
+                    4 => {
+                        if mode == "close-error" {
+                            4
+                        } else {
+                            0
+                        }
+                    }
                     unexpected => panic!("unexpected SFTP request {unexpected}"),
                 };
                 reply.push(101);
@@ -185,44 +225,91 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
                 reply.extend_from_slice(&[0; 8]);
             }
         }
-        output.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+        output
+            .write_all(&(reply.len() as u32).to_be_bytes())
+            .unwrap();
         output.write_all(&reply).unwrap();
         output.flush().unwrap();
     }
 }
 
+fn peer_status(output: &mut impl Write, id: &[u8; 4]) {
+    output.write_all(b"\0\0\0\x11\x65").unwrap();
+    output.write_all(id).unwrap();
+    output.write_all(&[0; 12]).unwrap();
+    output.flush().unwrap();
+}
+
 fn upload_protocol(root: &Path) {
-    for mode in ["ok", "write-error", "close-error"] {
+    for mode in ["ok", "write-error", "close-error", "window"] {
         let exe = std::env::current_exe().unwrap();
         let peer = root.join(format!("sftp-peer-{mode}"));
         std::os::unix::fs::symlink(&exe, &peer).unwrap();
         let provider = SftpProvider::new(peer, exe, None, None).unwrap();
-        let endpoint = Endpoint { host: "127.0.0.1".into(), port: 22, user: ACCOUNT.into() };
-        let auth = AuthSelection { kind: CredentialKind::KeyFile, profile_ref: None };
-        let trust = TrustBinding::KnownHosts(KnownHostsRef { options: KnownHostsOptions::default(),
-            accepted_key: HostKeyIdentity { key_type: "ssh-ed25519".into(), fingerprint_sha256: [0; 32] } });
-        let request = ConnectRequest { endpoint: &endpoint, role: SessionRole::Transfer, auth: &auth,
-            credential: None, trust: Some(&trust) };
+        let endpoint = Endpoint {
+            host: "127.0.0.1".into(),
+            port: 22,
+            user: ACCOUNT.into(),
+        };
+        let auth = AuthSelection {
+            kind: CredentialKind::KeyFile,
+            profile_ref: None,
+        };
+        let trust = TrustBinding::KnownHosts(KnownHostsRef {
+            options: KnownHostsOptions::default(),
+            accepted_key: HostKeyIdentity {
+                key_type: "ssh-ed25519".into(),
+                fingerprint_sha256: [0; 32],
+            },
+        });
+        let request = ConnectRequest {
+            endpoint: &endpoint,
+            role: SessionRole::Transfer,
+            auth: &auth,
+            credential: None,
+            trust: Some(&trust),
+        };
         let mut session = session(provider.connect(&request, &NoSecret, &step()).unwrap());
-        let data = [0; 513];
-        let result = session.write_temporary(&remote_path(&root.join("scripted.part")), &mut Cursor::new(data), &step());
-        if mode == "ok" { assert_eq!(result.unwrap().confirmed_size, 513); }
-        else { assert_eq!(result, Err(ProviderError::RemoteRefused)); }
+        let data = vec![0; if mode == "window" { 300 * 64 } else { 513 }];
+        let len = data.len() as u64;
+        let result = session.write_temporary(
+            &remote_path(&root.join("scripted.part")),
+            &mut Cursor::new(data),
+            &step(),
+        );
+        if matches!(mode, "ok" | "window") {
+            assert_eq!(result.unwrap().confirmed_size, len);
+        } else {
+            assert_eq!(result, Err(ProviderError::RemoteRefused));
+        }
     }
 }
 
 fn intercept_askpass(args: &[OsString]) {
-    let [exe, prompt] = args else { return; };
+    let [exe, prompt] = args else {
+        return;
+    };
     let exe = Path::new(exe);
-    let Some(name) = exe.file_name().and_then(|name| name.to_str()) else { return; };
-    let Some(root) = exe.parent() else { return; };
+    let Some(name) = exe.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Some(root) = exe.parent() else {
+        return;
+    };
     if name == "askpass-a" {
         let path = std::env::var_os("MIXD_SFTP_ASKPASS_SOCKET").unwrap();
         fs::write(root.join("socket.tmp"), path.into_encoded_bytes()).unwrap();
         fs::rename(root.join("socket.tmp"), root.join("socket-a")).unwrap();
         // The nested invocation inherits the valid token in its own
         // environment. It has the wrong immediate parent for OpenSSH askpass.
-        assert!(Command::new(std::env::current_exe().unwrap()).arg("--probe-parent").arg(prompt).status().unwrap().success());
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .arg("--probe-parent")
+                .arg(prompt)
+                .status()
+                .unwrap()
+                .success()
+        );
         wait_for(|| root.join("allow-a").exists());
     } else if name == "askpass-b" {
         let path = root.join("socket-a");
@@ -230,7 +317,11 @@ fn intercept_askpass(args: &[OsString]) {
         let token = std::env::var("MIXD_SFTP_ASKPASS_TOKEN").unwrap();
         // Use the genuine prompt at the same endpoint and this launch's token.
         // The other launch must close this socket without an answer.
-        refuse_helper(Path::new(&fs::read_to_string(path).unwrap()), &token, prompt.as_encoded_bytes());
+        refuse_helper(
+            Path::new(&fs::read_to_string(path).unwrap()),
+            &token,
+            prompt.as_encoded_bytes(),
+        );
         let own = std::env::var_os("MIXD_SFTP_ASKPASS_SOCKET").unwrap();
         let bad = if token.starts_with('A') { "B" } else { "A" };
         let wrong_token = format!("{bad}{}", &token[1..]);
@@ -241,7 +332,9 @@ fn intercept_askpass(args: &[OsString]) {
 
 fn refuse_helper(path: &Path, token: &str, prompt: &[u8]) {
     let mut stream = UnixStream::connect(path).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     let _ = writeln!(stream, "{token}");
     let _ = stream.write_all(prompt);
     let _ = stream.shutdown(Shutdown::Write);
@@ -256,17 +349,24 @@ fn refuse_helper(path: &Path, token: &str, prompt: &[u8]) {
 fn wait_for(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !ready() {
-        assert!(Instant::now() < deadline, "fixture did not reach its next state");
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not reach its next state"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
 fn ssh_processes() -> usize {
-    fs::read_dir("/proc").unwrap().filter_map(|entry| {
-        let name = entry.ok()?.file_name();
-        name.to_str()?.parse::<u32>().ok()?;
-        fs::read_link(Path::new("/proc").join(name).join("exe")).ok()
-    }).filter(|exe| exe.ends_with("ssh")).count()
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name();
+            name.to_str()?.parse::<u32>().ok()?;
+            fs::read_link(Path::new("/proc").join(name).join("exe")).ok()
+        })
+        .filter(|exe| exe.ends_with("ssh"))
+        .count()
 }
 
 struct Scratch(PathBuf);
@@ -378,24 +478,34 @@ impl Relay {
         let hold_replies = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
         let hold = Arc::clone(&hold_replies);
-        let worker = std::thread::spawn(move || std::thread::scope(|scope| {
-            while !stop.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((local, _)) => {
-                        let remote = TcpStream::connect(("127.0.0.1", target)).unwrap();
-                        let local_reader = local.try_clone().unwrap();
-                        let remote_reader = remote.try_clone().unwrap();
-                        let until = &stop;
-                        let hold = &hold;
-                        scope.spawn(move || relay_copy(local_reader, remote, until, None));
-                        scope.spawn(move || relay_copy(remote_reader, local, until, Some(hold)));
+        let worker = std::thread::spawn(move || {
+            std::thread::scope(|scope| {
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((local, _)) => {
+                            let remote = TcpStream::connect(("127.0.0.1", target)).unwrap();
+                            let local_reader = local.try_clone().unwrap();
+                            let remote_reader = remote.try_clone().unwrap();
+                            let until = &stop;
+                            let hold = &hold;
+                            scope.spawn(move || relay_copy(local_reader, remote, until, None));
+                            scope
+                                .spawn(move || relay_copy(remote_reader, local, until, Some(hold)));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2))
+                        }
+                        Err(error) => panic!("fixture relay: {error}"),
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
-                    Err(error) => panic!("fixture relay: {error}"),
                 }
-            }
-        }));
-        Self { port, stopped, hold_replies, worker: Some(worker) }
+            })
+        });
+        Self {
+            port,
+            stopped,
+            hold_replies,
+            worker: Some(worker),
+        }
     }
 }
 
@@ -406,9 +516,18 @@ impl Drop for Relay {
     }
 }
 
-fn relay_copy(mut input: TcpStream, mut output: TcpStream, stop: &AtomicBool, hold: Option<&AtomicBool>) {
-    input.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-    output.set_write_timeout(Some(Duration::from_millis(100))).unwrap();
+fn relay_copy(
+    mut input: TcpStream,
+    mut output: TcpStream,
+    stop: &AtomicBool,
+    hold: Option<&AtomicBool>,
+) {
+    input
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    output
+        .set_write_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
     let mut packet = [0; 16_384];
     while !stop.load(Ordering::Acquire) {
         match input.read(&mut packet) {
@@ -420,9 +539,20 @@ fn relay_copy(mut input: TcpStream, mut output: TcpStream, stop: &AtomicBool, ho
                         std::thread::sleep(Duration::from_millis(2));
                     }
                 }
-                if output.write_all(&packet[..n]).is_err() { break; }
+                if output.write_all(&packet[..n]).is_err() {
+                    break;
+                }
             }
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => (),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                ()
+            }
             Err(_) => break,
         }
     }
@@ -443,7 +573,10 @@ impl Read for BadSize<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let n = self.data.read(buffer)?;
         if n == 0 {
-            fs::OpenOptions::new().write(true).open(self.path)?.set_len(1 << 20)?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(self.path)?
+                .set_len(1 << 20)?;
         }
         Ok(n)
     }
@@ -458,19 +591,28 @@ impl Write for KillServer<'_> {
             let mut tree = vec![root];
             let mut idx = 0;
             while let Some(&pid) = tree.get(idx) {
-                if let Ok(children) = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
-                    tree.extend(children.split_ascii_whitespace().filter_map(|pid| pid.parse::<u32>().ok()));
+                if let Ok(children) = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+                {
+                    tree.extend(
+                        children
+                            .split_ascii_whitespace()
+                            .filter_map(|pid| pid.parse::<u32>().ok()),
+                    );
                 }
                 idx += 1;
             }
-            for pid in tree.into_iter().rev() { unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }; }
+            for pid in tree.into_iter().rev() {
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            }
             self.server.0.wait()?;
             self.killed = true;
         }
         Ok(bytes.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 struct NoSecret;
@@ -498,7 +640,11 @@ fn connect(
 }
 
 fn connect_step(
-    provider: &SftpProvider, port: u16, profile: &str, kind: CredentialKind, step: &Step<'_>,
+    provider: &SftpProvider,
+    port: u16,
+    profile: &str,
+    kind: CredentialKind,
+    step: &Step<'_>,
 ) -> remote::Result<ConnectOutcome> {
     provider.connect(
         &ConnectRequest {
@@ -528,7 +674,10 @@ fn cancel_when_running<T>(operation: impl FnOnce(&Step<'_>) -> T) -> T {
             cancel.store(true, Ordering::Release);
         });
         let cancelled = || cancel.load(Ordering::Acquire);
-        operation(&Step { deadline: Instant::now() + Duration::from_secs(6), cancelled: &cancelled })
+        operation(&Step {
+            deadline: Instant::now() + Duration::from_secs(6),
+            cancelled: &cancelled,
+        })
     })
 }
 
@@ -540,7 +689,9 @@ struct StopAtIo<'a> {
 impl Read for StopAtIo<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         buffer.fill(8);
-        if self.wrote_chunk { self.cancel.store(true, Ordering::Release); }
+        if self.wrote_chunk {
+            self.cancel.store(true, Ordering::Release);
+        }
         self.wrote_chunk = true;
         Ok(buffer.len())
     }
@@ -552,7 +703,9 @@ impl Write for StopAtIo<'_> {
         Ok(buffer.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn cancelled_transfers(provider: &SftpProvider, port: u16, root: &Path) {
@@ -561,30 +714,66 @@ fn cancelled_transfers(provider: &SftpProvider, port: u16, root: &Path) {
     fs::write(&source, bytes).unwrap();
 
     for read in [true, false] {
-        let mut working = session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+        let mut working =
+            session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
         let cancel = AtomicBool::new(false);
         let signal = || cancel.load(Ordering::Acquire);
-        let step = Step { deadline: Instant::now() + Duration::from_secs(6), cancelled: &signal };
-        let mut stop = StopAtIo { cancel: &cancel, wrote_chunk: false };
+        let step = Step {
+            deadline: Instant::now() + Duration::from_secs(6),
+            cancelled: &signal,
+        };
+        let mut stop = StopAtIo {
+            cancel: &cancel,
+            wrote_chunk: false,
+        };
         if read {
-            assert_eq!(working.read(&remote_path(&source), ReadExtent::Full, &mut stop, &step), Err(ProviderError::Cancelled));
+            assert_eq!(
+                working.read(&remote_path(&source), ReadExtent::Full, &mut stop, &step),
+                Err(ProviderError::Cancelled)
+            );
         } else {
-            assert_eq!(working.write_temporary(&remote_path(&root.join("cancel-write")), &mut stop, &step), Err(ProviderError::Cancelled));
+            assert_eq!(
+                working.write_temporary(&remote_path(&root.join("cancel-write")), &mut stop, &step),
+                Err(ProviderError::Cancelled)
+            );
         }
         wait_for(|| ssh_processes() == 0);
     }
 
-    let mut working = session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut working =
+        session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
     let mut listing = working.list(&remote_path(root), &step()).unwrap();
-    let cancelled = Step { deadline: step().deadline, cancelled: &|| true };
-    assert!(matches!(listing.next_page(PageBudget { entries: 2, encoded_bytes: 8192 }, &cancelled), Err(ProviderError::Cancelled)));
+    let cancelled = Step {
+        deadline: step().deadline,
+        cancelled: &|| true,
+    };
+    assert!(matches!(
+        listing.next_page(
+            PageBudget {
+                entries: 2,
+                encoded_bytes: 8192
+            },
+            &cancelled
+        ),
+        Err(ProviderError::Cancelled)
+    ));
     wait_for(|| ssh_processes() == 0);
 
-    let mut working = session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut working =
+        session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
     let mut listing = working.list(&remote_path(root), &step()).unwrap();
     drop(working);
     wait_for(|| ssh_processes() == 0);
-    assert!(matches!(listing.next_page(PageBudget { entries: 2, encoded_bytes: 8192 }, &step()), Err(ProviderError::Disconnected)));
+    assert!(matches!(
+        listing.next_page(
+            PageBudget {
+                entries: 2,
+                encoded_bytes: 8192
+            },
+            &step()
+        ),
+        Err(ProviderError::Disconnected)
+    ));
 
     struct UnwindAtIo(bool);
     impl Read for UnwindAtIo {
@@ -596,17 +785,29 @@ fn cancelled_transfers(provider: &SftpProvider, port: u16, root: &Path) {
         }
     }
     impl Write for UnwindAtIo {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> { panic!("unwind during a download"); }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            panic!("unwind during a download");
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
     for read in [true, false] {
-        let mut working = session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+        let mut working =
+            session(connect(provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut io = UnwindAtIo(false);
-            if read { working.read(&remote_path(&source), ReadExtent::Full, &mut io, &step()).unwrap(); }
-            else { working.write_temporary(&remote_path(&root.join("drop-write")), &mut io, &step()).unwrap(); }
+            if read {
+                working
+                    .read(&remote_path(&source), ReadExtent::Full, &mut io, &step())
+                    .unwrap();
+            } else {
+                working
+                    .write_temporary(&remote_path(&root.join("drop-write")), &mut io, &step())
+                    .unwrap();
+            }
         }));
         std::panic::set_hook(hook);
         assert!(unwound.is_err());
@@ -661,18 +862,49 @@ fn exercise(root: &Path) {
     let exe = std::env::current_exe().unwrap();
     let provider =
         SftpProvider::new("/usr/bin/ssh".into(), exe.clone(), Some(cfg.clone()), None).unwrap();
-    let missing = SftpProvider::new(root.join("absent-ssh"), exe.clone(), Some(cfg.clone()), None).unwrap();
-    check_error(connect(&missing, port, "key.example.org", CredentialKind::KeyFile), ProviderError::EdgeMissing);
+    let missing = SftpProvider::new(
+        root.join("absent-ssh"),
+        exe.clone(),
+        Some(cfg.clone()),
+        None,
+    )
+    .unwrap();
+    check_error(
+        connect(&missing, port, "key.example.org", CredentialKind::KeyFile),
+        ProviderError::EdgeMissing,
+    );
     let blackhole = TcpListener::bind("127.0.0.1:0").unwrap();
     let blackhole_port = blackhole.local_addr().unwrap().port();
     let start = Instant::now();
-    check_error(cancel_when_running(|step| connect_step(&provider, blackhole_port, "key.example.org", CredentialKind::KeyFile, step)), ProviderError::Cancelled);
+    check_error(
+        cancel_when_running(|step| {
+            connect_step(
+                &provider,
+                blackhole_port,
+                "key.example.org",
+                CredentialKind::KeyFile,
+                step,
+            )
+        }),
+        ProviderError::Cancelled,
+    );
     assert!(start.elapsed() < Duration::from_secs(4));
     wait_for(|| ssh_processes() == 0);
     drop(blackhole);
-    let ConnectOutcome::Waiting { pending: cancelled, .. } = connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap() else { panic!("expected enrolment"); };
-    let cancel = Step { deadline: step().deadline, cancelled: &|| true };
-    assert!(matches!(cancelled.accept(&NoSecret, &cancel), Err(ProviderError::Cancelled)));
+    let ConnectOutcome::Waiting {
+        pending: cancelled, ..
+    } = connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap()
+    else {
+        panic!("expected enrolment");
+    };
+    let cancel = Step {
+        deadline: step().deadline,
+        cancelled: &|| true,
+    };
+    assert!(matches!(
+        cancelled.accept(&NoSecret, &cancel),
+        Err(ProviderError::Cancelled)
+    ));
     assert_eq!(fs::read_to_string(&known).unwrap(), "");
     wait_for(|| ssh_processes() == 0);
 
@@ -688,9 +920,19 @@ fn exercise(root: &Path) {
         wait_for(|| root.join("socket-a").exists());
         let b = connect(&b, port, "key.example.org", CredentialKind::KeyFile);
         fs::write(root.join("allow-a"), "continue").unwrap();
-        let ConnectOutcome::Waiting { pending, .. } = a.join().unwrap().unwrap() else { panic!("first launch must wait"); };
-        let ConnectOutcome::Waiting { pending: dropped, .. } = b.unwrap() else { panic!("second launch must wait"); };
-        assert_eq!(fs::read_to_string(root.join("cross-rejected")).unwrap(), "refused");
+        let ConnectOutcome::Waiting { pending, .. } = a.join().unwrap().unwrap() else {
+            panic!("first launch must wait");
+        };
+        let ConnectOutcome::Waiting {
+            pending: dropped, ..
+        } = b.unwrap()
+        else {
+            panic!("second launch must wait");
+        };
+        assert_eq!(
+            fs::read_to_string(root.join("cross-rejected")).unwrap(),
+            "refused"
+        );
         assert_eq!(ssh_processes(), 2);
         drop(dropped);
         wait_for(|| ssh_processes() == 1);
@@ -771,10 +1013,17 @@ fn exercise(root: &Path) {
     working.close(&step()).unwrap();
     wait_for(|| ssh_processes() == 0);
     cancelled_transfers(&provider, port, root);
-    let mut checked_size = session(connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut checked_size =
+        session(connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
     let mismatched = root.join("mismatched-size");
-    let mut source = BadSize { data: Cursor::new(b"all writes acknowledged"), path: &mismatched };
-    assert_eq!(checked_size.write_temporary(&remote_path(&mismatched), &mut source, &step()), Err(ProviderError::Integrity));
+    let mut source = BadSize {
+        data: Cursor::new(b"all writes acknowledged"),
+        path: &mismatched,
+    };
+    assert_eq!(
+        checked_size.write_temporary(&remote_path(&mismatched), &mut source, &step()),
+        Err(ProviderError::Integrity)
+    );
     wait_for(|| ssh_processes() == 0);
 
     check_error(
@@ -823,12 +1072,32 @@ fn exercise(root: &Path) {
     let saved = fs::read_to_string(&known).unwrap();
     let plain_config = fs::read_to_string(&cfg).unwrap();
     let master_path = root.join("master");
-    let _master = FixtureChild(command("/usr/bin/ssh", root)
-        .args(["-MN", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-F"]).arg(&cfg)
-        .arg("-S").arg(&master_path).args(["-p", &port.to_string(), "key.example.org"])
-        .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap());
+    let _master = FixtureChild(
+        command("/usr/bin/ssh", root)
+            .args([
+                "-MN",
+                "-oBatchMode=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-F",
+            ])
+            .arg(&cfg)
+            .arg("-S")
+            .arg(&master_path)
+            .args(["-p", &port.to_string(), "key.example.org"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     wait_for(|| master_path.exists());
-    fs::write(&cfg, format!("Host key.example.org\n ControlMaster auto\n ControlPath {}\n{plain_config}", master_path.display())).unwrap();
+    fs::write(
+        &cfg,
+        format!(
+            "Host key.example.org\n ControlMaster auto\n ControlPath {}\n{plain_config}",
+            master_path.display()
+        ),
+    )
+    .unwrap();
     drop(sshd);
     sshd = server(root, "host-b", port);
     check_error(
@@ -836,16 +1105,30 @@ fn exercise(root: &Path) {
         ProviderError::TrustChanged,
     );
     // The multiplexing master still has the established, old connection.
-    checked(command("/usr/bin/ssh", root).args(["-O", "check", "-S"]).arg(&master_path).arg("-F").arg(&cfg).arg("key.example.org"));
+    checked(
+        command("/usr/bin/ssh", root)
+            .args(["-O", "check", "-S"])
+            .arg(&master_path)
+            .arg("-F")
+            .arg(&cfg)
+            .arg("key.example.org"),
+    );
     drop(_master);
     fs::write(&cfg, &plain_config).unwrap();
     drop(sshd);
     sshd = server(root, "host-a", port);
     fs::write(&known, "").unwrap();
-    let ConnectOutcome::Waiting { pending, .. } = connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap() else { panic!("expected enrolment"); };
+    let ConnectOutcome::Waiting { pending, .. } =
+        connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap()
+    else {
+        panic!("expected enrolment");
+    };
     drop(sshd);
     sshd = server(root, "host-b", port);
-    assert!(matches!(pending.accept(&NoSecret, &step()), Err(ProviderError::TrustChanged)));
+    assert!(matches!(
+        pending.accept(&NoSecret, &step()),
+        Err(ProviderError::TrustChanged)
+    ));
     drop(sshd);
     let mut sshd = server(root, "host-a", port);
     fs::write(&known, format!("@revoked {saved}")).unwrap();
@@ -857,31 +1140,102 @@ fn exercise(root: &Path) {
     let _jump = server(root, "jump", jump_port);
     fs::write(&cfg, format!("Host jump-target.example.org\n IdentityFile {}\n ProxyJump {ACCOUNT}@jump.example.org:{jump_port}\nHost jump.example.org\n IdentityFile {}\n{plain_config}", root.join("identity").display(), root.join("identity").display())).unwrap();
     fs::write(&known, &saved).unwrap();
-    check_error(connect(&provider, port, "jump-target.example.org", CredentialKind::KeyFile), ProviderError::TrustInvalid);
+    check_error(
+        connect(
+            &provider,
+            port,
+            "jump-target.example.org",
+            CredentialKind::KeyFile,
+        ),
+        ProviderError::TrustInvalid,
+    );
     let jump = fs::read_to_string(root.join("jump.pub")).unwrap();
     fs::write(&known, format!("{saved}[127.0.0.1]:{jump_port} {jump}")).unwrap();
-    session(connect(&provider, port, "jump-target.example.org", CredentialKind::KeyFile).unwrap()).close(&step()).unwrap();
+    session(
+        connect(
+            &provider,
+            port,
+            "jump-target.example.org",
+            CredentialKind::KeyFile,
+        )
+        .unwrap(),
+    )
+    .close(&step())
+    .unwrap();
     wait_for(|| ssh_processes() == 0);
 
     let relay = Relay::delayed(port);
     let key = fs::read_to_string(root.join("host-a.pub")).unwrap();
     fs::write(&known, format!("[127.0.0.1]:{} {key}", relay.port)).unwrap();
-    let mut listing_session = session(connect(&provider, relay.port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut listing_session = session(
+        connect(
+            &provider,
+            relay.port,
+            "key.example.org",
+            CredentialKind::KeyFile,
+        )
+        .unwrap(),
+    );
     let mut listing = listing_session.list(&remote_path(root), &step()).unwrap();
     relay.hold_replies.store(true, Ordering::Release);
-    assert!(matches!(cancel_when_running(|step| listing.next_page(PageBudget { entries: 8, encoded_bytes: 4096 }, step)), Err(ProviderError::Cancelled)));
+    assert!(matches!(
+        cancel_when_running(|step| listing.next_page(
+            PageBudget {
+                entries: 8,
+                encoded_bytes: 4096
+            },
+            step
+        )),
+        Err(ProviderError::Cancelled)
+    ));
     wait_for(|| ssh_processes() == 0);
     relay.hold_replies.store(false, Ordering::Release);
-    let mut delayed = session(connect(&provider, relay.port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut delayed = session(
+        connect(
+            &provider,
+            relay.port,
+            "key.example.org",
+            CredentialKind::KeyFile,
+        )
+        .unwrap(),
+    );
     let slow_path = root.join("slow-transfer");
     let slow_data: Vec<u8> = (0..2 * 1024 * 1024 + 63).map(|i| (i % 251) as u8).collect();
-    delayed.write_temporary(&remote_path(&slow_path), &mut Cursor::new(&slow_data), &step()).unwrap();
+    delayed
+        .write_temporary(
+            &remote_path(&slow_path),
+            &mut Cursor::new(&slow_data),
+            &step(),
+        )
+        .unwrap();
     let mut sink = Vec::new();
-    delayed.read(&remote_path(&slow_path), ReadExtent::OffsetToEof(993), &mut sink, &step()).unwrap();
+    delayed
+        .read(
+            &remote_path(&slow_path),
+            ReadExtent::OffsetToEof(993),
+            &mut sink,
+            &step(),
+        )
+        .unwrap();
     assert_eq!(sink, slow_data[993..]);
-    let mut killer = KillServer { server: &mut sshd, killed: false };
-    assert!(delayed.read(&remote_path(&slow_path), ReadExtent::Full, &mut killer, &step()).is_err());
-    assert!(killer.killed, "the server must be killed after data reaches the sink");
+    let mut killer = KillServer {
+        server: &mut sshd,
+        killed: false,
+    };
+    assert!(
+        delayed
+            .read(
+                &remote_path(&slow_path),
+                ReadExtent::Full,
+                &mut killer,
+                &step()
+            )
+            .is_err()
+    );
+    assert!(
+        killer.killed,
+        "the server must be killed after data reaches the sink"
+    );
     wait_for(|| ssh_processes() == 0);
     println!("private OpenSSH enrolment, key file, agent, revocation and SFTP round trip passed");
 }

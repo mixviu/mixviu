@@ -755,3 +755,20 @@ fn upload(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Window;
+
+    #[test]
+    fn transfer_window_starts_at_128_then_grows_or_backs_off() {
+        let mut window = Window::new();
+        assert_eq!(window.size, 128);
+        for _ in 0..128 {
+            window.sample(false);
+        }
+        assert_eq!(window.size, 256);
+        window.sample(true);
+        assert_eq!(window.size, 64);
+    }
+}
