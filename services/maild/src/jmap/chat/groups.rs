@@ -448,6 +448,7 @@ impl Home {
 }
 
 mod queue;
+pub(crate) mod peer;
 pub(crate) use queue::{Queues, resume};
 #[inline]
 fn checkpoint(_name: &str) {

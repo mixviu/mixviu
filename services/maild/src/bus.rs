@@ -314,6 +314,10 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+        CommandDescriptor::new("maild.peer.person", &["v","kind","address","from"], "Resolve a chat partner", false),
+        CommandDescriptor::new("maild.peer.line", &["v","kind","chat","line","to"], "File a text line", false),
+        CommandDescriptor::new("maild.peer.hello", &["v","kind"], "Check chat admission", false),
+        CommandDescriptor::new("maild.peer.withdraw", &["v","kind","chat","line","to"], "Reserved for withdrawal", false),
         CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
@@ -769,6 +773,9 @@ async fn dispatch_loop(
     let client = connection.client();
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
+    let domains = props_router.iter_runtimes().find(|r| r.spec().name.as_str() == "domains").unwrap();
+    let peers = crate::jmap::chat::peer::Session::new(&db, &mailstore, domains, &connection);
+    maintenance.spawn(peers.clone().watch());
     while let Some(delivery) = connection.recv_shared().await {
         if !client.is_connected() {
             break;
@@ -777,6 +784,11 @@ async fn dispatch_loop(
             if let Err(e) = result {
                 tracing::warn!(error = %e, "migration task failed");
             }
+        }
+        if delivery.command().command.starts_with("maild.peer.") && !delivery.command().is_topic_delivery() {
+            let peers = peers.clone();
+            maintenance.spawn(async move { peers.dispatch(delivery).await });
+            continue;
         }
         let Some((cmd, caller)) = admit_for_dispatch(client, &delivery).await else {
             continue;

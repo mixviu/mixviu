@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The authenticated edge of the pair queue.
+
+use super::*;
+use ::bus::{
+    native_client::{VerifiedCommand, VerifiedConnection},
+    native_session::{Caller, AgentMarker, RemoteKind},
+};
+use crate::props::chat_neighbours::Rule;
+use std::sync::{Weak, RwLock};
+use tokio::sync::OnceCell;
+
+#[derive(Default)]
+pub(crate) struct Peers {
+    session: RwLock<Weak<Session>>,
+}
+
+pub(crate) struct Session {
+    home: Home,
+    bus: Arc<VerifiedConnection>,
+    identity: OnceCell<Option<Identity>>,
+}
+
+struct Identity {
+    node: String,
+    account: String,
+    enforce: bool,
+}
+
+fn account_name() -> Option<String> {
+    let mut buf = vec![0u8; 16384];
+    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut ptr = std::ptr::null_mut();
+    // NSS writes to our record and buffer. Copy the name before dropping both.
+    unsafe {
+        if libc::getpwuid_r(libc::geteuid(), record.as_mut_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut ptr) != 0 || ptr.is_null() {
+            return None;
+        }
+        Some(std::ffi::CStr::from_ptr((*ptr).pw_name).to_str().ok()?.to_owned())
+    }
+}
+
+impl Session {
+    pub(crate) fn new(db: &Db, store: &Arc<SqliteMailStore>, domains: &::props::Runtime, bus: &Arc<VerifiedConnection>) -> Arc<Self> {
+        let session = Arc::new(Self {
+            home: Home { db: db.conn.clone(), store: store.clone(), domains: domains.clone() },
+            bus: bus.clone(),
+            identity: OnceCell::new(),
+        });
+        *store.groups.peers.session.write().unwrap() = Arc::downgrade(&session);
+        session
+    }
+
+    async fn identity(&self) -> Option<&Identity> {
+        self.identity.get_or_init(|| async {
+            let client = self.bus.client();
+            let (ping, info, account) = tokio::join!(
+                client.call("noded", "noded.ping", Value::Null),
+                client.call("noded", "noded.info", Value::Null),
+                tokio::task::spawn_blocking(account_name)
+            );
+            Some(Identity {
+                node: info.ok()?["node"].as_str()?.into(),
+                account: account.ok()??,
+                enforce: ping.ok()?["meta"]["remote_policy"] == "enforce",
+            })
+        }).await.as_ref()
+    }
+
+    pub(crate) async fn watch(self: Arc<Self>) {
+        let mut settings = self.home.store.groups.settings.0.subscribe();
+        loop {
+            let rule = settings.borrow_and_update().clone();
+            if !rule.neighbours.is_empty() {
+                self.identity().await;
+            }
+            if settings.changed().await.is_err() { break; }
+        }
+    }
+
+    pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
+        let command = &cmd.command().command;
+        let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
+        let answer = match self.handle(&cmd).await {
+            Ok(value) => value,
+            Err(reason) => json!({"error":reason}),
+        };
+        if command == "maild.peer.person" {
+            tokio::time::sleep_until(deadline).await;
+        }
+        let rc = if answer.get("error").is_some() { 10 } else { 0 };
+        crate::blob_lane::bounded_response(self.bus.client().respond(cmd.command(), rc, &answer.to_string())).await;
+    }
+
+    async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
+        let Caller::Remote(peer) = cmd.caller() else { return Err("remoteOnly") };
+        let rule = self.home.rule();
+        if !rule.neighbours.contains(&peer.node) { return Err("notNeighbour"); }
+        if peer.service.as_deref() != Some("maild") { return Err("service"); }
+        let local = self.identity().await.ok_or("policy")?;
+        if !local.enforce { return Err("policy"); }
+        if peer.node == local.node { return Err("remoteOnly"); }
+        if !peer.account.name_resolved || peer.account.name != local.account { return Err("account"); }
+        if peer.agent == AgentMarker::Agent || peer.allow.as_deref().is_none_or(str::is_empty) || peer.kind != Some(RemoteKind::Intent) { return Err("allow"); }
+        let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
+        if body["v"] != 1 || body["kind"] != "pair" { return Err("update"); }
+        let node = peer.node.clone();
+        let local = local.node.clone();
+        let home = self.home.clone();
+        let command = cmd.command().command.clone();
+        tokio::task::spawn_blocking(move || {
+            if !home.rule().neighbours.contains(&node) { return Err("notNeighbour"); }
+            match command.as_str() {
+                "maild.peer.hello" => Ok(json!({"allowed":true})),
+                "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
+                "maild.peer.line" => home.receive_pair(body, &node, &local).map_err(|e| {
+                    tracing::warn!(%e,"peer filing failed");
+                    "later"
+                }),
+                _ => Err("update"),
+            }
+        }).await.map_err(|_| "later")?
+    }
+}
+
+impl Home {
+    fn rule(&self) -> Rule {
+        self.store.groups.settings.0.borrow().clone()
+    }
+
+    fn policy(&self, local: &str, remote: &str) -> Result<bool> {
+        let rule = self.rule();
+        Ok(!rule.chat_group.is_empty() && rule.node(domain(remote)).is_some_and(|n| rule.neighbours.contains(n))
+            && tokio::runtime::Handle::current().block_on(group(&self.domains, domain(local)))? == rule.chat_group)
+    }
+
+    fn person(&self, body: &Value, node: &str, local: &str) -> Result<Value> {
+        let address = body["address"].as_str().unwrap_or("");
+        let rule = self.rule();
+        let from: Person = serde_json::from_value(body["from"].clone())?;
+        anyhow::ensure!(valid_sender(&from, node, &rule) && rule.node(domain(address)) == Some(local));
+        anyhow::ensure!(self.policy(address, &from.email)?);
+        let db = self.conn()?;
+        let person = member(&db, "email", address)?.ok_or(Refusal::Recipient)?;
+        anyhow::ensure!(!person.locked);
+        remember(&db, &from)?;
+        Ok(json!({"key":full_key(&person.key,address),"name":person.name}))
+    }
+}
+
+fn valid_sender(from: &Person, node: &str, rule: &Rule) -> bool {
+    let Some((key, _)) = from.key.split_once('@') else { return false };
+    let Some((user, host)) = from.email.split_once('@') else { return false };
+    rule.node(host) == Some(node) && !user.is_empty() && from.email.len() <= 254
+        && user.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+        && from.key == full_key(key, &from.email)
+        && Uuid::parse_str(key).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == key)
+        && from.name.as_ref().is_none_or(|n| n.len() <= 512 && !n.chars().any(char::is_control))
+}
+
+fn remember(db: &Connection, p: &Person) -> Result<()> {
+    let changed = db.execute(
+        "INSERT INTO chat_people(full_key,domain,address,name,answered_at) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(full_key) DO UPDATE SET name=excluded.name,answered_at=excluded.answered_at
+         WHERE address=excluded.address",
+        params![p.key,domain(&p.email),p.email,p.name,datetime::Utc::now().timestamp_millis()])?;
+    anyhow::ensure!(changed == 1, "senderMismatch");
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireLine {
+    id: Uuid,
+    from: Person,
+    text: String,
+    topic: String,
+    time: i64,
+    #[serde(default)]
+    quiet: bool,
+}
+
+fn remote_member(p: &Person) -> Member {
+    Member { account: 0, address: p.email.clone(), key: p.key.clone(), quota: 0, name: p.name.clone(), allowed: None, locked: false }
+}
+
+impl Home {
+    fn receive_pair(&self, body: Value, node: &str, local: &str) -> Result<Value> {
+        let reject = |code: &str| json!({"error":code});
+        if body.get("files").is_some() || body["line"].get("files").is_some() {
+            return Ok(reject("remoteFiles"));
+        }
+        let Ok(wire) = serde_json::from_value::<WireLine>(body["line"].clone()) else { return Ok(reject("invalid")) };
+        let Some(to) = body["to"].as_array().filter(|v| v.len()==1).and_then(|v|v[0].as_str()) else { return Ok(reject("target")) };
+        let rule = self.rule();
+        if !valid_sender(&wire.from, node, &rule) { return Ok(reject("sender")); }
+        if rule.node(domain(to)) != Some(local) { return Ok(reject("target")); }
+        let Some(id) = body["chat"].as_str().and_then(|s|Uuid::parse_str(s).ok()) else { return Ok(reject("chat")) };
+        if if wire.topic.is_empty() { standing_id(&wire.from.key, to) != id.to_string() } else { id.get_version_num()!=4 } {
+            return Ok(reject("chat"));
+        }
+        if wire.text.is_empty() || wire.text.len() > MAX_TEXT_BYTES { return Ok(reject("text")); }
+        if wire.topic.chars().count()>MAX_TOPIC_CHARS || email::header_value(&wire.topic).is_err() { return Ok(reject("topic")); }
+        let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
+        let key = to.split_once('@').unwrap().0;
+        let Some(target) = member(&*self.conn()?, "chat_key", key)? else {
+            return Ok(if removed(&*self.conn()?,key)? { result("gone","gone") } else { result("later","unknown") });
+        };
+        if full_key(key,&target.address)!=to { return Ok(reject("target")); }
+        let chat = Chat { id:id.to_string(), topic:wire.topic, peer_key:wire.from.key.clone() };
+        let line = wire.id.to_string();
+        let filed = result("filed","ok");
+        if let Some(existing) = self.store.chat(target.account, &chat.id)?
+            && (existing.peer_key != chat.peer_key || existing.topic != chat.topic) {
+            return Ok(reject("chat"));
+        }
+        if self.store.chat_receipt(target.account,&chat,&chat.peer_key,&line)? { return Ok(filed); }
+        if !self.policy(&target.address,&wire.from.email)? { return Ok(result("dropped","notAllowed")); }
+        if target.locked { return Ok(result("later","locked")); }
+        let now = datetime::Utc::now().timestamp_millis();
+        let sender = remote_member(&wire.from);
+        let raw = compose(&sender,&target,&chat.topic,&wire.text,&[])?;
+        if raw.len()>self.store.max_message_size || (target.quota>0 && raw.len() as u64>target.quota) {
+            return Ok(result("dropped","tooLarge"));
+        }
+        let blob = self.store.put_blob(&raw)?;
+        let message = import(blob,&parse(&raw)?,wire.time.clamp(0,now));
+        let _lane = self.store.groups.lane(target.account);
+        if self.store.chat_receipt(target.account,&chat,&chat.peer_key,&line)? { return Ok(filed); }
+        {
+            let db = self.conn()?;
+            if member(&db,"id",target.account)?.as_ref()!=Some(&target) { return Ok(result("later","changed")); }
+            if remember(&db,&wire.from).is_err() { return Ok(reject("sender")); }
+            db.execute("DELETE FROM chat_peer_rate WHERE received<=?1",[now-60_000])?;
+            if db.query_row("SELECT count(*) FROM chat_peer_rate WHERE sender=?1",[&sender.key],|r|r.get::<_,i64>(0))? >=60 {
+                return Ok(result("later","rate"));
+            }
+        }
+        checkpoint("peer-before-file");
+        let received = self.store.file_line(target.account,target.quota,&chat,&line,&message,&[],false,|db,seq|{
+            if wire.quiet {
+                db.execute("UPDATE mail_chat_pending SET notify=0 WHERE chat_id=?1 AND seq=?2",params![chat.id,seq]).map_err(sql)?;
+            }
+            Ok(())
+        });
+        match received {
+            Ok(_) => {
+                checkpoint("peer-filed");
+                self.conn()?.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",params![sender.key,now])?;
+                Ok(filed)
+            }
+            Err(e) if matches!(e.downcast_ref(),Some(Refusal::OverQuota)) => Ok(result("later","mailboxFull")),
+            Err(e) => Err(e)
+        }
+    }
+}
