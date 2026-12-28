@@ -6,6 +6,7 @@ use wayland_server::Resource;
 
 #[derive(Default)]
 pub(super) struct Relay {
+    pub child: Option<wl_surface::WlSurface>,
     pub keyboards: Vec<s::wl_keyboard::WlKeyboard>,
     pub devices: Vec<(seat::WlSeat, device::WlDataDevice)>,
     pub callbacks: Vec<s::wl_callback::WlCallback>,
@@ -125,6 +126,34 @@ fn relay_between_apps() {
         s.relay.callbacks[0].done(11);
     }
     wait("start_drag", |s| s.started);
+    {
+        // Keep the clipboard selection alive across enter, drop and leave.
+        let mut s = state.lock().unwrap();
+        let surface = s.target.as_ref().unwrap();
+        s.relay.keyboards[0].enter(51, surface, vec![]);
+        for (_, device) in s.relay.devices.clone() {
+            if device.client().unwrap().id() != receiver.id() {
+                continue;
+            }
+            let offer = receiver
+                .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
+                .unwrap();
+            device.data_offer(&offer);
+            offer.offer(TEXT.into());
+            device.selection(Some(&offer));
+            s.relay.selections.push(offer);
+
+            // Crossing a child surface cannot authorise the root to receive.
+            let child = receiver
+                .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
+                .unwrap();
+            device.data_offer(&child);
+            child.offer(URI.into());
+            child.source_actions(manager::DndAction::Copy);
+            device.enter(44, s.relay.child.as_ref().unwrap(), 1., 1., Some(&child));
+            device.leave();
+        }
+    }
     let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return");
     let target = if mode == "return" { &sender } else { &receiver };
     let devices = {
@@ -182,23 +211,9 @@ fn relay_between_apps() {
     }
     wait("source completion", |s| s.destroyed);
     {
-        let mut s = state.lock().unwrap();
+        let s = state.lock().unwrap();
         assert_eq!(s.relay.timed_out, mode == "stall");
         assert_eq!(s.relay.finished, !refuse && mode != "stall");
-        let surface = s.target.as_ref().unwrap();
-        s.relay.keyboards[0].enter(51, surface, vec![]);
-        for (_, device) in s.relay.devices.clone() {
-            if device.client().unwrap().id() != receiver.id() {
-                continue;
-            }
-            let offer = receiver
-                .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
-                .unwrap();
-            device.data_offer(&offer);
-            offer.offer(TEXT.into());
-            device.selection(Some(&offer));
-            s.relay.selections.push(offer);
-        }
         s.relay.callbacks[1].done(52);
     }
     wait("paste then close", |s| s.relay.pasted && s.closed);

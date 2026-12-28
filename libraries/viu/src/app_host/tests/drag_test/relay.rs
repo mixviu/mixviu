@@ -45,6 +45,7 @@ fn display(conn: &Connection) -> RawDisplayHandle {
 fn attach(
     app: &mut HostedApp,
     conn: &Connection,
+    child: bool,
 ) -> (
     WlSurface,
     wayland_client::EventQueue<Window>,
@@ -56,12 +57,14 @@ fn attach(
     let surface = compositor.create_surface(&qh, ());
     surface.frame(&qh, ());
     surface.commit();
+    if child {
+        compositor.create_surface(&qh, ()).commit();
+    }
     queue.roundtrip(&mut Window::default()).unwrap();
     let (tx, rx) = mpsc::channel();
     // SAFETY: both workers are shut down before their windows.
-    unsafe {
-        app.host.connect_file_drag(
-            &app.ctx,
+    app.host.connect_file_drag(&app.ctx, || unsafe {
+        toolkit::file_drag::Source::new(
             display(conn),
             RawWindowHandle::Wayland(WaylandWindowHandle::new(
                 NonNull::new(surface.id().as_ptr().cast()).unwrap(),
@@ -69,9 +72,16 @@ fn attach(
             Arc::new(move || {
                 let _ = tx.send(());
             }),
-        );
-    }
+        )
+    });
     (surface, queue, rx)
+}
+
+#[test]
+fn no_device_without_files_or_handler() {
+    let mut app = super::super::keyboard_scene();
+    app.host
+        .connect_file_drag(&app.ctx, || panic!("unexpected file worker"));
 }
 
 struct Peer(std::process::Child);
@@ -123,8 +133,8 @@ fn relay(mode: &str) {
     let mut peer = Peer(child);
     origin = Connection::from_socket(client).unwrap();
     dest = Connection::from_socket(listener.accept().unwrap().0).unwrap();
-    let (first, mut a, awake) = attach(&mut app, &origin);
-    let (second, mut b, dropped) = attach(&mut target, &dest);
+    let (first, mut a, awake) = attach(&mut app, &origin, false);
+    let (second, mut b, dropped) = attach(&mut target, &dest, true);
     assert!(
         target.host.file_drag.is_some(),
         "a receiver or source needs a data device"

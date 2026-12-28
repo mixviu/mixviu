@@ -88,8 +88,10 @@ requests!(
             let surface = init.init(id, ());
             if state.origin.is_none() {
                 state.origin = Some(surface)
-            } else {
+            } else if state.target.is_none() {
                 state.target = Some(surface)
+            } else {
+                state.relay.child = Some(surface)
             }
         }
     }
