@@ -54,3 +54,48 @@ async fn first_lookup_cannot_rebind_a_line_being_filed() -> Result<()> {
     assert_eq!(lines_at(&b, "b", &sent["chatId"]).await?, 1);
     Ok(())
 }
+
+fn quota(node: &Node, bytes: i64) -> Result<()> {
+    node.db().execute("UPDATE accounts SET quota=?1 WHERE email=?2", params![bytes, B])?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn receipt_wins_over_a_smaller_quota_on_retry() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    fs::write(b.root.join("filing"), "")?;
+    let line = start(B, "first try inside the lane");
+    let id = a.send("a", &line).await?["chatId"].clone();
+    let original = held(&b, "filing").await?;
+    quota(&b, 1)?;
+    fs::write(b.root.join("size"), "")?;
+    let retry = held(&b, "size").await?;
+    // The retry has the new quota and saw no receipt before entering the lane.
+    fs::remove_file(original)?;
+    fs::remove_file(retry)?;
+    a.drained().await?;
+    assert_eq!(a.lines("a", &id).await?[0]["state"], "delivered");
+    assert_eq!(lines_at(&b, "b", &id).await?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn size_refusal_cannot_cancel_a_delayed_original() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    quota(&b, 1)?;
+    fs::write(b.root.join("unopened"), "")?;
+    let line = start(B, "first try still in transit");
+    let id = a.send("a", &line).await?["chatId"].clone();
+    let original = held(&b, "unopened").await?;
+    a.drained().await?;
+    assert_eq!(a.lines("a", &id).await?[0]["reason"]["code"], "tooLarge");
+    let discarded = a.discard(&id, &line).await?;
+    quota(&b, 0)?;
+    fs::remove_file(original)?;
+    until(async || Ok(b.api("b", "Chat/get", json!({})).await?["list"][0].is_object())).await?;
+    assert_eq!(lines_at(&b, "b", &id).await?, 1);
+    assert_eq!(discarded, "mayHaveArrived");
+    Ok(())
+}

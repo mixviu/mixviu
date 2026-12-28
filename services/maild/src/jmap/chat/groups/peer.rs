@@ -574,6 +574,8 @@ impl Home {
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
         let too_many = || result("later", "rate");
         let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
+        #[cfg(test)]
+        hold_once("unopened");
         let now = now_ms();
         // Held around the checks and around each storing after a filing, never
         // over the filing itself: a line of another neighbour must not wait
@@ -662,6 +664,8 @@ impl Home {
         }
         let sender = remote_member(&wire.from);
         let raw = compose(&sender, &target, &chat.topic, &wire.text, &[])?;
+        #[cfg(test)]
+        hold_once("size");
         if raw.len() > self.store.max_message_size
             || (target.quota > 0 && raw.len() as u64 > target.quota)
         {
