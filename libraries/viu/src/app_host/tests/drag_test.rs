@@ -78,8 +78,22 @@ fn dopus_drag_to_another_wayland_client() {
     surface.commit();
     let (tx, rx) = mpsc::channel();
     // SAFETY: the source is dropped before surface and window.
-    let guard=unsafe{toolkit::file_drag::register_surface(&app.ctx,egui::ViewportId::ROOT,relay::window(&surface),relay::display(&window)).unwrap()};
-    app.host.file_drag=toolkit::file_drag::Source::for_viewport(&app.ctx,egui::ViewportId::ROOT,Arc::new(move||{let _=tx.send(());}));
+    let guard = unsafe {
+        toolkit::file_drag::register_surface(
+            &app.ctx,
+            egui::ViewportId::ROOT,
+            relay::window(&surface),
+            relay::display(&window),
+        )
+        .unwrap()
+    };
+    app.host.file_drag = toolkit::file_drag::Source::for_viewport(
+        &app.ctx,
+        egui::ViewportId::ROOT,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+    );
     let mut state = Window::default();
     while !state.0 {
         queue.blocking_dispatch(&mut state).unwrap();

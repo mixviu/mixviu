@@ -16,7 +16,7 @@ use std::{
 };
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 struct Child {
-    files:Option<toolkit::file_drag::Source>,
+    files: Option<toolkit::file_drag::Source>,
     key: String,
     viewport: ViewportId,
     title: String,
@@ -168,7 +168,7 @@ impl Windows {
                 self.children.insert(
                     key.into(),
                     Arc::new(Mutex::new(Child {
-                        files:None,
+                        files: None,
                         key: key.into(),
                         viewport: ViewportId::from_hash_of((app, key)),
                         title: descriptor["title"].as_str().unwrap().into(),
@@ -201,18 +201,28 @@ impl Windows {
     }
     // Called by the owner only when its runtime has room. Keep the native
     // window key and pending accounting identical to a Bus drop.
-    pub(crate) fn next_event(&mut self,ctx:&egui::Context,generation:u64)->Option<(String,Event)> {
-        if let Some(event)=self.take_one(){return Some(event)}
+    pub(crate) fn next_event(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+    ) -> Option<(String, Event)> {
+        if let Some(event) = self.take_one() {
+            return Some(event);
+        }
         for child in self.children.values() {
-            let mut child=child.lock().unwrap();
-            if generation!=0 && child.files.as_ref().is_none_or(|s|!s.live()){
-                let context=ctx.clone();
-                child.files=toolkit::file_drag::Source::for_viewport(ctx,child.viewport,Arc::new(move||context.request_repaint_of(ViewportId::ROOT)));
+            let mut child = child.lock().unwrap();
+            if generation != 0 && child.files.as_ref().is_none_or(|s| !s.live()) {
+                let context = ctx.clone();
+                child.files = toolkit::file_drag::Source::for_viewport(
+                    ctx,
+                    child.viewport,
+                    Arc::new(move || context.request_repaint_of(ViewportId::ROOT)),
+                );
             }
-            if let Some(files)=&child.files{
+            if let Some(files) = &child.files {
                 files.set_receiver(generation);
-                if let Some(paths)=files.dropped_files(generation){
-                    child.emit("viu.files.dropped".into(),json!({"paths":paths}),ctx);
+                if let Some(paths) = files.dropped_files(generation) {
+                    child.emit("viu.files.dropped".into(), json!({"paths":paths}), ctx);
                     break;
                 }
             }

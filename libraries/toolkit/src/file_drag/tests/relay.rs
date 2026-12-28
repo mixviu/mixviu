@@ -29,7 +29,10 @@ impl Relay {
     ) {
         match request {
             offer::Request::Accept { serial, mime_type } => {
-                if serial==44{assert!(mime_type.is_none());return}
+                if serial == 44 {
+                    assert!(mime_type.is_none());
+                    return;
+                }
                 assert_eq!(serial, 45);
                 assert!(self.accepted.is_none());
                 self.accepted = Some(mime_type.is_some());
@@ -55,7 +58,10 @@ impl Relay {
             offer::Request::Receive { mime_type, fd } => {
                 assert_eq!(mime_type, URI);
                 assert_eq!(Some(item), self.chosen.as_ref());
-                if matches!(std::env::var("MIX_TEST_RELAY").unwrap().as_str(),"stall"|"child-close") {
+                if matches!(
+                    std::env::var("MIX_TEST_RELAY").unwrap().as_str(),
+                    "stall" | "child-close"
+                ) {
                     self.stalled = Some(File::from(fd));
                 } else {
                     src.send(mime_type, fd.as_fd());
@@ -148,7 +154,9 @@ fn relay_between_apps() {
             device.selection(Some(&offer));
             s.relay.selections.push(offer);
 
-            if mode.starts_with("child-"){continue}
+            if mode.starts_with("child-") {
+                continue;
+            }
             // Crossing a child surface cannot authorise the root to receive.
             let child = receiver
                 .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
@@ -160,13 +168,16 @@ fn relay_between_apps() {
             device.leave();
         }
     }
-    let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return"|"child-refuse");
+    let refuse = matches!(
+        mode.as_str(),
+        "text" | "no-handler" | "return" | "child-refuse"
+    );
     let target = if mode == "return" { &sender } else { &receiver };
     let devices = {
         let mut s = state.lock().unwrap();
         let surface = if mode == "return" {
             s.origin.clone()
-        } else if mode.starts_with("child-"){
+        } else if mode.starts_with("child-") {
             s.relay.child.clone()
         } else {
             s.target.clone()
@@ -218,17 +229,24 @@ fn relay_between_apps() {
             device.leave();
         }
     }
-    if mode=="child-close" {
-        wait("read started",|s|s.relay.stalled.is_some());
+    if mode == "child-close" {
+        wait("read started", |s| s.relay.stalled.is_some());
         state.lock().unwrap().relay.callbacks[1].done(52);
     }
-    let started=Instant::now();
+    let started = Instant::now();
     wait("source completion", |s| s.destroyed);
     {
         let s = state.lock().unwrap();
-        assert_eq!(s.relay.timed_out, matches!(mode.as_str(),"stall"|"child-close"));
+        assert_eq!(
+            s.relay.timed_out,
+            matches!(mode.as_str(), "stall" | "child-close")
+        );
         assert_eq!(s.relay.finished, !refuse && !s.relay.timed_out);
-        if mode=="child-close" {assert!(started.elapsed()<Duration::from_secs(1));} else {s.relay.callbacks[1].done(52);}
+        if mode == "child-close" {
+            assert!(started.elapsed() < Duration::from_secs(1));
+        } else {
+            s.relay.callbacks[1].done(52);
+        }
     }
     wait("paste then close", |s| s.relay.pasted && s.closed);
 }

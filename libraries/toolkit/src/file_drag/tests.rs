@@ -324,24 +324,30 @@ fn exercise(case: Case) {
 
     let (wake, awake) = mpsc::channel();
     // SAFETY: window and surface outlive the joined worker.
-    let context=egui::Context::default();
+    let context = egui::Context::default();
     let guard = surface.as_ref().map(|(surface, window)| unsafe {
-        register_surface(&context,egui::ViewportId::ROOT,
+        register_surface(
+            &context,
+            egui::ViewportId::ROOT,
             RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(
                 NonNull::new(surface.id().as_ptr().cast()).unwrap(),
             )),
             RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(
                 NonNull::new(window.backend().display_ptr().cast()).unwrap(),
             )),
-        ).unwrap()
+        )
+        .unwrap()
     });
-    let source=guard.as_ref().map(|_|Source::for_viewport(&context,egui::ViewportId::ROOT,
+    let source = guard.as_ref().map(|_| {
+        Source::for_viewport(
+            &context,
+            egui::ViewportId::ROOT,
             Arc::new(move || {
                 let _ = wake.send(());
             }),
         )
         .unwrap()
-    );
+    });
     wait(|s| s.pointers.len() == 2);
     {
         let s = state.lock().unwrap();
@@ -399,7 +405,7 @@ fn exercise(case: Case) {
         ctx.run_ui(input, |ui| {
             if ui.input(|i| i.pointer.primary_down()) {
                 egui::DragAndDrop::set_payload(ui.ctx(), paths.clone());
-                source.hand_off(ui.ctx(),7, &paths, || None);
+                source.hand_off(ui.ctx(), 7, &paths, || None);
             }
         })
         .drop_without_applying_deltas();
@@ -426,10 +432,10 @@ fn exercise(case: Case) {
         match case {
             Case::Writers => {
                 for _ in 0..10 {
-                    let (read, mut write)=UnixStream::pair().unwrap();
+                    let (read, mut write) = UnixStream::pair().unwrap();
                     write.set_nonblocking(true).unwrap();
-                    while write.write(&[1;16384]).is_ok() {}
-                    src.send(URI.into(),write.as_fd());
+                    while write.write(&[1; 16384]).is_ok() {}
+                    src.send(URI.into(), write.as_fd());
                     blocked.push(read);
                 }
             }
@@ -465,21 +471,26 @@ fn exercise(case: Case) {
             }
         }
     }
-    if matches!(case,Case::Writers) {
-        let mut last=blocked.pop().unwrap();
+    if matches!(case, Case::Writers) {
+        let mut last = blocked.pop().unwrap();
         last.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut body=Vec::new();
+        let mut body = Vec::new();
         last.read_to_end(&mut body).unwrap();
-        let refused=body.iter().all(|b|*b==1);
+        let refused = body.iter().all(|b| *b == 1);
         state.lock().unwrap().source.as_ref().unwrap().cancelled();
-        wait(|s|s.destroyed);
+        wait(|s| s.destroyed);
         for mut stream in blocked {
-            stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-            let mut data=Vec::new();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut data = Vec::new();
             stream.read_to_end(&mut data).unwrap();
-            assert!(data.iter().all(|b|*b==1),"cancelled writer remained registered");
+            assert!(
+                data.iter().all(|b| *b == 1),
+                "cancelled writer remained registered"
+            );
         }
-        assert!(refused,"unbounded pending writers");
+        assert!(refused, "unbounded pending writers");
     }
     if matches!(case, Case::Drop | Case::Dopus) {
         target_queue.roundtrip(&mut target).unwrap();
@@ -513,7 +524,7 @@ fn exercise(case: Case) {
         assert_eq!(
             source.outcomes().collect::<Vec<_>>(),
             [Outcome {
-                generation:7,
+                generation: 7,
                 paths,
                 dropped: matches!(case, Case::Drop)
             }]
@@ -529,7 +540,9 @@ fn exercise(case: Case) {
     thread.join().unwrap();
 }
 #[test]
-fn unread_writers_are_bounded_and_removed(){exercise(Case::Writers)}
+fn unread_writers_are_bounded_and_removed() {
+    exercise(Case::Writers)
+}
 #[test]
 fn second_client_receives_paths() {
     exercise(Case::Drop)

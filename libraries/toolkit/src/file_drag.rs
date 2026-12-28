@@ -5,10 +5,12 @@
 
 mod incoming;
 mod surfaces;
-pub use surfaces::{SurfaceGuard,register_surface};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
-    calloop::{RegistrationToken, EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
+    calloop::{
+        EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel,
+        generic::Generic,
+    },
     calloop_wayland_source::WaylandSource,
 };
 use std::sync::atomic::AtomicU64;
@@ -23,6 +25,7 @@ use std::{
         mpsc,
     },
 };
+pub use surfaces::{SurfaceGuard, register_surface};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
     protocol::{
@@ -55,14 +58,14 @@ pub struct Icon {
 
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
-    pub generation:u64,
+    pub generation: u64,
     pub paths: Vec<String>,
     pub dropped: bool,
 }
 
 struct Request {
-    route:Arc<Route>,
-    generation:u64,
+    route: Arc<Route>,
+    generation: u64,
     press: egui::Pos2,
     bounds: egui::Rect,
     paths: Vec<String>,
@@ -70,37 +73,41 @@ struct Request {
 }
 
 struct Route {
-    surface:u32,
-    alive:AtomicBool,
-    receiver:AtomicU64,
-    drops:mpsc::SyncSender<(u64,Vec<String>)>,
-    answers:mpsc::Sender<Outcome>,
-    wake:Arc<dyn Fn()+Send+Sync>,
+    surface: u32,
+    alive: AtomicBool,
+    receiver: AtomicU64,
+    drops: mpsc::SyncSender<(u64, Vec<String>)>,
+    answers: mpsc::Sender<Outcome>,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-type Routes=Arc<std::sync::Mutex<HashMap<u32,Arc<Route>>>>;
+type Routes = Arc<std::sync::Mutex<HashMap<u32, Arc<Route>>>>;
 
 pub struct Source {
-    route:Arc<Route>,
-    engine:std::sync::Weak<Engine>,
-    drops:mpsc::Receiver<(u64,Vec<String>)>,
-    rx:mpsc::Receiver<Outcome>,
+    route: Arc<Route>,
+    engine: std::sync::Weak<Engine>,
+    drops: mpsc::Receiver<(u64, Vec<String>)>,
+    rx: mpsc::Receiver<Outcome>,
 }
 
-enum Command {Start(Request),Close(Arc<Route>),Exit}
+enum Command {
+    Start(Request),
+    Close(Arc<Route>),
+    Exit,
+}
 
 struct Engine {
-    routes:Routes,
-    ready:Arc<AtomicBool>,
-    tx:channel::Sender<Command>,
-    thread:Option<std::thread::JoinHandle<()>>,
+    routes: Routes,
+    ready: Arc<AtomicBool>,
+    tx: channel::Sender<Command>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Engine {
-    fn spawn(conn:Connection)->Option<Self>{
+    fn spawn(conn: Connection) -> Option<Self> {
         let (tx, requests) = channel::channel();
-        let routes=Routes::default();
-        let receivers=routes.clone();
+        let routes = Routes::default();
+        let receivers = routes.clone();
         let ready = Arc::new(AtomicBool::new(false));
         let available = ready.clone();
         let thread = std::thread::Builder::new()
@@ -117,7 +124,7 @@ impl Engine {
                     handle: handle.clone(),
                     conn: conn.clone(),
                     qh,
-                    routes:receivers,
+                    routes: receivers,
                     seats: HashMap::new(),
                     manager: None,
                     compositor: None,
@@ -139,7 +146,7 @@ impl Engine {
                             // queue before matching this request to an implicit grab.
                             state.conn.display().sync(&state.qh, request);
                         }
-                        channel::Event::Msg(Command::Close(route))=>state.close(&route),
+                        channel::Event::Msg(Command::Close(route)) => state.close(&route),
                         _ => state.exit = true,
                     })
                     .is_err()
@@ -157,7 +164,12 @@ impl Engine {
                 let _ = worker.conn.flush();
             })
             .ok()?;
-        Some(Self {routes,ready,tx,thread:Some(thread)})
+        Some(Self {
+            routes,
+            ready,
+            tx,
+            thread: Some(thread),
+        })
     }
 }
 
@@ -167,11 +179,13 @@ impl Source {
     pub fn hand_off(
         &self,
         ctx: &egui::Context,
-        generation:u64,
+        generation: u64,
         paths: &[String],
         icon: impl FnOnce() -> Option<Icon>,
     ) {
-        let Some(engine)=self.engine.upgrade() else{return};
+        let Some(engine) = self.engine.upgrade() else {
+            return;
+        };
         if !self.live() || !engine.ready.load(Ordering::Acquire) || ctx.input(|i| i.any_touches()) {
             return;
         }
@@ -188,7 +202,8 @@ impl Source {
         }
         let zoom = ctx.zoom_factor();
         let request = Request {
-            route:self.route.clone(),generation,
+            route: self.route.clone(),
+            generation,
             press: press * zoom,
             bounds: bounds * zoom,
             paths: paths.to_vec(),
@@ -214,7 +229,9 @@ impl Source {
     }
 
     pub fn dropped_files(&self, generation: u64) -> Option<Vec<String>> {
-        if !self.live(){return None}
+        if !self.live() {
+            return None;
+        }
         self.drops
             .try_iter()
             .find_map(|(owner, paths)| (owner == generation).then_some(paths))
@@ -258,9 +275,9 @@ impl Seat {
 }
 
 struct Drag {
-    route:Arc<Route>,
-    generation:u64,
-    writers:[Option<RegistrationToken>;4],
+    route: Arc<Route>,
+    generation: u64,
+    writers: [Option<RegistrationToken>; 4],
     plain: Option<Arc<[u8]>>,
     source: WlDataSource,
     icon: Option<WlSurface>,
@@ -270,7 +287,7 @@ struct Drag {
 }
 
 struct Worker {
-    routes:Routes,
+    routes: Routes,
     handle: LoopHandle<'static, Self>,
     conn: Connection,
     qh: QueueHandle<Self>,
@@ -284,32 +301,48 @@ struct Worker {
 }
 
 impl Route {
-    fn answer(&self,generation:u64,paths:Vec<String>,dropped:bool) {
-        let _=self.answers.send(Outcome{generation,paths,dropped});
+    fn answer(&self, generation: u64, paths: Vec<String>, dropped: bool) {
+        let _ = self.answers.send(Outcome {
+            generation,
+            paths,
+            dropped,
+        });
         (self.wake)();
     }
 }
 
 impl Worker {
-    fn close(&mut self,route:&Arc<Route>){
-        for seat in self.seats.values_mut(){seat.target.detach(route,&self.handle);}
-        let seats=self.current.iter().filter_map(|(&seat,d)|Arc::ptr_eq(&d.route,route).then_some(seat)).collect::<Vec<_>>();
-        for seat in seats {self.finish(seat,false);}
+    fn close(&mut self, route: &Arc<Route>) {
+        for seat in self.seats.values_mut() {
+            seat.target.detach(route, &self.handle);
+        }
+        let seats = self
+            .current
+            .iter()
+            .filter_map(|(&seat, d)| Arc::ptr_eq(&d.route, route).then_some(seat))
+            .collect::<Vec<_>>();
+        for seat in seats {
+            self.finish(seat, false);
+        }
     }
 
     fn finish(&mut self, seat: u32, dropped: bool) {
         if let Some(drag) = self.current.remove(&seat) {
-            for token in drag.writers.into_iter().flatten(){self.handle.remove(token);}
+            for token in drag.writers.into_iter().flatten() {
+                self.handle.remove(token);
+            }
             drag.source.destroy();
             if let Some(icon) = drag.icon {
                 icon.destroy()
             }
-            drag.route.answer(drag.generation,drag.paths,dropped);
+            drag.route.answer(drag.generation, drag.paths, dropped);
         }
     }
 
     fn start(&mut self, request: &Request) -> Option<()> {
-        if !request.route.alive.load(Ordering::Acquire){return None}
+        if !request.route.alive.load(Ordering::Acquire) {
+            return None;
+        }
         let manager = self.manager.as_ref()?;
         let mut matches = self.seats.iter().filter_map(|(&id, seat)| {
             let (serial, press) = seat.press?;
@@ -365,7 +398,9 @@ impl Worker {
         self.current.insert(
             id,
             Drag {
-                route:request.route.clone(),generation:request.generation,writers:[None;4],
+                route: request.route.clone(),
+                generation: request.generation,
+                writers: [None; 4],
                 plain: plain.map(Arc::from),
                 source,
                 icon,
@@ -406,39 +441,48 @@ impl Worker {
         Some((compositor.create_surface(&self.qh, ()), buffer))
     }
 
-    fn send(&mut self,id:u32, file: File, bytes: Arc<[u8]>) {
-        let Some(drag)=self.current.get_mut(&id) else{return};
-        let Some(slot)=drag.writers.iter().position(Option::is_none) else{return};
+    fn send(&mut self, id: u32, file: File, bytes: Arc<[u8]>) {
+        let Some(drag) = self.current.get_mut(&id) else {
+            return;
+        };
+        let Some(slot) = drag.writers.iter().position(Option::is_none) else {
+            return;
+        };
         // SAFETY: only the write end supplied for this transfer is changed.
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
             return;
         }
         let mut offset = 0;
-        drag.writers[slot] = self.handle.insert_source(
-            Generic::new(file, Interest::WRITE, Mode::Level),
-            move |_, file, state| {
-                let mut writer: &File = file;
-                match writer.write(&bytes[offset..]) {
-                    Ok(0) => offset=bytes.len(),
-                    Ok(n) => offset += n,
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        return Ok(PostAction::Continue);
+        drag.writers[slot] = self
+            .handle
+            .insert_source(
+                Generic::new(file, Interest::WRITE, Mode::Level),
+                move |_, file, state| {
+                    let mut writer: &File = file;
+                    match writer.write(&bytes[offset..]) {
+                        Ok(0) => offset = bytes.len(),
+                        Ok(n) => offset += n,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            return Ok(PostAction::Continue);
+                        }
+                        Err(_) => offset = bytes.len(),
                     }
-                    Err(_) => offset=bytes.len(),
-                }
-                Ok(if offset == bytes.len() {
-                    if let Some(drag)=state.current.get_mut(&id){drag.writers[slot]=None;}
-                    PostAction::Remove
-                } else {
-                    PostAction::Continue
-                })
-            },
-        ).ok();
+                    Ok(if offset == bytes.len() {
+                        if let Some(drag) = state.current.get_mut(&id) {
+                            drag.writers[slot] = None;
+                        }
+                        PostAction::Remove
+                    } else {
+                        PostAction::Continue
+                    })
+                },
+            )
+            .ok();
     }
 }
 
@@ -452,7 +496,9 @@ impl Dispatch<WlCallback, Request> for Worker {
         _: &QueueHandle<Self>,
     ) {
         if state.start(request).is_none() {
-            request.route.answer(request.generation,request.paths.clone(), false);
+            request
+                .route
+                .answer(request.generation, request.paths.clone(), false);
         }
     }
 }
@@ -662,7 +708,7 @@ impl Dispatch<WlDataSource, u32> for Worker {
                     }
                     _ => return,
                 };
-                state.send(*id,File::from(fd), bytes);
+                state.send(*id, File::from(fd), bytes);
             }
             wl_data_source::Event::Cancelled => state.finish(*id, false),
             wl_data_source::Event::DndDropPerformed => drag.performed = true,

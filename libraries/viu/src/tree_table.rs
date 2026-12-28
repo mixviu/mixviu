@@ -1232,14 +1232,13 @@ struct DragRows {
 }
 
 pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
-    let id=Id::unique(("viu.drag_paths",ctx.viewport_id()));
-    ctx.data(|data| data.get_temp(id))
-        .unwrap_or(false)
+    let id = Id::unique(("viu.drag_paths", ctx.viewport_id()));
+    ctx.data(|data| data.get_temp(id)).unwrap_or(false)
 }
 
-pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source,generation:u64) {
+pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source, generation: u64) {
     if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        source.hand_off(ui.ctx(),generation, &rows.paths, || {
+        source.hand_off(ui.ctx(), generation, &rows.paths, || {
             crate::drag_label::icon(ui, &rows.paths)
         });
     }

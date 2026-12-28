@@ -5,10 +5,14 @@ use toolkit::file_drag::Source;
 impl super::Host {
     /// Only windows with file rows or a registered drop handler need a device.
     pub(super) fn bind_file_drag(&mut self, ctx: &egui::Context) {
-        let id=ctx.viewport_id();
-        self.connect_file_drag(ctx,||{
-            let context=ctx.clone();
-            Source::for_viewport(ctx,id,std::sync::Arc::new(move||context.request_repaint_of(id)))
+        let id = ctx.viewport_id();
+        self.connect_file_drag(ctx, || {
+            let context = ctx.clone();
+            Source::for_viewport(
+                ctx,
+                id,
+                std::sync::Arc::new(move || context.request_repaint_of(id)),
+            )
         });
     }
 
@@ -18,7 +22,9 @@ impl super::Host {
         connect: impl FnOnce() -> Option<Source>,
     ) {
         let generation = self.runtime.file_receiver();
-        if self.file_drag.as_ref().is_none_or(|s|!s.live()) && (generation != 0 || crate::tree_table::offers_files(ctx)) {
+        if self.file_drag.as_ref().is_none_or(|s| !s.live())
+            && (generation != 0 || crate::tree_table::offers_files(ctx))
+        {
             self.file_drag = connect();
         }
         if let Some(source) = &self.file_drag {
@@ -49,7 +55,9 @@ impl super::Host {
         while self.runtime.has_capacity()
             && let Some(event) = self.file_drag.as_ref().and_then(|s| s.outcomes().next())
         {
-            if event.generation!=self.runtime.generation(){continue;}
+            if event.generation != self.runtime.generation() {
+                continue;
+            }
             let result = if event.dropped {
                 "dropped"
             } else {
