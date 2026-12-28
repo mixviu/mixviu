@@ -654,7 +654,8 @@ fn floating_area(
     window: &Window,
 ) -> Option<(Rectangle<i32, Logical>, Option<Rectangle<i32, Logical>>)> {
     let (area, old) = saved_floating_area(comp, space, id, window)?;
-    Some((restore_floating_area(comp, space, window, area, old), old))
+    let place = restore_floating_area(comp, space, window, area, old);
+    Some((place, old))
 }
 
 fn saved_floating_area(
@@ -667,7 +668,10 @@ fn saved_floating_area(
         .map(|saved| (Rectangle::new(saved.location, saved.size), saved.usable))
         .or_else(|| {
             target(comp, space, id, window).map(|(_, area)| {
-                (decor::window::content_area(window, default_float(area)), Some(area))
+                (
+                    decor::window::content_area(window, default_float(area)),
+                    Some(area),
+                )
             })
         })
 }
@@ -1216,7 +1220,10 @@ fn titlebar_within(
     let before = titlebar_place(extents, area, old);
     let mut to = titlebar_place(extents, area, new);
     let bar = (
-        (area.loc.x.saturating_sub(left), area.size.w.saturating_add(left + right)),
+        (
+            area.loc.x.saturating_sub(left),
+            area.size.w.saturating_add(left + right),
+        ),
         (area.loc.y.saturating_sub(top), top.max(1)),
     );
     if before.x != area.loc.x
@@ -1734,9 +1741,12 @@ mod tests {
         for (at, want) in [
             // 30 of title bar above the content: the content lands 70 down.
             (area(300, 34, 600, 420), (300, 70)),
-            // The content at y=4 has its whole title bar above the screen: an
-            // overhang on purpose, so the top axis stays.
-            (area(300, 4, 600, 420), (300, 4)),
+            // The content at y=4 keeps 4 of its title bar on screen while the
+            // bar is pinned; a 40 bar hides that too, so the window moves.
+            (area(300, 4, 600, 420), (300, 70)),
+            // The content at the top edge has its title bar whole off screen,
+            // never shown: not the bar's doing, so the window stays.
+            (area(300, 0, 600, 420), (300, 0)),
         ] {
             assert_eq!(within(TITLED, at, pinned, docked), want);
         }
