@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- OpenURI and local-file policy and real private-Bus launch. Requires Mix and noded.
--- Not yet enrolled in tools/ci.mix; enrollment belongs to a tools-only PR.
+-- The gate runs it through tools/mix_services_test.mix.
 $a = require("../scripts/lib/apps.mix")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = env("MIX_TEST_MIX_EXE")
@@ -152,10 +152,10 @@ try
     fixture("data/applications/mix." .. $app .. ".desktop", replace($desktop, "/opt/mix/bin/" .. $app, $mix .. " " .. $tmp .. "/record.mix"))
   end
   fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
-  fixture("data/applications/declared.desktop", "[Desktop Entry]\nType=Application\nName=Declared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\nMimeType=text/x-open-test;\n")
-  fixture("data/applications/file-terminal.desktop", "[Desktop Entry]\nType=Application\nName=Terminal file handler\nTerminal=true\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %F\nMimeType=text/x-open-test;\n")
-  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-open-test:*.unhandled\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n")
-  fixture("data/mime/subclasses", "text/x-shellscript application/x-executable\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
+  fixture("data/applications/declared.desktop", "[Desktop Entry]\nType=Application\nName=Declared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\nMimeType=application/x-open-data;\n")
+  fixture("data/applications/a-terminal.desktop", "[Desktop Entry]\nType=Application\nName=Terminal file handler\nTerminal=true\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %F\nMimeType=application/x-open-data;\n")
+  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:text/csv:*.csv\n50:application/x-open-data:*.unhandled\n")
+  fixture("data/mime/subclasses", "text/x-shellscript application/x-executable\ntext/csv text/plain\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
   fixture("config/mimeapps.list", "[Default Applications]\nx-scheme-handler/mailto=embedded.desktop;\n")
   $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIX")
   $terminal = $a.parse_entry($tmp .. "/data/applications/terminal.desktop", "terminal", "", "MIX")
@@ -291,6 +291,21 @@ try
   write_file($tmp .. "/unknown", "\u{1}\u{2}data")
   chmod($tmp .. "/unknown", 0o755)
   file_refusal({path: $tmp .. "/unknown", source: "user"}, "PROGRAM_REFUSED")
+  -- A kind of text without its own default uses the one for plain text.
+  fixture("documents/table.csv", "a,b\n1,2\n")
+  file_open($tmp .. "/documents/table.csv", "text/csv")
+  file_open($tmp .. "/documents/table.csv", "text/csv", "user")
+  -- Content decides, whatever the name says.
+  fixture("documents/launcher.txt", "# a comment\n[Desktop Entry]\nExec=true\n")
+  file_open($tmp .. "/documents/launcher.txt", "text/plain", "user")
+  file_refusal({path: $tmp .. "/documents/launcher.txt"}, "PROGRAM_REFUSED")
+  fixture("documents/mz.txt", "MZ is also how a sentence can start\n")
+  file_open($tmp .. "/documents/mz.txt", "text/plain")
+  for $name in ["windows.txt", "windows.png"]
+    write_file($tmp .. "/" .. $name, "MZ\u{1}\u{0}\u{3}\u{0}")
+    file_refusal({path: $tmp .. "/" .. $name}, "PROGRAM_REFUSED")
+    file_refusal({path: $tmp .. "/" .. $name, source: "user"}, "PROGRAM_REFUSED")
+  end
   $elf = read_file_bytes($mix, 128)
   check(bytes_starts_with($elf, "\u{7f}ELF"), "ELF fixture")
   for $name in ["fake.txt", "program.elf"]
@@ -303,14 +318,14 @@ try
 
   fixture("unhandled.unhandled", "declared")
   $missing = file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
-  check($missing.mime == "text/x-open-test" and deep_eq($missing.candidates, ["declared", "file-terminal"]) and contains($missing.hint, "text/x-open-test=declared.desktop;"), "no default lists candidates and the exact setting")
-  fixture("config/mimeapps.list", "[Added Associations]\ntext/x-open-test=declared.desktop;\n")
+  check($missing.mime == "application/x-open-data" and deep_eq($missing.candidates, ["a-terminal", "declared"]) and contains($missing.hint, "application/x-open-data=declared.desktop;"), "no default lists candidates and a setting that will work")
+  fixture("config/mimeapps.list", "[Added Associations]\napplication/x-open-data=declared.desktop;\n")
   file_refusal({path: $tmp .. "/unhandled.unhandled", source: "user"}, "NO_DEFAULT")
-  fixture("config/mimeapps.list", "[Default Applications]\ntext/x-open-test=file-terminal.desktop;\n")
+  fixture("config/mimeapps.list", "[Default Applications]\napplication/x-open-data=a-terminal.desktop;\n")
   file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
   $file_rows = call("apps.history", {}).body.rows
-  check(not any($file_rows, fn($r) = contains(["declared", "file-terminal"], $r.data.id)), "declarations and Terminal=true never launched")
-  check(not contains(json_encode($file_rows), $tmp) and not contains(read_file($tmp .. "/log"), "/documents/") and not contains(read_file($tmp .. "/log"), "unhandled.unhandled"), "paths stay out of history and citizen journal")
+  check(not any($file_rows, fn($r) = contains(["declared", "a-terminal"], $r.data.id)), "declarations and Terminal=true never launched")
+  check(not contains(json_encode($file_rows), $tmp) and not any(["/documents/", "unhandled.unhandled", "/alias", "fake.txt", "program.elf", "windows.", "/missing", "/fifo"], fn($part) = contains(read_file($tmp .. "/log"), $part)), "paths stay out of history and citizen journal")
   -- A WS URL alone does not force mesh: native auto-discovery prefers the
   -- configured Unix socket. Use a separate client with no discoverable socket.
   fixture("remote/node.conf.mix", json_encode({node: "example-remote", noded: {unix_socket: $tmp .. "/remote/absent.sock"}}))

@@ -348,20 +348,25 @@ fn open_local_file($request)
     if not ($st.is_file or $st.is_dir) then
       return file_open_error("unsupported_file", "Only regular files and directories can be opened.", "Choose a regular file or directory.")
     end
-    $mime = $a.open_file_type($path, $st, $request.source == "user")
+    $type = $a.open_file_type($path, $st, $request.source == "user")
   catch $why
     return file_open_error("unreadable", "The file or directory could not be read.", "Check read permissions and that the path still resolves to a UTF-8 name.")
   end
-  if $mime == nil then
+  if $type == nil then
     if $request.source == "user" then
-      return file_open_error("program_refused", "Dopus does not run programs.", "Choose a document to open.")
+      return file_open_error("program_refused", "Opening a file never runs a program.", "Choose a document to open.")
     end
     return file_open_error("program_refused", "Programs, scripts and desktop launchers cannot be opened in strict mode.", "Check the file before opening it yourself.")
   end
+  $mime = $type.mime
   $id = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), true)
+  -- Logs, CSV and some 200 other types are kinds of plain text: without a
+  -- default of their own they use the explicit one for text/plain.
+  if $id == nil and $type.text then $id = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), true) end
   if $id == nil then
     $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types, $mime)), fn($entry) = $entry.id))
-    $line = $mime .. "=" .. ($candidates[0] ?? "your-handler") .. ".desktop;"
+    $usable = sort(map(filter($apps, fn($entry) = contains($candidates, $entry.id) and not $entry.terminal and $a.file_exec_valid($entry.exec, $entry)), fn($entry) = $entry.id))
+    $line = $mime .. "=" .. ($usable[0] ?? "your-handler") .. ".desktop;"
     $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
     return $r

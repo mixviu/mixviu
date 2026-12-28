@@ -58,7 +58,8 @@ text scripts, executable text and desktop launchers use the
 other known document type. Binary programs are refused in both modes.
 
 Files and directories require an explicit `[Default Applications]` handler
-in `mimeapps.list`. Its Exec must contain exactly one standalone
+in `mimeapps.list`. A kind of text without its own default, such as a log or
+CSV file, uses the default for `text/plain`. The handler's Exec must contain exactly one standalone
 `%f`, `%F`, `%u` or `%U` and pass the expanded argv checks below.
 `Terminal=true` entries are excluded. Success returns the START reply plus
 `mime`. A refusal includes `error_code`, `message` and `hint`. The
