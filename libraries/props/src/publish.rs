@@ -71,9 +71,9 @@ pub fn build_props_changed_message(
 /// [`build_props_changed_message`] with further top-level body fields.
 ///
 /// noded's `services.registered` notice adds `reregistered` this way: the
-/// sorted names in `new` that the previous notice already held under
-/// another registration id, always present and `[]` when none. The ids
-/// stay off the wire. A reader re-reads a present service only if it
+/// sorted names in `new` that registered since the previous notice, whether
+/// it held them or not, always present and `[]` when none. The ids stay
+/// off the wire. A reader re-reads a present service only if it
 /// arrived (in `new`, and not in the roster the reader remembers: never
 /// judged from the notice's `old`, which a subscriber that read mid-burst
 /// never saw) or is listed. A name absent from `new` has left: the reader

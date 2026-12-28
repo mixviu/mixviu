@@ -3,9 +3,8 @@
 ## Unreleased
 
 Every `services.registered` notice on `noded.props.changed` carries a
-top-level `reregistered` list: the names in `new` that the previous notice
-held under another registration id, sorted and always present (`[]` when
-none). A service that restarts inside the 100 ms change cap, or registers
+top-level `reregistered` list: the names in `new` that registered since the
+previous notice, sorted and always present (`[]` when none). A service that restarts inside the 100 ms change cap, or registers
 again under its own name, used to leave both lists alike, so the shell and
 the scene panel read every service again on each notice; they now read only
 what arrived or is listed. A name that registers again under an unchanged

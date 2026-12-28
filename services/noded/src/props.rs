@@ -319,13 +319,17 @@ pub struct ChangeBus {
     broker: Arc<SubscriptionBroker>,
     sink_tx: mpsc::Sender<String>,
     activity: activity::Activity,
-    /// Lock order: `last` → `last_ids` → `last_emit` → `trailing` →
+    /// Lock order: `turn` → `last` → `last_ids` → `last_emit` → `trailing` →
     /// `published`, everywhere (a caller may skip a lock but never take
     /// them out of order).
     /// `observe` holds `last` across swap, diff and emit so concurrent
     /// observations apply in cache order; otherwise a stale diff could
     /// overwrite a newer pending trailer.
     last: Mutex<Option<PropValue>>,
+    /// Held from reading the registry to observing it, so that two changes
+    /// at once are observed in the order they were read. Otherwise the last
+    /// notice could name the older roster, and nothing would follow it.
+    turn: Mutex<()>,
     /// The ids of the last observed roster, so a name that registers again
     /// under an unchanged roster still publishes.
     last_ids: Mutex<BTreeMap<String, String>>,
@@ -368,6 +372,7 @@ impl ChangeBus {
             sink_tx,
             activity: Default::default(),
             last: Mutex::new(None),
+            turn: Mutex::new(()),
             last_ids: Mutex::new(BTreeMap::new()),
             last_emit: Mutex::new(HashMap::new()),
             trailing: Mutex::new(HashMap::new()),
@@ -376,6 +381,12 @@ impl ChangeBus {
             pending_world: Mutex::new(None),
             published: std::sync::Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Taken before a snapshot that `observe` will get, held until it has.
+    /// First in the lock order.
+    pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
     }
 
     /// Seed the cache without emitting events. Call once after the props
@@ -650,8 +661,9 @@ impl ChangeBus {
     /// in the last notice sent, and `[]` when none. Once the notice is out,
     /// `published` becomes `ids`, so the next one repeats no name; a notice
     /// that could not be sent leaves its names to the next. A name absent
-    /// from `published` arrived and is not listed; one absent from `new`
-    /// left. `ids` were captured with `new` (in the same registry read, or
+    /// from `published` is listed too: it may have registered twice since,
+    /// and a reader that read in between knows only the first. One absent
+    /// from `new` left. `ids` were captured with `new` (in the same registry read, or
     /// held by the trailer that fires), never read live here.
     async fn publish_registered(
         &self,
@@ -664,10 +676,7 @@ impl ChangeBus {
             let published = self.published.lock().unwrap_or_else(|p| p.into_inner());
             let mut again = Vec::new();
             for name in names(new) {
-                if published
-                    .get(name)
-                    .is_some_and(|before| ids.get(name) != Some(before))
-                {
+                if published.get(name) != ids.get(name) {
                     again.push(name.to_owned());
                 }
             }
