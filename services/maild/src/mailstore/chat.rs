@@ -485,6 +485,13 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 }
 
 impl SqliteMailStore {
+    pub(crate) fn group_changed(&self,account:i32,id:&str){
+        self.push_states(account,(0,String::new()),(0,String::new()),false,ChatChanges{
+            events:vec![ChatEvent{account_id:account.to_string(),chat_id:id.into(),seq:0,what:"chat",notify:false}],
+            only_chat:true,released:false
+        });
+    }
+
     /// Run once before serving. A store filed by a maild without
     /// `started_at` gets the column, and each chat without a date gets that
     /// of its first line. A store that fails is left for its own account to

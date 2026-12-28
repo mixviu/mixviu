@@ -151,6 +151,7 @@ impl Home {
             let _delivery=handover(*account).read().unwrap_or_else(PoisonError::into_inner);
             let Some(parcel)=self.oldest(route)? else{return Ok(false)};
             let outcome=self.receive(key,&parcel)?;
+            checkpoint("receipt");
             let state=match outcome {
                 Outcome::Filed=>None,
                 Outcome::Later=>return Ok(true),
@@ -166,6 +167,7 @@ impl Home {
                 }
                 progress(db,id,parcel.seq)
             })?;
+            checkpoint("settled");
         }
     }
 

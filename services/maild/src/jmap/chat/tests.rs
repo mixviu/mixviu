@@ -216,6 +216,7 @@ fn item(value: &Value) -> ItemId {
 }
 
 mod attached;
+mod small_groups;
 
 impl Fixture {
     /// The emails there are now, where copies() has all there ever were.

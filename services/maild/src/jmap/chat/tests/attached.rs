@@ -579,3 +579,20 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
     assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     assert_eq!(reached.len(), 7, "{reached:?}");
 }
+
+#[tokio::test]
+async fn small_groups_files_survive_removal(){
+    let s=Shared::new().await;
+    let f=&s.f;
+    let c=create_account(&f.db,CAROL);
+    let file=s.upload(f.alice,"brief.txt",b"one").await;
+    let hash=&file["blob"].as_str().unwrap()[3..];
+    let id=f.send(f.alice,json!({"to":[BOB,CAROL],"lineId":Uuid::new_v4(),"text":"","files":[file]})).await["chatId"].clone();
+    let row=f.chat_call(f.alice,"Chat/get",json!({"ids":[id]})).await.unwrap();
+    let bob=row["list"][0]["members"].as_array().unwrap().iter().find(|p|p["email"]==BOB).unwrap();
+    f.send(f.alice,json!({"id":id,"lineId":Uuid::new_v4(),"remove":[bob["id"]],"text":""})).await;
+    for account in [f.alice,f.bob,c] {
+        s.assert_pins(account,&[&file]);
+        assert!(s.files.download(account_id_to_setid(account),hash).await.is_some());
+    }
+}

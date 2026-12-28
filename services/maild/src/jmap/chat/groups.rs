@@ -128,6 +128,7 @@ impl Home {
         if !start && !list.active().any(|s|s.key==actor.key) {
             return Err(if list.seats.iter().any(|s|s.key==actor.key){Refusal::Left}else{Refusal::Recipient}.into())
         }
+        let before=list.revision;
         let mut people=Vec::new();
         for s in &mut list.seats {
             if s.left.is_some(){continue}
@@ -177,7 +178,17 @@ impl Home {
                 }
             }
         }
+        let changed=revision!=before;
+        let mut notify=Vec::new();
+        if changed {
+            notify.push(sender.account);
+            for p in &people{
+                if let Some(m)=member(&tx,"chat_key",&p.key)?{notify.push(m.account)}
+            }
+        }
         tx.commit()?;
+        drop(conn);
+        for account in notify {self.store.group_changed(account,id);}
         Ok(Audience{revision,people})
     }
 }
@@ -185,6 +196,18 @@ impl Home {
 mod queue;
 pub(super) use queue::handover;
 pub(crate) use queue::{Queues,resume};
+#[inline]
+fn checkpoint(_name:&str) {
+    #[cfg(test)]
+    if std::env::var("MAILD_TEST_STOP").as_deref()==Ok(_name) {
+        let path=std::env::var("MAILD_TEST_ROOT").unwrap();
+        std::fs::write(std::path::Path::new(&path).join("paused"),_name).unwrap();
+        loop {std::thread::park();}
+    }
+}
+
+mod read;
+pub(super) use read::{addresses,decorate,lookup,summary};
 mod send;
 pub(super) use send::create;
 
@@ -263,6 +286,7 @@ impl Home {
                 Err(e) if e.is::<Refusal>()=>Err(e.to_string()),
                 Err(e)=>return Err(e),
             };
+            checkpoint("list");
             self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
                 match &outcome {
                     Ok(to)=>enqueue(tx.tx(),id,seq,to),
@@ -273,6 +297,7 @@ impl Home {
                     }
                 }
             })?;
+            checkpoint("copies");
         }
         Ok(())
     }

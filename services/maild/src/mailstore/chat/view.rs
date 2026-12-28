@@ -172,7 +172,7 @@ pub(super) fn chat_row(
            AND (l.state='failed' OR i.received_at<?2) AND {VISIBLE}
          ORDER BY l.seq DESC LIMIT 1"
     )).map_err(sql)?.query_row(
-        params![id,datetime::Utc::now().timestamp_millis()-WAITING_MS],
+        params![id,datetime::Utc::now().timestamp_millis()-if kind=="group"{600_000}else{WAITING_MS}],
         |r| Ok(json!({"lineId":r.get::<_, String>(0)?, "seq":r.get::<_, i64>(1)?, "state":r.get::<_, LineState>(2)?})),
     ).optional().map_err(sql)?;
     let mut row = json!({
@@ -184,6 +184,10 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
+    if kind=="group" {
+        row["parentId"]=json!(db.prepare_cached("SELECT parent_id FROM mail_chat_links WHERE chat_id=?1")
+            .map_err(sql)?.query_row([id],|r|r.get::<_,String>(0)).optional().map_err(sql)?);
+    }
     if count && let Some((total, _)) = counts {
         row["lines"] = json!(total);
     }
@@ -248,7 +252,7 @@ impl SqliteMailStore {
                 }
             }
             let peer_keys = db
-                .prepare_cached("SELECT DISTINCT peer_key FROM mail_chats ORDER BY peer_key")
+                .prepare_cached("SELECT DISTINCT CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END AS k FROM mail_chats ORDER BY k")
                 .map_err(sql)?
                 .query_map([], |r| r.get(0))
                 .map_err(sql)?
@@ -291,6 +295,7 @@ impl SqliteMailStore {
         id: &str,
         window: LineWindow,
         limit: usize,
+        decorate:impl Fn(&rusqlite::Connection,i64,&mut Value)->mds::Result<()>,
     ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
             let Some(last) = last_seq(db, id)? else {
@@ -342,6 +347,7 @@ impl SqliteMailStore {
                 if !files.is_empty() {
                     line["files"] = files::entries(&files);
                 }
+                decorate(db,seq,&mut line)?;
                 bytes += serde_json::to_vec(&line)
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()

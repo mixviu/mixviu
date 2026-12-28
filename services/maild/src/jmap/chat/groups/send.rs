@@ -13,8 +13,8 @@ struct Args {
     remove:Option<Vec<Uuid>>,
     line_id:Uuid,
     text:String,
-    #[serde(default)]
-    files:Value,
+    #[serde(default,rename="files")]
+    _files:Value,
 }
 
 pub(in crate::jmap::chat) async fn create(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,account:i32,value:&Value)
@@ -153,6 +153,7 @@ impl Home {
         if raw.len()>self.store.max_message_size{return Err(Refusal::TooLarge.into())}
         let parsed=parse(&raw)?;
         let now=datetime::Utc::now().timestamp_millis();
+        checkpoint("checked");
         let slot=reserve(&self.db,account,now)?;
         let filed=(||->Result<()>{
             let mut message=import(self.store.put_blob(&raw)?,&parsed,now);
@@ -168,6 +169,7 @@ impl Home {
             self.conn()?.execute("DELETE FROM mail_chat_rate WHERE rowid=?1",[slot])?;
             return Err(e)
         }
+        checkpoint("filed");
         Ok(id)
     }
 }
