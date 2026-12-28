@@ -108,7 +108,10 @@ mod tests {
         assert!(!names.allows("secret", None, Some(true)));
         assert!(!names.allows("secret", Some(STORE), Some(false)));
         assert!(!names.allows("secret", Some(STORE), None));
-        assert_eq!(unified(&format!("1:cpu:/legacy\n0::{STORE}\n")), Some(STORE));
+        assert_eq!(
+            unified(&format!("1:cpu:/legacy\n0::{STORE}\n")),
+            Some(STORE)
+        );
         assert_eq!(unified("1:cpu:/legacy\n"), None);
     }
 

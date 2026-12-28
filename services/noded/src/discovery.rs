@@ -264,10 +264,9 @@ mod tests {
             f
         }
         fn txt(&mut self, fields: Vec<String>) {
-            self.records.insert(
-                (INSTANCE.into(), RecordType::TXT),
-                vec![RData::TXT(TXT::try_new(fields).unwrap())],
-            );
+            let txt = TXT::try_new(fields.into_iter().map(String::into_bytes)).unwrap();
+            let key = (INSTANCE.into(), RecordType::TXT);
+            self.records.insert(key, vec![RData::TXT(txt)]);
         }
     }
     impl Lookup for Fixture {
