@@ -960,9 +960,10 @@ impl Host {
                     .event(format!("{}.macros.finished", self.app), body);
             }
         }
+        let receiver = self.runtime.file_receiver();
+        self.windows.listen_for_drops(ctx, receiver);
         while self.runtime.has_capacity() {
-            let Some((key, event)) = self.windows.next_event(ctx, self.runtime.file_receiver())
-            else {
+            let Some((key, event)) = self.windows.next_event(ctx, receiver) else {
                 break;
             };
             match self.runtime.event(event.command, event.body) {

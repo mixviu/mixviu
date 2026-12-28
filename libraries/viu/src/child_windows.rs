@@ -199,16 +199,9 @@ impl Windows {
             }
         }
     }
-    // Called by the owner only when its runtime has room. Keep the native
-    // window key and pending accounting identical to a Bus drop.
-    pub(crate) fn next_event(
-        &mut self,
-        ctx: &egui::Context,
-        generation: u64,
-    ) -> Option<(String, Event)> {
-        if let Some(event) = self.take_one() {
-            return Some(event);
-        }
+    // Called on every pass, also while the app is busy: an offer is answered
+    // as it arrives, and only its event waits for room.
+    pub(crate) fn listen_for_drops(&self, ctx: &egui::Context, generation: u64) {
         for child in self.children.values() {
             let mut child = child.lock().unwrap();
             if generation != 0 && child.files.as_ref().is_none_or(|s| !s.live()) {
@@ -221,10 +214,25 @@ impl Windows {
             }
             if let Some(files) = &child.files {
                 files.set_receiver(generation);
-                if let Some(paths) = files.dropped_files(generation) {
-                    child.emit("viu.files.dropped".into(), json!({"paths":paths}), ctx);
-                    break;
-                }
+            }
+        }
+    }
+    // Called by the owner only when its runtime has room. Keep the native
+    // window key and pending accounting identical to a Bus drop.
+    pub(crate) fn next_event(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+    ) -> Option<(String, Event)> {
+        if let Some(event) = self.take_one() {
+            return Some(event);
+        }
+        for child in self.children.values() {
+            let mut child = child.lock().unwrap();
+            let files = child.files.as_ref();
+            if let Some(paths) = files.and_then(|f| f.dropped_files(generation)) {
+                child.emit("viu.files.dropped".into(), json!({"paths":paths}), ctx);
+                break;
             }
         }
         self.take_one()
