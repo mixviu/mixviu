@@ -307,7 +307,7 @@ fn intent($state,$input,$line_id=nil)
           contains(["ask","confirm_change","cancel_change","linked"],$value.choice)) then
         if $value.choice=="linked" then
           if $p.sendable==false or not $p.capable or $p.meta.left then return nil end
-          return {kind:"new",account:$p.account,to:$groups.member_addresses($p.meta),topic:$p.topic,parentId:$p.id}
+          return {kind:"new",account:$p.account,to:$groups.member_addresses($p.meta),topic:$groups.clean($p.topic),parentId:$p.id}
         end
         return {kind:$value.choice,memberId:$value.value.memberId,lineId:$line_id}
       end

@@ -447,7 +447,7 @@ fn chat_owner_membership($command,$args,$p)
   end
   if type($args.id)!="string" or $args.id!=$p.id or $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Name the selected account and open chat.") end
   if $command=="email.chat.add" and $p.meta.kind=="pair" then
-    chat_owner_update({kind:"new",account:$active,to:$owned_groups.member_addresses($p.meta),topic:$p.topic,parentId:$p.id})
+    chat_owner_update({kind:"new",account:$active,to:$owned_groups.member_addresses($p.meta),topic:$owned_groups.clean($p.topic),parentId:$p.id})
     return {rc:0,body:{form:true}}
   end
   if not $owned_groups.can_change($p) then return wire_refuse("DISABLED","Open a group and finish any pending change.") end

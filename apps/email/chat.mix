@@ -218,8 +218,8 @@ fn submit($p,$enabled,$e,$now)
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
   if trim($text)=="" and len($files)==0 then return $p end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
+  if $p.group then $p.sent_files=$p.files end
   if $p.id==nil and $p.group then
-    $p.start_files=$p.files
     $target.to=$p.recipients
     if $p.parentId!=nil then $target.parentId=$p.parentId end
   end
@@ -441,7 +441,7 @@ fn sent($p,$body)
   $leaving=$p.pending.leaving==true and $body.state!="failed"
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
-  $p.start_files=nil
+  $p.sent_files=nil
   $p.mutation=nil
   $line={seq:$body.seq,id:$body.id,lineId:$body.lineId,mine:true,state:$body.state,
     text:$p.pending.text,files:$p.pending.files,at_ms:$p.pending.at_ms}
@@ -517,8 +517,6 @@ fn refused($p,$q,$code)
       -- keep its exact request instead, including the original line ID.
       $p.start_note=$groups.lookup_note($code)
       $p=$groups.take_back($p)
-      $p.files=concat($p.start_files ?? [],$p.files)
-      $p.start_files=nil
     elif $p.pending.membership and $p.pending.local_only then
       $p=$groups.tell($p,$groups.lookup_note($code))
       $p.pending=nil

@@ -48,6 +48,8 @@ fn group_fields($line,$group=nil)
   if $group!=nil then need($group==$present) end
   if not $present then return end
   need(person_ok($line.from))
+  -- A change that wasn’t made is no change.
+  need($line.reason==nil or (string_ok($line.reason,4096) and $line.event==nil))
   if $line.event!=nil then
     $event=$line.event
     need(type($event)=="map" and (($event.add!=nil)!=($event.remove!=nil)))

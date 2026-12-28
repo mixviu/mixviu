@@ -2,6 +2,7 @@
 -- host: viu
 -- Refusals, bare receipts and words other people choose.
 include "chat-group-owner-fixture.mix"
+$pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
 $shape=require("chat-shape.mix")
 $view=require("chat-view.mix")
 fn texts()
@@ -71,11 +72,37 @@ equal(chat_owner_info().left,true)
 equal(show_chat().editor.properties.enabled,false)
 equal(show_chat().editor.initial,"Not yet sent\nNext")
 
+-- Its files as well, once, whether or not the line got an answer.
+$file={id:1,path:"/tmp/plan.pdf",state:"ready",file:{name:"plan.pdf",type:"application/pdf",size:3,blob:"b3:"..repeat("a",64)}}
+fn send_file($id)
+  global $chat_state
+  load_chat(merge($group,{id:$id}))
+  $chat_state.files_enabled=true
+  $chat_state.panes[$chat_state.active].files=[$file]
+  click_chat("editor","With a file","set")
+  click_chat("send")
+  equal(latest().args.files[0].name,"plan.pdf")
+  equal(chat_owner_pane().files,[])
+end
+send_file("f1")
+refuse("LEFT")
+equal(chat_owner_pane().files,[$file])
+equal(chat_owner_pane().draft,"With a file")
+send_file("f2")
+chat_owner_answer(latest(),nil)
+equal(chat_owner_pane().files,[])
+chat_owner_update({kind:"event",account:"local",chatId:"f2",what:"chat"})
+respond({chatId:"f2",pages:[],meta:{list:[merge($group,{id:"f2",left:true,members:[]})]}})
+equal(chat_owner_info().left,true)
+equal(chat_owner_pane().files,[$file])
+equal(chat_owner_pane().draft,"With a file")
+
 -- A change that maild has filed and not made yet has no copies.
 $page=fn($line)=$shape.page(page_of([$line]),{chatId:"g",limit:1},true)
 $asked=merge($mine,{text:"",event:{add:[$bob]},copies:nil})
 $page($asked)
-for $bad in [merge($asked,{event:nil}),merge($asked,{state:"delivered"})]
+for $bad in [merge($asked,{event:nil}),merge($asked,{state:"delivered"}),
+    merge($mine,{reason:"Full",event:{add:[$bob]}}),merge($mine,{reason:{}})]
   $refused=false
   try $page($bad) catch $odd $refused=true end
   equal($refused,true)
@@ -94,6 +121,12 @@ equal(who("Young Lee"),"Young Lee")
 $odd=merge($group,{id:"odd",topic:"Lu\nnch\u{202e}"})
 load_chat($odd)
 equal(show_chat().topic.initial,"Lunch")
+click_chat("people")
+click_chat("lines",{choice:"linked",value:{}},"choose")
+equal(show_chat().new_topic.initial,"Lunch")
+load_chat(merge($pair,{topic:"Tr\nip"}))
+equal(command_chat("add",{id:"p"}).body.form,true)
+equal(show_chat().new_topic.initial,"Trip")
 $cells=fn($chat)=$view.rows("local",{ids:["e"],chats:{e:$chat}},[],fn($stamp)="Today")[0].cells
 equal($cells($odd)[0],"Lunch")
 equal($cells(merge($group,{topic:"\u{202e}"}))[0],"Chat")

@@ -62,12 +62,14 @@ end
 fn member($p,$id)
   return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
 end
--- Text that isn’t known to have arrived goes back into the box.
+-- Text and files that aren’t known to have arrived go back into the box.
 fn take_back($p)
   $line=$p.pending
   if $line!=nil and not any($p.lines,fn($old)=$old.mine and $old.lineId==$line.lineId) then
     $p.draft=join(filter([$line.text,$p.draft],fn($part)=($part ?? "")!=""),"\n")
+    if not $line.membership then $p.files=concat($p.sent_files ?? [],$p.files) end
   end
+  $p.sent_files=nil
   $p.pending=nil
   return $p
 end
