@@ -236,7 +236,7 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
             .with("path", shown)
             .with(
                 "hint",
-                "Only regular files open in the editor. Save what it sends to a file and open that.",
+                "Only regular files open in the editor. Choose a regular file.",
             ));
         }
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
