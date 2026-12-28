@@ -153,6 +153,12 @@ check("the chat is read again",(current().running ?? {}).op,"lines")
 answer({chatId:"c",lines:[line(1),line(2,"failed",why("mayHaveArrived"))],lastSeq:2,more:false})
 check("and the line stays",[title("line-2"),current().pending],["You · Stopped: it may have arrived",nil])
 
+-- The result of an action doesn’t hide that the chat is refused.
+open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"failed",why("tooLarge"))])
+go({kind:"discard"})
+answer(merge(row(3),{discard:"mayHaveArrived"}))
+check("both sentences",$scene.model($s).notice.initial,"The line may have arrived. "..$sentence)
+
 -- Retry forgets the old reason.
 open_chat([line(1),line(2,"failed",why("queueFull"))])
 go({kind:"retry"})
