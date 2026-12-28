@@ -6,7 +6,7 @@
 //! Exposes config, lifecycle, services, and topics as a uniform
 //! `PropTree`. Wired into the broker dispatch via `handle_props_command`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -20,6 +20,9 @@ use crate::subscription::SubscriptionBroker;
 
 #[path = "props/activity.rs"]
 mod activity;
+
+/// The roster leaf. Each of its notices carries `reregistered`.
+const REGISTERED: &str = "services.registered";
 
 /// SPEC 07 §7.1 — at most 10 events per second per path.
 const CHANGE_CAP_INTERVAL: Duration = Duration::from_millis(100);
@@ -46,6 +49,11 @@ pub struct NodedPropsSnapshot {
     pub started_at: String,
     pub uptime_s: u64,
     pub services_registered: Vec<String>,
+    /// Each registered name's `noded.registration_id`, read under the same
+    /// registry lock as `services_registered`. Never part of the property
+    /// tree: a `services.registered` notice says which names changed id
+    /// (`reregistered`) and never the ids themselves.
+    pub(crate) registration_ids: BTreeMap<String, String>,
     pub topics_active: u64,
     pub topics_snapshot_bytes: u64,
     pub(crate) activity: activity::Reading,
@@ -235,11 +243,29 @@ pub async fn collect(
     registry: &crate::noded::Registry,
     broker: &Arc<SubscriptionBroker>,
 ) -> NodedPropsSnapshot {
-    let services_registered: Vec<String> = {
+    // Names and ids under one lock: a `reregistered` list is judged against
+    // the roster it ships with.
+    let (services_registered, registration_ids) = {
         let r = registry.read().await;
-        let mut keys: Vec<String> = r.keys().cloned().collect();
-        keys.sort();
-        keys
+        let mut names: Vec<&String> = r.keys().collect();
+        names.sort();
+        (
+            names.iter().map(|name| (*name).clone()).collect(),
+            names
+                .iter()
+                .filter_map(|name| {
+                    Some((
+                        (*name).clone(),
+                        r[*name]
+                            .info
+                            .meta
+                            .get("noded.registration_id")?
+                            .as_str()?
+                            .to_owned(),
+                    ))
+                })
+                .collect(),
+        )
     };
 
     let (topics_active, topics_snapshot_bytes) = broker.props_summary().await;
@@ -251,9 +277,24 @@ pub async fn collect(
         started_at: started_iso.to_string(),
         uptime_s: started.elapsed().as_secs(),
         services_registered,
+        registration_ids,
         topics_active,
         topics_snapshot_bytes,
         activity: Default::default(),
+    }
+}
+
+/// The string names of a `services.registered` value.
+fn names(value: &PropValue) -> Vec<&str> {
+    match value {
+        PropValue::List(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                PropValue::String(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -274,17 +315,26 @@ pub fn parse_args(s: Option<&str>) -> Option<Json> {
 /// for that path, fired once the cap interval expires, so the last value
 /// of a burst always reaches watchers. Registry changes also invalidate
 /// snapshots read mid-burst, even when the burst returns to its first value.
+///
+/// A `services.registered` notice also carries `reregistered`: the names in
+/// `new` whose registration id differs from the one in the last notice sent
+/// (`published`). A restart that lands inside the cap leaves both lists
+/// alike; only the field shows it. See [`ChangeBus::publish_registered`].
 pub struct ChangeBus {
     me: Weak<ChangeBus>,
     broker: Arc<SubscriptionBroker>,
     sink_tx: mpsc::Sender<String>,
     activity: activity::Activity,
-    /// Lock order: `last` → `last_emit` → `trailing`, everywhere (a
-    /// caller may skip a lock but never take them out of order).
+    /// Lock order: `last` → `last_ids` → `last_emit` → `trailing` →
+    /// `published`, everywhere (a caller may skip a lock but never take
+    /// them out of order).
     /// `observe` holds `last` across swap, diff and emit so concurrent
     /// observations apply in cache order; otherwise a stale diff could
     /// overwrite a newer pending trailer.
     last: Mutex<Option<PropValue>>,
+    /// The ids of the last observed roster, so a name that registers again
+    /// under an unchanged roster still publishes.
+    last_ids: Mutex<BTreeMap<String, String>>,
     last_emit: Mutex<HashMap<String, Instant>>,
     /// Per-path trailing emit armed by a cap-suppressed change. At most
     /// one per path; later suppressed changes overwrite `new`.
@@ -294,17 +344,24 @@ pub struct ChangeBus {
     /// Pre-redacted snapshot stashed when `publish_world` is blocked by
     /// the 1 Hz cap. The drainer publishes it at the next allowed tick.
     pending_world: Mutex<Option<PropValue>>,
+    /// `{name: id}` as of the last `services.registered` notice sent, the
+    /// ids captured with that notice's `new`. Only `publish_registered`
+    /// touches it, under no await: `reregistered` is read from it and
+    /// `published` becomes the notice's ids in one go.
+    published: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 /// A deferred `props.changed` for one path. `old` is the value watchers
 /// last received, `new` the latest suppressed value. `generation` ties
-/// the entry to the one timer allowed to fire it.
+/// the entry to the one timer allowed to fire it. `ids` are the
+/// registration ids captured with `new`, for `services.registered` only.
 struct Trailer {
     generation: u64,
     path: PropPath,
     old: PropValue,
     new: PropValue,
     cause: String,
+    ids: BTreeMap<String, String>,
 }
 
 impl ChangeBus {
@@ -317,18 +374,24 @@ impl ChangeBus {
             sink_tx,
             activity: Default::default(),
             last: Mutex::new(None),
+            last_ids: Mutex::new(BTreeMap::new()),
             last_emit: Mutex::new(HashMap::new()),
             trailing: Mutex::new(HashMap::new()),
             trailer_gen: AtomicU64::new(0),
             last_world_publish: Mutex::new(None),
             pending_world: Mutex::new(None),
+            published: std::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
     /// Seed the cache without emitting events. Call once after the props
-    /// surface is fully constructed but before any mutations.
+    /// surface is fully constructed but before any mutations. The first
+    /// notice diffes against this roster, so `published` starts here too.
     pub async fn seed(&self, snapshot: &NodedPropsSnapshot) {
         *self.last.lock().await = Some(snapshot.base_snapshot_value());
+        *self.last_ids.lock().await = snapshot.registration_ids.clone();
+        *self.published.lock().unwrap_or_else(|p| p.into_inner()) =
+            snapshot.registration_ids.clone();
     }
 
     /// Count incoming routed messages once. Broker-originated notifications,
@@ -434,13 +497,24 @@ impl ChangeBus {
     /// cache. `cause` is logged in the event body. After all events fire,
     /// republish `world.noded` (capped at 1 Hz) so the retained snapshot
     /// stays fresh.
+    ///
+    /// A name that registers again keeps its name and takes a new id, so
+    /// the roster diffs clean. It still publishes, as a burst that
+    /// reverted does: holders of its state must read again.
     pub async fn observe(&self, snapshot: &NodedPropsSnapshot, cause: &str) {
         let new_val = snapshot.base_snapshot_value();
         // Held to the end of the emit loop: see the lock order on the struct.
         let mut last = self.last.lock().await;
         let old_val = last.replace(new_val.clone());
         let Some(old_val) = old_val else { return };
-        let diffs = props::diff(&old_val, &new_val);
+        let previous_ids = self.last_ids.lock().await.replace(snapshot.registration_ids.clone());
+        let ids_moved = previous_ids != snapshot.registration_ids;
+        let mut diffs = props::diff(&old_val, &new_val);
+        if ids_moved && !diffs.iter().any(|(path, _, _)| path.as_str() == REGISTERED) {
+            let path = PropPath::new(REGISTERED).unwrap();
+            let names = snapshot.get(&path).unwrap();
+            diffs.push((path, names.clone(), names));
+        }
         if diffs.is_empty() {
             return;
         }
@@ -448,6 +522,12 @@ impl ChangeBus {
         let now = Instant::now();
         let mut last_emit = self.last_emit.lock().await;
         let mut trailing = self.trailing.lock().await;
+        // Ids travel only with the roster they were captured with.
+        let captured = |path: &PropPath| {
+            (path.as_str() == REGISTERED)
+                .then(|| snapshot.registration_ids.clone())
+                .unwrap_or_default()
+        };
         for (path, old, new) in diffs {
             if snapshot
                 .describe(&path)
@@ -464,10 +544,12 @@ impl ChangeBus {
                 if let Some(t) = trailing.get_mut(path.as_str()) {
                     t.new = new;
                     t.cause = cause.to_string();
+                    t.ids = captured(&path);
                 } else {
                     let generation = self.trailer_gen.fetch_add(1, Ordering::Relaxed);
                     let key = path.as_str().to_string();
                     self.arm_trailer(key.clone(), generation, *prev_t + CHANGE_CAP_INTERVAL);
+                    let ids = captured(&path);
                     trailing.insert(
                         key,
                         Trailer {
@@ -476,6 +558,7 @@ impl ChangeBus {
                             old,
                             new,
                             cause: cause.to_string(),
+                            ids,
                         },
                     );
                 }
@@ -493,7 +576,12 @@ impl ChangeBus {
                 continue;
             }
             last_emit.insert(path.as_str().to_string(), now);
-            self.publish_changed(&path, &old, &new, cause).await;
+            if path.as_str() == REGISTERED {
+                self.publish_registered(&old, &new, cause, &snapshot.registration_ids)
+                    .await;
+            } else {
+                self.publish_changed(&path, &old, &new, cause).await;
+            }
         }
         drop(trailing);
         drop(last_emit);
@@ -533,8 +621,12 @@ impl ChangeBus {
             return;
         }
         last_emit.insert(key.to_string(), Instant::now());
-        self.publish_changed(&t.path, &t.old, &t.new, &t.cause)
-            .await;
+        if t.path.as_str() == REGISTERED {
+            self.publish_registered(&t.old, &t.new, &t.cause, &t.ids).await;
+        } else {
+            self.publish_changed(&t.path, &t.old, &t.new, &t.cause)
+                .await;
+        }
     }
 
     async fn publish_changed(
@@ -544,6 +636,61 @@ impl ChangeBus {
         new: &PropValue,
         cause: &str,
     ) {
+        self.publish_event(
+            path,
+            old,
+            new,
+            cause,
+            props::publish::build_props_changed_message(path, old, new, cause),
+        )
+        .await;
+    }
+
+    /// A `services.registered` notice carries top-level `reregistered`:
+    /// every name in `new`, sorted, whose id in `ids` differs from the one
+    /// in the last notice sent, and `[]` when none. `published` then
+    /// becomes `ids`, so the next notice repeats no name. A name absent
+    /// from `published` arrived and is not listed; one absent from `new`
+    /// left. `ids` were captured with `new` (in the same registry read, or
+    /// held by the trailer that fires), never read live here.
+    async fn publish_registered(
+        &self,
+        old: &PropValue,
+        new: &PropValue,
+        cause: &str,
+        ids: &BTreeMap<String, String>,
+    ) {
+        let mut again: Vec<String> = {
+            let mut published = self.published.lock().unwrap_or_else(|p| p.into_inner());
+            let mut again = Vec::new();
+            for name in names(new) {
+                if published.get(name).is_some_and(|before| ids.get(name) != Some(before)) {
+                    again.push(name.to_owned());
+                }
+            }
+            *published = ids.clone();
+            again
+        };
+        again.sort();
+        let path = PropPath::new(REGISTERED).unwrap();
+        let event = props::publish::build_props_changed_message_with(
+            &path,
+            old,
+            new,
+            cause,
+            &[("reregistered", Json::Array(again.into_iter().map(Json::String).collect()))],
+        );
+        self.publish_event(&path, old, new, cause, event).await;
+    }
+
+    async fn publish_event(
+        &self,
+        path: &PropPath,
+        old: &PropValue,
+        new: &PropValue,
+        cause: &str,
+        event: bus::wire::BusMessage,
+    ) {
         if path.as_str().starts_with("services.") {
             tracing::debug!(
                 %path,
@@ -552,7 +699,6 @@ impl ChangeBus {
                 "publishing registry invalidation"
             );
         }
-        let event = props::publish::build_props_changed_message(path, old, new, cause);
 
         match self
             .broker
@@ -589,6 +735,7 @@ mod tests {
             started_at: "2026-01-01T00:00:00Z".to_string(),
             uptime_s: 0,
             services_registered: Vec::new(),
+            registration_ids: BTreeMap::new(),
             topics_active: 0,
             topics_snapshot_bytes: 0,
             activity: Default::default(),

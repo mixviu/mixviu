@@ -6598,7 +6598,8 @@ async fn handle_noded_command(
             };
             // Broker-owned incarnation, stable until this name registers
             // again. Names and second-resolution timestamps cannot reveal a
-            // restart hidden in a coalesced services.registered delivery.
+            // restart hidden in a coalesced services.registered delivery;
+            // that notice's `reregistered` list can, and carries no id.
             info.meta.insert(
                 "noded.registration_id".into(),
                 serde_json::json!(format!("{:032x}", rand::random::<u128>())),
