@@ -23,3 +23,21 @@ async fn former_member_gets_the_same_refusal_for_every_target() {
         assert_eq!(f.refuse(a, change(&id, kind, &target)).await, expected);
     }
 }
+
+#[tokio::test]
+async fn pair_add_refuses_either_participant() {
+    let f = Fixture::new().await;
+    let [a, b, c, _, _, _] = f.six();
+    let id = f.send(a, start(BOB, "private")).await["chatId"].clone();
+    for add in [json!([BOB]), json!([C, BOB]), json!([ALICE])] {
+        let mut args = say(&id, "");
+        args["add"] = add;
+        assert_eq!(
+            f.refuse(a, args).await["description"],
+            Refusal::InvalidGroup.to_string()
+        );
+    }
+    assert_eq!(f.history(a, &id).await.len(), 1);
+    assert_eq!(f.history(b, &id).await.len(), 1);
+    assert!(f.store_items(c).is_empty());
+}
