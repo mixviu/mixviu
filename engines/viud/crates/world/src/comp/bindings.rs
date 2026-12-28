@@ -641,14 +641,12 @@ pub fn menu_key(
     if chord && key(lp, keycode, pressed, keysym, modifiers) {
         return true;
     }
-    let passes = pressed
-        && !was_swallowed
-        && lp
-            .inner
-            .comp
-            .bindings
-            .state()
-            .is_some_and(|state| state.passes_window_menu(keysym, &policy_modifiers(modifiers)));
+    let passes =
+        pressed
+            && !was_swallowed
+            && lp.inner.comp.bindings.state().is_some_and(|state| {
+                state.passes_window_menu(keysym, &policy_modifiers(modifiers))
+            });
     if passes {
         // Marked first: the close gives the window its keyboard back, and the
         // key that is down now is not one that client may hear of.

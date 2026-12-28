@@ -1554,7 +1554,10 @@ fn window_menu_key_lets_the_agent_stop_through() {
     m.f.motion("agent", "a", 40, 90);
     assert!(!agent(&m).is_null());
     m.open();
-    assert!(!agent(&m).is_null(), "the menu alone does not stop the agent");
+    assert!(
+        !agent(&m).is_null(),
+        "the menu alone does not stop the agent"
+    );
     let codes = m.f.a.state.key_codes.len();
     m.key("Super_L", "press");
     m.key("Control_L", "press");
@@ -1645,6 +1648,16 @@ fn window_menu_key_gives_the_focus_back_after_a_lock() {
     m.key("8", "tap");
     m.f.pump_for(60);
     assert_eq!(m.f.a.state.key_codes[codes..], [9, 9]);
+
+    // The same when the lock is given up before anybody saw it.
+    m.open();
+    m.f.b.give_up_lock();
+    m.expect(false);
+    m.f.pump_for(60);
+    assert_eq!(m.focused(), m.window["id"]);
+    m.key("8", "tap");
+    m.f.pump_for(60);
+    assert_eq!(m.f.a.state.key_codes[codes..], [9, 9, 9, 9]);
 }
 
 #[test]
