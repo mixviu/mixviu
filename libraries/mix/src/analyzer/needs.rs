@@ -678,7 +678,9 @@ impl Collector {
                     self.block_value(&clause.body);
                 }
             }
-            StmtKind::Address { body, .. } => self.block_value(body),
+            StmtKind::Address { body, .. } | StmtKind::Provide { body, .. } => {
+                self.block_value(body);
+            }
             StmtKind::Chain { left, right, .. } => {
                 self.block_value(std::slice::from_ref(&**left));
                 self.block_value(std::slice::from_ref(&**right));
@@ -908,6 +910,12 @@ impl Collector {
                 let addressed = std::mem::replace(&mut self.addressed, true);
                 self.stmts(body);
                 self.addressed = addressed;
+            }
+            // The body runs in place. A faked call still counts as the real one:
+            // only tests hold a `provide`.
+            StmtKind::Provide { fakes, body } => {
+                self.expr(fakes);
+                self.stmts(body);
             }
             // Registering runs nothing: a message starts the body later.
             StmtKind::On { command, body, .. } => {
