@@ -309,10 +309,10 @@ mod tests {
                 eval.set_serve_runtime(Rc::new(Service));
                 eval.execute_script_source(
                     r#"
-$result = nil
+$answer_seen = nil
 on worker.terminal
-  global $result
-  $result = $event.args.data.answer
+  global $answer_seen
+  $answer_seen = $event.args.data.answer
 end
 "#,
                 )
@@ -329,7 +329,7 @@ end
                     .unwrap();
                 finish.await.unwrap();
                 assert!(matches!(
-                    eval.get_global("result"),
+                    eval.get_global("answer_seen"),
                     Some(crate::value::Value::Number(42.0))
                 ));
             })
