@@ -276,9 +276,11 @@ async fn node_budget_counts_every_call() -> Result<()> {
     let empty = json!({"v":1,"kind":"pair"});
     let unknown = json!({"v":1,"kind":"pair","address":"missing@beta.example.com",
         "from":{"key":me,"email":A}});
+    // The two servers greeted each other: leave that out of the minute.
+    fs::write(b.root.join("clock"), "120000")?;
     for i in 0..600 {
         if i == 1 {
-            fs::write(b.root.join("clock"), "50000")?;
+            fs::write(b.root.join("clock"), "170000")?;
         }
         let (command, body, expected) = match i % 10 {
             0 => (PERSON, unknown.clone(), "unavailable"),
@@ -294,12 +296,12 @@ async fn node_budget_counts_every_call() -> Result<()> {
         sleep(Duration::from_millis(5)).await;
     }
     for (offset, command, expected) in [
-        (50000, PERSON, "rate"),
-        (50000, LINE, "rate"),
-        (50000, HELLO, "rate"),
-        (50000, WITHDRAW, "rate"),
-        (61000, PERSON, "unavailable"),
-        (61000, PERSON, "rate"),
+        (170000, PERSON, "rate"),
+        (170000, LINE, "rate"),
+        (170000, HELLO, "rate"),
+        (170000, WITHDRAW, "rate"),
+        (181000, PERSON, "unavailable"),
+        (181000, PERSON, "rate"),
     ] {
         fs::write(b.root.join("clock"), offset.to_string())?;
         let refusal = peer
