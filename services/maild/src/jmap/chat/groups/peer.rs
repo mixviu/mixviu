@@ -10,6 +10,8 @@ use crate::props::chat_neighbours::Rule;
 use std::sync::{Weak, RwLock};
 use tokio::sync::OnceCell;
 
+mod send;
+
 #[derive(Default)]
 pub(crate) struct Peers {
     session: RwLock<Weak<Session>>,

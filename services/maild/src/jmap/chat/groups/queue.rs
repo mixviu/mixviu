@@ -464,7 +464,7 @@ impl Home {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.read_chat(*account,|db|{
             let mut stmt=db.prepare_cached(
-                "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash
+                "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash,c.peer_key
                  FROM mail_chat_copies q JOIN mail_chats c USING(chat_id)
                  JOIN mail_chat_line_info i USING(chat_id,seq)
                  JOIN mail_chat_lines l USING(chat_id,seq)
@@ -474,7 +474,7 @@ impl Home {
             let Some(r)=rows.next().map_err(sql)? else{return Ok(None)};
             let seq=r.get(1).map_err(sql)?;
             Ok(Some(Parcel{
-                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:String::new()},
+                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:r.get(8).map_err(sql)?},
                 seq,actor:serde_json::from_str(&r.get::<_,String>(2).map_err(sql)?).map_err(sql)?,
                 sent:r.get(3).map_err(sql)?,revision:r.get(4).map_err(sql)?,
                 event:r.get::<_,Option<String>>(5).map_err(sql)?.as_deref().map(serde_json::from_str).transpose().map_err(sql)?,
@@ -486,6 +486,16 @@ impl Home {
 
     fn drain(&self, route: &Route) -> Result<bool> {
         let (account, id, key) = route;
+        if key.contains('@') {
+            let mut quiet = false;
+            while let Some(p) = self.oldest(route)? {
+                if self.forward(*account, key, &p.chat, p.seq, &p.actor, &p.sent, p.hash.as_deref(), quiet)? {
+                    return Ok(true);
+                }
+                quiet = true;
+            }
+            return Ok(false);
+        }
         loop {
             let _delivery = self
                 .store

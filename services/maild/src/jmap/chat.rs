@@ -182,6 +182,8 @@ fn invalid(description: &str) -> SetError {
 /// A refused line. Only a fault in `files` names its property.
 #[derive(Debug, serde::Serialize)]
 pub(super) struct Refused {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Value>,
     #[serde(flatten)]
     error: SetError,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +193,7 @@ pub(super) struct Refused {
 impl From<SetError> for Refused {
     fn from(error: SetError) -> Self {
         Self {
+            reason: None,
             error,
             properties: None,
         }
@@ -200,9 +203,14 @@ impl From<SetError> for Refused {
 fn refused(err: anyhow::Error) -> Refused {
     let files = matches!(
         err.downcast_ref(),
-        Some(Refusal::Files | Refusal::DifferentFiles)
+        Some(Refusal::Files | Refusal::DifferentFiles | Refusal::RemoteFiles)
     );
     Refused {
+        reason: match err.downcast_ref::<Refusal>() {
+            Some(Refusal::Peer(code,node)) => Some(serde_json::json!({"code":code,"node":node})),
+            Some(Refusal::RemoteFiles) => Some(serde_json::json!({"code":"remoteFiles"})),
+            _ => None,
+        },
         error: classify(err),
         properties: files.then_some(["files"]),
     }

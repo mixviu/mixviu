@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+
+impl Home {
+    fn call_peer(&self, node: &str, command: &str, mut body: Value) -> Result<Value,&'static str> {
+        let rule = self.rule();
+        if !rule.neighbours.contains(node) { return Err("removed"); }
+        let session = self.store.groups.peers.session.read().unwrap().upgrade().ok_or("away")?;
+        body["v"] = json!(1);
+        body["kind"] = json!("pair");
+        tokio::runtime::Handle::current().block_on(async {
+            let local = session.identity().await.ok_or("policy")?;
+            if !local.enforce || local.node == node { return Err("notAllowed"); }
+            let target = format!("maild.{node}");
+            let request = session.bus.client().call_typed(&target, command, body);
+            match tokio::time::timeout(Duration::from_secs(2),request).await {
+                Ok(Ok(::bus::PortReply::Ok {value,..})) => Ok(value),
+                Ok(Ok(::bus::PortReply::AppError {message,..})) => {
+                    let message = message.to_ascii_lowercase();
+                    Err(if message.contains("unavailable") { "unavailable" }
+                        else if message.contains("unknown") || message.contains("update") { "update" }
+                        else if message.contains("later") || message.contains("work_limit") { "later" }
+                        else if message.contains("not_allowed") || message.contains("policy") || message.contains("allow") || message.contains("neighbour") || message.contains("service\"") || message.contains("account") { "notAllowed" }
+                        else { "away" })
+                }
+                _ => Err("away")
+            }
+        })
+    }
+
+    pub(in crate::jmap::chat) fn find_person(&self, sender:&Member, address:&str, key:Option<&str>) -> Result<Person> {
+        let rule = self.rule();
+        let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
+        if !self.policy(&sender.address,address)? || sender.locked || !crate::submission_guard::recipients_allowed(sender.allowed.as_deref(), &[address.to_owned()])? {
+            return Err(Refusal::Recipient.into());
+        }
+        let known = {
+            let db = self.conn()?;
+            db.prepare_cached("SELECT full_key,name FROM chat_people WHERE address=?1 AND (?2 IS NULL OR full_key=?2)
+                AND coalesce(last_answer,'') NOT IN ('gone','notAllowed') ORDER BY answered_at DESC")?
+                .query_map(params![address,key],|r|Ok(Person{key:r.get(0)?,email:address.into(),name:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for p in known {
+            if key.is_some() || self.store.read_chat(sender.account,|db|db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE peer_key=?1)",[&p.key],|r|r.get::<_,bool>(0)).map_err(sql))? {
+                return Ok(p);
+            }
+        }
+        if key.is_some() { return Err(Refusal::Recipient.into()); }
+        let mut from = Person::from(sender);
+        from.key = full_key(&sender.key,&sender.address);
+        let reply = self.call_peer(node,"maild.peer.person",json!({"address":address,"from":from})).map_err(|code| {
+            if code=="unavailable" { Refusal::Recipient } else { Refusal::Peer(code.into(),node.into()) }
+        })?;
+        let p = Person {
+            key:reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),
+            email:address.into(),name:reply["name"].as_str().map(str::to_owned)
+        };
+        if !valid_sender(&p,node,&rule) { return Err(Refusal::Recipient.into()); }
+        remember(&*self.conn()?,&p)?;
+        Ok(p)
+    }
+
+    pub(in crate::jmap::chat::groups) fn send_pair(&self,account:i32,value:&Value,hash:&str)->Result<Option<String>> {
+        let rule = self.rule();
+        if rule.neighbours.is_empty() { return Ok(None); }
+        let (existing,address) = if let Some(address) = value["to"].as_str() {
+            let address=address.to_ascii_lowercase();
+            if !rule.node(domain(&address)).is_some_and(|n|rule.neighbours.contains(n)) { return Ok(None); }
+            (None,address)
+        } else {
+            let Some(id)=value["id"].as_str() else { return Ok(None) };
+            let Some(chat)=self.store.chat(account,id)?.filter(|c|c.peer_key.contains('@')) else { return Ok(None) };
+            let address=self.conn()?.query_row("SELECT address FROM chat_people WHERE full_key=?1",[&chat.peer_key],|r|r.get::<_,String>(0))?;
+            (Some(chat),address)
+        };
+        let request:Request=serde_json::from_value(value.clone()).map_err(|_|Refusal::Recipient)?;
+        let (text,topic,line,files) = match request {
+            Request::Existing(a)=>(a.text,existing.as_ref().ok_or(Refusal::Recipient)?.topic.clone(),a.line_id,a.files),
+            Request::Start(a)=>(a.text,a.topic,a.line_id,a.files),
+        };
+        if !files.is_null() && files!=json!([]) { return Err(Refusal::RemoteFiles.into()); }
+        if text.is_empty() || text.len()>MAX_TEXT_BYTES || topic.chars().count()>MAX_TOPIC_CHARS { return Err(Refusal::TooLarge.into()); }
+        email::header_value(&topic).map_err(|_|Refusal::Recipient)?;
+        let line=line.to_string();
+        let sender=member(&*self.conn()?,"id",account)?.ok_or(Refusal::Recipient)?;
+        let peer=self.find_person(&sender,&address,existing.as_ref().map(|c|c.peer_key.as_str()))?;
+        let _lane=self.store.groups.lane(account);
+        if let Some((id,old))=self.prior(account,&line)? {
+            if old!=hash {return Err(Refusal::DifferentRequest.into());}
+            return Ok(Some(id));
+        }
+        if member(&*self.conn()?,"id",account)?.as_ref()!=Some(&sender) || !self.policy(&sender.address,&address)? { return Err(Refusal::Recipient.into()); }
+        let mut actor=Person::from(&sender);
+        actor.key=full_key(&sender.key,&sender.address);
+        let chat=existing.unwrap_or_else(||Chat {
+            id: if topic.is_empty(){standing_id(&actor.key,&peer.key)}else{Uuid::new_v4().to_string()},
+            peer_key:peer.key.clone(),topic
+        });
+        let raw=compose(&sender,&remote_member(&peer),&chat.topic,&text,&[])?;
+        let now=datetime::Utc::now().timestamp_millis();
+        let mut message=import(self.store.put_blob(&raw)?,&parse(&raw)?,now);
+        message.flags=Flags(Flags::SEEN);
+        let stamp=Stamp{sender:&actor,sent_id:&line,parent:None,change:None,request:Some(hash),revision:Some(0)};
+        let to=Audience{revision:0,people:vec![peer]};
+        let slot=reserve(&self.db,account,now)?;
+        checkpoint("checked");
+        let filed=self.store.file_line(account,sender.quota,&chat,&line,&message,&[],true,|db,seq|{
+            stamp.write(db,&chat.id,seq,account)?;
+            enqueue(db,&chat.id,seq,&to)?;
+            db.execute("INSERT INTO mail_chat_attempts(chat_id,seq,member_key,reason)
+                SELECT chat_id,seq,member_key,CASE state WHEN 'dropped' THEN 'queueFull' ELSE 'queued' END
+                FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",params![chat.id,seq]).map_err(sql)?;
+            Ok(())
+        });
+        if let Err(e)=filed {
+            self.conn()?.execute("DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",params![slot,account,now])?;
+            return Err(e);
+        }
+        checkpoint("filed");
+        Ok(Some(chat.id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::jmap::chat::groups) fn forward(&self,account:i32,key:&str,chat:&Chat,seq:i64,actor:&Person,sent:&str,hash:Option<&str>,quiet:bool)->Result<bool>{
+        anyhow::ensure!(key==chat.peer_key);
+        let rule=self.rule();
+        let node=rule.node(domain(key)).unwrap_or_default();
+        let set=account_id_to_setid(account);
+        let id=&chat.id;
+        let sender=member(&*self.conn()?,"id",account)?;
+        let stop=if !rule.neighbours.contains(node) {Some("removed")}
+            else if hash.is_none(){Some("deleted")}
+            else if !sender.as_ref().is_some_and(|s|full_key(&s.key,&s.address)==actor.key && !s.locked) || !self.policy(&actor.email,key)? {Some("notAllowed")}
+            else {None};
+        let body=if let Some(hash)=hash.filter(|_|stop.is_none()) {
+            let blob=mds::blob::from_hex(hash).ok_or_else(||anyhow!("bad message hash"))?;
+            let raw=self.store.mds().get_blob(&blob)?;
+            let parsed=parse(&raw)?;
+            let text=parsed.body_text(0).ok_or_else(||anyhow!("missing text"))?;
+            let time=self.store.read_chat(account,|db|db.query_row("SELECT received_at FROM item JOIN mail_chat_lines ON item.id=item_id WHERE chat_id=?1 AND seq=?2",
+                params![id,seq],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
+            json!({"chat":id,"to":[key],"line":{"id":sent,"from":actor,"text":text,"topic":chat.topic,"time":time,"quiet":quiet}})
+        } else {Value::Null};
+        let flight=self.store.with_mail_tx(account,false,&set,|tx|{
+            tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4
+                WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND EXISTS(
+                 SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND state='waiting') RETURNING flight",
+                params![id,key,seq,stop.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql)
+        })?;
+        let Some(flight)=flight else{return Ok(false)};
+        checkpoint("flight");
+        let reply=match stop {
+            Some(code)=>Err(code),
+            None=>self.call_peer(node,"maild.peer.line",body)
+        };
+        checkpoint("receipt");
+        let (state,reason)=match &reply {
+            Ok(reply) if reply["to"][0]["key"]==key && reply["revision"]==0 => {
+                let to=&reply["to"][0];
+                (to["state"].as_str().unwrap_or("later"),to["reason"].as_str().unwrap_or("invalid"))
+            }
+            Err(code) if stop.is_some() || *code=="removed"=>("dropped",*code),
+            Err(code)=>("later",*code),
+            _=>("later","update")
+        };
+        if matches!(state,"gone"|"dropped") && matches!(reason,"gone"|"notAllowed"){
+            self.conn()?.execute("UPDATE chat_people SET last_answer=?2 WHERE full_key=?1",params![key,reason])?;
+        }
+        let waiting=!matches!(state,"filed"|"dropped"|"gone");
+        self.store.with_mail_tx(account,false,&set,|tx|{
+            let db=tx.tx();
+            if db.execute("UPDATE mail_chat_attempts SET flight=NULL,reason=?5 WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND flight=?4",
+                params![id,key,seq,flight,reason]).map_err(sql)?==0 {return Ok(());}
+            if state=="filed" {
+                for table in ["mail_chat_copies","mail_chat_attempts"] {
+                    db.execute(&format!("DELETE FROM {table} WHERE chat_id=?1 AND member_key=?2 AND seq=?3"),params![id,key,seq]).map_err(sql)?;
+                }
+            }else if !waiting{
+                db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,seq,state]).map_err(sql)?;
+            }
+            progress(db,id,seq)
+        })?;
+        checkpoint("settled");
+        Ok(waiting)
+    }
+}

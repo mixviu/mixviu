@@ -302,6 +302,8 @@ pub(super) fn finish_mutations(
 
 #[derive(Debug)]
 pub(crate) enum Refusal {
+    RemoteFiles,
+    Peer(String,String),
     Recipient,
     Discarded,
     OlderLine,
@@ -323,6 +325,8 @@ pub(crate) enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::RemoteFiles => "remoteFiles",
+            Self::Peer(code,_) => code,
             Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
@@ -835,7 +839,7 @@ impl SqliteMailStore {
             ).map_err(sql)? {
                 return Ok(Ok(None));
             }
-            if mine && !group && blocked(tx.tx(), &chat.id)? {
+            if mine && !group && !chat.peer_key.contains('@') && blocked(tx.tx(), &chat.id)? {
                 return Ok(Err(Refusal::Blocked));
             }
             let size = self.mds.blob_size(&message.blob)?;
