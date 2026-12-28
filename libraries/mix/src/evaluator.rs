@@ -6415,7 +6415,10 @@ impl Evaluator {
     /// keep dispatching local native events.
     #[cfg(feature = "native-workers")]
     pub async fn drain_native_workers(&mut self) {
-        self.globals.borrow().bus_admission_closed.send_replace(true);
+        self.globals
+            .borrow()
+            .bus_admission_closed
+            .send_replace(true);
         let (workers, queue) = {
             let globals = self.globals.borrow();
             let Some(workers) = globals.native_events.workers.clone() else {
@@ -6433,7 +6436,12 @@ impl Evaluator {
                 .store(false, Ordering::Relaxed);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
             enum DrainArrival {
-                Worker(Option<(IncomingEvent, Option<crate::native_workers::TerminalDelivery>)>),
+                Worker(
+                    Option<(
+                        IncomingEvent,
+                        Option<crate::native_workers::TerminalDelivery>,
+                    )>,
+                ),
                 Native(MixResult<IncomingEvent>),
             }
             let drain = async {
@@ -6455,7 +6463,9 @@ impl Evaluator {
                     worker_first = !worker_first;
                     match arrival {
                         DrainArrival::Worker(record) => {
-                            let Some((event, terminal)) = record else { break };
+                            let Some((event, terminal)) = record else {
+                                break;
+                            };
                             self.dispatch_worker_event(event, terminal).await?;
                         }
                         DrainArrival::Native(event) => self.dispatch_event(event?).await?,
@@ -7454,11 +7464,7 @@ impl Evaluator {
             // The `Rc` keeps the handler alive while the future is
             // suspended; nothing on the shared globals is held across
             // the yield point.
-            let bus_receive = if bus_closed {
-                None
-            } else {
-                self.bus_receive()
-            };
+            let bus_receive = if bus_closed { None } else { self.bus_receive() };
             let native = self.globals.borrow().native_events.queue.clone();
             #[cfg(feature = "native-workers")]
             let workers = self.globals.borrow().native_events.workers.clone();
@@ -20319,7 +20325,8 @@ mod invocation_reply_tests {
     struct RecordingReplyHandler {
         generations: RefCell<Vec<(u64, bool)>>,
         incoming_polls: Cell<usize>,
-        incoming: Option<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<super::IncomingEvent>>>,
+        incoming:
+            Option<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<super::IncomingEvent>>>,
         /// One entry per `reply()` invocation.
         calls: RefCell<Vec<RecordedReply>>,
         /// When `true`, `reply()` returns an error before recording the
@@ -20487,10 +20494,15 @@ mod invocation_reply_tests {
         send.send(super::IncomingEvent {
             generation: 1,
             command: "fixture.request".into(),
-            headers: [("type".into(), "request".into()), ("id".into(), "pending".into())].into(),
+            headers: [
+                ("type".into(), "request".into()),
+                ("id".into(), "pending".into()),
+            ]
+            .into(),
             body: "{}".into(),
             caller: None,
-        }).unwrap();
+        })
+        .unwrap();
         // Both the admission change and request are ready on this poll.
         // The sleep remains pending, but must release its receive loan.
         assert!(futures_util::poll!(&mut sleep).is_pending());
@@ -20499,13 +20511,17 @@ mod invocation_reply_tests {
 
         let mut replacement = super::Evaluator::new();
         replacement.set_bus_handler(bus.clone());
-        replacement.execute_script_source("on fixture.request\n  reply(0, \"new\")\n  quit()\nend")
+        replacement
+            .execute_script_source("on fixture.request\n  reply(0, \"new\")\n  quit()\nend")
             .await
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), replacement.run_event_pump())
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            replacement.run_event_pump(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let calls = bus.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].body, "new");
@@ -20516,44 +20532,61 @@ mod invocation_reply_tests {
     async fn retiring_terminal_can_wait_for_native_event_during_progress_flood() {
         use serde_json::json;
 
-        tokio::task::LocalSet::new().run_until(async {
-            let mut eval = super::Evaluator::new();
-            eval.globals.borrow_mut().native_events.workers = Some(Default::default());
-            let registrar = eval.worker_registrar().unwrap();
-            let terminal = registrar.register().unwrap();
-            let flooding = registrar.register().unwrap();
-            assert!(terminal.finish(json!({"wait": true})));
-            assert!(flooding.progress(json!(0)));
-            let flooding = Rc::new(RefCell::new(Some(flooding)));
-            let requested = Rc::new(Cell::new(false));
-            let progress_after_request = Rc::new(Cell::new(0));
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut eval = super::Evaluator::new();
+                eval.globals.borrow_mut().native_events.workers = Some(Default::default());
+                let registrar = eval.worker_registrar().unwrap();
+                let terminal = registrar.register().unwrap();
+                let flooding = registrar.register().unwrap();
+                assert!(terminal.finish(json!({"wait": true})));
+                assert!(flooding.progress(json!(0)));
+                let flooding = Rc::new(RefCell::new(Some(flooding)));
+                let requested = Rc::new(Cell::new(false));
+                let progress_after_request = Rc::new(Cell::new(0));
 
-            let queue = eval.globals.borrow().native_events.queue.clone();
-            let requested_event = requested.clone();
-            eval.register("proof_request_exit", super::sync_ext(move |_| {
-                requested_event.set(true);
-                queue.child(json!({"pid": 1}));
-                Ok(Value::Nil)
-            }));
-            let refilling = flooding.clone();
-            let count = progress_after_request.clone();
-            eval.register("proof_refill_progress", super::sync_ext(move |_| {
-                if let Some(worker) = refilling.borrow().as_ref() {
-                    // Refill before returning to the pump, keeping this
-                    // source ready on every selection until proc.exited.
-                    assert!(worker.progress(json!(1)));
-                    if requested.get() {
-                        count.set(count.get() + 1);
-                    }
-                }
-                Ok(Value::Nil)
-            }));
-            eval.register("proof_finish_flood", super::sync_ext(move |_| {
-                assert!(flooding.borrow_mut().take().unwrap().finish(json!({"wait": false})));
-                Ok(Value::Nil)
-            }));
+                let queue = eval.globals.borrow().native_events.queue.clone();
+                let requested_event = requested.clone();
+                eval.register(
+                    "proof_request_exit",
+                    super::sync_ext(move |_| {
+                        requested_event.set(true);
+                        queue.child(json!({"pid": 1}));
+                        Ok(Value::Nil)
+                    }),
+                );
+                let refilling = flooding.clone();
+                let count = progress_after_request.clone();
+                eval.register(
+                    "proof_refill_progress",
+                    super::sync_ext(move |_| {
+                        if let Some(worker) = refilling.borrow().as_ref() {
+                            // Refill before returning to the pump, keeping this
+                            // source ready on every selection until proc.exited.
+                            assert!(worker.progress(json!(1)));
+                            if requested.get() {
+                                count.set(count.get() + 1);
+                            }
+                        }
+                        Ok(Value::Nil)
+                    }),
+                );
+                eval.register(
+                    "proof_finish_flood",
+                    super::sync_ext(move |_| {
+                        assert!(
+                            flooding
+                                .borrow_mut()
+                                .take()
+                                .unwrap()
+                                .finish(json!({"wait": false}))
+                        );
+                        Ok(Value::Nil)
+                    }),
+                );
 
-            eval.execute_script_source(r#"
+                eval.execute_script_source(
+                    r#"
 $exit_seen = false
 $terminal_done = false
 on worker.progress
@@ -20573,13 +20606,27 @@ on proc.exited
   $exit_seen = true
   proof_finish_flood()
 end
-"#).await.unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(1), eval.drain_native_workers())
+"#,
+                )
                 .await
                 .unwrap();
-            assert!(matches!(eval.get_global("terminal_done"), Some(Value::Bool(true))));
-            assert!(progress_after_request.get() <= 1, "native event waited behind {} progress records", progress_after_request.get());
-        }).await;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    eval.drain_native_workers(),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    eval.get_global("terminal_done"),
+                    Some(Value::Bool(true))
+                ));
+                assert!(
+                    progress_after_request.get() <= 1,
+                    "native event waited behind {} progress records",
+                    progress_after_request.get()
+                );
+            })
+            .await;
     }
 
     /// Register a request handle with the given Bus handler and

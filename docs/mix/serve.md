@@ -776,8 +776,8 @@ native payload). The sender exposes sticky cancellation by polling or
 awaiting it. On stop or a committed reload, the retiring evaluator stops
 admitting Bus requests and new workers, cancels each worker and dispatches
 native events for up to 5 seconds, with queued terminal records ahead of
-worker progress. Worker records and other native sources alternate first
-poll so a progress flood leaves native timers and child exits dispatchable.
+worker progress. Worker records and other native sources take turns being
+polled first, so native timers and child exits still run under a progress flood.
 The drain proceeds as soon as all terminal handlers complete. Workers
 still active at the deadline lose their route to Mix. The 5-second bound
 depends on handlers yielding to the runtime. A handler that never yields
