@@ -4318,7 +4318,9 @@ mod tests {
             ];
             let mut bundle = crate::launch::load(&app, &args).unwrap();
             if receive {
-                bundle.program.source.push_str("\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n");
+                bundle.program.source.push_str(
+                    "\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n",
+                );
             }
             Self::new(bundle, fixture)
         }

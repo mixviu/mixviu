@@ -4,12 +4,12 @@
 //! and origin surface, never a "last serial" from the keyboard or another seat.
 
 mod incoming;
-use std::sync::atomic::AtomicU64;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
     calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
     calloop_wayland_source::WaylandSource,
 };
+use std::sync::atomic::AtomicU64;
 use std::{
     collections::HashMap,
     fs::File,
@@ -65,8 +65,8 @@ struct Request {
 }
 
 pub struct Source {
-    receiver:Arc<AtomicU64>,
-    drops:mpsc::Receiver<(u64,Vec<String>)>,
+    receiver: Arc<AtomicU64>,
+    drops: mpsc::Receiver<(u64, Vec<String>)>,
     ready: Arc<AtomicBool>,
     tx: channel::Sender<Option<Request>>,
     rx: mpsc::Receiver<Outcome>,
@@ -100,9 +100,9 @@ impl Source {
         let conn = Connection::from_backend(backend);
         let (tx, requests) = channel::channel();
         let (answers, rx) = mpsc::channel();
-        let (drops,incoming)=mpsc::sync_channel(8);
-        let receiver=Arc::new(AtomicU64::new(0));
-        let target=receiver.clone();
+        let (drops, incoming) = mpsc::sync_channel(8);
+        let receiver = Arc::new(AtomicU64::new(0));
+        let target = receiver.clone();
         let ready = Arc::new(AtomicBool::new(false));
         let available = ready.clone();
         let thread = std::thread::Builder::new()
@@ -126,7 +126,7 @@ impl Source {
                     shm: None,
                     answers,
                     drops,
-                    receiver:target,
+                    receiver: target,
                     wake,
                     current: HashMap::new(),
                     ready: available,
@@ -156,13 +156,15 @@ impl Source {
                 for seat in worker.current.keys().copied().collect::<Vec<_>>() {
                     worker.finish(seat, false);
                 }
-                for seat in worker.seats.values_mut(){seat.close(&worker.handle);}
+                for seat in worker.seats.values_mut() {
+                    seat.close(&worker.handle);
+                }
                 let _ = worker.conn.flush();
             })
             .ok()?;
         Some(Self {
             receiver,
-            drops:incoming,
+            drops: incoming,
             ready,
             tx,
             rx,
@@ -214,12 +216,14 @@ impl Source {
     }
 
     /// Zero disables reception. An old app's drops must not cross a reload.
-    pub fn set_receiver(&self,generation:u64) {
-        self.receiver.store(generation,Ordering::Release);
+    pub fn set_receiver(&self, generation: u64) {
+        self.receiver.store(generation, Ordering::Release);
     }
 
-    pub fn dropped_files(&self,generation:u64)->Option<Vec<String>> {
-        self.drops.try_iter().find_map(|(owner,paths)|(owner==generation).then_some(paths))
+    pub fn dropped_files(&self, generation: u64) -> Option<Vec<String>> {
+        self.drops
+            .try_iter()
+            .find_map(|(owner, paths)| (owner == generation).then_some(paths))
     }
 }
 
@@ -233,8 +237,8 @@ impl Drop for Source {
 }
 
 struct Seat {
-    device:Option<WlDataDevice>,
-    target:incoming::Target,
+    device: Option<WlDataDevice>,
+    target: incoming::Target,
     seat: WlSeat,
     pointer: Option<WlPointer>,
     surface: Option<WlSurface>,
@@ -243,11 +247,19 @@ struct Seat {
 }
 
 impl Seat {
-    fn close(&mut self,handle:&LoopHandle<'static,Worker>){
+    fn close(&mut self, handle: &LoopHandle<'static, Worker>) {
         self.target.close(handle);
-        if let Some(device)=self.device.take(){device.release()}
-        if let Some(pointer)=self.pointer.take() && pointer.version()>=3 {pointer.release()}
-        if self.seat.version()>=5 {self.seat.release()}
+        if let Some(device) = self.device.take() {
+            device.release()
+        }
+        if let Some(pointer) = self.pointer.take()
+            && pointer.version() >= 3
+        {
+            pointer.release()
+        }
+        if self.seat.version() >= 5 {
+            self.seat.release()
+        }
     }
 }
 
@@ -261,8 +273,8 @@ struct Drag {
 }
 
 struct Worker {
-    drops:mpsc::SyncSender<(u64,Vec<String>)>,
-    receiver:Arc<AtomicU64>,
+    drops: mpsc::SyncSender<(u64, Vec<String>)>,
+    receiver: Arc<AtomicU64>,
     handle: LoopHandle<'static, Self>,
     conn: Connection,
     qh: QueueHandle<Self>,
@@ -463,8 +475,8 @@ impl Dispatch<WlRegistry, ()> for Worker {
                     state.seats.insert(
                         name,
                         Seat {
-                            device:None,
-                            target:Default::default(),
+                            device: None,
+                            target: Default::default(),
                             seat,
                             pointer: None,
                             surface: None,
@@ -477,7 +489,9 @@ impl Dispatch<WlRegistry, ()> for Worker {
             },
             wl_registry::Event::GlobalRemove { name } => {
                 state.finish(name, false);
-                if let Some(mut seat)=state.seats.remove(&name) {seat.close(&state.handle);}
+                if let Some(mut seat) = state.seats.remove(&name) {
+                    seat.close(&state.handle);
+                }
             }
             _ => (),
         }
@@ -487,9 +501,10 @@ impl Dispatch<WlRegistry, ()> for Worker {
 
 impl Worker {
     fn update_ready(&mut self) {
-        if let Some(manager)=&self.manager {
-            for (&id,seat) in &mut self.seats {
-                seat.device.get_or_insert_with(||manager.get_data_device(&seat.seat,&self.qh,id));
+        if let Some(manager) = &self.manager {
+            for (&id, seat) in &mut self.seats {
+                seat.device
+                    .get_or_insert_with(|| manager.get_data_device(&seat.seat, &self.qh, id));
             }
         }
         self.ready.store(

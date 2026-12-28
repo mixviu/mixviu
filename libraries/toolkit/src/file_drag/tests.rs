@@ -57,8 +57,9 @@ macro_rules! global {
 }
 global!(wl_compositor::WlCompositor, drop);
 global!(manager::WlDataDeviceManager, drop);
-global!(seat::WlSeat, |seat: seat::WlSeat| seat
-    .capabilities(seat::Capability::Pointer | seat::Capability::Keyboard));
+global!(seat::WlSeat, |seat: seat::WlSeat| seat.capabilities(
+    seat::Capability::Pointer | seat::Capability::Keyboard
+));
 
 macro_rules! requests {
     ($kind:ty,$req:ty,|$state:ident,$item:ident,$request:ident,$init:ident| $body:block) => {
@@ -99,7 +100,7 @@ requests!(
     |state, item, request, init| {
         match request {
             wl_surface::Request::Frame { callback } => {
-                let cb=init.init(callback, ());
+                let cb = init.init(callback, ());
                 state.relay.callbacks.push(cb.clone());
                 state.ready = Some(cb);
             }
@@ -116,12 +117,16 @@ requests!(
     |_s, _i, _r, _init| {}
 );
 requests!(pointer::WlPointer, pointer::Request, |_s, _i, _r, _init| {});
-requests!(s::wl_keyboard::WlKeyboard, s::wl_keyboard::Request, |_s, _i, _r, _init| {});
+requests!(
+    s::wl_keyboard::WlKeyboard,
+    s::wl_keyboard::Request,
+    |_s, _i, _r, _init| {}
+);
 requests!(seat::WlSeat, seat::Request, |state, item, request, init| {
     match request {
-        seat::Request::GetPointer {id}=>state.pointers.push((item.clone(), init.init(id, ()))),
-        seat::Request::GetKeyboard {id}=>state.relay.keyboards.push(init.init(id, ())),
-        _=>(),
+        seat::Request::GetPointer { id } => state.pointers.push((item.clone(), init.init(id, ()))),
+        seat::Request::GetKeyboard { id } => state.relay.keyboards.push(init.init(id, ())),
+        _ => (),
     }
 });
 requests!(
@@ -131,11 +136,13 @@ requests!(
         match request {
             manager::Request::GetDataDevice { id, seat } => {
                 use wayland_server::Resource;
-                let device=init.init(id, ());
-                if let Some(target)=&state.target && target.client().unwrap().id()==device.client().unwrap().id() {
+                let device = init.init(id, ());
+                if let Some(target) = &state.target
+                    && target.client().unwrap().id() == device.client().unwrap().id()
+                {
                     state.device.get_or_insert(device.clone());
                 }
-                state.relay.devices.push((seat,device));
+                state.relay.devices.push((seat, device));
             }
             manager::Request::CreateDataSource { id } => state.source = Some(init.init(id, ())),
             _ => (),
@@ -167,9 +174,16 @@ requests!(
             ..
         } = request
         {
-            let (seat,_)=state.relay.devices.iter().find(|(_,d)|d==_item).unwrap();
-            assert!(state.pointers.iter().any(|(s,_)|s==seat));
-            if state.relay.callbacks.len()<2 {assert_eq!(seat,&state.pointers[0].0);}
+            let (seat, _) = state
+                .relay
+                .devices
+                .iter()
+                .find(|(_, d)| d == _item)
+                .unwrap();
+            assert!(state.pointers.iter().any(|(s, _)| s == seat));
+            if state.relay.callbacks.len() < 2 {
+                assert_eq!(seat, &state.pointers[0].0);
+            }
             assert_eq!(serial, 42);
             assert_eq!(state.origin.as_ref(), Some(&origin));
             assert_eq!(state.source, source);
@@ -183,8 +197,8 @@ requests!(
     offer::Request,
     |state, _item, request, _init| {
         let source = state.source.as_ref().unwrap();
-        if state.relay.callbacks.len()==2 {
-            state.relay.handle(_item,request,source);
+        if state.relay.callbacks.len() == 2 {
+            state.relay.handle(_item, request, source);
             return;
         }
         match request {

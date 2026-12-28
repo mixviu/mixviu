@@ -19,43 +19,55 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub fn handle(&mut self, item: &offer::WlDataOffer, request: offer::Request, src: &source::WlDataSource) {
+    pub fn handle(
+        &mut self,
+        item: &offer::WlDataOffer,
+        request: offer::Request,
+        src: &source::WlDataSource,
+    ) {
         match request {
-            offer::Request::Accept {serial, mime_type} => {
-                assert_eq!(serial,45);
+            offer::Request::Accept { serial, mime_type } => {
+                assert_eq!(serial, 45);
                 assert!(self.accepted.is_none());
-                self.accepted=Some(mime_type.is_some());
-                if let Some(mime)=mime_type { assert_eq!(mime,URI); }
+                self.accepted = Some(mime_type.is_some());
+                if let Some(mime) = mime_type {
+                    assert_eq!(mime, URI);
+                }
             }
-            offer::Request::SetActions { dnd_actions, preferred_action } => {
-                let copy=wayland_server::WEnum::Value(manager::DndAction::Copy);
-                assert_eq!(dnd_actions,copy);
-                assert_eq!(preferred_action,copy);
-                self.chosen=Some(item.clone());
+            offer::Request::SetActions {
+                dnd_actions,
+                preferred_action,
+            } => {
+                let copy = wayland_server::WEnum::Value(manager::DndAction::Copy);
+                assert_eq!(dnd_actions, copy);
+                assert_eq!(preferred_action, copy);
+                self.chosen = Some(item.clone());
                 item.action(manager::DndAction::Copy);
             }
-            offer::Request::Receive {mime_type,fd} if self.selections.contains(item) => {
-                assert_eq!(mime_type,TEXT);
+            offer::Request::Receive { mime_type, fd } if self.selections.contains(item) => {
+                assert_eq!(mime_type, TEXT);
                 File::from(fd).write_all(b"still here").unwrap();
-                self.pasted=true;
+                self.pasted = true;
             }
-            offer::Request::Receive {mime_type,fd} => {
-                assert_eq!(mime_type,URI);
-                assert_eq!(Some(item),self.chosen.as_ref());
-                if std::env::var("MIX_TEST_RELAY").unwrap()=="stall" {
-                    self.stalled=Some(File::from(fd));
+            offer::Request::Receive { mime_type, fd } => {
+                assert_eq!(mime_type, URI);
+                assert_eq!(Some(item), self.chosen.as_ref());
+                if std::env::var("MIX_TEST_RELAY").unwrap() == "stall" {
+                    self.stalled = Some(File::from(fd));
                 } else {
-                    src.send(mime_type,fd.as_fd());
+                    src.send(mime_type, fd.as_fd());
                 }
             }
             offer::Request::Finish => {
-                assert_eq!(Some(item),self.chosen.as_ref());
+                assert_eq!(Some(item), self.chosen.as_ref());
                 assert!(self.stalled.is_none());
-                self.finished=true;
+                self.finished = true;
                 src.dnd_finished();
             }
-            offer::Request::Destroy if self.stalled.is_some() && Some(item)==self.chosen.as_ref() => {
-                self.timed_out=true;
+            offer::Request::Destroy
+                if self.stalled.is_some() && Some(item) == self.chosen.as_ref() =>
+            {
+                self.timed_out = true;
                 src.cancelled();
             }
             _ => (),
@@ -66,80 +78,122 @@ impl Relay {
 #[test]
 #[ignore = "peer for two hosted apps"]
 fn relay_between_apps() {
-    let mode=std::env::var("MIX_TEST_RELAY").unwrap();
-    let (x,y):(f64,f64)=serde_json::from_str(&std::env::var("MIX_TEST_DRAG_ROW").unwrap()).unwrap();
-    let mut server=Server::default();
-    let state=server.0.clone();
-    let mut display=Display::new().unwrap();
-    let mut dh=display.handle();
-    dh.create_global::<Server,wl_compositor::WlCompositor,()>(1,());
-    dh.create_global::<Server,seat::WlSeat,()>(5,());
-    dh.create_global::<Server,manager::WlDataDeviceManager,()>(3,());
-    let input=std::io::stdin().as_fd().try_clone_to_owned().unwrap();
-    let sender=dh.insert_client(UnixStream::from(input),Arc::new(())).unwrap();
-    let socket=UnixStream::connect(std::env::var_os("MIX_TEST_TARGET").unwrap()).unwrap();
-    let receiver=dh.insert_client(socket,Arc::new(())).unwrap();
-    let deadline=Instant::now()+Duration::from_secs(12);
-    let mut wait=|name:&str,condition:fn(&State)->bool| {
+    let mode = std::env::var("MIX_TEST_RELAY").unwrap();
+    let (x, y): (f64, f64) =
+        serde_json::from_str(&std::env::var("MIX_TEST_DRAG_ROW").unwrap()).unwrap();
+    let mut server = Server::default();
+    let state = server.0.clone();
+    let mut display = Display::new().unwrap();
+    let mut dh = display.handle();
+    dh.create_global::<Server, wl_compositor::WlCompositor, ()>(1, ());
+    dh.create_global::<Server, seat::WlSeat, ()>(5, ());
+    dh.create_global::<Server, manager::WlDataDeviceManager, ()>(3, ());
+    let input = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+    let sender = dh
+        .insert_client(UnixStream::from(input), Arc::new(()))
+        .unwrap();
+    let socket = UnixStream::connect(std::env::var_os("MIX_TEST_TARGET").unwrap()).unwrap();
+    let receiver = dh.insert_client(socket, Arc::new(())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut wait = |name: &str, condition: fn(&State) -> bool| {
         loop {
             display.dispatch_clients(&mut server).unwrap();
             display.flush_clients().unwrap();
-            if condition(&state.lock().unwrap()) {break}
-            assert!(Instant::now()<deadline,"timed out waiting for {name}");
+            if condition(&state.lock().unwrap()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {name}");
             std::thread::sleep(Duration::from_millis(1));
         }
     };
-    wait("two apps and clipboard",|s|s.relay.callbacks.len()==2 && !s.relay.keyboards.is_empty() && s.pointers.len()>=3);
+    wait("two apps and clipboard", |s| {
+        s.relay.callbacks.len() == 2 && !s.relay.keyboards.is_empty() && s.pointers.len() >= 3
+    });
     {
-        let s=state.lock().unwrap();
-        let origin=s.origin.as_ref().unwrap();
-        let ptr=&s.pointers.iter().find(|(seat,_)|seat.client().unwrap().id()==sender.id()).unwrap().1;
-        ptr.enter(40,origin,x,y);
-        ptr.button(42,10,LEFT,pointer::ButtonState::Pressed);
-        ptr.motion(11,1100.,y);
+        let s = state.lock().unwrap();
+        let origin = s.origin.as_ref().unwrap();
+        let ptr = &s
+            .pointers
+            .iter()
+            .find(|(seat, _)| seat.client().unwrap().id() == sender.id())
+            .unwrap()
+            .1;
+        ptr.enter(40, origin, x, y);
+        ptr.button(42, 10, LEFT, pointer::ButtonState::Pressed);
+        ptr.motion(11, 1100., y);
         ptr.frame();
         s.relay.callbacks[0].done(11);
     }
-    wait("start_drag",|s|s.started);
-    let refuse=matches!(mode.as_str(),"text"|"no-handler"|"return");
-    let target=if mode=="return" {&sender} else {&receiver};
-    let devices={
-        let s=state.lock().unwrap();
-        let surface=if mode=="return" { &s.origin } else { &s.target };
-        let devices=s.relay.devices.iter().filter(|(_,d)|d.client().unwrap().id()==target.id()).map(|(_,d)|d.clone()).collect::<Vec<_>>();
-        assert_eq!(devices.len(),if mode=="return"{1}else{2},"each worker needs its own device");
+    wait("start_drag", |s| s.started);
+    let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return");
+    let target = if mode == "return" { &sender } else { &receiver };
+    let devices = {
+        let s = state.lock().unwrap();
+        let surface = if mode == "return" {
+            &s.origin
+        } else {
+            &s.target
+        };
+        let devices = s
+            .relay
+            .devices
+            .iter()
+            .filter(|(_, d)| d.client().unwrap().id() == target.id())
+            .map(|(_, d)| d.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            devices.len(),
+            if mode == "return" { 1 } else { 2 },
+            "each worker needs its own device"
+        );
         for device in &devices {
-            let offer=target.create_resource::<offer::WlDataOffer,_,Server>(&dh,3,()).unwrap();
+            let offer = target
+                .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
+                .unwrap();
             device.data_offer(&offer);
             for mime in &s.types {
-                if mode!="text" || mime==TEXT {offer.offer(mime.clone());}
+                if mode != "text" || mime == TEXT {
+                    offer.offer(mime.clone());
+                }
             }
             offer.source_actions(manager::DndAction::Copy);
-            device.enter(45,surface.as_ref().unwrap(),1.,1.,Some(&offer));
+            device.enter(45, surface.as_ref().unwrap(), 1., 1., Some(&offer));
         }
         devices
     };
-    wait("accept or refuse",|s|s.relay.accepted==Some(false) || s.relay.chosen.is_some());
+    wait("accept or refuse", |s| {
+        s.relay.accepted == Some(false) || s.relay.chosen.is_some()
+    });
     {
-        let s=state.lock().unwrap();
-        assert_eq!(s.relay.accepted,Some(!refuse));
-        let src=s.source.as_ref().unwrap();
-        if refuse {src.cancelled()} else {
-            for device in &devices {device.drop();}
+        let s = state.lock().unwrap();
+        assert_eq!(s.relay.accepted, Some(!refuse));
+        let src = s.source.as_ref().unwrap();
+        if refuse {
+            src.cancelled()
+        } else {
+            for device in &devices {
+                device.drop();
+            }
             src.dnd_drop_performed();
         }
-        for device in &devices {device.leave();}
+        for device in &devices {
+            device.leave();
+        }
     }
-    wait("source completion",|s|s.destroyed);
+    wait("source completion", |s| s.destroyed);
     {
-        let mut s=state.lock().unwrap();
-        assert_eq!(s.relay.timed_out,mode=="stall");
-        assert_eq!(s.relay.finished,!refuse && mode!="stall");
-        let surface=s.target.as_ref().unwrap();
-        s.relay.keyboards[0].enter(51,surface,vec![]);
-        for (_,device) in s.relay.devices.clone() {
-            if device.client().unwrap().id()!=receiver.id(){continue}
-            let offer=receiver.create_resource::<offer::WlDataOffer,_,Server>(&dh,3,()).unwrap();
+        let mut s = state.lock().unwrap();
+        assert_eq!(s.relay.timed_out, mode == "stall");
+        assert_eq!(s.relay.finished, !refuse && mode != "stall");
+        let surface = s.target.as_ref().unwrap();
+        s.relay.keyboards[0].enter(51, surface, vec![]);
+        for (_, device) in s.relay.devices.clone() {
+            if device.client().unwrap().id() != receiver.id() {
+                continue;
+            }
+            let offer = receiver
+                .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
+                .unwrap();
             device.data_offer(&offer);
             offer.offer(TEXT.into());
             device.selection(Some(&offer));
@@ -147,5 +201,5 @@ fn relay_between_apps() {
         }
         s.relay.callbacks[1].done(52);
     }
-    wait("paste then close",|s|s.relay.pasted && s.closed);
+    wait("paste then close", |s| s.relay.pasted && s.closed);
 }
