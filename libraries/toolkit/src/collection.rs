@@ -143,15 +143,7 @@ pub fn header(
     descending: Option<bool>,
     metrics: Metrics,
 ) {
-    header_with_surface(
-        ui,
-        response,
-        label,
-        end,
-        descending,
-        metrics,
-        response.rect,
-    );
+    header_with_surface(ui, response, label, end, descending, metrics, response.rect);
 }
 
 /// Allow a table's hover fill to reach through its resize gutter.
