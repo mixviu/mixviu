@@ -114,7 +114,7 @@ impl Home {
             peer_key:peer.key.clone(),topic
         });
         let raw=compose(&sender,&remote_member(&peer),&chat.topic,&text,&[])?;
-        let now=datetime::Utc::now().timestamp_millis();
+        let now=now_ms();
         let mut message=import(self.store.put_blob(&raw)?,&parse(&raw)?,now);
         message.flags=Flags(Flags::SEEN);
         let stamp=Stamp{sender:&actor,sent_id:&line,parent:None,change:None,request:Some(hash),revision:Some(0)};

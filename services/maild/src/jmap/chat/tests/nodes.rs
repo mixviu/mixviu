@@ -12,6 +12,7 @@ const CHILD:&str="jmap::chat::tests::nodes::server";
 
 mod failures;
 mod checks;
+mod timing;
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 #[ignore="child process of the node tests"]
@@ -39,7 +40,7 @@ async fn server()->Result<()>{
     }
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut access=json!({"url":format!("http://{}/jmap",listener.local_addr()?)});
-    for name in ["a","b","c","d"] {
+    for name in ["a","b","c","d"].into_iter().map(String::from).chain((0..20).map(|i|format!("writer{i}"))) {
         let address=format!("{name}@{}",cfg.hostname);
         let existing=member(&db.conn.lock().unwrap(),"email",&address)?;
         let account=existing.map(|m|m.account).unwrap_or_else(||create_account(db,&address));

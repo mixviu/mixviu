@@ -15,7 +15,7 @@ impl Node {
         Ok(())
     }
 
-    async fn drained(&self)->Result<()> {
+    pub(super) async fn drained(&self)->Result<()> {
         let until=Instant::now()+Duration::from_secs(20);
         loop{
             let row=self.nodes().await?;

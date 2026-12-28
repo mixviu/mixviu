@@ -16,7 +16,7 @@ impl Home {
 
     pub(super) fn contact(&self,node:&str,incoming:Option<&str>,failure:Option<&str>){
         let record=||->Result<()>{
-            let now=datetime::Utc::now().timestamp_millis();
+            let now=now_ms();
             let away=failure==Some("away");
             let db=self.conn()?;
             let before=db.query_row("SELECT away_since IS NOT NULL FROM chat_nodes WHERE node=?1",[node],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);

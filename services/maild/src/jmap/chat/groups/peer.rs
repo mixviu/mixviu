@@ -14,6 +14,17 @@ mod send;
 mod retry;
 mod status;
 
+fn now_ms()->i64{
+    let now=datetime::Utc::now().timestamp_millis();
+    #[cfg(test)]
+    if let Ok(root)=std::env::var("MAILD_TEST_ROOT")
+        && let Ok(offset)=std::fs::read_to_string(std::path::Path::new(&root).join("clock"))
+        && let Ok(offset)=offset.parse::<i64>() {
+        return now+offset;
+    }
+    now
+}
+
 pub(in crate::jmap::chat) async fn lookup(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,sender:Member,address:String)->Result<Value>{
     let home=Home{db:db.conn.clone(),store:store.clone(),domains:domains.clone()};
     tokio::task::spawn_blocking(move||{
@@ -270,7 +281,7 @@ impl Home {
         if self.store.chat_receipt(target.account,&chat,&chat.peer_key,&line)? { return Ok(filed); }
         if !self.policy(&target.address,&wire.from.email)? { return Ok(result("dropped","notAllowed")); }
         if target.locked { return Ok(result("later","locked")); }
-        let now = datetime::Utc::now().timestamp_millis();
+        let now = now_ms();
         let sender = remote_member(&wire.from);
         let raw = compose(&sender,&target,&chat.topic,&wire.text,&[])?;
         if raw.len()>self.store.max_message_size || (target.quota>0 && raw.len() as u64>target.quota) {
