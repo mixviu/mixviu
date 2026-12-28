@@ -6,6 +6,26 @@ $root = realpath(dirname(realpath($0)) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
 $noded = $test_bins.binary("noded")
+-- With no argument every case runs, four at a time, each with its own Bus. A
+-- case that only runs by hand can stay red unseen. `legacy-clock` is not here:
+-- it needs the old behaviour file that tools/panel_registry_check.mix passes.
+if len(args()) == 0 then
+  $cases = ["idle", "registry", "registry-burst", "registry-rejected", "registry-arrival",
+    "registry-task-start", "tray-retry", "slow-tray", "coalesced", "notify", "notify-retry", "comp", "clock"]
+  for $source in ["windows", "tray", "notes", "registry"]
+    for $mode in ["start", "reset"] push($cases, "retry-" .. $mode .. "-" .. $source) end
+  end
+  $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 60})
+  $red = []
+  for $i in range(0, len($cases) - 1)
+    $run = $runs[$i]
+    print("CASE " .. $cases[$i] .. " rc=" .. to_string($run.exit_code) .. " ms=" .. to_string($run.duration_ms))
+    print($run.stdout .. $run.stderr)
+    if not $run.ok then push($red, $cases[$i]) end
+  end
+  if len($red) > 0 then raise("PANEL_IDLE_TEST", "red cases: " .. join($red, ", ")) end
+  exit(0)
+end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-idle.XXXXXXXX"]))
 $bus = nil
 $pids = []
@@ -332,6 +352,8 @@ on panel.test.observe async
   end
 end
 on panel.test.registry
+  -- `lost` is a gap in the notices: notifyd may have come back unseen.
+  if $event.args.lost == true then notification_service_back({}, true) end
   if $event.args.refresh == true then refresh_registry() else services_changed($event.args.new) end
   reply(0,"{}")
 end
@@ -563,7 +585,7 @@ end
     if $case == "notify-retry" then
       $registry=calls_for("noded.props.get")
       write_file($tmp .. "/notify-throw","1")
-      write_file($tmp .. "/registry.mix", 'send scene-panel panel.test.registry body={refresh:true}
+      write_file($tmp .. "/registry.mix", 'send scene-panel panel.test.registry body={refresh:true,lost:true}
 ')
       check(run_argv([$mix,$tmp .. "/registry.mix"],{clear_env:true,env:$vars,timeout:10}).exit_code==0,"notify exception escaped registration handler")
       quiet()
