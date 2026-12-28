@@ -181,6 +181,15 @@ for $case in [
   check(deep_eq($decision, {next: $case[3], code: $case[4], pass: $case[5]}), "remote settlement order")
 end
 $deleted = merge($intent, {replacement_deleted: true})
+for $case in [
+  [{atomic_rename: true, no_clobber_rename: true}, true, "AtomicReplace"],
+  [{atomic_rename: true, no_clobber_rename: true}, false, "NoClobber"],
+  [{atomic_rename: false, no_clobber_rename: true}, true, "NoClobber"],
+  [{atomic_rename: false, no_clobber_rename: false}, true, "Plain"],
+  [{atomic_rename: false, no_clobber_rename: false}, false, "Plain"]
+]
+  check($queue.rename_mode($case[0], $case[1]) == $case[2], "strongest applicable rename")
+end
 check($queue.settle_remote($deleted, $absent, $absent, $first_check).next == "needs_review",
   "loss of both names after a replacement delete needs review")
 check($queue.settle_remote($deleted, $complete_file, $agreed, $first_check).next == "needs_review",

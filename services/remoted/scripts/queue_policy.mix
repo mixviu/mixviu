@@ -190,7 +190,7 @@ end
 
 fn rename_mode($caps, $replacement)
   if $replacement and $caps.atomic_rename then return "AtomicReplace" end
-  if not $replacement and $caps.no_clobber_rename then return "NoClobber" end
+  if $caps.no_clobber_rename then return "NoClobber" end
   return "Plain"
 end
 
