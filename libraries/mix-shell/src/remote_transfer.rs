@@ -639,7 +639,7 @@ impl Runtime {
         } else {
             (remote_meta, local_meta)
         };
-        if source["present"] != true {
+        if source["present"] != true || target["present"].is_null() {
             return Ok(json!({"source": source, "target": target}));
         }
         let source_file = if upload && source["type"] == "file" {
