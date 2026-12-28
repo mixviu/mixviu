@@ -2899,7 +2899,11 @@ async fn unix_ws_handler(
     let Some(transport) = peer.transport else {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     };
-    state.peer_pidfd = peer.pidfd;
+    // Unbound brokers never consult the pidfd. Release it at upgrade so
+    // long-lived connections there keep their original descriptor budget.
+    if state.unit_names.active() {
+        state.peer_pidfd = peer.pidfd;
+    }
     if let TransportIdentity::LocalUnix { uid, gid, peer_pid } = &transport {
         let principal = BrokerPrincipal {
             version: PrincipalVersion::V1,
@@ -3975,7 +3979,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                     // Fixed names use stricter local checks below, with their
                     // own refusal even for an admitted mesh peer.
                     && !state.name_owners.contains_key(bus_msg.from_addr().unwrap_or(""))
-                    && !state.unit_names.binds(bus_msg.from_addr().unwrap_or(""))
+                    && state
+                        .unit_names
+                        .required_instance(bus_msg.from_addr().unwrap_or(""))
+                        .is_none()
                 {
                     let from = bus_msg.from_addr().unwrap_or("").to_string();
                     let (verified, epoch) = match &state.authority.load().posture {
@@ -6496,7 +6503,11 @@ async fn handle_noded_command(
                 connection.transport.as_ref(),
                 state.peer_pidfd.as_deref(),
             ) {
-                Some(registration_refusal(&from, connection, Some("unit_required".into())))
+                Some(registration_refusal(
+                    &from,
+                    connection,
+                    Some("unit_required".into()),
+                ))
             } else {
                 name_owner_refusal(&state.name_owners, &from, connection)
             };
@@ -12322,9 +12333,33 @@ pub(crate) mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct RegistrationLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for RegistrationLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn unit_binding_precedes_collisions_and_preserves_both_names() {
         use bus::native_session::{PeerContext, TransportIdentity};
+        if log_capture_subprocess("unit_binding_precedes_collisions_and_preserves_both_names") {
+            return;
+        }
+        let capture = RegistrationLogs::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         let mut state = mesh_delivery_test_state().await;
         let (holder, mut held) = mpsc::channel(8);
         let mut current = None;
@@ -12419,6 +12454,9 @@ pub(crate) mod tests {
             assert!(!reg.contains_key("portald-secrets"));
             reg.remove("portald");
         }
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("unit_required"));
+        assert!(!logs.contains("never logged"));
     }
 
     #[tokio::test]
@@ -12510,18 +12548,7 @@ pub(crate) mod tests {
             Origin,
             task_identity::{TaskIdentities, Token},
         };
-        #[derive(Clone)]
-        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let capture = RegistrationLogs::default();
         let writer = capture.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)

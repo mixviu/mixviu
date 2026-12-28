@@ -21,7 +21,7 @@ pub(crate) struct UnixPeer {
 }
 
 /// Linux 6.5. Like hostd, use the socket's original peer, never pidfd_open(pid).
-pub(crate) fn peer_pidfd(stream: &UnixStream) -> Option<OwnedFd> {
+fn peer_pidfd(stream: &UnixStream) -> Option<OwnedFd> {
     const SO_PEERPIDFD: libc::c_int = 77;
     let mut fd: libc::c_int = -1;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
@@ -41,9 +41,15 @@ pub(crate) fn peer_pidfd(stream: &UnixStream) -> Option<OwnedFd> {
 
 impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
     fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
-        // Called immediately after accept, before HTTP parsing. Linux
-        // SO_PEERCRED is a connect-time snapshot, never refreshed after setuid.
-        let transport = match stream.io().peer_cred() {
+        Self::at_accept(stream.io())
+    }
+}
+
+impl UnixPeer {
+    pub(crate) fn at_accept(stream: &UnixStream) -> Self {
+        // Before HTTP parsing. Linux SO_PEERCRED is a connect-time snapshot,
+        // never refreshed after setuid.
+        let transport = match stream.peer_cred() {
             Err(error) => {
                 tracing::error!(%error, "Unix SO_PEERCRED failed; refusing upgrade");
                 None
@@ -62,7 +68,7 @@ impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
         };
         Self {
             transport,
-            pidfd: peer_pidfd(stream.io()).map(Arc::new),
+            pidfd: peer_pidfd(stream).map(Arc::new),
         }
     }
 }

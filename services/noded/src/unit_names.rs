@@ -38,12 +38,12 @@ impl UnitNames {
         self.instance.is_some()
     }
 
-    pub(super) fn binds(&self, name: &str) -> bool {
-        self.active() && BOUND.contains(&name)
+    pub(super) fn required_instance(&self, name: &str) -> Option<&str> {
+        self.instance.as_deref().filter(|_| BOUND.contains(&name))
     }
 
     fn allows(&self, name: &str, path: Option<&str>, alive: Option<bool>) -> bool {
-        let Some(instance) = self.instance.as_deref().filter(|_| BOUND.contains(&name)) else {
+        let Some(instance) = self.required_instance(name) else {
             return true;
         };
         // systemd escapes '-' again in the per-template slice only. A child
@@ -59,7 +59,7 @@ impl UnitNames {
         transport: Option<&TransportIdentity>,
         pidfd: Option<&OwnedFd>,
     ) -> bool {
-        if !self.binds(name) {
+        if self.required_instance(name).is_none() {
             return false;
         }
         let Some(TransportIdentity::LocalUnix { peer_pid, .. }) = transport else {
@@ -163,7 +163,8 @@ mod tests {
         const ROLE: &str = "NODED_TEST_CONNECTOR";
         match std::env::var_os(ROLE) {
             Some(role) if role == "child" => {
-                let mut stream = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+                let socket = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+                let mut stream = UnixStream::from(socket);
                 stream.set_read_timeout(Some(timeout)).unwrap();
                 stream.read_exact(&mut [0]).unwrap();
                 stream.write_all(b"secret").unwrap();
@@ -173,8 +174,15 @@ mod tests {
                 let mut stream = UnixStream::connect(path).unwrap();
                 stream.set_read_timeout(Some(timeout)).unwrap();
                 stream.read_exact(&mut [0]).unwrap();
-                // The connector must exit without waiting for its child.
-                let _child = helper.env(ROLE, "child").stdin(OwnedFd::from(stream)).spawn().unwrap();
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "the connector must exit first, leaving init to reap the child"
+                )]
+                let _child = helper
+                    .env(ROLE, "child")
+                    .stdin(OwnedFd::from(stream))
+                    .spawn()
+                    .unwrap();
                 return;
             }
             None => {}
@@ -182,11 +190,18 @@ mod tests {
         let path = std::env::temp_dir().join(format!("noded-{:016x}.sock", rand::random::<u64>()));
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let mut connector = helper.env(ROLE, &path).spawn().unwrap();
-        let (stream, _) = tokio::time::timeout(timeout, listener.accept()).await.unwrap().unwrap();
+        let (stream, _) = tokio::time::timeout(timeout, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
         std::fs::remove_file(path).unwrap();
-        assert_eq!(stream.peer_cred().unwrap().pid(), Some(connector.id() as i32));
-        let fd = crate::native_ingress::peer_pidfd(&stream).unwrap();
-        assert!(still_alive(&fd));
+        let peer = crate::native_ingress::UnixPeer::at_accept(&stream);
+        assert!(matches!(
+            peer.transport,
+            Some(TransportIdentity::LocalUnix { peer_pid, .. }) if peer_pid == connector.id()
+        ));
+        let fd = peer.pidfd.as_deref().unwrap();
+        assert!(still_alive(fd));
         let mut stream = stream.into_std().unwrap();
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(timeout)).unwrap();
@@ -198,6 +213,8 @@ mod tests {
         assert_eq!(&name, b"secret");
         // Even if the PID now reads as the right service, the pidfd is dead.
         let names = UnitNames::from_broker(Some(BROKER));
-        assert!(!names.allows("secret", Some(STORE), Some(still_alive(&fd))));
+        assert!(!names.refuses("portald", peer.transport.as_ref(), Some(fd)));
+        assert!(names.refuses("secret", peer.transport.as_ref(), Some(fd)));
+        assert!(!names.allows("secret", Some(STORE), Some(still_alive(fd))));
     }
 }

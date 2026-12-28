@@ -266,7 +266,7 @@ mod tests {
         fn txt(&mut self, fields: Vec<String>) {
             self.records.insert(
                 (INSTANCE.into(), RecordType::TXT),
-                vec![RData::TXT(TXT::new(fields))],
+                vec![RData::TXT(TXT::try_new(fields).unwrap())],
             );
         }
     }
@@ -386,12 +386,10 @@ mod tests {
             (HOST.into(), RecordType::AAAA),
             vec![RData::AAAA(AAAA("2001:db8::1".parse().unwrap()))],
         );
-        f.txt(vec![
-            "txtvers=1".into(),
-            "proto=wss".into(),
-            "path=/ws".into(),
-            "x".repeat(1024),
-        ]);
+        // Exceed the aggregate limit with legal DNS character strings.
+        let mut fields = vec!["txtvers=1".into(), "proto=wss".into(), "path=/ws".into()];
+        fields.extend(vec!["x".repeat(255); 4]);
+        f.txt(fields);
         let pass = candidates_with(Some(DOMAIN), || Ok(f)).await;
         assert_eq!(pass.candidates.len(), 16);
         assert_eq!(pass.drops["address-limit"], 1);
