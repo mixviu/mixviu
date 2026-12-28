@@ -37,39 +37,45 @@ for $bad in [
   end
   if not $refused then raise("HOST_ROOT_TEST", "accepted planted quickstart root: " .. $bad) end
 end
--- install-mixviu.mix: only its two guest-read lines are exempt.
+-- install-mixviu.mix: only its three guest-read lines are exempt.
 $installer = "share/quickstart/install-mixviu.mix"
 $install_source = read_file($installer)
 $guard.check_text($installer, $install_source)
 $env_line = '  $env = "/etc/mix/session/" .. $vt .. ".env"'
 $run_line = '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
-for $line in [$env_line, $run_line]
+$store_line = '  $guest_store = "/etc/mix/settingsd"'
+for $line in [$env_line, $run_line, $store_line]
   if not contains(lines($install_source), $line) then raise("HOST_ROOT_TEST", "installer fixture line missing: " .. $line) end
 end
 -- The literals above duplicate the guard's list on purpose: they pin it.
 -- Each case is a whole installer text that must be refused, and `by` names
--- the rule that must refuse it. `scan` cases keep both exempt lines intact
+-- the rule that must refuse it. `scan` cases keep every exempt line intact
 -- (each still exactly once), so only the root scan after masking can catch
 -- them; a mask that stopped matching whole lines would let them through.
 $scan_msg = "root outside the prefix"
 $once_msg = "exactly once"
 $edited_env = replace($env_line, '" .. $vt', '"  .. $vt')
 $edited_run = replace($run_line, '" .. $vt)', '"  .. $vt)')
+$edited_store = replace($store_line, 'settingsd"', 'settingsd/x"')
 $install_bad = {
   planted_host_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/x", "host")'},
   planted_session_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/session/x", "host")'},
   -- An edited copy beside the intact line: its own root must be scanned.
   env_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_env},
   run_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_run},
+  store_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_store},
   -- A same-line suffix with no root of its own: only the fragment's root
   -- remains, so this fails only if the mask matches whole lines.
   env_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $env_line .. " ; nil"},
   run_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $run_line .. " nil end"},
+  store_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $store_line .. " ; nil"},
   -- Editing an exempt line in place, or copying it, fails closed.
   env_line_edited: {by: $once_msg, text: replace($install_source, $env_line, $edited_env)},
   run_line_edited: {by: $once_msg, text: replace($install_source, $run_line, $edited_run)},
+  store_line_edited: {by: $once_msg, text: replace($install_source, $store_line, $edited_store)},
   env_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $env_line},
-  run_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $run_line}
+  run_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $run_line},
+  store_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $store_line}
 }
 for $case in keys($install_bad)
   $want = $install_bad[$case]
@@ -137,6 +143,37 @@ end
 $dir = "/tmp/host-roots-test-" .. to_string(pid())
 mkdir($dir)
 try
+  $secret_unit = $renderer.external(read_file("services/secret/units/secret@.service"), $roots, "unit")
+  $secret_rule = $renderer.external(read_file("services/secret/units/secret.tmpfiles.conf"), $roots, "unit")
+  if not contains($secret_unit, "\nUser=mix\n") or not contains($secret_unit, $roots.etc .. "/secret-key\n") then
+    raise("HOST_ROOT_TEST", "secret must run as mix with the rendered key directory")
+  end
+  $pre = re_find($secret_unit, '(?m)^ExecStartPre=-\+/usr/bin/systemd-tmpfiles --create --inline "([^"]+)"$')
+  if len($pre) != 1 or not contains(lines($secret_rule), $pre[0].groups[0]) then
+    raise("HOST_ROOT_TEST", "secret unit must apply the same rule as the packaged tmpfiles template")
+  end
+  mkdir($dir .. $roots.etc, {parents: true})
+  mkdir($dir .. "/etc")
+  $mix_uid = if uid() == 0 then 1234 else uid() end
+  $mix_gid = if uid() == 0 then 1234 else gid() end
+  write_file($dir .. "/etc/passwd", "mix:x:" .. to_string($mix_uid) .. ":" .. to_string($mix_gid) .. ":fixture:/:/bin/false\n")
+  write_file($dir .. "/etc/group", "mix:x:" .. to_string($mix_gid) .. ":\n")
+  $create = ["systemd-tmpfiles", "--root=" .. $dir, "--create", "--inline", $pre[0].groups[0]]
+  $key_path = $dir .. $roots.etc .. "/secret-key"
+  run_argv_must($create)
+  $key_dir = stat($key_path)
+  if not $key_dir.is_dir or $key_dir.perm != 0o700 or $key_dir.uid != $mix_uid or $key_dir.gid != $mix_gid then
+    raise("HOST_ROOT_TEST", "secret tmpfiles did not create a private mix-owned key directory")
+  end
+  remove_dir($key_path)
+  mkdir($key_path)
+  chmod($key_path, 0o750)
+  $before = stat($key_path)
+  run_argv_must($create)
+  $after = stat($key_path)
+  if $after.perm != $before.perm or $after.uid != $before.uid or $after.gid != $before.gid then
+    raise("HOST_ROOT_TEST", "secret tmpfiles changed an existing key directory")
+  end
   for $name in $release.members() write_file($dir .. "/" .. $name, $name) end
   $sums = $release.checksums($dir)
   write_file($dir .. "/SHA256SUMS", $sums)

@@ -1,0 +1,122 @@
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$probe = require("tests/probe.mix")
+$probe.run_case($root, '
+$registry=concat($registry,[{id:"ai.storyteller.vectorcraft",name:"VectorCraft",exec:"vectorcraft %F"}])
+$catalogue[1].installed="2.0"
+$catalogue[1].status="update"
+$state.entries=collect().value.entries
+check(model().update_all=="","no Update all on the MixViu tab")
+set_tab("other")
+check(model().update_all=="","no Update all where nothing is newer")
+set_tab("craft")
+check(model().update_all=="Update all (2)","Craft counts its updates")
+check(all(model().rows,fn($row)=$row.badge_color=="panel.accent"),"update badges use the accent role")
+$state.entries=concat([{key:"craft:recent",kind:"craft",title:"Recent",sub:"",icon:"",badge:"",installed:true}],$state.entries)
+check(deep_eq(map(model().rows,fn($row)=$row.cells[0]),["PhotoCraft","VectorCraft","Recent"]),"apps with updates come first, in their own order")
+check(model().rows[2].badge_color=="panel.foreground","an app without an update is not accented")
+ui_filter({args:{value:"c"}})
+check(model().rows[0].cells[0]=="Recent","a search keeps recency order, since Enter starts its first row")
+ui_filter({args:{value:""}})
+$state.entries=collect().value.entries
+ui_filter({args:{value:"Photo"}})
+check(model().update_all=="Update all (2)","search does not change what Update all covers")
+ui_filter({args:{value:""}})
+$calls.rows=[]
+$calls.models=[]
+ui_update_all({args:{}})
+$sent=filter($calls.rows,fn($c)=$c.command=="releases.update")
+check($calls.last.ok and len($sent)==2 and all($sent,fn($c)=len($c.args.apps)==1),"one named update per app, never a bare update-everything call")
+check(any($calls.models,fn($m)=$m.update_all=="Updating 2 of 2"),"the button counts progress")
+check(any($calls.models,fn($m)=contains($m.status,"Updating vectorcraft: extracting")),"status says Updating with the phase")
+check(model().status=="Updated 2 apps" and $state.batch==nil and $state.busy=="","summary, then idle")
+$calls.fail_app="photocraft"
+$calls.rows=[]
+ui_launcher_update_all({args:{tab:"craft"}})
+check(not $calls.last.ok and len(filter($calls.rows,fn($c)=$c.command=="releases.update"))==2,"one failure does not stop the rest")
+check(model().status=="Updated 1 app; failed: PhotoCraft","the summary names the failure")
+check(contains(filter(model().rows,fn($row)=$row.id=="craft:photocraft")[0].cells[1],"checksum mismatch"),"the failed row says why")
+$calls.fail_app=""
+for $bad in [[42],[],"nonsense",{},[{app:"photocraft"}],[{app:"other",action:"installed"}],[{app:"photocraft",action:7}]]
+  $calls.release_body=$bad
+  ui_update_all({args:{}})
+  check(not $calls.last.ok and $state.busy=="" and $state.batch==nil,"an unreadable reply is a failure and leaves the panel usable: " .. json_encode($bad))
+  $state.checking=false
+  $state.check_due=0
+  check_updates()
+  check(not $state.checking and $state.check_due>monotonic() and $state.check_due<monotonic()+700,"an unreadable check retries in ten minutes")
+end
+$calls.release_body=nil
+$state.check_due=0
+$state.batch={n:1,total:2,tab:"craft"}
+$state.tab="mixviu"
+check(model().update_all=="","batch progress shows only on its own tab")
+$state.tab="craft"
+check(not check_wanted(),"no check during a batch")
+$calls.rows=[]
+ui_row_action({args:{item:{id:"craft:photocraft"}}})
+check(not $calls.last.ok and len($calls.rows)==0,"a row cannot start work between two batch updates")
+ui_update_all({args:{}})
+check(not $calls.last.ok and len($calls.rows)==0,"a second Update all is refused")
+$state.batch=nil
+ui_launcher_update_all({args:{tab:"nowhere"}})
+check(not $calls.last.ok,"unknown tab refused")
+$r.ensure_ready=fn($c,$ready)=true
+$state.open=false
+refresh()
+check($calls.emits==0,"a closed panel never checks")
+$state.open=true
+refresh()
+check($calls.emits==1,"an open panel asks for one check when it is due")
+$state.busy="photocraft"
+check(not check_wanted(),"no check during an update")
+$state.busy=""
+$calls.rows=[]
+check(check_updates().value.checked,"first open checks for releases")
+$first=$calls.rows[0]
+refresh()
+check($calls.emits==1,"no second check while the first is fresh")
+$calls.rows=[$first]
+check(deep_eq(sort($calls.rows[0].args.apps),["photocraft","vectorcraft"]),"only installed apps are checked, by name")
+$calls.rows=[]
+check(not check_updates().value.checked and len($calls.rows)==0,"a recent check is not repeated")
+check($state.check_due>monotonic()+20000,"a clean check waits six hours")
+$state.result="Updated 2 apps"
+$state.check_due=0
+$calls.models=[]
+check_updates()
+check($calls.models[0].status=="Checking for updates…","a running check shows over an old result")
+refresh()
+check($calls.models[len($calls.models)-1].status=="Updated 2 apps","the result is published again after the check")
+$state.checking=true
+$state.note="App catalogue unavailable"
+check(model().status=="Checking for updates…","a check that keeps releasesd busy is not an outage")
+$state.busy="photocraft"
+$state.op="Updating"
+check(model().status=="Updating photocraft: waiting for the update check…","work sent during a check says why it waits")
+check(filter(model().rows,fn($row)=$row.id=="craft:photocraft")[0].cells[8]=="Waiting…","its row says it waits")
+$state.phase="extracting"
+check(model().status=="Updating photocraft: extracting…" and filter(model().rows,fn($row)=$row.id=="craft:photocraft")[0].cells[8]=="extracting…","progress replaces the wait")
+$state.phase=""
+$state.busy=""
+$state.checking=false
+check(model().status=="App catalogue unavailable","an old result does not hide a stale catalogue")
+$state.note=""
+check(model().status=="Updated 2 apps","the result is back once the catalogue is")
+$catalogue[0].status="error: offline"
+$state.check_due=0
+check_updates()
+check($state.check_due<monotonic()+700,"a failed check retries within ten minutes")
+$catalogue[0].status="current"
+$catalogue[1].status="current"
+$state.entries=collect().value.entries
+check(model().update_all=="","Update all goes away once everything is current")
+ui_update_all({args:{}})
+check(not $calls.last.ok,"nothing to update is refused")
+$r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:false,rc:-2,value:{}} : rpc($t,$c,$a)
+$kept=collect().value
+check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft" and $kept.note!="","a busy releasesd keeps the last catalogue")
+$r.call=fn($t,$c,$a)=$c=="releases.list" ? {ok:true,rc:0,value:{}} : rpc($t,$c,$a)
+$kept=collect().value
+check(filter($kept.entries,fn($e)=$e.key=="craft:vectorcraft")[0].app=="vectorcraft" and $kept.note!="","an unreadable catalogue keeps the last one and says so")
+print("PASS Update all, partial failure, batch guard, release checks and kept catalogue")
+')

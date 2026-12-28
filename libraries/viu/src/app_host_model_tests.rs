@@ -2,6 +2,195 @@
 use super::*;
 
 #[test]
+fn markdown_link_uses_apps_open_and_shows_a_refusal() {
+    let broker = test_broker::Broker::start();
+    let endpoint = |name: &str| {
+        Endpoint::start(
+            name.into(),
+            broker.url.clone(),
+            Vec::new(),
+            "viu.quit".into(),
+            Arc::new(|| {}),
+        )
+    };
+    let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
+    host.bus = endpoint("link-test");
+    host.ready = true;
+    let apps = endpoint("apps");
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let wait = |check: &mut dyn FnMut() -> bool, message: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !check() {
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(
+        &mut || host.bus.client().is_some() && apps.client().is_some(),
+        "Bus endpoints did not register",
+    );
+    let next_open = |url: &str| {
+        let mut request = None;
+        wait(
+            &mut || {
+                request = apps.requests.try_recv().ok();
+                request.is_some()
+            },
+            "The host did not send apps.open",
+        );
+        let request = request.unwrap();
+        assert_eq!(request.command, "apps.open");
+        assert_eq!(request.from, "link-test");
+        assert_eq!(request.args, json!({"uri": url}));
+        request
+    };
+
+    const URL: &str = "https://example.invalid/document?value=private";
+    const REFUSAL: &str = "No app is set up to open web links.";
+    let document = toolkit::markdown::Document::parse(&format!("[Open link]({URL})"));
+    let mut frame = |events, hidden, extra_urls: &[&str]| {
+        let mut raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .occluded = Some(hidden);
+        ctx.run_ui(raw, |ui| {
+            egui::Panel::top("link-test").show(ui, |ui| {
+                toolkit::markdown::show(ui, &document);
+            });
+            host.frame(ui);
+            for &url in extra_urls {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        })
+    };
+    let first = frame(vec![], false, &[]);
+    let pos = first
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Open link" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("painted Markdown link");
+    first.drop_without_applying_deltas();
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        vec![egui::Event::PointerMoved(pos), click(true)],
+        false,
+        &[],
+    )
+    .drop_without_applying_deltas();
+    let clicked = frame(vec![click(false)], false, &[]);
+    let request = next_open(URL);
+    // The click may also report the text it selected. Only the link is taken.
+    assert!(
+        !clicked
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)))
+    );
+    clicked.drop_without_applying_deltas();
+    // Remove the pointer so the Markdown hover tooltip cannot appear in
+    // the frames used to inspect the host's error line.
+    frame(vec![egui::Event::PointerGone], false, &[]).drop_without_applying_deltas();
+    request
+        .reply
+        .send((14, json!({"error": "not_found", "message": URL})))
+        .unwrap();
+
+    let contains = |output: &egui::FullOutput, needle: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains(needle))
+        })
+    };
+    let check_notice = |output: egui::FullOutput, message: &str| {
+        let visible = contains(&output, message);
+        assert!(!contains(&output, URL));
+        output.drop_without_applying_deltas();
+        visible
+    };
+    wait(
+        &mut || check_notice(frame(vec![], false, &[]), REFUSAL),
+        "refusal did not reach the window",
+    );
+    let blocked = frame(
+        vec![],
+        false,
+        &["file:///home/user/file", "example:private"],
+    );
+    assert!(blocked.platform_output.commands.is_empty());
+    blocked.drop_without_applying_deltas();
+    // A covered window still sends its link, once. Success clears the refusal.
+    let covered = "https://example.invalid/covered";
+    let hidden = frame(vec![], true, &[covered]);
+    assert!(hidden.platform_output.commands.is_empty());
+    hidden.drop_without_applying_deltas();
+    next_open(covered).reply.send((0, json!({}))).unwrap();
+    wait(
+        &mut || links::last(&ctx) == Some((2, "")),
+        "the opened link did not clear the refusal",
+    );
+    assert!(!check_notice(frame(vec![], false, &[]), REFUSAL));
+
+    // Use a different URI so a delayed duplicate of the click or a request
+    // from either intervening frame fails the next request's assertion.
+    let unanswered = "https://example.invalid/unanswered";
+    frame(vec![], false, &[unanswered]).drop_without_applying_deltas();
+    let held_reply = next_open(unanswered).reply;
+    wait(
+        &mut || check_notice(frame(vec![], false, &[]), "The app service did not answer."),
+        "missing reply did not reach the window",
+    );
+    drop(held_reply);
+    assert!(apps.requests.try_recv().is_err());
+}
+
+#[test]
+fn a_link_without_a_bus_says_the_service_is_unavailable() {
+    let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
+    host.ready = true;
+    assert!(host.bus.client().is_none());
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let mut frame = |url: Option<&str>| {
+        ctx.run_ui(Default::default(), |ui| {
+            host.frame(ui);
+            if let Some(url) = url {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        })
+    };
+    // The notice is written from inside the output hook, so this frame also
+    // proves that the hook holds no context lock.
+    let sent = frame(Some("https://example.invalid/"));
+    assert!(sent.platform_output.commands.is_empty());
+    sent.drop_without_applying_deltas();
+    let painted = (0..5).any(|_| {
+        let output = frame(None);
+        let found = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.job.text.contains("The app service is unavailable."))
+        });
+        output.drop_without_applying_deltas();
+        found
+    });
+    assert!(painted);
+}
+
+#[test]
 fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
     let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
     let ctx = egui::Context::default();

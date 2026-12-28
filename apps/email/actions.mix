@@ -64,13 +64,14 @@ end
 fn palette($s)
   return map(filter(registry($s),fn($a)=$a.palette!=false),fn($a)={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled and $a.id!="view.search"})
 end
+$repeating=["view.next_account","view.previous_account","mail.delete","mail.junk","mail.not_junk"]
 fn binding_defaults() return $base end
 fn shortcuts($s)
   $out=[]
   for $a in registry($s)
     $binding=$s.bindings[$a.id] ?? {}; $keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
-    -- The star shows no tick here: a held key flips it once.
-    if $a.id=="mail.flag" then $a.repeat=false end
+    -- A held key steps through accounts and works down the list; it opens a message, form or view once.
+    $a.repeat=contains($repeating,$a.id)
     for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
   end
   return $out
