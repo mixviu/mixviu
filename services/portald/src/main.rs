@@ -17,6 +17,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the login collection on the session bus.
+    Secrets {
+        /// Permit an unbound test broker on a private synthetic session.
+        #[arg(long)]
+        allow_unbound_test_broker: bool,
+    },
     /// Serve org.freedesktop.portal.Desktop on the session bus.
     Serve {
         #[arg(long)]
@@ -79,6 +85,11 @@ fn screencast_config(
 
 fn main() -> anyhow::Result<()> {
     buildinfo::exit_on_version!();
+    let command = Cli::parse().command;
+    if let Command::Secrets { allow_unbound_test_broker } = command {
+        // Never install environment-selected dependency tracing in this process.
+        return portald::secret_service::run(allow_unbound_test_broker);
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -90,7 +101,9 @@ fn main() -> anyhow::Result<()> {
         screencast,
         screencast_consent,
         screencast_max_framerate,
-    } = Cli::parse().command;
+    } = command else {
+        unreachable!()
+    };
     anyhow::ensure!(
         !screencast || cfg!(feature = "screencast"),
         "built without the screencast feature"
@@ -147,7 +160,9 @@ mod tests {
             ..
         } = Cli::try_parse_from(["portald", "serve", "--instance", "test"])
             .unwrap()
-            .command;
+            .command else {
+            panic!("expected the serve command")
+        };
         assert_eq!(screencast_max_framerate, None);
         assert_eq!(profile, None);
         assert_eq!(

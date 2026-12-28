@@ -41,6 +41,7 @@ futures-util.workspace = true
 glob.workspace = true
 libc.workspace = true
 aes = { version = "=0.9.2", features = ["zeroize"] }
+base64.workspace = true
 cbc = { version = "=0.2.1", features = ["zeroize"] }
 crypto-bigint = { version = "=0.7.12", default-features = false, features = ["zeroize"] }
 ring = "0.17.14"
