@@ -1993,10 +1993,7 @@ impl Widgets {
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
                 let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
-                let egui_fill = ui
-                    .visuals_mut()
-                    .text_edit_bg_color
-                    .replace(palette.well());
+                let egui_fill = ui.visuals_mut().text_edit_bg_color.replace(palette.well());
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
