@@ -205,6 +205,25 @@ impl DerivedTheme {
         )
     }
 
+    /// The panel behind a sidebar list. In light it is only a slight step off
+    /// the window: the selected row is the darker of the two, and needs the
+    /// room. In dark the selection is lighter than either, so the panel keeps
+    /// the whole step.
+    pub fn sidebar(&self) -> SrgbColour {
+        const LIGHT_STEP: f64 = 0.4;
+        let (window, panel) = (self.background.base, self.primary.base);
+        if self.is_dark {
+            return panel;
+        }
+        let mix = |from: f64, to: f64| from + (to - from) * LIGHT_STEP;
+        SrgbColour {
+            red: mix(window.red, panel.red),
+            green: mix(window.green, panel.green),
+            blue: mix(window.blue, panel.blue),
+            alpha: mix(window.alpha, panel.alpha),
+        }
+    }
+
     /// The accent text colour: `accent_text` when set, else the accent.
     pub fn accent_text_colour(&self) -> SrgbColour {
         self.accent_text.unwrap_or(self.accent.base)

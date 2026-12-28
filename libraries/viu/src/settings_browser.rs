@@ -265,10 +265,10 @@ impl Look {
             }
             _ => Roundness::Round.corner_radii(),
         };
-        // The sidebar is the primary container (five steps over the
+        // In dark the sidebar is the primary container (five steps over the
         // window), a list card the background component (eight): spec 4
         // measures #272727 and #2E2E2E on #1B1B1B (Fable P10).
-        let sidebar = rgba(derived.primary.base);
+        let sidebar = rgba(derived.sidebar());
         let neutral5 = rgba(p.neutral[5]);
         let text = rgba(derived.primary.on);
         Self {
@@ -726,11 +726,14 @@ pub(crate) fn draw(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut side, |ui| {
                 use toolkit::collection;
-                let metrics = collection::metrics(ui);
+                let metrics = collection::sidebar_metrics(ui);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(inner.width(), collection::height(ui, metrics)),
+                        vec2(
+                            inner.width(),
+                            collection::height(ui, collection::metrics(ui)),
+                        ),
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
@@ -4024,7 +4027,7 @@ mod look_tests {
             (
                 Mode::Light,
                 [
-                    "f2f2f2ff", "e4e4e4ff", "dadadaff", "36363640", "121212ff", "111111f2",
+                    "f2f2f2ff", "ecececff", "dadadaff", "36363640", "121212ff", "111111f2",
                     "070707ff",
                 ],
             ),
@@ -4652,6 +4655,14 @@ mod search_input_tests {
             assert!(!look.dark);
             assert!(contrast(look.text, look.window) >= 4.5);
             assert!(contrast(look.text, look.sidebar) >= 4.5);
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                mode: design::Mode::Light,
+                ..Default::default()
+            });
+            let selected = toolkit::chrome::Chrome::for_theme(&theme)
+                .palette
+                .menu_highlight;
+            assert!(contrast(selected, look.sidebar) >= 1.2);
             let fills: Vec<_> = output
                 .shapes
                 .iter()
