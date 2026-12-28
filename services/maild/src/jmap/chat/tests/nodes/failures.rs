@@ -221,3 +221,41 @@ async fn idle_minute() -> Result<()> {
     assert_eq!(first, (a.nodes().await?, b.nodes().await?));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.start("peer-before-file").await?;
+    let held = start(B, "held");
+    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-before-file"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    // Another person's line does not wait for the held filing.
+    let other = a.send("c", &start("d@beta.example.com", "meanwhile")).await?;
+    assert_eq!(other["state"], "delivered");
+    b.start("").await?;
+    a.send("a", &held).await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    assert_eq!(b.lines("d", &other["chatId"]).await?[0]["text"], "meanwhile");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_panic_in_one_filing_stops_no_later_line() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    // Before the epoch, the filing of a line panics.
+    fs::write(b.root.join("clock"), "-99999999999999")?;
+    let lost = json!({"id":id,"lineId":Uuid::new_v4(),"text":"interrupted"});
+    assert_eq!(a.send("a", &lost).await?["state"], "waiting");
+    fs::write(b.root.join("clock"), "0")?;
+    a.drained().await?;
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines.as_array().unwrap().len(), 2);
+    assert_eq!(lines[1]["text"], "interrupted");
+    Ok(())
+}

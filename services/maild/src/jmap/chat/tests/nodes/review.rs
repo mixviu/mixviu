@@ -774,3 +774,32 @@ async fn a_refusal_is_noted_once_a_minute() -> Result<()> {
     assert_eq!(noted(WITHDRAW)?, 2);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn two_first_lines_of_one_person_make_one_chat() -> Result<()> {
+    let (mut a, b, _root) = pair().await?;
+    let addr = "c@alpha.example.com";
+    let from = key(&a, addr)?;
+    let to = key(&b, B)?;
+    let id = json!(standing_id(&from, &to));
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let (one, two) = tokio::join!(
+        peer.client().call("maild.beta", LINE, packet(&from, addr, &to)),
+        peer.client().call("maild.beta", LINE, packet(&from, addr, &to)),
+    );
+    for answer in [one, two] {
+        assert_eq!(answer?["to"][0]["state"], "filed");
+    }
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    let people: i64 = b.db().query_row(
+        "SELECT count(*) FROM chat_people WHERE full_key=?1",
+        [&from],
+        |r| r.get(0),
+    )?;
+    assert_eq!(people, 1);
+    let chats = b.api("b", "Chat/get", json!({})).await?;
+    assert_eq!(chats["list"].as_array().unwrap().len(), 1);
+    Ok(())
+}
