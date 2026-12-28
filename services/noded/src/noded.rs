@@ -300,6 +300,15 @@ impl ServiceEntry {
     fn same_channel(&self, other: &mpsc::Sender<String>) -> bool {
         self.tx.same_channel(other)
     }
+
+    /// The broker-owned incarnation, set at `noded.register`. Entries that
+    /// never registered (a session's name) have none.
+    pub(crate) fn registration_id(&self) -> Option<&str> {
+        self.info
+            .meta
+            .get("noded.registration_id")
+            .and_then(|id| id.as_str())
+    }
 }
 
 pub(crate) type Registry = Arc<history_projection::HistoryRegistry>;
@@ -6598,7 +6607,8 @@ async fn handle_noded_command(
             };
             // Broker-owned incarnation, stable until this name registers
             // again. Names and second-resolution timestamps cannot reveal a
-            // restart hidden in a coalesced services.registered delivery.
+            // restart hidden in a coalesced services.registered delivery;
+            // that notice's `reregistered` list can, and carries no id.
             info.meta.insert(
                 "noded.registration_id".into(),
                 serde_json::json!(format!("{:032x}", rand::random::<u128>())),
