@@ -31,7 +31,7 @@ fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
         "rate" => "rate",
-        "Service 'maild' not found" => "away",
+        "Service 'maild' not found" | "Service 'maild' disconnected" => "away",
         // These broker replies describe failure before any peer answer.
         message
             if message.starts_with("Mesh bridge error: ")
