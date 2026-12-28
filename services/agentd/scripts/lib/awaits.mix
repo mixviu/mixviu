@@ -148,6 +148,10 @@ fn await_suspending_outbox($id)
   return len(sqlexec($DB, "SELECT o.id FROM await_outbox o JOIN awaits a ON a.id = o.await_id WHERE o.session = ? AND a.suspend = 1 AND a.state != 'delivered'", [$id])) > 0
 end
 
+fn await_had_turn($id)
+  return len(sqlexec($DB, "SELECT seq FROM events WHERE session = ? AND kind = 'stop' LIMIT 1", [$id])) > 0
+end
+
 fn await_reopen($id)
   $row = $log.session_row($DB, $id)
   $via = $a.resume_via($row.caps)
@@ -439,6 +443,9 @@ on agent.session.await desc "await an operation {session, service, op, deadline_
     $state = sqlexec($DB, "SELECT state FROM awaits WHERE id = ?", [$key])[0].state
     answer(0, json_encode({await: $key, state: $state})) -- lint: ignore MIX-E1102
     await_drain()
+    -- Between turns there is no turn end to sleep at. A session that has had
+    -- none stays up: not every agent can reopen a conversation it never had.
+    if await_had_turn($id) then await_suspend($id) end
     await_arm()
   end
 end
