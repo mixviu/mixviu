@@ -253,6 +253,9 @@ async fn node_budget_counts_refused_calls() -> Result<()> {
     let unknown = json!({"v":1,"kind":"pair","address":"missing@beta.example.com",
         "from":{"key":me,"email":A}});
     for i in 0..600 {
+        if i == 1 {
+            fs::write(b.root.join("clock"), "50000")?;
+        }
         let (command, body, expected) = if i % 10 == 0 {
             (PERSON, unknown.clone(), "unavailable")
         } else {
@@ -266,12 +269,15 @@ async fn node_budget_counts_refused_calls() -> Result<()> {
         assert_eq!(refusal.to_string(), expected);
         sleep(Duration::from_millis(5)).await;
     }
-    let refusal = peer
-        .client()
-        .call("maild.beta", PERSON, unknown)
-        .await
-        .unwrap_err();
-    assert_eq!(refusal.to_string(), "rate");
+    for (offset, expected) in [(50000, "rate"), (61000, "unavailable"), (61000, "rate")] {
+        fs::write(b.root.join("clock"), offset.to_string())?;
+        let refusal = peer
+            .client()
+            .call("maild.beta", PERSON, unknown.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.to_string(), expected);
+    }
     let writes: i64 = b.db().query_row(
         "SELECT count(*) FROM chat_peer_history WHERE reason='rate'",
         [],

@@ -80,7 +80,7 @@ pub(crate) struct Peers {
     // Serialise admission of new identities through the filing commit.
     people: Mutex<()>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
-    calls: Mutex<std::collections::HashMap<String, (i64, u16)>>,
+    calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,
 }
@@ -287,15 +287,19 @@ impl Session {
         {
             let now = now_ms();
             let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
-            calls.retain(|_, (start, _)| *start > now - 60_000);
+            let cutoff = now - 60_000;
+            calls.retain(|_, times| times.back().is_some_and(|last| *last > cutoff));
             if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
                 return Err("rate");
             }
-            let (_, used) = calls.entry(peer.node.clone()).or_insert((now, 0));
-            if *used >= 600 {
+            let times = calls.entry(peer.node.clone()).or_default();
+            while times.front().is_some_and(|first| *first <= cutoff) {
+                times.pop_front();
+            }
+            if times.len() >= 600 {
                 return Err("rate");
             }
-            *used += 1;
+            times.push_back(now);
         }
         let rule = self.home.rule();
         if rule.unreadable {
