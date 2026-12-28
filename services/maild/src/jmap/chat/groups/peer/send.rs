@@ -104,20 +104,6 @@ impl Home {
     ) -> Result<Person> {
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
-        if rule.unreadable {
-            return Err(Refusal::Peer("later".into(), node.into()).into());
-        }
-        if !self.policy(&sender.address, address)? {
-            return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
-        }
-        if sender.locked
-            || !crate::submission_guard::recipients_allowed(
-                sender.allowed.as_deref(),
-                &[address.to_owned()],
-            )?
-        {
-            return Err(Refusal::Recipient.into());
-        }
         let known = {
             let db = self.conn()?;
             db.prepare_cached("SELECT full_key,name FROM chat_people WHERE address=?1
@@ -134,8 +120,25 @@ impl Home {
                     .map_err(sql)
                 })?
             {
+                if rule.unreadable || !rule.neighbours.contains(node) {
+                    return Err(Refusal::Peer(if rule.unreadable { "later" } else { "notAllowed" }.into(), node.into()).into());
+                }
                 return Ok(p);
             }
+        }
+        if rule.unreadable {
+            return Err(Refusal::Peer("later".into(), node.into()).into());
+        }
+        if !self.policy(&sender.address, address)? {
+            return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
+        }
+        if sender.locked
+            || !crate::submission_guard::recipients_allowed(
+                sender.allowed.as_deref(),
+                &[address.to_owned()],
+            )?
+        {
+            return Err(Refusal::Recipient.into());
         }
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
