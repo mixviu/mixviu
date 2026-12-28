@@ -8056,6 +8056,9 @@ pub(crate) mod tests {
     mod projection_tests {
         include!("projection_tests.rs");
     }
+    mod registry_notice_tests {
+        include!("registry_notice_tests.rs");
+    }
     use std::collections::HashMap;
     use std::net::{Ipv4Addr, TcpListener};
     use std::sync::Arc;
