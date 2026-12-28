@@ -941,6 +941,7 @@ fn on_reply($id, $msg)
       -- A refused setting still releases the prompt waiting behind it; the
       -- error event says what was refused.
       run_queued($id)
+      await_idle($id)
     end
     return nil
   end
@@ -1019,6 +1020,7 @@ fn on_reply($id, $msg)
       emit_event($id, {kind: "config_option_update", update: {sessionUpdate: "config_option_update", configOptions: $res.configOptions}})
     end
     run_queued($id)
+    await_idle($id)
   end
 end
 
