@@ -168,6 +168,8 @@ impl Service {
                 .at(&p, SessionObject(object.0.clone(), p.clone()))
                 .await
                 .map_err(internal)?;
+            #[cfg(test)]
+            object.0.checkpoint("session exported").await;
             objects.sessions.insert(
                 p.clone(),
                 Session {
@@ -330,9 +332,10 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<OwnedObjectPath> {
+        let default = name == "default";
         call!(self.0, self, object, header, conn, owner, READ_BUDGET, |_| Undo::None, {
             object.0.health(object.0.ready(owner, conn).await?).await?;
-            Ok(path(if name == "default" { LOGIN } else { "/" }))
+            Ok(path(if default { LOGIN } else { "/" }))
         })
         .await
     }
@@ -344,9 +347,10 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
+        let default = name == "default";
         call!(self.0, self, object, header, conn, owner, READ_BUDGET, |_| Undo::None, {
             object.0.health(object.0.ready(owner, conn).await?).await?;
-            if name == "default" && collection.as_str() == LOGIN {
+            if default && collection.as_str() == LOGIN {
                 Ok(())
             } else {
                 Err(Error::unsupported())
@@ -363,9 +367,10 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
+        let session = alias == "session";
         call!(self.0, self, object, header, conn, owner, READ_BUDGET, |_| Undo::None, {
             object.0.health(object.0.ready(owner, conn).await?).await?;
-            if alias == "session" {
+            if session {
                 return Err(Error::unsupported());
             }
             Ok((path(LOGIN), path("/")))
@@ -690,6 +695,8 @@ pub(super) async fn export<I: Interface>(
         Ok(_) | Err(zbus::Error::InterfaceNotFound) => {}
         Err(error) => return Err(internal(error)),
     }
+    #[cfg(test)]
+    properties.face.checkpoint("properties removed").await;
     server.at(&p, properties).await.map_err(internal)?;
     Ok(())
 }

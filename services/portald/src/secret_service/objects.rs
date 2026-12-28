@@ -200,6 +200,8 @@ impl Objects {
             )
             .await
             .map_err(internal)?;
+        #[cfg(test)]
+        face.checkpoint("prompt exported").await;
         self.prompts.insert(
             id.to_owned(),
             Pending {
@@ -243,12 +245,15 @@ impl Face {
     pub async fn close_session(&self, conn: &Connection, who: &str, path: &OwnedObjectPath) -> Result<()> {
         let mut objects = self.objects.lock().await;
         objects.cipher(who, path)?;
+        #[cfg(test)]
+        self.checkpoint("session closing").await;
         conn.object_server().remove::<interfaces::SessionObject, _>(path).await.map_err(internal)?;
         objects.sessions.remove(path);
         Ok(())
     }
 
     async fn complete(
+        &self,
         conn: &Connection,
         id: &str,
         who: &str,
@@ -261,7 +266,11 @@ impl Face {
         // Never cancel an in-progress write or retry a successful one. Once
         // claimed, a prompt has exactly one task responsible for its signal.
         while !conn.is_closed() {
-            if conn.emit_signal(Some(destination.clone()), &p, PROMPT, "Completed", &body).await.is_ok() {
+            #[cfg(test)]
+            let failed = self.checkpoint("prompt emitting").await;
+            #[cfg(not(test))]
+            let failed = false;
+            if !failed && conn.emit_signal(Some(destination.clone()), &p, PROMPT, "Completed", &body).await.is_ok() {
                 break;
             }
             let alive = tokio::time::timeout(TIMEOUT, async {
@@ -283,7 +292,7 @@ impl Face {
             }
             Ok(())
         };
-        let (signal, cancelled) = tokio::join!(Self::complete(conn, id, &pending.owner, dismissed, unlocked), cancel);
+        let (signal, cancelled) = tokio::join!(self.complete(conn, id, &pending.owner, dismissed, unlocked), cancel);
         signal.and(cancelled)
     }
 

@@ -5,6 +5,8 @@
 mod interfaces;
 mod lifecycle;
 mod objects;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -188,6 +190,9 @@ struct Face {
     calls: std::sync::Mutex<Calls>,
     calls_drained: Notify,
     background: std::sync::Mutex<tokio::task::JoinSet<()>>,
+    stopping: watch::Sender<bool>,
+    #[cfg(test)]
+    hooks: std::sync::Mutex<HashMap<&'static str, tests::Hook>>,
 }
 
 #[derive(Default)]
@@ -281,6 +286,9 @@ impl Face {
             calls: std::sync::Mutex::default(),
             calls_drained: Notify::new(),
             background: std::sync::Mutex::default(),
+            stopping: watch::channel(false).0,
+            #[cfg(test)]
+            hooks: std::sync::Mutex::default(),
         }
     }
 
@@ -303,6 +311,16 @@ impl Face {
             }
             drained.await;
         }
+    }
+
+    #[cfg(test)]
+    async fn checkpoint(&self, at: &'static str) -> bool {
+        let hook = self.hooks.lock().unwrap().remove(at);
+        if let Some((entered, release)) = hook {
+            let _ = entered.send(());
+            return release.await.unwrap_or(false);
+        }
+        false
     }
 
     fn finish_in_background(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -395,7 +413,14 @@ impl Face {
                 Ok(result) => result,
                 Err(_) => {
                     self.mark_stalled();
-                    if let Ok((0, reply)) = request.await
+                    #[cfg(test)]
+                    self.checkpoint("late unlock").await;
+                    let mut stopping = self.stopping.subscribe();
+                    let response = tokio::select! {
+                        _ = stopping.wait_for(|stopping| *stopping) => return Err(Error::Timeout),
+                        result = &mut request => result,
+                    };
+                    if let Ok((0, reply)) = response
                         && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
                     {
                         let request: Json = serde_json::from_str(bytes).map(Json).map_err(|_| Error::invalid())?;
@@ -458,6 +483,8 @@ impl Face {
             let reply = self
                 .store_direct(who, "secret.unlock", json!({}), false)
                 .await?;
+            #[cfg(test)]
+            self.checkpoint("recovery unlocked").await;
             if let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id)) {
                 self.store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), false)
                     .await?;
@@ -465,6 +492,8 @@ impl Face {
             Ok(())
         }
         .await;
+        #[cfg(test)]
+        self.checkpoint("recovery result").await;
         *recovery = result
             .as_ref()
             .err()

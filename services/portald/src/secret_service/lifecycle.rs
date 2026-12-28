@@ -31,7 +31,7 @@ fn connect_options(unit: Option<BrokerUnit>) -> anyhow::Result<(UnixConnectOptio
     Ok((options, resolve_noded_url()))
 }
 
-async fn connect(
+pub(super) async fn connect(
     options: &UnixConnectOptions,
     url: &str,
     override_binding: bool,
@@ -298,13 +298,23 @@ pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
     let address = crate::env::session_address()?;
     let (options, url) = connect_options(unit)?;
     let face = Arc::new(Face::new(!override_binding));
-    let mut term = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
     let conn = zbus::connection::Builder::address(address.as_str())
         .map_err(|_| anyhow::anyhow!("invalid session bus address"))?
         .build()
         .await
         .map_err(|_| anyhow::anyhow!("could not connect to the session bus"))?;
+    serve(face, conn, options, url, override_binding).await
+}
+
+pub(super) async fn serve(
+    face: Arc<Face>,
+    conn: Connection,
+    options: UnixConnectOptions,
+    url: String,
+    override_binding: bool,
+) -> anyhow::Result<()> {
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     let who = conn
         .unique_name()
         .ok_or_else(|| anyhow::anyhow!("session bus supplied no unique name"))?
@@ -339,6 +349,8 @@ pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
     let mut invalidate = false;
     let mut epoch = 0u64;
     let outcome = loop {
+        #[cfg(test)]
+        face.checkpoint("event dispatch").await;
         if query && checks.is_empty() {
             query = false;
             let face = face.clone();
@@ -502,6 +514,7 @@ pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
         }
     };
     face.owned.store(false, Ordering::Release);
+    face.stopping.send_replace(true);
     while checks.join_next().await.is_some() {}
     face.drain_calls().await;
     face.dismiss_where(&conn, |_, _| true, true).await;
