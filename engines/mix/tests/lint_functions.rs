@@ -41,12 +41,7 @@ fn schema_three_functions_are_attributed_without_execution() {
         assert_eq!(functions[0]["name"], "esc");
         assert_eq!(functions[0]["file"], source.to_str().unwrap());
         assert_eq!(functions[0]["line"].as_f64(), Some(1.0));
-        let needs = report["needs"].as_array().unwrap();
-        assert_eq!(needs.len(), 1);
-        assert_eq!(needs[0]["kind"], "function");
-        assert_eq!(needs[0]["name"], "esc");
-        assert_eq!(needs[0]["classes"].as_array().unwrap().len(), 0);
-        assert!(needs[0]["unknown"].is_null());
+        assert!(report.get("needs").is_none(), "only with --needs");
         for key in [
             "tool",
             "mix_version",
@@ -87,8 +82,9 @@ fn needs_lists_each_function_above_the_report() {
     assert_eq!(code, Some(0), "{text}");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
-        lines[..3],
+        lines[..4],
         [
+            "notes.mix:2: top level: none",
             "notes.mix:3: fn title: none",
             "notes.mix:4: on notes.save: process via $core.go (5) > run_argv (core.mix:2); bus via reply (6)",
             "notes.mix:8: fn tell: none | unknown via $visit (8)",
@@ -101,14 +97,22 @@ fn needs_lists_each_function_above_the_report() {
     let (code, text) = run(&["--deny-warnings"]);
     assert_eq!(code, Some(1), "{text}");
     assert!(!text.contains("fn title"), "only --needs lists: {text}");
-    let (_, text) = run(&["--json"]);
+    for format in ["--json", "--data"] {
+        let (_, text) = run(&[format]);
+        assert!(!text.contains("top-level"), "{text}");
+        let (_, text) = run(&[format, "--needs"]);
+        assert!(text.contains("top-level"), "{text}");
+    }
+    let (_, text) = run(&["--json", "--needs"]);
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let handler = &report["needs"][1];
+    assert_eq!(report["schema_version"], 3);
+    assert_eq!(report["needs"][0]["kind"], "top-level");
+    let handler = &report["needs"][2];
     assert_eq!(handler["kind"], "handler");
     assert_eq!(handler["classes"][0]["class"], "process");
     assert_eq!(
         handler["classes"][0]["path"],
         serde_json::json!(["$core.go (5)", "run_argv (core.mix:2)"])
     );
-    assert!(report["needs"][2]["unknown"]["why"].is_string());
+    assert!(report["needs"][3]["unknown"]["why"].is_string());
 }

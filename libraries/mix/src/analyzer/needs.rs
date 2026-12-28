@@ -7,7 +7,8 @@
 //! A function *needs* a capability class when running it may reach a call of
 //! that class: any branch counts, whatever its condition. Classes travel up
 //! the calls lint can resolve, over `require()`d modules too, until nothing
-//! changes. Each class keeps its shortest path as the example.
+//! changes. Each class keeps its shortest path as the example. The file's own
+//! top-level code is reported beside its functions.
 //!
 //! What lint cannot resolve is `unknown`, kept apart from the classes and
 //! never a finding: a parameter called as a function, a member of anything
@@ -25,8 +26,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::*;
-use crate::builtin_info::BuiltinInfo;
-use crate::value::Value;
 
 /// A function reaches a class its file's `-- lint: needs` does not declare.
 pub const UNDECLARED: &str = "MIX-W2320";
@@ -68,8 +67,40 @@ const WHY_MEMBER: &str = "calls a member lint cannot trace to a module";
 const WHY_EXPORT: &str = "calls a module export lint cannot prove";
 const WHY_MISSING: &str = "calls a function this file does not define";
 const WHY_REQUIRE: &str = "requires a path that is not a literal";
+const WHY_LOAD: &str = "loads a module lint cannot read";
 const WHY_SOURCE: &str = "runs another file's code";
+const WHY_TASK: &str = "starts a handler lint cannot find";
 const WHY_OPTIONS: &str = "passes options lint cannot read";
+
+/// The most steps an example path shows. A longer one keeps its start and its
+/// last call, so a file of long call chains cannot swell the report.
+const MAX_STEPS: usize = 8;
+
+/// The keys that make a lone trailing map the options of an `http_*` call and
+/// not its headers, as the builtins read it.
+const HTTP_OPTIONS: &[&str] = &[
+    "timeout",
+    "idle_timeout",
+    "ssl_verify",
+    "ca_file",
+    "ca_pem",
+    "max_redirects",
+];
+
+/// Where a builtin with conditional classes reads its options: the headers
+/// slot a lone options map may take, and the options slot. The run-time policy
+/// has its own rule, `conditional_cap_engaged`, which may ask for more.
+fn option_slots(name: &str) -> Option<(Option<usize>, usize)> {
+    match name {
+        "http_get" => Some((Some(1), 2)),
+        "http_post" => Some((Some(2), 3)),
+        "http_request" | "http_post_multipart" => Some((Some(3), 4)),
+        "http_stream" => Some((Some(4), 5)),
+        "http_get_file" => Some((None, 2)),
+        "send_mail" => Some((None, 1)),
+        _ => None,
+    }
+}
 
 /// The declarable class spelled `word`.
 pub(super) fn class_named(word: &str) -> Option<&'static str> {
@@ -84,17 +115,19 @@ pub(super) fn class_list() -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NeedsKind {
+    /// The file's own code, which runs when it is run or first required.
+    TopLevel,
     Function,
     Handler,
-    /// A function value nothing in the file is seen calling: stored,
-    /// returned or passed on. One that is called here counts as part of its
-    /// caller instead.
+    /// A function value no reported unit is seen calling: stored, returned or
+    /// passed on. One that is called here counts as part of its caller instead.
     Lambda,
 }
 
 impl NeedsKind {
     pub fn wire_name(self) -> &'static str {
         match self {
+            NeedsKind::TopLevel => "top-level",
             NeedsKind::Function => "function",
             NeedsKind::Handler => "handler",
             NeedsKind::Lambda => "lambda",
@@ -108,7 +141,8 @@ pub struct ClassNeed {
     pub class: &'static str,
     /// The calls from the function to the effect: `write_out (30)`, then
     /// `write_file (44)`. The number is the line of the call; a call written
-    /// in another file reads `write_file (lib/out.mix:44)`.
+    /// in another file reads `write_file (lib/out.mix:44)`. A path of more
+    /// than eight steps has `...` for those before the last.
     pub path: Vec<String>,
 }
 
@@ -119,11 +153,12 @@ pub struct UnknownNeed {
     pub path: Vec<String>,
 }
 
-/// What one function or handler can reach.
+/// What one function or handler, or the top level, can reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionNeeds {
     pub kind: NeedsKind,
-    /// The function's name, the handler's command, or `<lambda>`.
+    /// The function's name, the handler's command, `<lambda>` or
+    /// `<top level>`.
     pub name: String,
     pub file: Option<String>,
     pub line: usize,
@@ -132,9 +167,10 @@ pub struct FunctionNeeds {
 }
 
 impl FunctionNeeds {
-    /// `fn save` or `on av.execute`.
+    /// `fn save`, `on av.execute` or `top level`.
     pub fn title(&self) -> String {
         match self.kind {
+            NeedsKind::TopLevel => "top level".to_string(),
             NeedsKind::Handler => format!("on {}", self.name),
             NeedsKind::Function | NeedsKind::Lambda => format!("fn {}", self.name),
         }
@@ -255,6 +291,13 @@ enum Callee {
     Bareword(String),
     /// `name(…)` for a name that is no builtin.
     Name { name: String, addressed: bool },
+    /// `${name(…)}`. Builtins cannot be called there, so a local or a
+    /// function may have the name of one.
+    Interpolated(String),
+    /// `require("literal")`: the module's top level, on its first load.
+    Require(String),
+    /// `task_start("command", …)`: the handlers of that name.
+    Task(Option<String>),
     /// `$f(…)`, or a callback handed to a builtin that runs it.
     Value(Target),
     /// `object.field(…)`: a member, else a function that takes the object
@@ -275,8 +318,7 @@ struct Call {
 }
 
 struct Unit {
-    /// `None` for the file's top level.
-    kind: Option<NeedsKind>,
+    kind: NeedsKind,
     name: String,
     line: usize,
     /// The unit a lambda is written in, whose variables it captures.
@@ -288,7 +330,7 @@ struct Unit {
 }
 
 impl Unit {
-    fn new(kind: Option<NeedsKind>, name: &str, line: usize) -> Unit {
+    fn new(kind: NeedsKind, name: &str, line: usize) -> Unit {
         Unit {
             kind,
             name: name.to_string(),
@@ -311,6 +353,7 @@ struct FileUnits {
     dir: Option<PathBuf>,
     units: Vec<Unit>,
     functions: HashMap<String, Vec<usize>>,
+    handlers: HashMap<String, Vec<usize>>,
     lambdas: HashMap<usize, usize>,
     /// Names bound once in the file, to a lambda or a member.
     bound: HashMap<String, Target>,
@@ -319,7 +362,9 @@ struct FileUnits {
     /// `$m` bound once to `require("<literal>")` → the literal.
     requires: HashMap<String, String>,
     /// Host functions, which win a bareword call.
-    extensions: HashSet<String>,
+    extensions: Extensions,
+    /// The file runs another with `source` or `include`.
+    includes: bool,
 }
 
 struct Collector {
@@ -338,62 +383,11 @@ fn collect(
     stmts: &[Stmt],
     label: Option<String>,
     dir: Option<PathBuf>,
-    ext: &[String],
+    extensions: Extensions,
 ) -> FileUnits {
-    let counts = binding_site_counts(stmts, false);
-    let params = every_param_name(stmts);
-    // The rule `check_require_calls` uses: one binding in the whole file, no
-    // parameter of that name, and not a variable the runtime rewrites.
-    let provable = |name: &str| !params.contains(name) && !INJECTED_VARS.contains(&name);
-    let mut requires = literal_require_bindings(stmts, false);
-    requires.retain(|name, _| provable(name));
-    if has_dynamic_include(stmts).0 {
-        // The loaded file may rebind any of them.
-        requires.clear();
-    }
-    let mut bound = HashMap::new();
-    let mut maps = HashMap::new();
-    walk_every_stmt(stmts, &mut |stmt| {
-        if let StmtKind::Assignment { name, value } = &stmt.kind
-            && counts.get(name) == Some(&1)
-            && provable(name)
-        {
-            match value {
-                Expr::FunctionLiteral { .. } => {
-                    bound.insert(name.clone(), Target::Node(node_id(value)));
-                }
-                Expr::FieldAccess { .. } | Expr::Index { .. } => {
-                    bound.insert(name.clone(), target_of(value, None));
-                }
-                Expr::MapLiteral(_) => {
-                    maps.insert(name.clone(), value.clone());
-                }
-                _ => {}
-            }
-        }
-    });
-    let mut variables = params;
-    variables.extend(counts.into_keys());
-    let mut c = Collector {
-        out: FileUnits {
-            label,
-            dir,
-            units: vec![Unit::new(None, "", 0)],
-            functions: HashMap::new(),
-            lambdas: HashMap::new(),
-            bound,
-            variables,
-            requires,
-            extensions: ext.iter().cloned().collect(),
-        },
-        maps,
-        unit: TOP,
-        line: 0,
-        addressed: false,
-        detached: false,
-    };
-    c.stmts(stmts);
-    c.out
+    let mut collector = Collector::new(stmts, label, dir, extensions);
+    collector.stmts(stmts);
+    collector.out
 }
 
 /// The function value an expression names. `lambda` is its unit when the
@@ -416,9 +410,9 @@ fn label_of(expr: &Expr) -> String {
     match expr {
         Expr::Variable(name) => format!("${name}"),
         Expr::FieldAccess { object, field, .. } => format!("{}.{field}", label_of(object)),
-        Expr::Index { object, .. } => format!("{}[…]", label_of(object)),
+        Expr::Index { object, .. } => format!("{}[...]", label_of(object)),
         Expr::FunctionLiteral { .. } => "<lambda>".to_string(),
-        _ => "(…)".to_string(),
+        _ => "(...)".to_string(),
     }
 }
 
@@ -428,14 +422,6 @@ fn is_callback(shape: &TypeShape) -> bool {
     match shape {
         TypeShape::Function => true,
         TypeShape::AnyOf(shapes) => shapes.iter().any(is_callback),
-        _ => false,
-    }
-}
-
-fn may_be_map(shape: &TypeShape) -> bool {
-    match shape {
-        TypeShape::Any | TypeShape::Map { .. } => true,
-        TypeShape::AnyOf(shapes) => shapes.iter().any(may_be_map),
         _ => false,
     }
 }
@@ -456,6 +442,81 @@ fn is_plain_literal(expr: &Expr) -> bool {
 }
 
 impl Collector {
+    fn new(
+        stmts: &[Stmt],
+        label: Option<String>,
+        dir: Option<PathBuf>,
+        extensions: Extensions,
+    ) -> Collector {
+        let counts = binding_site_counts(stmts, false);
+        let params = every_param_name(stmts);
+        // The rule `check_require_calls` uses: one binding in the whole file, no
+        // parameter of that name, and not a variable the runtime rewrites.
+        let provable = |name: &str| !params.contains(name) && !INJECTED_VARS.contains(&name);
+        let mut requires = literal_require_bindings(stmts, false);
+        requires.retain(|name, _| provable(name));
+        let includes = has_dynamic_include(stmts).0;
+        let mut bound = HashMap::new();
+        let mut maps = HashMap::new();
+        walk_every_stmt(stmts, &mut |stmt| {
+            if let StmtKind::Assignment { name, value } = &stmt.kind
+                && counts.get(name) == Some(&1)
+                && provable(name)
+            {
+                match value {
+                    Expr::FunctionLiteral { .. } => {
+                        bound.insert(name.clone(), Target::Node(node_id(value)));
+                    }
+                    Expr::FieldAccess { .. } | Expr::Index { .. } => {
+                        bound.insert(name.clone(), target_of(value, None));
+                    }
+                    Expr::MapLiteral(_) => {
+                        maps.insert(name.clone(), value.clone());
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if includes {
+            // The loaded file may rebind any of them.
+            requires.clear();
+            bound.clear();
+            maps.clear();
+        }
+        let top = stmts
+            .iter()
+            .find(|stmt| {
+                !matches!(
+                    stmt.kind,
+                    StmtKind::FunctionDef { .. } | StmtKind::On { .. }
+                )
+            })
+            .or(stmts.first());
+        let line = top.map_or(1, |stmt| stmt.line);
+        let mut variables = params;
+        variables.extend(counts.into_keys());
+        Collector {
+            out: FileUnits {
+                label,
+                dir,
+                units: vec![Unit::new(NeedsKind::TopLevel, "<top level>", line)],
+                functions: HashMap::new(),
+                handlers: HashMap::new(),
+                lambdas: HashMap::new(),
+                bound,
+                variables,
+                requires,
+                extensions,
+                includes,
+            },
+            maps,
+            unit: TOP,
+            line: 0,
+            addressed: false,
+            detached: false,
+        }
+    }
+
     fn effect(&mut self, class: CapabilityClass, label: &str) {
         // `pure` has no slot.
         if let Some(slot) = CLASSES.iter().position(|c| *c == class) {
@@ -514,18 +575,12 @@ impl Collector {
     }
 
     /// A local that may hold a function value shadows a function of its name
-    /// inside this unit. The result of a call is taken not to be one:
-    /// `$config = config()` is everywhere, and a function that returns
-    /// another is called through its variable, `$f()`.
+    /// inside this unit. `$config = config()` alone is taken not to hold one:
+    /// it is everywhere, and a second `config()` still means the function.
     fn binds(&mut self, name: &str, value: Option<&Expr>) {
-        let callable = value.is_none_or(|value| {
-            may_be_callable(value)
-                && !matches!(
-                    value,
-                    Expr::FunctionCall { .. } | Expr::MethodCall { .. } | Expr::ValueCall { .. }
-                )
-        });
-        if callable {
+        let own_result =
+            matches!(value, Some(Expr::FunctionCall { name: called, .. }) if called == name);
+        if !own_result && value.is_none_or(may_be_callable) {
             self.out.units[self.unit].callables.insert(name.to_string());
         }
     }
@@ -616,7 +671,7 @@ impl Collector {
             }
             StmtKind::Loop { body, .. } => self.stmts(body),
             StmtKind::FunctionDef { name, params, body } => {
-                let unit = Unit::new(Some(NeedsKind::Function), name, self.line);
+                let unit = Unit::new(NeedsKind::Function, name, self.line);
                 let id = self.function(unit, params, body);
                 self.out.functions.entry(name.clone()).or_default().push(id);
             }
@@ -688,8 +743,13 @@ impl Collector {
             }
             // Registering runs nothing: a message starts the body later.
             StmtKind::On { command, body, .. } => {
-                let unit = Unit::new(Some(NeedsKind::Handler), command, self.line);
-                self.in_unit(unit, |c| c.stmts(body));
+                let unit = Unit::new(NeedsKind::Handler, command, self.line);
+                let id = self.in_unit(unit, |c| c.stmts(body));
+                self.out
+                    .handlers
+                    .entry(command.clone())
+                    .or_default()
+                    .push(id);
             }
             StmtKind::Source { path } => self.other_file("source", path),
             StmtKind::Include { path } => self.other_file("include", path),
@@ -761,7 +821,7 @@ impl Collector {
                         StringPart::Literal(_) | StringPart::EnvVar(_) => {}
                         StringPart::Variable(spec) => self.interpolation(spec),
                         StringPart::CommandSub(_) => {
-                            self.effect(CapabilityClass::Process, "$(…)");
+                            self.effect(CapabilityClass::Process, "$(...)");
                         }
                     }
                 }
@@ -792,7 +852,7 @@ impl Collector {
             }
             Expr::FunctionCall { name, args } => self.call(name, args),
             Expr::FunctionLiteral { params, body } => {
-                let mut unit = Unit::new(Some(NeedsKind::Lambda), "<lambda>", self.line);
+                let mut unit = Unit::new(NeedsKind::Lambda, "<lambda>", self.line);
                 unit.parent = Some(self.unit);
                 let id = self.function(unit, params, body);
                 if !self.detached {
@@ -850,7 +910,7 @@ impl Collector {
                 self.expr(command);
                 self.effect(CapabilityClass::Process, "sh");
             }
-            Expr::CommandSub(_) => self.effect(CapabilityClass::Process, "$(…)"),
+            Expr::CommandSub(_) => self.effect(CapabilityClass::Process, "$(...)"),
         }
         None
     }
@@ -867,8 +927,13 @@ impl Collector {
             return;
         }
         if LEFT_OUT.contains(&name) {
-            if name == "require" && !matches!(args, [Expr::StringLiteral(_)]) {
-                self.unknown(WHY_REQUIRE, name);
+            if name == "require" {
+                match args {
+                    [Expr::StringLiteral(path)] => {
+                        self.call_to(Callee::Require(path.clone()), name.to_string());
+                    }
+                    _ => self.unknown(WHY_REQUIRE, name),
+                }
             }
             return;
         }
@@ -884,11 +949,18 @@ impl Collector {
             self.effect(*class, name);
         }
         for cond in info.contract.cond_caps {
-            match self.option_engaged(info, args, cond.option) {
+            match self.option_engaged(name, args, cond.option) {
                 Some(true) => self.effect(cond.capability, name),
                 Some(false) => {}
                 None => self.unknown(WHY_OPTIONS, name),
             }
+        }
+        if name == "task_start" {
+            let command = match args.first() {
+                Some(Expr::StringLiteral(command)) => Some(command.clone()),
+                _ => None,
+            };
+            self.call_to(Callee::Task(command), name.to_string());
         }
         for (i, arg) in args.iter().enumerate() {
             let runs = info
@@ -904,57 +976,43 @@ impl Collector {
 
     /// Whether the call passes `option` where the builtin reads its options.
     /// `None` when an argument lint cannot read decides it.
-    ///
-    /// The run-time test itself answers, on two sets of arguments: what lint
-    /// cannot read is absent in one and engages the option in the other. The
-    /// same answer twice is proof.
-    fn option_engaged(&self, info: &BuiltinInfo, args: &[Expr], option: &str) -> Option<bool> {
-        let probe = |assume: bool| {
-            let values: Vec<Value> = args
+    fn option_engaged(&self, name: &str, args: &[Expr], option: &str) -> Option<bool> {
+        let (headers, options) = option_slots(name)?;
+        // `http_request(method, url, {timeout: 1})` has no body.
+        let headers = match headers {
+            Some(_) if name == "http_request" && args.len() == 3 => Some(2),
+            _ => headers,
+        };
+        let arg = |i: usize| {
+            args.get(i).map(|arg| match arg {
+                Expr::Variable(name) => self.maps.get(name).unwrap_or(arg),
+                _ => arg,
+            })
+        };
+        let (map, only_options) = match (arg(options), headers.and_then(arg)) {
+            (Some(map), _) => (map, false),
+            (None, Some(map)) => (map, true),
+            (None, None) => return Some(false),
+        };
+        let Expr::MapLiteral(entries) = map else {
+            let plain = is_plain_literal(map) || matches!(map, Expr::FunctionLiteral { .. });
+            return plain.then_some(false);
+        };
+        if only_options
+            && !entries
                 .iter()
-                .enumerate()
-                .map(|(i, arg)| {
-                    let kind = info.contract.args.get(i).map(|declared| &declared.kind);
-                    self.assumed_value(arg, kind, option, assume)
-                })
-                .collect();
-            builtins::conditional_cap_engaged(info.name, &values, option)
-        };
-        let least = probe(false);
-        (least == probe(true)).then_some(least)
-    }
-
-    fn assumed_value(
-        &self,
-        arg: &Expr,
-        kind: Option<&TypeShape>,
-        option: &str,
-        assume: bool,
-    ) -> Value {
-        let literal = match arg {
-            Expr::Variable(name) => self.maps.get(name).unwrap_or(arg),
-            _ => arg,
-        };
-        if let Expr::MapLiteral(entries) = literal {
-            let value = |expr: &Expr| match expr {
-                Expr::BoolLiteral(b) => Value::Bool(*b),
-                _ if is_plain_literal(expr) => Value::Nil,
-                _ => Value::Bool(assume),
-            };
-            return Value::map(
-                entries
-                    .iter()
-                    .map(|(key, expr)| (key.clone(), value(expr)))
-                    .collect(),
-            );
+                .all(|(key, _)| HTTP_OPTIONS.contains(&key.as_str()))
+        {
+            // They are headers.
+            return Some(false);
         }
-        let opaque = !is_plain_literal(arg)
-            && !matches!(arg, Expr::FunctionLiteral { .. })
-            && kind.is_none_or(may_be_map);
-        if opaque && assume {
-            Value::map(std::iter::once((option.to_string(), Value::Bool(true))).collect())
-        } else {
-            Value::Nil
+        let Some((_, value)) = entries.iter().rev().find(|(key, _)| key == option) else {
+            return Some(false);
+        };
+        match value {
+            _ if option != "append" => Some(true),
+            Expr::BoolLiteral(append) => Some(*append),
+            value => is_plain_literal(value).then_some(false),
         }
     }
 
@@ -992,24 +1050,17 @@ impl Collector {
                                 [Expr::StringLiteral(key)] => value.member(key),
                                 _ => Target::Opaque,
                             };
-                            label.push_str("[…]");
+                            label.push_str("[...]");
                             head = false;
                         }
                         InterpSuffix::Call(src) => {
                             self.fragments(src);
                             let to = if !head {
-                                Some(Callee::Value(value))
-                            } else if builtins::is_reserved_callable(base) {
-                                None
+                                Callee::Value(value)
                             } else {
-                                Some(Callee::Name {
-                                    name: base.to_string(),
-                                    addressed: false,
-                                })
+                                Callee::Interpolated(base.to_string())
                             };
-                            if let Some(to) = to {
-                                self.call_to(to, label.clone());
-                            }
+                            self.call_to(to, label.clone());
                             value = Target::Opaque;
                             head = false;
                         }
@@ -1044,8 +1095,11 @@ impl Collector {
 enum Node {
     /// A unit of the same file.
     Here(usize),
-    /// An exported function of a module.
-    Module { key: PathBuf, function: String },
+    /// An exported function of a module, or its top level.
+    Module {
+        key: ModuleKey,
+        function: Option<String>,
+    },
 }
 
 struct Edge {
@@ -1062,67 +1116,100 @@ struct Resolved {
 
 /// A module as other files reach it.
 struct NeedsModule {
-    exports: ModuleExports,
+    /// `None` when they are decided at run time.
+    exports: Option<ModuleExports>,
     units: FileUnits,
     resolved: OnceCell<Rc<Vec<Resolved>>>,
 }
 
-type ModuleTable = HashMap<PathBuf, Option<Rc<NeedsModule>>>;
+/// A set of host functions, and its place in the cache's list of them.
+#[derive(Clone)]
+struct Extensions {
+    id: usize,
+    names: Rc<HashSet<String>>,
+}
 
-/// Modules already read, by canonical path. Clones share the table, so one
-/// lint run over many files parses each module once; make a fresh one for a
-/// run that must see edits.
+/// A canonical path, and the id of the host functions it was read under: they
+/// decide what its calls mean.
+type ModuleKey = (usize, PathBuf);
+
+#[derive(Default)]
+struct ModuleTable {
+    extensions: Vec<Rc<HashSet<String>>>,
+    modules: HashMap<ModuleKey, Option<Rc<NeedsModule>>>,
+}
+
+/// Modules already read. Clones share the table, so one lint run over many
+/// files parses each module once; make a fresh one for a run that must see
+/// edits.
 #[derive(Clone, Default)]
 pub struct NeedsCache(Rc<RefCell<ModuleTable>>);
 
 impl std::fmt::Debug for NeedsCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NeedsCache({} modules)", self.0.borrow().len())
+        write!(f, "NeedsCache({} modules)", self.0.borrow().modules.len())
     }
 }
 
 impl NeedsCache {
     /// A module already read. The table is free again on return: resolving a
     /// module reads others into it.
-    fn known(&self, key: &Path) -> Option<Rc<NeedsModule>> {
-        self.0.borrow().get(key).cloned().flatten()
+    fn known(&self, key: &ModuleKey) -> Option<Rc<NeedsModule>> {
+        self.0.borrow().modules.get(key).cloned().flatten()
     }
 
-    /// `None` when the file is missing or does not parse, or when its exports
-    /// are decided at run time.
+    fn extensions(&self, names: &[String]) -> Extensions {
+        let names: HashSet<String> = names.iter().cloned().collect();
+        let known = &mut self.0.borrow_mut().extensions;
+        let id = known
+            .iter()
+            .position(|other| **other == names)
+            .unwrap_or_else(|| {
+                known.push(Rc::new(names));
+                known.len() - 1
+            });
+        Extensions {
+            id,
+            names: Rc::clone(&known[id]),
+        }
+    }
+
+    /// `None` when the file is missing or does not parse.
     fn load(
         &self,
         path: &Path,
         literal: &str,
-        ext: &HashSet<String>,
-    ) -> Option<(PathBuf, Rc<NeedsModule>)> {
+        extensions: &Extensions,
+    ) -> Option<(ModuleKey, Rc<NeedsModule>)> {
         if !path.is_file() {
             return None;
         }
-        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if self.0.borrow().contains_key(&key) {
+        let at = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = (extensions.id, at);
+        if self.0.borrow().modules.contains_key(&key) {
             return self.known(&key).map(|module| (key, module));
         }
-        let module = parse_module(path).and_then(|stmts| {
-            let exports = module_exports(&stmts, path, literal)?;
+        let module = parse_module(path).map(|stmts| {
             let here = std::env::current_dir().ok();
             let shown = here
-                .and_then(|dir| key.strip_prefix(dir).ok().map(Path::to_path_buf))
-                .unwrap_or_else(|| key.clone());
-            let ext: Vec<String> = ext.iter().cloned().collect();
+                .and_then(|dir| key.1.strip_prefix(dir).ok().map(Path::to_path_buf))
+                .unwrap_or_else(|| key.1.clone());
             let units = collect(
                 &stmts,
                 Some(shown.display().to_string()),
-                exports.dir.clone(),
-                &ext,
+                canonical_dir(path),
+                extensions.clone(),
             );
-            Some(Rc::new(NeedsModule {
-                exports,
+            Rc::new(NeedsModule {
+                exports: module_exports(&stmts, path, literal),
                 units,
                 resolved: OnceCell::new(),
-            }))
+            })
         });
-        self.0.borrow_mut().insert(key.clone(), module.clone());
+        self.0
+            .borrow_mut()
+            .modules
+            .insert(key.clone(), module.clone());
         module.map(|module| (key, module))
     }
 }
@@ -1193,14 +1280,30 @@ fn resolve(file: &FileUnits, cache: &NeedsCache) -> Rc<Vec<Resolved>> {
 }
 
 impl Resolver<'_> {
-    /// Every definition of `name`: which one a call reaches depends on what
-    /// has run, so all of them count.
+    /// Every definition of `name` in this file: which one a call reaches
+    /// depends on what has run, so all of them count.
     fn functions(&self, name: &str) -> Vec<Node> {
         let ids = self.file.functions.get(name);
         ids.into_iter()
             .flatten()
             .map(|id| Node::Here(*id))
             .collect()
+    }
+
+    /// A call of `name` that has definitions here. Something else may still
+    /// answer it: a local that holds a function, or a definition in a file
+    /// this one runs.
+    fn defined(&self, unit: usize, name: &str, nodes: Vec<Node>) -> Landing {
+        let unknown = if self.shadowed(unit, name) {
+            Some(WHY_VALUE)
+        } else {
+            self.file.includes.then_some(WHY_SOURCE)
+        };
+        Landing {
+            nodes,
+            unknown,
+            bus: false,
+        }
     }
 
     /// Whether `$name` may hold a function in this unit's own frame or in one
@@ -1217,37 +1320,84 @@ impl Resolver<'_> {
         false
     }
 
+    /// [`Self::shadowed`], or a variable of the file's own code may hold one:
+    /// inside a `require()`d module every function sees those as locals.
+    fn may_hold_function(&self, unit: usize, name: &str) -> bool {
+        self.shadowed(unit, name) || self.file.units[TOP].callables.contains(name)
+    }
+
+    /// `name(…)` for a name that is no builtin.
+    fn name(&self, unit: usize, name: &str, addressed: bool) -> Landing {
+        if self.file.extensions.names.contains(name) {
+            return Landing::unknown(WHY_MISSING);
+        }
+        let nodes = self.functions(name);
+        if !nodes.is_empty() {
+            return self.defined(unit, name, nodes);
+        }
+        // A prelude function is a function like the file's own: only a
+        // callable variable comes before it.
+        let prelude = prelude_function_names().contains(name);
+        if self.file.variables.contains(name) && (!prelude || self.may_hold_function(unit, name)) {
+            // Inside `address` a variable that holds no function leaves the
+            // call a send.
+            return Landing {
+                bus: addressed,
+                ..self.value(&Target::Var(name.to_string()), 0)
+            };
+        }
+        self.undefined(name, addressed)
+    }
+
     fn land(&self, unit: usize, to: &Callee) -> Landing {
         match to {
-            Callee::Bareword(name) => Landing {
-                nodes: self.functions(name),
-                ..Landing::default()
-            },
-            Callee::Name { name, addressed } => {
-                if self.file.extensions.contains(name) {
-                    return Landing::unknown(WHY_MISSING);
-                }
+            Callee::Bareword(name) => {
                 let nodes = self.functions(name);
-                if !nodes.is_empty() {
-                    let unknown = self.shadowed(unit, name).then_some(WHY_VALUE);
-                    return Landing {
-                        nodes,
-                        unknown,
-                        bus: false,
-                    };
+                if nodes.is_empty() {
+                    Landing::default()
+                } else {
+                    self.defined(unit, name, nodes)
                 }
-                // A prelude function is a function like the file's own: only a
-                // callable local comes before it.
-                let prelude = prelude_function_names().contains(name);
-                if self.file.variables.contains(name) && (!prelude || self.shadowed(unit, name)) {
-                    // Inside `address` a variable that holds no function
-                    // leaves the call a send.
-                    return Landing {
-                        bus: *addressed,
-                        ..self.value(&Target::Var(name.clone()), 0)
-                    };
+            }
+            Callee::Interpolated(name) if builtins::is_reserved_callable(name) => {
+                let nodes = self.functions(name);
+                if self.may_hold_function(unit, name) {
+                    let mut landing = self.value(&Target::Var(name.clone()), 0);
+                    landing.nodes.extend(nodes);
+                    return landing;
                 }
-                self.undefined(name, *addressed)
+                // With neither, the call raises.
+                Landing {
+                    nodes,
+                    ..Landing::default()
+                }
+            }
+            Callee::Interpolated(name) => self.name(unit, name, false),
+            Callee::Name { name, addressed } => self.name(unit, name, *addressed),
+            Callee::Require(path) => {
+                let at = resolve_require_path(path, self.file.dir.as_deref());
+                match self.cache.load(&at, path, &self.file.extensions) {
+                    Some((key, _)) => Landing::node(Node::Module {
+                        key,
+                        function: None,
+                    }),
+                    None => Landing::unknown(WHY_LOAD),
+                }
+            }
+            Callee::Task(command) => {
+                let ids = command
+                    .as_ref()
+                    .and_then(|command| self.file.handlers.get(command));
+                // An included file may add a handler of the same name.
+                Landing {
+                    nodes: ids
+                        .into_iter()
+                        .flatten()
+                        .map(|id| Node::Here(*id))
+                        .collect(),
+                    unknown: (ids.is_none() || self.file.includes).then_some(WHY_TASK),
+                    bus: false,
+                }
             }
             Callee::Value(target) => self.value(target, 0),
             Callee::Method {
@@ -1265,7 +1415,7 @@ impl Resolver<'_> {
                 // No such member, when lint can tell: the object becomes the
                 // first argument of an extension or a function.
                 let no_member = *literal || module.is_some();
-                let mut landing = if self.file.extensions.contains(field) {
+                let mut landing = if self.file.extensions.names.contains(field) {
                     Landing::unknown(WHY_MISSING)
                 } else {
                     let nodes = self.functions(field);
@@ -1274,7 +1424,8 @@ impl Resolver<'_> {
                     } else {
                         Landing {
                             nodes,
-                            ..Landing::default()
+                            unknown: self.file.includes.then_some(WHY_SOURCE),
+                            bus: false,
                         }
                     }
                 };
@@ -1335,36 +1486,36 @@ impl Resolver<'_> {
 
     /// The module a value provably holds: `$m` bound once to a literal
     /// `require()`, or an export of one bound the same way.
-    fn module(&self, target: &Target) -> Option<(PathBuf, Rc<NeedsModule>)> {
+    fn module(&self, target: &Target) -> Option<(ModuleKey, Rc<NeedsModule>)> {
         let (root, path): (&str, &[String]) = match target {
             Target::Var(name) => (name, &[]),
             Target::Member { root, path } => (root, path),
             _ => return None,
         };
-        let ext = &self.file.extensions;
+        let extensions = &self.file.extensions;
         let literal = self.file.requires.get(root)?;
         let at = resolve_require_path(literal, self.file.dir.as_deref());
-        let mut found = self.cache.load(&at, literal, ext)?;
+        let mut found = self.cache.load(&at, literal, extensions)?;
         for field in path {
-            let exports = &found.1.exports;
+            let exports = found.1.exports.as_ref()?;
             let literal = exports.requires.get(field)?;
             let at = resolve_require_path(literal, exports.dir.as_deref());
-            found = self.cache.load(&at, literal, ext)?;
+            found = self.cache.load(&at, literal, extensions)?;
         }
-        Some(found)
+        found.1.exports.is_some().then_some(found)
     }
 }
 
 /// A call of `field` on a module. `None` when it exports no such name.
-fn export(key: &Path, module: &NeedsModule, field: &str) -> Option<Landing> {
-    if module.exports.functions.contains_key(field) {
+fn export(key: &ModuleKey, module: &NeedsModule, field: &str) -> Option<Landing> {
+    let exports = module.exports.as_ref()?;
+    if exports.functions.contains_key(field) {
         return Some(Landing::node(Node::Module {
-            key: key.to_path_buf(),
-            function: field.to_string(),
+            key: key.clone(),
+            function: Some(field.to_string()),
         }));
     }
-    module
-        .exports
+    exports
         .maybe
         .contains(field)
         .then(|| Landing::unknown(WHY_EXPORT))
@@ -1372,7 +1523,15 @@ fn export(key: &Path, module: &NeedsModule, field: &str) -> Option<Landing> {
 
 // ── propagation ──────────────────────────────────────────────────────
 
-/// How a unit first reaches a slot, on a shortest path.
+/// How a unit reaches a slot, on a shortest path.
+#[derive(Clone, Copy)]
+struct Reach {
+    first: Hop,
+    /// The unit whose own effect ends the path, and that effect.
+    end: (usize, usize),
+    steps: usize,
+}
+
 #[derive(Clone, Copy)]
 enum Hop {
     Effect(usize),
@@ -1401,7 +1560,7 @@ struct Graph<'a> {
     base: Vec<usize>,
     /// Node → (file, unit).
     nodes: Vec<(usize, usize)>,
-    reach: Vec<[Option<Hop>; SLOTS]>,
+    reach: Vec<[Option<Reach>; SLOTS]>,
 }
 
 impl<'a> Graph<'a> {
@@ -1414,7 +1573,7 @@ impl<'a> Graph<'a> {
             nodes: Vec::new(),
             reach: Vec::new(),
         };
-        let mut placed: HashMap<PathBuf, usize> = HashMap::new();
+        let mut placed: HashMap<ModuleKey, usize> = HashMap::new();
         graph.place(Source::Root(root), resolve(root, cache));
         let mut next = 0;
         while next < graph.files.len() {
@@ -1447,20 +1606,23 @@ impl<'a> Graph<'a> {
         self.resolved.push(resolved);
     }
 
-    fn node(&self, file: usize, to: &Node, placed: &HashMap<PathBuf, usize>) -> Option<usize> {
+    fn node(&self, file: usize, to: &Node, placed: &HashMap<ModuleKey, usize>) -> Option<usize> {
         match to {
             Node::Here(unit) => Some(self.base[file] + unit),
             Node::Module { key, function } => {
                 let file = *placed.get(key)?;
-                let id = self.files[file].units().functions.get(function)?.first()?;
-                Some(self.base[file] + id)
+                let unit = match function {
+                    Some(name) => *self.files[file].units().functions.get(name)?.first()?,
+                    None => TOP,
+                };
+                Some(self.base[file] + unit)
             }
         }
     }
 
     /// Breadth-first from the effects back over the calls, once per slot, so
     /// the first hop found is on a shortest path and cycles end.
-    fn propagate(&mut self, placed: &HashMap<PathBuf, usize>) {
+    fn propagate(&mut self, placed: &HashMap<ModuleKey, usize>) {
         let mut callers: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.nodes.len()];
         for (node, &(file, unit)) in self.nodes.iter().enumerate() {
             for (i, edge) in self.resolved[file][unit].edges.iter().enumerate() {
@@ -1475,14 +1637,25 @@ impl<'a> Graph<'a> {
             for (node, &(file, unit)) in self.nodes.iter().enumerate() {
                 let effects = &self.resolved[file][unit].effects;
                 if let Some(i) = effects.iter().position(|effect| effect.slot == slot) {
-                    self.reach[node][slot] = Some(Hop::Effect(i));
+                    self.reach[node][slot] = Some(Reach {
+                        first: Hop::Effect(i),
+                        end: (node, i),
+                        steps: 1,
+                    });
                     queue.push_back(node);
                 }
             }
             while let Some(node) = queue.pop_front() {
+                let Some(reach) = self.reach[node][slot] else {
+                    continue;
+                };
                 for &(caller, edge) in &callers[node] {
                     if self.reach[caller][slot].is_none() {
-                        self.reach[caller][slot] = Some(Hop::Edge(edge, node));
+                        self.reach[caller][slot] = Some(Reach {
+                            first: Hop::Edge(edge, node),
+                            steps: reach.steps + 1,
+                            ..reach
+                        });
                         queue.push_back(caller);
                     }
                 }
@@ -1491,52 +1664,89 @@ impl<'a> Graph<'a> {
     }
 
     /// The example path from `node`, and why it ends in an unknown.
-    fn path(&self, mut node: usize, slot: usize) -> Option<(Vec<String>, &'static str)> {
+    fn path(&self, node: usize, slot: usize) -> Option<(Vec<String>, &'static str)> {
         let home = self.nodes[node].0;
+        let step = |file: usize, label: &str, line: usize| match &self.files[file].units().label {
+            Some(name) if file != home => format!("{label} ({name}:{line})"),
+            _ => format!("{label} ({line})"),
+        };
+        let whole = self.reach[node][slot]?;
+        // Room for the `...` and the last step.
+        let shown = if whole.steps > MAX_STEPS {
+            MAX_STEPS - 2
+        } else {
+            whole.steps - 1
+        };
         let mut steps = Vec::new();
-        loop {
-            let (file, unit) = self.nodes[node];
-            let step = |label: &str, line: usize| match &self.files[file].units().label {
-                Some(name) if file != home => format!("{label} ({name}:{line})"),
-                _ => format!("{label} ({line})"),
-            };
-            let from = &self.resolved[file][unit];
-            match self.reach[node][slot]? {
-                Hop::Effect(i) => {
-                    let effect = &from.effects[i];
-                    steps.push(step(&effect.label, effect.line));
-                    return Some((steps, effect.why));
-                }
-                Hop::Edge(i, to) => {
-                    let edge = &from.edges[i];
-                    steps.push(step(&edge.label, edge.line));
-                    node = to;
-                }
-            }
+        let mut at = node;
+        while steps.len() < shown
+            && let Hop::Edge(i, to) = self.reach[at][slot]?.first
+        {
+            let (file, unit) = self.nodes[at];
+            let edge = &self.resolved[file][unit].edges[i];
+            steps.push(step(file, &edge.label, edge.line));
+            at = to;
         }
+        if shown + 1 < whole.steps {
+            steps.push("...".to_string());
+        }
+        let (last, i) = whole.end;
+        let (file, unit) = self.nodes[last];
+        let effect = &self.resolved[file][unit].effects[i];
+        steps.push(step(file, &effect.label, effect.line));
+        Some((steps, effect.why))
     }
 }
 
-/// What every function and handler of a file can reach, in line order.
+/// The units that get a line. A lambda has none when one that does have a
+/// line is seen calling it: its needs are in that one's. Lambdas that only
+/// call each other all keep theirs.
+fn reported(units: &[Unit], resolved: &[Resolved]) -> Vec<bool> {
+    let calls = |id: usize| {
+        resolved[id].edges.iter().filter_map(move |edge| match edge.to {
+            Node::Here(to) if to != id => Some(to),
+            _ => None,
+        })
+    };
+    let mut has_caller = vec![false; units.len()];
+    for to in (0..units.len()).flat_map(calls) {
+        has_caller[to] = true;
+    }
+    let is_lambda = |id: usize| units[id].kind == NeedsKind::Lambda;
+    let mut next: Vec<usize> = (0..units.len())
+        .filter(|&id| !is_lambda(id) || !has_caller[id])
+        .collect();
+    let mut covered = vec![false; units.len()];
+    while let Some(id) = next.pop() {
+        for to in calls(id) {
+            if !std::mem::replace(&mut covered[to], true) {
+                next.push(to);
+            }
+        }
+    }
+    (0..units.len())
+        .map(|id| !is_lambda(id) || !covered[id])
+        .collect()
+}
+
+/// What the top level and every function and handler of a file can reach, in
+/// line order.
 pub(super) fn function_needs(
     stmts: &[Stmt],
     file: Option<&str>,
     cfg: &AnalyzerConfig,
 ) -> Vec<FunctionNeeds> {
-    let dir = file.and_then(|f| canonical_dir(Path::new(f)));
-    let root = collect(stmts, file.map(str::to_string), dir, &cfg.extensions);
-    let graph = Graph::build(&root, &cfg.needs_cache);
-    let mut called: HashSet<usize> = HashSet::new();
-    for (unit, resolved) in graph.resolved[0].iter().enumerate() {
-        called.extend(resolved.edges.iter().filter_map(|edge| match edge.to {
-            Node::Here(to) if to != unit => Some(to),
-            _ => None,
-        }));
+    if stmts.is_empty() {
+        return Vec::new();
     }
+    let dir = file.and_then(|f| canonical_dir(Path::new(f)));
+    let extensions = cfg.needs_cache.extensions(&cfg.extensions);
+    let root = collect(stmts, file.map(str::to_string), dir, extensions);
+    let graph = Graph::build(&root, &cfg.needs_cache);
+    let reported = reported(&root.units, &graph.resolved[0]);
     let mut out = Vec::new();
     for (id, unit) in root.units.iter().enumerate() {
-        let Some(kind) = unit.kind else { continue };
-        if kind == NeedsKind::Lambda && called.contains(&id) {
+        if !reported[id] {
             continue;
         }
         let classes = CLASSES
@@ -1554,7 +1764,7 @@ pub(super) fn function_needs(
             .path(id, UNKNOWN)
             .map(|(path, why)| UnknownNeed { why, path });
         out.push(FunctionNeeds {
-            kind,
+            kind: unit.kind,
             name: unit.name.clone(),
             file: file.map(str::to_string),
             line: unit.line,
@@ -1584,6 +1794,62 @@ mod tests {
         }
         for name in LEFT_OUT {
             assert!(builtins::builtin_info_of(name).is_some(), "{name}");
+        }
+    }
+
+    /// A builtin that gains a conditional class needs its options slot here,
+    /// or every call of it is unknown.
+    #[test]
+    fn every_conditional_class_has_an_options_slot() {
+        for info in builtins::builtin_entries() {
+            if !info.contract.cond_caps.is_empty() {
+                assert!(option_slots(info.name).is_some(), "{}", info.name);
+            }
+        }
+    }
+
+    /// Lint's own reading of the options agrees with the run-time policy, but
+    /// for the form fields of a multipart post: the policy asks for the class
+    /// when one has the option's name, and the call never uses it.
+    #[cfg(feature = "http")]
+    #[test]
+    fn options_are_read_where_the_policy_reads_them() {
+        use crate::value::Value;
+
+        let none = Extensions {
+            id: 0,
+            names: Rc::default(),
+        };
+        let collector = Collector::new(&[], None, None, none);
+        for info in builtins::builtin_entries() {
+            if info.name == "http_post_multipart" {
+                continue;
+            }
+            for cond in info.contract.cond_caps {
+                let (_, last) = option_slots(info.name).unwrap();
+                for count in 1..=last + 1 {
+                    for at in 0..count {
+                        for keys in [vec![cond.option], vec![cond.option, "accept"]] {
+                            let mut args = vec![Expr::NilLiteral; count];
+                            let mut values = vec![Value::Nil; count];
+                            let entry = |key: &&str| (key.to_string(), Expr::BoolLiteral(true));
+                            args[at] = Expr::MapLiteral(keys.iter().map(entry).collect());
+                            let entry = |key: &&str| (key.to_string(), Value::Bool(true));
+                            values[at] = Value::map(keys.iter().map(entry).collect());
+                            assert_eq!(
+                                collector.option_engaged(info.name, &args, cond.option),
+                                Some(builtins::conditional_cap_engaged(
+                                    info.name,
+                                    &values,
+                                    cond.option
+                                )),
+                                "{} with {keys:?} in slot {at} of {count}",
+                                info.name
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -120,8 +120,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     }
 
     cfg.agent = agent;
-    // The machine report always carries the list, like `functions`.
-    cfg.needs = show_needs || !matches!(format, Format::Human);
+    cfg.needs = show_needs;
     // This binary registers these in every mode, so a script linted here
     // may call them, and a function named after one is shadowed.
     cfg.extensions = analyzer::MIX_SHELL_EXTENSIONS
@@ -282,7 +281,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
             }
         }
         Format::Json | Format::Data => {
-            let report = report_json(
+            let mut report = report_json(
                 version,
                 &files,
                 &strict_data_files,
@@ -290,9 +289,13 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 &capabilities,
                 &handlers,
                 &functions,
-                &needs,
                 &summary,
             );
+            // Left out unless asked for: an empty list would read as "this
+            // file has no functions".
+            if show_needs {
+                report["needs"] = needs_json(&needs);
+            }
             match format {
                 Format::Json => match serde_json::to_string_pretty(&report) {
                     Ok(s) => println!("{s}"),
@@ -854,7 +857,6 @@ fn report_json(
     capabilities: &[&'static str],
     handlers: &[HandlerDeclaration],
     functions: &[FunctionDeclaration],
-    needs: &[FunctionNeeds],
     summary: &LintSummary,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -883,21 +885,6 @@ fn report_json(
             "file": f.file,
             "line": f.line,
         })).collect::<Vec<_>>(),
-        // Additive under schema 3: what each function and handler may touch.
-        "needs": needs.iter().map(|n| serde_json::json!({
-            "kind": n.kind.wire_name(),
-            "name": n.name,
-            "file": n.file,
-            "line": n.line,
-            "classes": n.classes.iter().map(|c| serde_json::json!({
-                "class": c.class,
-                "path": c.path,
-            })).collect::<Vec<_>>(),
-            "unknown": n.unknown.as_ref().map(|u| serde_json::json!({
-                "why": u.why,
-                "path": u.path,
-            })),
-        })).collect::<Vec<_>>(),
         "summary": {
             "errors": summary.errors,
             "warnings": summary.warnings,
@@ -905,6 +892,29 @@ fn report_json(
             "denied_warnings": summary.denied_warnings,
         },
     })
+}
+
+/// The `needs` list of a `--needs` report, additive under schema 3.
+fn needs_json(needs: &[FunctionNeeds]) -> serde_json::Value {
+    needs
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "kind": n.kind.wire_name(),
+                "name": n.name,
+                "file": n.file,
+                "line": n.line,
+                "classes": n.classes.iter().map(|c| serde_json::json!({
+                    "class": c.class,
+                    "path": c.path,
+                })).collect::<Vec<_>>(),
+                "unknown": n.unknown.as_ref().map(|u| serde_json::json!({
+                    "why": u.why,
+                    "path": u.path,
+                })),
+            })
+        })
+        .collect()
 }
 
 fn diagnostic_json(d: &Diagnostic) -> serde_json::Value {

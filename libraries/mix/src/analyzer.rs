@@ -212,7 +212,8 @@ pub struct Analysis {
     pub handlers: Vec<HandlerDeclaration>,
     /// Named definitions in walker order, from the local AST only.
     pub functions: Vec<FunctionDeclaration>,
-    /// What each function and handler may touch, in line order. Filled by
+    /// What the top level and each function and handler may touch, in line
+    /// order. Filled by
     /// [`analyze`] when [`AnalyzerConfig::needs`] asks for it.
     pub needs: Vec<FunctionNeeds>,
 }
@@ -5532,7 +5533,16 @@ fn analyse_remote_body(
     // The body is a program of its own and carries its own `-- lint:`
     // pragmas: its globals join the injected names, and its suppressions
     // apply to its findings before they are mapped into this file.
-    let pragmas = parse_lint_pragmas(src);
+    let mut pragmas = parse_lint_pragmas(src);
+    if let Some(declared) = pragmas.needs.take() {
+        // Nothing checks one here, and silence would read as a pass.
+        pragmas.malformed.push((
+            declared.line,
+            "`-- lint: needs` is not checked in a remote body".to_string(),
+            "remove it: `mix lint --needs` reports what this file touches, not what a program does on another host"
+                .to_string(),
+        ));
+    }
     let mut allow_globals = cfg.allow_globals.clone();
     allow_globals.extend(injected.into_iter().flatten().cloned());
     allow_globals.extend(pragmas.globals.iter().cloned());
@@ -7822,7 +7832,7 @@ struct LintPragmas {
     /// `source` inject, declared like `--allow-global`.
     globals: Vec<String>,
     /// `-- lint: needs fs-read, bus` or `needs none`: the classes the file's
-    /// functions may reach.
+    /// code may reach.
     needs: Option<needs::Declared>,
     suppressions: Vec<Suppression>,
     /// Malformed pragmas: (line, message, hint), each a MIX-E1601.
