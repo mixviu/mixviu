@@ -402,6 +402,8 @@ pub struct CompState {
     /// layer-shell exclusive zones leave.
     /// Refreshed every Bus pass; maximise and new-window placement use it.
     pub usable: BTreeMap<String, Rectangle<i32, Logical>>,
+    /// Usable bounds before a hidden or grabbed float lost title-bar access.
+    deferred_titlebars: HashMap<SurfaceId, (String, Rectangle<i32, Logical>)>,
     /// What docked Mix Scenes panels reserve, by output name: taken out of
     /// the usable area after the layer zones. Set by the scene host's owner
     /// each pass; absent is nothing reserved.
