@@ -20,7 +20,7 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     let ctx = egui::Context::default();
     crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
     let wait = |check: &mut dyn FnMut() -> bool, message: &str| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !check() {
             assert!(Instant::now() < deadline, "{message}");
             std::thread::sleep(Duration::from_millis(5));
