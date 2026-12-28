@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Exact occurrence/value exemptions only; never a whole file.
 {allow:[
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_i\"],\"h\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_i\"],\"w\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_t\"],\"size\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":12},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_col\"],\"gap\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":1},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"h\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"w\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
