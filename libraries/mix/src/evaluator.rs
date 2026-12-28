@@ -62,7 +62,7 @@ impl Evaluator {
             // Ahead of the argument checks, so a host with no Bus says so
             // first. Only a `provide` block can answer without one.
             let no_bus = "clipboard requires a local Bus connection";
-            if self.ctx.provides.is_none() && self.globals.borrow().bus_handler.is_none() {
+            if !self.inside_provide() && self.globals.borrow().bus_handler.is_none() {
                 return Err(self.runtime_err(no_bus));
             }
             let mut params = IndexMap::new();
@@ -16968,13 +16968,37 @@ impl Evaluator {
         })
     }
 
+    /// Whether a `provide` block is open. A cancelled one can leave its empty
+    /// stack behind.
+    fn inside_provide(&self) -> bool {
+        self.ctx
+            .provides
+            .as_ref()
+            .is_some_and(|stack| !stack.is_empty())
+    }
+
     /// The one place where a prepared Bus message can go to a fake: `send`,
     /// `address` lines, `emit`, `publish` and the clipboard. Called ahead of
     /// each route's "no Bus here" check, so a test needs no Bus. `None`: carry
     /// on with the real thing. An error raised by the fake is the test's own
     /// failure, never a failed send.
+    async fn provided_send(
+        &mut self,
+        route: &str,
+        target: &str,
+        command: &str,
+        args: &Value,
+    ) -> MixResult<Option<(i32, Value, Value)>> {
+        // Every real message passes here, so no future is made for one.
+        if !self.inside_provide() {
+            return Ok(None);
+        }
+        self.answer_send(route, target, command, args).await
+    }
+
+    /// [`Self::provided_send`] inside a block.
     #[inline(never)]
-    fn provided_send<'a>(
+    fn answer_send<'a>(
         &'a mut self,
         route: &'a str,
         target: &'a str,
@@ -17037,12 +17061,7 @@ impl Evaluator {
     /// Work that must not start, or load, while fakes are in place: what it
     /// leaves behind outlives the block.
     fn refuse_inside_provide(&self, what: &str, instead: &str) -> MixResult<()> {
-        if self
-            .ctx
-            .provides
-            .as_ref()
-            .is_none_or(|stack| stack.is_empty())
-        {
+        if !self.inside_provide() {
             return Ok(());
         }
         Err(self.provide_refusal(

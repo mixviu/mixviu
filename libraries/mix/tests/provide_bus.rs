@@ -279,6 +279,14 @@ async fn without_a_block_the_clipboard_asks_for_a_bus_first() {
     let end = run_on(&with_send(OK, BAD), None).await.unwrap_err();
     assert!(end.to_string().contains("expected selection"), "{end}");
     assert_eq!(*bus.0.borrow(), Vec::<String>::new());
+    // A cancelled block is no longer open.
+    let mut eval = Evaluator::with_output(Box::new(SharedBuf::new()), Box::new(SharedBuf::new()));
+    let slow = parse("provide {time: fn() = 1}\n sleep(60)\nend");
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(30), eval.execute(&slow)).await;
+    assert!(cut.is_err());
+    drop(cut);
+    let end = eval.execute(&parse(BAD)).await.unwrap_err().to_string();
+    assert!(end.contains("requires a local Bus connection"), "{end}");
 }
 
 /// The code under test may catch these; the block must fail all the same.
