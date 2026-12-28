@@ -80,7 +80,10 @@ pub struct Capabilities {
 }
 
 impl Serialize for Capabilities {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         // These wire keys always report false until the seam has operations
         // that can act on them. Stat metadata can still describe modes,
         // ownership and links.

@@ -43,7 +43,9 @@ fn browse(provider: &dyn Provider) -> Box<dyn Session> {
                     profile_ref: None,
                 },
                 credential: Some(&CredentialHandle("fixture-site".into())),
-                trust: Some(&TrustBinding::CertificatePin(FakeProvider::certificate().identity)),
+                trust: Some(&TrustBinding::CertificatePin(
+                    FakeProvider::certificate().identity,
+                )),
             },
             &FakeCredentialSource::default(),
             &step(),
@@ -71,8 +73,16 @@ fn registry_is_generic_and_caps_are_effective() {
         assert_eq!(caps["no_clobber_rename"], true);
         assert_eq!(caps["download_resume"], true);
         for key in [
-            "upload_resume", "random_read", "range_read", "server_copy", "posix_modes",
-            "posix_ownership", "symlinks", "server_checksum", "locking", "change_notify",
+            "upload_resume",
+            "random_read",
+            "range_read",
+            "server_copy",
+            "posix_modes",
+            "posix_ownership",
+            "symlinks",
+            "server_checksum",
+            "locking",
+            "change_notify",
             "connection_sharing",
         ] {
             assert_eq!(caps[key], false, "{key}");
@@ -134,7 +144,10 @@ fn validates_the_byte_union_before_interpreting_path_segments() {
         );
     }
     assert!(from_str::<ByteName>(r#"{"b64":"L2E="}"#).is_err());
-    assert_eq!(ByteString::new(vec![b'x'; 4097]), Err(ProviderError::Argument));
+    assert_eq!(
+        ByteString::new(vec![b'x'; 4097]),
+        Err(ProviderError::Argument)
+    );
 }
 
 #[test]
@@ -246,24 +259,44 @@ fn one_enumeration_obeys_both_page_budgets_and_rejects_oversized_entry() {
     let second = &second.entries()[0];
     let last = &last.entries()[0];
     let encoded = serde_json::to_vec(&[second, last]).unwrap();
-    assert_eq!(second.encoded_len().unwrap() + last.encoded_len().unwrap() + 1, encoded.len() - 2);
+    assert_eq!(
+        second.encoded_len().unwrap() + last.encoded_len().unwrap() + 1,
+        encoded.len() - 2
+    );
 
     let two_entries = first.entries()[0].encoded_len().unwrap() + second.encoded_len().unwrap();
     for (encoded_bytes, expected) in [(two_entries, 1), (two_entries + 1, 2)] {
         let mut listing = session.list(&path(b"/video"), &step).unwrap();
-        let page = listing.next_page(PageBudget { entries: 200, encoded_bytes }, &step).unwrap();
+        let page = listing
+            .next_page(
+                PageBudget {
+                    entries: 200,
+                    encoded_bytes,
+                },
+                &step,
+            )
+            .unwrap();
         assert_eq!(page.entries().len(), expected);
         assert!(page.more());
     }
 
     let mut listing = session.list(&path(b"/video"), &step).unwrap();
     assert!(matches!(
-        listing.next_page(PageBudget { entries: 200, encoded_bytes: 1 }, &step),
+        listing.next_page(
+            PageBudget {
+                entries: 200,
+                encoded_bytes: 1
+            },
+            &step
+        ),
         Err(ProviderError::Protocol)
     ));
     let terminal = listing.next_page(one, &step).unwrap();
     assert!(terminal.entries().is_empty() && !terminal.more());
-    assert!(matches!(ListingPage::new(vec![], true), Err(ProviderError::Protocol)));
+    assert!(matches!(
+        ListingPage::new(vec![], true),
+        Err(ProviderError::Protocol)
+    ));
 }
 
 #[test]
@@ -305,10 +338,7 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
             &step(),
         )
         .unwrap();
-    assert_ne!(
-        old.fingerprint_sha256,
-        evidence.identity.fingerprint_sha256
-    );
+    assert_ne!(old.fingerprint_sha256, evidence.identity.fingerprint_sha256);
     assert!(evidence.acceptable());
     assert_eq!(provider.login_attempts.load(Ordering::Relaxed), 0);
     assert_eq!(credentials.reads.load(Ordering::Relaxed), 0);
@@ -342,8 +372,10 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
     request.trust = None;
     for check in [FakeProvider::certificate(), name_mismatch] {
         provider.peer = FakePeer::Ftps(check);
-        let ConnectOutcome::Waiting { challenge: TrustChallenge::CertificatePin(_), pending } =
-            provider.connect(&request, &credentials, &step()).unwrap()
+        let ConnectOutcome::Waiting {
+            challenge: TrustChallenge::CertificatePin(_),
+            pending,
+        } = provider.connect(&request, &credentials, &step()).unwrap()
         else {
             panic!("expected a certificate challenge");
         };
@@ -387,7 +419,10 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
         credential: None,
         trust: Some(&binding),
     };
-    provider.peer = FakePeer::Sftp { known_hosts: Some(known.clone()), revoked: false };
+    provider.peer = FakePeer::Sftp {
+        known_hosts: Some(known.clone()),
+        revoked: false,
+    };
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Ok(ConnectOutcome::Connected(_))
@@ -402,20 +437,32 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
         provider.connect(&request, &credentials, &step()),
         Err(ProviderError::TrustChanged)
     ));
-    provider.peer = FakePeer::Sftp { known_hosts: None, revoked: false };
+    provider.peer = FakePeer::Sftp {
+        known_hosts: None,
+        revoked: false,
+    };
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Err(ProviderError::TrustChanged)
     ));
     request.trust = None;
-    let ConnectOutcome::Waiting { challenge: TrustChallenge::HostKey { .. }, pending } =
-        provider.connect(&request, &credentials, &step()).unwrap()
+    let ConnectOutcome::Waiting {
+        challenge: TrustChallenge::HostKey { .. },
+        pending,
+    } = provider.connect(&request, &credentials, &step()).unwrap()
     else {
         panic!("expected a host-key challenge");
     };
     assert_eq!(provider.login_attempts.load(Ordering::Relaxed), 2);
-    pending.accept(&credentials, &step()).unwrap().close(&step()).unwrap();
-    provider.peer = FakePeer::Sftp { known_hosts: Some(known), revoked: true };
+    pending
+        .accept(&credentials, &step())
+        .unwrap()
+        .close(&step())
+        .unwrap();
+    provider.peer = FakePeer::Sftp {
+        known_hosts: Some(known),
+        revoked: true,
+    };
     for trust in [None, Some(&binding)] {
         request.trust = trust;
         assert!(matches!(
@@ -467,14 +514,20 @@ fn cancelled_or_expired_steps_fail_before_mutation() {
         deadline: Instant::now(),
         ..step()
     };
-    assert_eq!(session.mkdir(&target, &expired), Err(ProviderError::Timeout));
+    assert_eq!(
+        session.mkdir(&target, &expired),
+        Err(ProviderError::Timeout)
+    );
     assert_eq!(session.stat(&target, &step()), Err(ProviderError::NotFound));
     let source = path(b"/video/\xff");
     assert_eq!(
         session.rename(&source, &target, RenameMode::NoClobber, &cancelled),
         Err(ProviderError::Cancelled)
     );
-    assert_eq!(session.delete(&source, &expired), Err(ProviderError::Timeout));
+    assert_eq!(
+        session.delete(&source, &expired),
+        Err(ProviderError::Timeout)
+    );
     assert!(session.stat(&source, &step()).is_ok());
 }
 
@@ -495,8 +548,14 @@ fn lost_mutation_replies_leave_effects_to_be_checked() {
     assert!(session.stat(&target, &step).is_ok());
     assert_eq!(session.delete(&target, &step), Ok(DeleteOutcome::Unknown));
     assert_eq!(session.stat(&target, &step), Err(ProviderError::NotFound));
-    assert_eq!(session.mkdir(&directory, &step), Err(ProviderError::Disconnected));
-    assert_eq!(session.stat(&directory, &step).unwrap().kind, Some(EntryType::Directory));
+    assert_eq!(
+        session.mkdir(&directory, &step),
+        Err(ProviderError::Disconnected)
+    );
+    assert_eq!(
+        session.stat(&directory, &step).unwrap().kind,
+        Some(EntryType::Directory)
+    );
 }
 
 #[test]
@@ -511,7 +570,10 @@ fn blocked_wait_polls_cancellation_and_deadline_after_send() {
         // The pre-send check and the first blocked wait both start uncancelled.
         cancelled: &|| polls.fetch_add(1, Ordering::Relaxed) >= 2,
     };
-    assert_eq!(session.mkdir(&directory, &cancelled), Err(ProviderError::Cancelled));
+    assert_eq!(
+        session.mkdir(&directory, &cancelled),
+        Err(ProviderError::Cancelled)
+    );
     assert!(polls.load(Ordering::Relaxed) >= 3);
     assert!(session.stat(&directory, &step()).is_ok());
 
@@ -521,7 +583,10 @@ fn blocked_wait_polls_cancellation_and_deadline_after_send() {
     let source = path(b"/video/\xff");
     let target = path(b"/video/target");
     polls.store(0, Ordering::Relaxed);
-    let cancelled = Step { deadline: Instant::now() + Duration::from_secs(1), ..cancelled };
+    let cancelled = Step {
+        deadline: Instant::now() + Duration::from_secs(1),
+        ..cancelled
+    };
     assert_eq!(
         session.rename(&source, &target, RenameMode::NoClobber, &cancelled),
         Ok(RenameOutcome::Unknown)
@@ -534,7 +599,10 @@ fn blocked_wait_polls_cancellation_and_deadline_after_send() {
     };
     let wait = deadline.network_wait().unwrap();
     assert!(wait <= Duration::from_millis(50));
-    assert_eq!(session.delete(&target, &deadline), Ok(DeleteOutcome::Unknown));
+    assert_eq!(
+        session.delete(&target, &deadline),
+        Ok(DeleteOutcome::Unknown)
+    );
     assert!(Instant::now() >= deadline.deadline);
     assert_eq!(session.stat(&target, &step()), Err(ProviderError::NotFound));
 }
@@ -551,7 +619,13 @@ fn upload_needs_matching_server_size_even_after_the_bytes_arrive() {
     );
     assert_eq!(session.stat(&target, &step()).unwrap().size, Some(4));
     assert_eq!(
-        WriteCompletion::from_confirmed_stat(4, Metadata { size: Some(3), ..Metadata::default() }),
+        WriteCompletion::from_confirmed_stat(
+            4,
+            Metadata {
+                size: Some(3),
+                ..Metadata::default()
+            }
+        ),
         Err(ProviderError::Integrity)
     );
 }

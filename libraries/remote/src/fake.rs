@@ -99,7 +99,10 @@ impl FakeProvider {
                 path(b"/video/\xff"),
                 Node::File(b"fixture file payload".to_vec()),
             ),
-            (path(b"/refused"), Node::Failure(ProviderError::RemoteRefused)),
+            (
+                path(b"/refused"),
+                Node::Failure(ProviderError::RemoteRefused),
+            ),
             (path(b"/denied"), Node::Failure(ProviderError::Permission)),
             (path(b"/broken"), Node::Failure(ProviderError::Protocol)),
         ]);
@@ -164,7 +167,11 @@ impl Provider for FakeProvider {
         step: &Step<'_>,
     ) -> Result<ConnectOutcome> {
         step.check()?;
-        if !self.descriptor().credential_kinds.contains(&request.auth.kind) {
+        if !self
+            .descriptor()
+            .credential_kinds
+            .contains(&request.auth.kind)
+        {
             return Err(ProviderError::Unsupported);
         }
         let mut session = FakeSession {
@@ -197,7 +204,9 @@ impl Provider for FakeProvider {
                     return Err(ProviderError::TrustInvalid);
                 }
                 if binding.is_some() || check.trusted_without_pin() {
-                    return session.login(credentials, step).map(ConnectOutcome::Connected);
+                    return session
+                        .login(credentials, step)
+                        .map(ConnectOutcome::Connected);
                 }
                 (
                     TrustChallenge::CertificatePin(Box::new(check.clone())),
@@ -216,7 +225,9 @@ impl Provider for FakeProvider {
                 }
                 if known_hosts.is_some() {
                     session.identity.trust = known_hosts.clone().map(TrustBinding::KnownHosts);
-                    return session.login(credentials, step).map(ConnectOutcome::Connected);
+                    return session
+                        .login(credentials, step)
+                        .map(ConnectOutcome::Connected);
                 }
                 (
                     TrustChallenge::HostKey {
@@ -264,10 +275,18 @@ struct FakeSession {
 }
 
 impl FakeSession {
-    fn login(self, credentials: &dyn CredentialSource, step: &Step<'_>) -> Result<Box<dyn Session>> {
+    fn login(
+        self,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<Box<dyn Session>> {
         step.check()?;
         if self.identity.auth.kind == CredentialKind::Password {
-            let handle = self.identity.credential.as_ref().ok_or(ProviderError::SecretMissing)?;
+            let handle = self
+                .identity
+                .credential
+                .as_ref()
+                .ok_or(ProviderError::SecretMissing)?;
             let password = credentials.password(handle, step)?;
             step.check()?;
             self.login_attempts.fetch_add(1, Ordering::Relaxed);
@@ -446,7 +465,9 @@ impl Session for FakeSession {
     ) -> Result<WriteCompletion> {
         step.check()?;
         let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes).map_err(|_| ProviderError::Io)?;
+        source
+            .read_to_end(&mut bytes)
+            .map_err(|_| ProviderError::Io)?;
         step.check()?;
         let mut files = self.files.lock().unwrap();
         new_path(&files, path)?;

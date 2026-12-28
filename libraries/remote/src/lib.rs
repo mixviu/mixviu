@@ -3,13 +3,16 @@
 
 //! Native remote-file I/O. Providers expose typed evidence and codes while
 //! the service owns policy, tickets, persistence and the Bus.
-#![cfg_attr(not(feature = "test-support"), doc = r#"
+#![cfg_attr(
+    not(feature = "test-support"),
+    doc = r#"
 External callers need the opt-in feature to use the fixture.
 
 ```compile_fail
 use remote::fake::FakeProvider;
 ```
-"#)]
+"#
+)]
 
 mod error;
 mod path;
