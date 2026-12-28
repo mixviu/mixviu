@@ -63,7 +63,9 @@ fn refresh()
   $window = slice($rows, $offset, $offset + $m.NOTES_PAGE_SIZE + 1)
   $page = slice($window, 0, $m.NOTES_PAGE_SIZE)
   if $visible and $offset == 0 and $state.featured != nil then
-    if $state.featured.newest == nil then $state.featured.newest = $newest end
+    -- Later means later than every card known by now and than the card itself,
+    -- which may not have been read yet.
+    if $state.featured.newest == nil then $state.featured.newest = max($newest, $state.featured.id) end
     $featured = $state.notify.rows[to_string($state.featured.id)]
     if $featured != nil then
       -- It is first in the first page that shows it. Cards that come later go
