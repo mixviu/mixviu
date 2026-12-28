@@ -189,14 +189,13 @@ fn verdict_source(verdict: &RuleVerdict) -> String {
 
 /// Whether `rcpt` may be a private token address, so that the token rate cap and
 /// the silent drops apply to it. Ordinary names have the token shape too
-/// (`agent1`, `andrew`), so a mailbox or an alias of that name wins. A signed-in
-/// person also writes to such names at domains where no token exists, most of them
-/// not ours: that is ordinary mail. A stranger gets no such distinction, since the
-/// different reply would tell them which domains have tokens.
-pub(super) async fn may_be_token(state: &SmtpState, rcpt: &str, signed_in: bool) -> Result<bool> {
+/// (`agent1`, `andrew`), so a mailbox or an alias of that name wins, and at a domain
+/// that never had a token the mail is ordinary: an unknown name there is refused.
+/// That tells a stranger which domains have tokens, but not which names are tokens.
+pub(super) async fn may_be_token(state: &SmtpState, rcpt: &str) -> Result<bool> {
     Ok(crate::vtoken::is_token_shaped(rcpt)
         && !crate::props::aliases::is_named(&state.aliases_runtime, &state.db.conn, rcpt).await?
-        && (!signed_in || state.vtoken_store.has_tokens_at(rcpt).await?))
+        && state.vtoken_store.has_tokens_at(rcpt).await?)
 }
 
 /// Deliver a received message to the appropriate mailboxes.
@@ -336,7 +335,7 @@ pub async fn deliver(
         },
     };
     for rcpt in rcpt_to {
-        let token_shaped = may_be_token(state, rcpt, ingress.is_local_auth()).await?;
+        let token_shaped = may_be_token(state, rcpt).await?;
         // Validity-blind rate cap on the token namespace: shed (silent-drop)
         // BEFORE any resolve/HMAC work so a sender cannot force unbounded
         // per-message work, and WITHOUT leaking validity (the same per-source +

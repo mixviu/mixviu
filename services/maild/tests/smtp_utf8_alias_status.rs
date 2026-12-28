@@ -2514,6 +2514,24 @@ fn large_message(from: &str) -> String {
     )
 }
 
+/// Give out a token of blog@example.com that alice@example.com may write to.
+async fn mint_token(tmp: &tempfile::TempDir) -> Result<String> {
+    let tokens = maild::vtoken::VtokenStore::open(tmp.path().join("vtokens.db")).await?;
+    let minted = tokens
+        .mint_opaque(
+            "example.com",
+            "blog@example.com",
+            "alice@example.com",
+            "alice@example.com",
+            "local-auth",
+            "posts",
+            true,
+            |_| async { Ok(false) },
+        )
+        .await?;
+    Ok(format!("{}@example.com", minted.token))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mailbox_or_alias_named_like_a_token_gets_its_mail() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -2527,11 +2545,14 @@ async fn a_mailbox_or_alias_named_like_a_token_gets_its_mail() -> Result<()> {
     )
     .await?;
 
-    // 70 unknown names use up the 60 that one sender gets in a minute.
     let mut io = BufReader::new(TcpStream::connect(built.smtp_handle.inbound_addrs[0]).await?);
     reply(&mut io).await?;
     command(&mut io, "EHLO sender.example.org", "250").await?;
     command(&mut io, "MAIL FROM:<sender@example.org>", "250").await?;
+    // Until the domain has a token, a mistyped name is refused like any other.
+    command(&mut io, "RCPT TO:<agent9@example.com>", "550").await?;
+    mint_token(&tmp).await?;
+    // 70 unknown names use up the 60 that one sender gets in a minute.
     for n in 0..70 {
         command(&mut io, &format!("RCPT TO:<tkn{n:03}@example.com>"), "250").await?;
     }
@@ -2563,21 +2584,7 @@ async fn tokens_still_work_and_never_catch_mail_for_another_domain() -> Result<(
     let (built, tls) = fixture(&tmp, Some(address)).await?;
     account(&built, "alice@example.com").await?;
     let blog = account(&built, "blog@example.com").await?;
-    let tokens = maild::vtoken::VtokenStore::open(tmp.path().join("vtokens.db")).await?;
-    let token = tokens
-        .mint_opaque(
-            "example.com",
-            "blog@example.com",
-            "alice@example.com",
-            "alice@example.com",
-            "local-auth",
-            "posts",
-            true,
-            |_| async { Ok(false) },
-        )
-        .await?
-        .token;
-    let token = format!("{token}@example.com");
+    let token = mint_token(&tmp).await?;
     let error = account(&built, &token).await.unwrap_err().to_string();
     assert!(error.contains("already a private token address"), "{error}");
 
