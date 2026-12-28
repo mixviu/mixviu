@@ -230,7 +230,13 @@ end
         self.start_with_umask(caller, changed, events, "022").await;
     }
 
-    async fn start_with_umask(&mut self, caller: &NodedClient, changed: bool, events: bool, umask: &str) {
+    async fn start_with_umask(
+        &mut self,
+        caller: &NodedClient,
+        changed: bool,
+        events: bool,
+        umask: &str,
+    ) {
         self.spawn(changed, events, umask);
         let root = self.dir.path();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -391,12 +397,20 @@ async fn trust_wait_only_belongs_to_the_service_that_connected() {
     fixture.start(client, false, false).await;
     let site = add_site(client, "r1", "password").await;
     let untrusted = connect(viewer.client(), &site, 1).await;
-    assert_eq!(wait_op(client, &untrusted, false).await["error_code"], "TRUST_REQUIRED");
     assert_eq!(
-        call(client, "challenge.get", json!({"op_id":untrusted["op_id"]})).await.1["error_code"],
+        wait_op(client, &untrusted, false).await["error_code"],
+        "TRUST_REQUIRED"
+    );
+    assert_eq!(
+        call(client, "challenge.get", json!({"op_id":untrusted["op_id"]}))
+            .await
+            .1["error_code"],
         "FORBIDDEN"
     );
-    assert_eq!(control(client, "handles", Value::Null).await["questions"], json!([]));
+    assert_eq!(
+        control(client, "handles", Value::Null).await["questions"],
+        json!([])
+    );
     login(client, &site).await;
 }
 
@@ -412,21 +426,34 @@ async fn receipts_evict_only_after_the_operation_retention() {
         "user":"viewer","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
     });
     let site = execute(client, "sites.add", first.clone()).await;
-    let connect_args = json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,"pane_generation":null});
+    let connect_args =
+        json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,"pane_generation":null});
     let pending = execute(client, "connect", connect_args.clone()).await;
     wait_op(client, &pending, true).await;
-    assert!(control(client, "receipt", connect_args["request_id"].clone()).await["until"].is_null());
+    assert!(
+        control(client, "receipt", connect_args["request_id"].clone()).await["until"].is_null()
+    );
     let mut next = first.clone();
     next["request_id"] = json!(req());
-    assert_eq!(call(client, "sites.add", next.clone()).await.1["error_code"], "BUSY");
+    assert_eq!(
+        call(client, "sites.add", next.clone()).await.1["error_code"],
+        "BUSY"
+    );
     assert_eq!(execute(client, "sites.add", first.clone()).await, site);
     control(client, "age_receipt", first["request_id"].clone()).await;
     execute(client, "sites.add", next.clone()).await;
-    assert!(control(client, "receipt", first["request_id"].clone()).await.is_null());
+    assert!(
+        control(client, "receipt", first["request_id"].clone())
+            .await
+            .is_null()
+    );
     assert_eq!(execute(client, "connect", connect_args).await, pending);
     control(client, "age_receipt", next["request_id"].clone()).await;
     first["label"] = json!("New request");
-    assert_ne!(execute(client, "sites.add", first).await["site_id"], site["site_id"]);
+    assert_ne!(
+        execute(client, "sites.add", first).await["site_id"],
+        site["site_id"]
+    );
 }
 
 #[tokio::test]
@@ -436,9 +463,14 @@ async fn private_site_storage_modes_and_refusals() {
     for mask in ["000", "777"] {
         let mut fixture = Fixture::new();
         let desktop = fixture.client("dopus").await;
-        fixture.start_with_umask(desktop.client(), false, false, mask).await;
+        fixture
+            .start_with_umask(desktop.client(), false, false, mask)
+            .await;
         let dir = fixture.dir.path().join("mix/remoted");
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         for name in ["sites.db", "sites.db-wal", "sites.db-shm"] {
             let meta = fs::metadata(dir.join(name)).unwrap();
             assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{mask}: {name}");
@@ -446,7 +478,14 @@ async fn private_site_storage_modes_and_refusals() {
             assert_eq!(meta.uid(), fs::metadata(&dir).unwrap().uid());
         }
     }
-    for fault in ["directory", "mode", "database_link", "journal_link", "shared_memory", "hard_link"] {
+    for fault in [
+        "directory",
+        "mode",
+        "database_link",
+        "journal_link",
+        "shared_memory",
+        "hard_link",
+    ] {
         let mut fixture = Fixture::new();
         let root = fixture.dir.path();
         let dir = root.join("mix/remoted");
@@ -478,8 +517,16 @@ async fn private_site_storage_modes_and_refusals() {
             assert!(Instant::now() < deadline, "{fault}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(fs::read_to_string(fixture.dir.path().join("stderr")).unwrap().contains("STORAGE_UNSAFE"), "{fault}");
-        assert_eq!(fs::read(fixture.dir.path().join("unrelated")).unwrap(), b"unchanged");
+        assert!(
+            fs::read_to_string(fixture.dir.path().join("stderr"))
+                .unwrap()
+                .contains("STORAGE_UNSAFE"),
+            "{fault}"
+        );
+        assert_eq!(
+            fs::read(fixture.dir.path().join("unrelated")).unwrap(),
+            b"unchanged"
+        );
     }
 }
 
