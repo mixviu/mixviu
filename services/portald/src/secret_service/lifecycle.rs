@@ -112,7 +112,10 @@ impl Conflicts {
             return;
         }
         if let Some(old) = &self.current
-            && let Some(id) = self.notices.get_mut(old).and_then(|notice| notice.id.take())
+            && let Some(id) = self
+                .notices
+                .get_mut(old)
+                .and_then(|notice| notice.id.take())
         {
             self.withdrawals.entry(id).or_default();
         }
@@ -139,7 +142,10 @@ impl Conflicts {
             eprintln!("portald-secrets: another service owns {NAME}");
         }
         notice.attempted = Some(now);
-        Some(NoticeRequest::Send { owner: owner.clone(), epoch: self.epoch })
+        Some(NoticeRequest::Send {
+            owner: owner.clone(),
+            epoch: self.epoch,
+        })
     }
 
     fn delivered(&mut self, owner: &str, epoch: u64, id: u64) {
@@ -366,7 +372,11 @@ async fn dismiss(
     }
 }
 
-async fn take_name(face: &Face, conn: &Connection, conflicts: &mut Conflicts) -> anyhow::Result<()> {
+async fn take_name(
+    face: &Face,
+    conn: &Connection,
+    conflicts: &mut Conflicts,
+) -> anyhow::Result<()> {
     if face.owned.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -391,17 +401,27 @@ async fn notify_conflict(face: &Face) -> Option<u64> {
         "source":"portald-secrets",
         "urgency":"critical",
     });
-    let (0, reply) = face.broker("notify", "notify.send", &note.to_string()).await.ok()? else {
+    let (0, reply) = face
+        .broker("notify", "notify.send", &note.to_string())
+        .await
+        .ok()?
+    else {
         return None;
     };
     reply.0["id"].as_u64().filter(|id| *id != 0)
 }
 
 async fn close_conflict(face: &Face, id: u64) -> bool {
-    let Ok((rc, reply)) = face.broker("notify", "notify.close", &json!({"id":id}).to_string()).await else {
+    let Ok((rc, reply)) = face
+        .broker("notify", "notify.close", &json!({"id":id}).to_string())
+        .await
+    else {
         return false;
     };
-    matches!((rc, reply.0["error_code"].as_str()), (0, _) | (14, Some("NOT_FOUND")) | (15, Some("ALREADY_ANSWERED" | "EXPIRED")))
+    matches!(
+        (rc, reply.0["error_code"].as_str()),
+        (0, _) | (14, Some("NOT_FOUND")) | (15, Some("ALREADY_ANSWERED" | "EXPIRED"))
+    )
 }
 
 #[test]
@@ -416,7 +436,10 @@ fn a_failed_withdrawal_retries_after_a_minute() {
     state.observe(None);
     assert!(matches!(state.due(now), Some(NoticeRequest::Close(7))));
     assert!(state.due(now + Duration::from_secs(59)).is_none());
-    assert!(matches!(state.due(now + Duration::from_secs(60)), Some(NoticeRequest::Close(7))));
+    assert!(matches!(
+        state.due(now + Duration::from_secs(60)),
+        Some(NoticeRequest::Close(7))
+    ));
 }
 
 pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
@@ -487,8 +510,12 @@ pub(super) async fn serve(
             let face = face.clone();
             notices.spawn(async move {
                 match request {
-                    NoticeRequest::Send { owner, epoch } => notify_conflict(&face).await.map(|id| NoticeReply::Sent { owner, epoch, id }),
-                    NoticeRequest::Close(id) => close_conflict(&face, id).await.then_some(NoticeReply::Closed(id)),
+                    NoticeRequest::Send { owner, epoch } => notify_conflict(&face)
+                        .await
+                        .map(|id| NoticeReply::Sent { owner, epoch, id }),
+                    NoticeRequest::Close(id) => close_conflict(&face, id)
+                        .await
+                        .then_some(NoticeReply::Closed(id)),
                 }
             });
         }
