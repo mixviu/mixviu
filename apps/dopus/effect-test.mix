@@ -42,4 +42,4 @@ for $bad in [nil,[],"","relative"]
   try dopus_open_file($bad) catch $message $refused=true end
   effect_test_check($refused and $asked==nil,"An invalid path is refused before anything is asked")
 end
-print("PASS Dopus user file open success, refusal and no answer")
+print("Dopus user file open: success, refusal and no answer passed")
