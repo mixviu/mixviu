@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Reach the kernel's user namespace nesting limit without changing host policy.
+$mix = realpath("/proc/self/exe")
+$unshare = "/usr/bin/unshare"
+if args()[0] == "nested" then
+  $depth = to_number(args()[1])
+  if $depth > 36 then raise("TEST", "User namespace nesting stayed available") end
+  $r = run_argv([$unshare, "-Ur", $mix, $0, "nested", to_string($depth + 1)], {timeout:20})
+  if $r.ok then
+    print_raw($r.stdout)
+    exit(0)
+  end
+  if not starts_with(trim($r.stderr), "unshare:") then
+    eprint_raw($r.stderr)
+    exit($r.exit_code)
+  end
+  print("Root cannot make a user namespace at depth " .. $depth .. ": " .. trim($r.stderr))
+  $root = dirname($0)
+  $ops = require($root .. "/neighbour_ops.mix")
+  try
+    $ops.startup_check([], $root .. "/noded", $root .. "/neighbour_probe.mix")
+  catch $err
+    if not contains($err, "private startup room") then raise("TEST", $err) end
+    print("This worker also blocks the other probe namespaces under these conditions: " .. $err)
+    exit(0)
+  end
+  $old = require($root .. "/baseline/neighbour_ops.mix")
+  $old.startup_check([], [], $root .. "/noded", $root .. "/baseline/neighbour_probe.mix")
+  print("Root startup worked without user namespaces on both revisions.")
+  exit(0)
+end
+
+$root = trim(run_argv_must(["mktemp", "-d"]))
+try
+  $scripts = dirname(realpath($0)) .. "/../../scripts/"
+  mkdir($root .. "/baseline")
+  for $name in ["neighbour_ops.mix", "neighbour_file.mix", "neighbour_probe.mix"]
+    copy($scripts .. $name, $root .. "/" .. $name)
+    write_file($root .. "/baseline/" .. $name, run_argv_must(["git", "show", "93ff25ae0:services/maild/scripts/" .. $name]))
+  end
+  copy(args()[0], $root .. "/noded")
+  copy($0, $root .. "/nested.mix")
+  run_argv_must([$mix, $root .. "/nested.mix", "nested", "0"], {stdout:"inherit", stderr:"inherit", timeout:25})
+finally
+  remove_dir($root)
+end

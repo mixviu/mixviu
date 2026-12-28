@@ -9,8 +9,9 @@ $root = trim(run_argv_must(["mktemp", "-d"]))
 $baseline = args()[0] ?? "93ff25ae0"
 $noded = args()[1] ?? "/opt/mix/bin/noded"
 
-fn compare($name, $new, $old)
+fn compare($name, $new, $old, $already=false)
   if not $new then raise("REVIEW", $name .. " failed on the revised command") end
+  if $old and not $already then raise("REVIEW", $name .. " did not reproduce on " .. $baseline) end
   print($name .. (if $old then " also passed on " else " failed on " end) .. $baseline)
 end
 
@@ -36,7 +37,7 @@ try
   end
   $braced = "# opening comment\n{noded: {remote: {allow: []}}}\n"
   compare("Leading comment", starts_with($file.edit_rule($braced, $last, true), "# opening comment\n{"),
-    not refusal(fn() = $old_file.edit_rule($braced, $last, true), "Set noded"))
+    not refusal(fn() = $old_file.edit_rule($braced, $last, true), "Set noded"), true)
 
   $path = $root .. "/node.conf.mix"
   write_file($path, $braced)
@@ -68,16 +69,7 @@ try
   $old_cmd = concat([$mix, $root .. "/neighbour.mix"], slice($cmd, 2))
   $old = run_argv($old_cmd, {env:$env, clear_env:true, timeout:6})
   compare("Invalid account before Bus access", contains($new.stderr, "Invalid --account invalid account"), contains($old.stderr, "Invalid --account"))
-  $unshare = $ops.system_tool("unshare")
-  $userns = run_argv([$unshare, "-Ur", "/usr/bin/true"])
-  if not $userns.ok then
-    $ops.startup_check([$loaded], $noded, $probe)
-    $old_ops.startup_check([$loaded], [], $noded, $root .. "/neighbour_probe.mix")
-    print("Root startup worked with user namespaces refused, on both revisions.")
-  else
-    $ops.startup_check([$loaded], $noded, $probe)
-    print("This worker allows root to make a user namespace. Root startup without requesting one passed on the revised command.")
-  end
+  $ops.startup_check([$loaded], $noded, $probe)
 finally
   chmod($root, 0o700)
   remove_dir($root)
