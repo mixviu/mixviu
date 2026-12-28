@@ -196,11 +196,20 @@ fn failure(map: &mut indexmap::IndexMap<String, Value>, code: &str, error: impl 
 /// Cancellation is sampled independently of the HTTP read, including while
 /// waiting for headers. No blocking syscall occupies the evaluator thread.
 async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    loop {
-        if flag.load(std::sync::atomic::Ordering::Relaxed) || crate::interrupt::is_interrupted() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    raised(|| {
+        flag.load(std::sync::atomic::Ordering::Relaxed) || crate::interrupt::is_interrupted()
+    })
+    .await;
+}
+
+/// Signal handlers and hosts store into a bare flag, so there is nothing to
+/// wait on. A short call is looked at every 10 ms; one that holds an event
+/// stream all day settles at ten looks a second.
+async fn raised(check: impl Fn() -> bool) {
+    let mut wait = Duration::from_millis(10);
+    while !check() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_millis(100));
     }
 }
 
@@ -664,6 +673,24 @@ mod tests {
         ));
         assert!(source_is_tls(&error));
         assert!(!source_is_tls(&std::io::Error::other("not a TLS error")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_looks_rarely_and_still_stops_promptly() {
+        let started = tokio::time::Instant::now();
+        let looks = std::cell::Cell::new(0);
+        raised(|| {
+            looks.set(looks.get() + 1);
+            started.elapsed() >= Duration::from_secs(10)
+        })
+        .await;
+        assert!(looks.get() <= 110, "{} looks in 10 s", looks.get());
+        assert!(started.elapsed() < Duration::from_millis(10_150));
+
+        // A short call is still stopped at once.
+        let started = tokio::time::Instant::now();
+        raised(|| started.elapsed() >= Duration::from_millis(20)).await;
+        assert!(started.elapsed() <= Duration::from_millis(40));
     }
 
     #[test]
