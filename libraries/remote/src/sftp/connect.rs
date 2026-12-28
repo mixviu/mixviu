@@ -498,6 +498,7 @@ fn diagnostic_failure(bytes: &[u8]) -> ProviderError {
     for line in text
         .split_inclusive('\n')
         .map_while(|line| line.strip_suffix('\n'))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
     {
         // Every subsequent line may belong to the peer's disconnect text.
         if line.starts_with("Received disconnect from ") {
@@ -930,10 +931,12 @@ mod tests {
             "{HOST_KEY_BORDER}\n{HOST_KEY_CHANGED}\n{HOST_KEY_BORDER}\n{HOST_KEY_FAILED}\n"
         );
         let revoked = changed.replace(HOST_KEY_CHANGED, HOST_KEY_REVOKED);
+        let crlf = changed.replace('\n', "\r\n");
         let denied = "user@example.org: Permission denied (publickey).\n";
         for (text, expected) in [
             (&changed[..], ProviderError::TrustChanged),
             (&revoked[..], ProviderError::TrustRevoked),
+            (&crlf[..], ProviderError::TrustChanged),
             (denied, ProviderError::AuthFailed),
             (changed.trim_end(), ProviderError::Disconnected),
             (HOST_KEY_CHANGED, ProviderError::Disconnected),
