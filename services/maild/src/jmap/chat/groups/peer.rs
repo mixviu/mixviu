@@ -147,26 +147,32 @@ impl Session {
         self.identity
             .get_or_try_init(|| async {
                 tokio::time::timeout(Duration::from_secs(2), async {
-                #[cfg(test)]
-                if std::env::var_os("MAILD_TEST_ROOT")
-                    .is_some_and(|root| std::path::Path::new(&root).join("identity-unreadable").exists())
-                {
-                    return None;
-                }
-                let client = self.bus.client();
-                let (ping, info, account) = tokio::join!(
-                    client.call("noded", "noded.ping", Value::Null),
-                    client.call("noded", "noded.info", Value::Null),
-                    tokio::task::spawn_blocking(account_name)
-                );
-                let ping = ping.ok()?;
-                let policy = ping["meta"]["remote_policy"].as_str().unwrap_or("off");
-                Some(Identity {
-                    node: info.ok()?["node"].as_str()?.into(),
-                    account: account.ok()??,
-                    enforce: policy == "enforce",
+                    #[cfg(test)]
+                    if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+                        std::path::Path::new(&root)
+                            .join("identity-unreadable")
+                            .exists()
+                    }) {
+                        return None;
+                    }
+                    let client = self.bus.client();
+                    let (ping, info, account) = tokio::join!(
+                        client.call("noded", "noded.ping", Value::Null),
+                        client.call("noded", "noded.info", Value::Null),
+                        tokio::task::spawn_blocking(account_name)
+                    );
+                    let ping = ping.ok()?;
+                    let policy = ping["meta"]["remote_policy"].as_str().unwrap_or("off");
+                    Some(Identity {
+                        node: info.ok()?["node"].as_str()?.into(),
+                        account: account.ok()??,
+                        enforce: policy == "enforce",
+                    })
                 })
-                }).await.ok().flatten().ok_or(())
+                .await
+                .ok()
+                .flatten()
+                .ok_or(())
             })
             .await
             .ok()
@@ -178,7 +184,9 @@ impl Session {
         loop {
             let rule = settings.borrow_and_update().clone();
             if rule.unreadable {
-                if settings.changed().await.is_err() { break; }
+                if settings.changed().await.is_err() {
+                    break;
+                }
                 continue;
             }
             if !rule.neighbours.is_empty() {
@@ -221,18 +229,24 @@ impl Session {
         };
         #[cfg(test)]
         let answer = if command == "maild.peer.line" {
-            std::env::var_os("MAILD_TEST_ROOT").and_then(|root| {
-                std::fs::read_to_string(std::path::Path::new(&root).join("line-reply")).ok()
-            }).and_then(|body| serde_json::from_str(&body).ok()).unwrap_or(answer)
-        } else { answer };
+            std::env::var_os("MAILD_TEST_ROOT")
+                .and_then(|root| {
+                    std::fs::read_to_string(std::path::Path::new(&root).join("line-reply")).ok()
+                })
+                .and_then(|body| serde_json::from_str(&body).ok())
+                .unwrap_or(answer)
+        } else {
+            answer
+        };
         if command == "maild.peer.person" {
             tokio::time::sleep_until(deadline).await;
         }
         let rc = if answer.get("error").is_some() { 10 } else { 0 };
-        if answer["error"] != "rate" && (rc != 0
-            || answer["to"][0]["state"]
-                .as_str()
-                .is_some_and(|s| s != "filed"))
+        if answer["error"] != "rate"
+            && (rc != 0
+                || answer["to"][0]["state"]
+                    .as_str()
+                    .is_some_and(|s| s != "filed"))
         {
             let node = match cmd.caller() {
                 Caller::Remote(peer) => peer.node.as_str(),
@@ -248,10 +262,14 @@ impl Session {
                 "maild.history" => "maild.history",
                 _ => "maild.peer.unknown",
             };
-            let reason = answer["error"].as_str().or(answer["to"][0]["reason"].as_str())
-                .unwrap_or("invalid").to_owned();
+            let reason = answer["error"]
+                .as_str()
+                .or(answer["to"][0]["reason"].as_str())
+                .unwrap_or("invalid")
+                .to_owned();
             let home = self.home.clone();
-            let _ = tokio::task::spawn_blocking(move || home.history(&node, command, &reason)).await;
+            let _ =
+                tokio::task::spawn_blocking(move || home.history(&node, command, &reason)).await;
         }
         crate::blob_lane::bounded_response(self.bus.client().respond(
             cmd.command(),
@@ -262,15 +280,21 @@ impl Session {
     }
 
     async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
-        if matches!(cmd.command().command.as_str(), "maild.peer.line" | "maild.peer.person")
-            && let Caller::Remote(peer) = cmd.caller()
+        if matches!(
+            cmd.command().command.as_str(),
+            "maild.peer.line" | "maild.peer.person"
+        ) && let Caller::Remote(peer) = cmd.caller()
         {
             let now = now_ms();
             let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
             calls.retain(|_, (start, _)| *start > now - 60_000);
-            if calls.len() >= 1024 && !calls.contains_key(&peer.node) { return Err("rate"); }
+            if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
+                return Err("rate");
+            }
             let (_, used) = calls.entry(peer.node.clone()).or_insert((now, 0));
-            if *used >= 600 { return Err("rate"); }
+            if *used >= 600 {
+                return Err("rate");
+            }
             *used += 1;
         }
         let rule = self.home.rule();
@@ -319,7 +343,9 @@ impl Session {
         let command = cmd.command().command.clone();
         tokio::task::spawn_blocking(move || {
             let rule = home.rule();
-            if rule.unreadable { return Err("later"); }
+            if rule.unreadable {
+                return Err("later");
+            }
             if !rule.neighbours.contains(&node) {
                 return Err("notNeighbour");
             }
@@ -347,7 +373,8 @@ impl Home {
 
     fn policy(&self, local: &str, remote: &str) -> Result<bool> {
         let rule = self.rule();
-        Ok(!rule.unreadable && !rule.chat_group.is_empty()
+        Ok(!rule.unreadable
+            && !rule.chat_group.is_empty()
             && rule
                 .node(domain(remote))
                 .is_some_and(|n| rule.neighbours.contains(n))
@@ -394,14 +421,24 @@ fn valid_sender(from: &Person, node: &str, rule: &Rule) -> bool {
 }
 
 fn check_person(db: &Connection, p: &Person) -> Result<Result<(), &'static str>> {
-    let address = db.query_row(
-        "SELECT address FROM chat_people WHERE full_key=?1", [&p.key], |r| r.get::<_, String>(0),
-    ).optional()?;
+    let address = db
+        .query_row(
+            "SELECT address FROM chat_people WHERE full_key=?1",
+            [&p.key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
     if let Some(address) = address {
-        return Ok(if address == p.email { Ok(()) } else { Err("sender") });
+        return Ok(if address == p.email {
+            Ok(())
+        } else {
+            Err("sender")
+        });
     }
     let count = db.query_row(
-        "SELECT count(*) FROM chat_people WHERE domain=?1", [domain(&p.email)], |r| r.get::<_, i64>(0),
+        "SELECT count(*) FROM chat_people WHERE domain=?1",
+        [domain(&p.email)],
+        |r| r.get::<_, i64>(0),
     )?;
     Ok(if count < 5000 { Ok(()) } else { Err("rate") })
 }
@@ -501,22 +538,36 @@ impl Home {
         let _people = self.store.groups.peers.people.lock().unwrap();
         let target = {
             let db = self.conn()?;
-            db.execute("DELETE FROM chat_peer_rate WHERE received<=?1", [now - 60_000])?;
+            db.execute(
+                "DELETE FROM chat_peer_rate WHERE received<=?1",
+                [now - 60_000],
+            )?;
             if db.query_row(
                 "SELECT count(*) FROM chat_peer_rate WHERE sender=?1 AND received>?2",
-                params![wire.from.key, now - 60_000], |r| r.get::<_, i64>(0),
-            )? >= 60 {
+                params![wire.from.key, now - 60_000],
+                |r| r.get::<_, i64>(0),
+            )? >= 60
+            {
                 return Ok(result("later", "rate"));
             }
-            db.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)", params![wire.from.key, now])?;
+            db.execute(
+                "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
+                params![wire.from.key, now],
+            )?;
             let binding = check_person(&db, &wire.from)?;
             if let Err(code) = binding {
-                if !allowed { return Ok(denied()); }
-                if code == "rate" { return Ok(result("later", "rate")); }
+                if !allowed {
+                    return Ok(denied());
+                }
+                if code == "rate" {
+                    return Ok(result("later", "rate"));
+                }
                 return Ok(reject(code));
             }
             let Some(m) = member(&db, "chat_key", key)? else {
-                if !allowed { return Ok(denied()); }
+                if !allowed {
+                    return Ok(denied());
+                }
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
                     params![key,domain(to)],|r|r.get::<_,bool>(0))?;
                 return Ok(if gone {
@@ -589,23 +640,35 @@ impl Home {
                 &[],
                 false,
                 |db, seq| {
-                    let unread_notified = wire.quiet && db.query_row(&format!(
-                        "SELECT EXISTS(SELECT 1 FROM mail_chat_peer_notifications n
+                    let unread_notified = wire.quiet
+                        && db
+                            .query_row(
+                                &format!(
+                                    "SELECT EXISTS(SELECT 1 FROM mail_chat_peer_notifications n
                         JOIN mail_chat_lines l USING(chat_id,seq)
                         WHERE n.chat_id=?1 AND {visible} AND NOT EXISTS(
                             SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?2<>0
-                        ))", visible=crate::mailstore::chat::VISIBLE
-                    ), params![chat.id, Flags::SEEN], |r| r.get::<_,bool>(0)).map_err(sql)?;
+                        ))",
+                                    visible = crate::mailstore::chat::VISIBLE
+                                ),
+                                params![chat.id, Flags::SEEN],
+                                |r| r.get::<_, bool>(0),
+                            )
+                            .map_err(sql)?;
                     if unread_notified {
                         db.execute(
                             "UPDATE mail_chat_pending SET notify=0 WHERE chat_id=?1 AND seq=?2",
                             params![chat.id, seq],
-                        ).map_err(sql)?;
+                        )
+                        .map_err(sql)?;
                     } else {
-                        db.execute("INSERT INTO mail_chat_peer_notifications
+                        db.execute(
+                            "INSERT INTO mail_chat_peer_notifications
                             SELECT chat_id,?2 FROM mail_chats WHERE chat_id=?1 AND NOT muted
                             ON CONFLICT(chat_id) DO UPDATE SET seq=excluded.seq",
-                            params![chat.id,seq]).map_err(sql)?;
+                            params![chat.id, seq],
+                        )
+                        .map_err(sql)?;
                     }
                     Ok(())
                 },
