@@ -141,6 +141,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "screencopy",
     "screenshot",
     "seat",
+    "secret",
     "settings",
     "settingsd",
     "slots",

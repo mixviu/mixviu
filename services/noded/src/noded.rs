@@ -10490,6 +10490,35 @@ pub(crate) mod tests {
     // sees the message.
 
     #[test]
+    fn secret_caller_cannot_forge_or_omit_registered_from() {
+        for caller in ["mcp-123-1234", "mcp-s-example-1234", "portald-secrets"] {
+            for claimed in [None, Some("other")] {
+                let mut msg = BusMessage::new()
+                    .with_header("to", "secret")
+                    .with_header("command", "secret.item.get");
+                if let Some(name) = claimed {
+                    msg.set("from", name);
+                }
+                msg.set("broker_origin", "mesh");
+                msg.set("Broker_Origin", "mesh");
+                super::canonicalize_routed_from_in_place(&mut msg, Some(caller));
+                assert!(msg.get("broker_origin").is_none());
+                assert!(msg.get("Broker_Origin").is_none());
+                super::stamp_broker_origin(&mut msg, super::BrokerOrigin::Local);
+                let delivered = bus_mod::parse(&msg.to_wire()).unwrap();
+                assert_eq!(delivered.get("from"), Some(caller));
+                assert_eq!(delivered.get("broker_origin"), Some("local"));
+                assert!(delivered.get("Broker_Origin").is_none());
+                msg.set("Broker_Origin", "local");
+                super::stamp_broker_origin(&mut msg, super::BrokerOrigin::Mesh);
+                let forwarded = bus_mod::parse(&msg.to_wire()).unwrap();
+                assert_eq!(forwarded.get("broker_origin"), Some("mesh"));
+                assert!(forwarded.get("Broker_Origin").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn canonicalize_from_registered_overwrites_spoofed_header() {
         // Connection registered as "alice" tries to send `from: webd`.
         // The canonicaliser must overwrite to the authenticated identity.

@@ -6481,10 +6481,12 @@ name = "mixd"
 version = "0.1.2"
 dependencies = [
  "blobd",
+ "bus",
  "dnsd",
  "editd",
  "hostd",
  "indexd",
+ "libc",
  "maild",
  "media-frame",
  "media-vfl",
@@ -6494,8 +6496,11 @@ dependencies = [
  "monitord",
  "noded",
  "paths",
+ "secret",
  "serde_json",
  "settingsd",
+ "tempfile",
+ "tokio",
  "webd",
 ]
 
@@ -9430,6 +9435,26 @@ dependencies = [
  "ui-surface",
  "uuid",
  "world",
+]
+
+[[package]]
+name = "secret"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bus",
+ "datetime",
+ "hex",
+ "libc",
+ "paths",
+ "props",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "test-broker",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
