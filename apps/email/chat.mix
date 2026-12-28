@@ -93,6 +93,19 @@ fn merge_lines($old,$fresh)
   end
   return sort_by(values($rows),fn($line)=$line.seq)
 end
+fn not_loaded($p)=contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)
+-- What a request didn’t bring: the details, a page, or an older one. The note stays until all of it has come.
+fn missed($p,$what,$note)
+  if not not_loaded($p) then $p.missing=[] end
+  $p.missing=unique(concat($p.missing ?? [],[$what]))
+  $p.note=$note
+  return $p
+end
+fn came($p,$what)
+  $p.missing=filter($p.missing ?? [],fn($old)=not contains($what,$old))
+  if len($p.missing)==0 and not_loaded($p) then $p.note="" end
+  return $p
+end
 fn meta($p,$row)
   $p.gone=$row==nil
   if $p.gone then
@@ -105,6 +118,7 @@ fn meta($p,$row)
   $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
+  $p=came($p,["details"])
   if $p.group then
     $p.self=filter($row.members,fn($m)=$m.me)[0] ?? $p.self
     if $row.left then
@@ -117,6 +131,7 @@ fn meta($p,$row)
   end
   $p.to=$row.peer.email ?? $p.to
   $p.topic=$row.topic
+  if $row.stuck!=nil then $p=same_reason($p,$row.stuck) end
   return $p
 end
 fn ready($pending)
@@ -149,26 +164,57 @@ fn replace_pending($p,$seq)
   end
   return $p
 end
+-- maild tries the oldest line only, and the later ones wait for the same reason. It names only the one it tried.
+fn same_reason($p,$first)
+  if $shape.waits($first) then
+    $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>=$first.seq then merge($line,{reason:$first.reason}) else $line end)
+  end
+  return $p
+end
+-- A page was read after the details, so it knows better about the line they name. If that one is older than the
+-- page, the first later one that waits has its reason.
+fn agree($p)
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck==nil or not $shape.waits($stuck) then return $p end
+  $line=filter($p.lines,fn($old)=$old.seq==$stuck.seq)[0]
+  if $line==nil then $line=filter($p.lines,fn($old)=$old.mine and $old.seq>$stuck.seq and $shape.waits($old))[0] end
+  if $line==nil then return $p end
+  if $shape.waits($line) then
+    $p.meta.stuck.reason=$line.reason
+  else
+    $p.meta.stuck=if $line.state=="delivered" then nil else merge($stuck,{state:$line.state,reason:$line.reason}) end
+  end
+  return $p
+end
+-- The first one waits no more. The next is tried now, and until then nobody knows why it would wait.
+fn first_over($p,$seq)
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and $shape.waits($stuck) and $stuck.seq<$seq then return $p end
+  $mine=filter($p.lines,fn($line)=$line.mine and $shape.waits($line))
+  if any($mine,fn($line)=$line.seq<$seq) then return $p end
+  if not any($mine,fn($line)=$line.seq==$seq) and ($stuck==nil or $stuck.seq!=$seq or not $shape.waits($stuck)) then return $p end
+  $p.lines=map($p.lines,fn($line)=if $line.mine and $shape.waits($line) then merge($line,{reason:merge($line.reason,{code:"queued"})}) else $line end)
+  return $p
+end
 fn exact($p,$seq,$line)
   if $line!=nil then
     $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $shape.line_key($old)!=$shape.line_key($line)))
   end
+  if $line==nil or $line.state!="waiting" then $p=first_over($p,$seq) end
   $p.lines=filter($p.lines,fn($old)=$old.seq!=$seq)
   -- The details named this line as the stuck one. It may be too old for the page, so its news goes there.
   $stuck=($p.meta ?? {}).stuck
   if $stuck!=nil and $stuck.seq==$seq then
     -- The next one that waits may be outside the page as well, and only the details name it.
-    if ($seq<=$p.lower or $p.detached) and $stuck.state=="waiting" and ($line==nil or $line.state!="waiting") then $p.meta_due=true end
+    $over=$line==nil or $line.state=="delivered" or ($stuck.state=="waiting" and $line.state!="waiting")
+    if $over and ($seq<=$p.lower or $p.detached) then $p.meta_due=true end
     $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
   end
   if $line==nil then
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  -- maild tries the oldest line only, and the later ones wait for the same reason. It sends news of the one it tried.
-  if $line.mine and $line.state=="waiting" and type($line.reason)=="map" then
-    $p.lines=map($p.lines,fn($old)=if $old.mine and $old.state=="waiting" and $old.seq>$seq then merge($old,{reason:$line.reason}) else $old end)
-  end
+  if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
@@ -220,7 +266,11 @@ fn blocked($p,$enabled,$text)
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then
     $why=$reasons.note($p)
-    return if $why!="" then $why else $reasons.unreachable(nil) end
+    if $why!="" then return $why end
+    $cause=$reasons.cause($p)
+    -- Without a line that waits, only the details say whether the person can be reached.
+    if $cause==nil and $p.id!=nil and $p.meta==nil then return "The chat isn’t loaded yet." end
+    return $reasons.unreachable($cause)
   end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
@@ -506,7 +556,7 @@ fn discarded($p,$body)
   return $p
 end
 fn succeeded($p,$r,$q)
-  if $q.op=="lines" then return apply_page($p,$r,$q) end
+  if $q.op=="lines" then return agree(apply_page($p,$r,$q)) end
   if $q.purpose=="meta" then return apply_meta($p,$r,$q.args.ids) end
   if $q.purpose=="events" then return apply_events($p,$r,$q) end
   if $q.purpose=="send" then return sent($p,$r) end
@@ -549,9 +599,11 @@ fn refused($p,$q,$code)
     $p.note="Couldn’t discard the line. Try again."
   elif $q.purpose=="sync" then
     $p.scan=nil
-    $p.note="Couldn’t refresh the chat."
+    $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
-    $p.note="Couldn’t load the chat."
+    -- Scrolling asks for an older page again. News that got lost takes a whole new page.
+    $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
+    $p=missed($p,$what,"Couldn’t load the chat.")
   end
   if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
   if $code=="ROUTE" and not $p.group then $p.available=false end
@@ -578,8 +630,8 @@ fn answer($p,$e)
     if $q.op=="lines" then
       $p.refusals=0
       -- An older page says nothing about what failed before it.
-      if (contains(["tail","around","sync"],$q.purpose) and $p.scan==nil and $p.meta!=nil and
-          contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)) then $p.note="" end
+      if contains(["tail","around","sync"],$q.purpose) and $p.scan==nil then $p=came($p,if $p.meta!=nil then ["page","older","details"] else ["page","older"] end)
+      elif contains(["before","fill"],$q.purpose) then $p=came($p,["older"]) end
     end
     return $p
   catch $invalid

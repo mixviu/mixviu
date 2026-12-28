@@ -42,10 +42,20 @@ fn note($p)
   end
   return ""
 end
+-- Why my first waiting line waits. The page knows, or the details when that line is older.
+fn cause($p)
+  for $line in $p.lines ?? []
+    if $line.mine and $line.state=="waiting" and is_map($line.reason) then return $line.reason end
+  end
+  return (($p.meta ?? {}).stuck ?? {}).reason
+end
 fn unreachable($why)
   if is_map($why) then
     if $why.code=="notAllowed" then return refused($why) end
+    -- The line before it has gone out, and this one is on its way.
+    if $why.code=="queued" then return "Wait for the previous line." end
     if $why.code=="away" then return desk($why,true).." is away. Try again later or write an email." end
+    if $why.code=="mailboxFull" then return "Their mailbox is full. Try again later." end
     if $why.code=="update" then return desk($why,true).." needs an update first. Write an email." end
     if contains(["later","rate"],$why.code) then return desk($why,true).." can’t answer now. Try again shortly." end
   end

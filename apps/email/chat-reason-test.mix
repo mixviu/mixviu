@@ -117,7 +117,9 @@ $sentence="beta doesn’t accept chat from this desk. Its operator has to allow 
 open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed"))])
 check("the sentence",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
 event(line(2))
-check("it stays while another line waits",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
+check("one has arrived, so it goes",$scene.model($s).show_notice,false)
+event(line(3,"waiting",why("notAllowed")))
+check("refused again after that",$scene.model($s).notice.initial,$sentence)
 event(line(3))
 check("it goes",$scene.model($s).show_notice,false)
 -- maild tries only the oldest waiting line, and shows the later ones with its reason.
@@ -164,6 +166,186 @@ check("a failed one is not asked for again and again",current().running,nil)
 $s=$refused
 event(line(5,"waiting",why("away")))
 check("no read while it still waits",current().running,nil)
+-- The details can name a newer reason than the page has for its own lines.
+$tail[99]=line(120,"waiting",why("notAllowed"))
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
+check("the page is read after the details",[$scene.model($s).show_notice,title("line-120")],[true,"You · Waiting: beta doesn’t accept chat from this desk"])
+go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
+answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]}})
+check("the details are newer",[$scene.model($s).show_notice,title("line-120")],[false,"You · Waiting: beta is away"])
+go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
+answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-120",seq:120,state:"waiting",reason:why("update")}})]}})
+check("also about the named line itself",title("line-120"),"You · Waiting: beta needs an update first")
+-- The page was read after the details, so what it says of the named line counts.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(3,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2,"waiting",why("update")),line(3,"waiting",why("update"))],lastSeq:3,more:false})
+check("the page is newer",[$scene.model($s).notice.initial,title("line-2"),title("line-3")],
+  ["beta needs an update first. Write an email.","You · Waiting: beta needs an update first","You · Waiting: beta needs an update first"])
+-- Also when the named line is older than the page: a later one waits for the same reason.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+$newer=$tail
+$newer[99]=line(120,"waiting",why("update"))
+answer({chatId:"c",lines:$newer,lastSeq:120,more:true})
+check("newer than an older line’s details",[$scene.model($s).notice.initial,title("line-120")],
+  ["beta needs an update first. Write an email.","You · Waiting: beta needs an update first"])
+-- And when the page says that the named line waits no more.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2,"failed",why("gone"))],lastSeq:2,more:false})
+check("it has failed since",[$scene.model($s).notice.initial,title("line-2")],
+  ["You can’t reach this person by chat.","You · Not sent: this person can’t be reached any more"])
+-- The first one arrives: the next has not been tried yet, so nobody knows why it would wait.
+for $news in [line(2),line(2,"failed",why("gone"))]
+  open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed"))])
+  event($news)
+  check("the first is "..$news.state,[title("line-3"),$scene.model($s).show_notice],["You · Waiting",false])
+  event(line(3,"waiting",why("away")))
+  check("and then the next is tried",title("line-3"),"You · Waiting: beta is away")
+end
+-- A later one that goes changes nothing for the others.
+open_chat([line(1),line(2,"waiting",why("away")),line(3,"waiting",why("away")),line(4,"waiting",why("away"))])
+event(line(3,"failed",why("tooLarge")))
+check("a later one fails",[title("line-2"),title("line-4")],["You · Waiting: beta is away","You · Waiting: beta is away"])
+-- The details know why before the page is there, and also when it can’t be loaded.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+check("nothing is known yet",$scene.model($s).show_notice,false)
+answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+check("before the page",[$scene.model($s).notice.initial,$scene.model($s).show_blocked],["beta is away. Try again later or write an email.",false])
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("without the page",$scene.model($s).notice.initial,"Couldn’t load the chat. beta is away. Try again later or write an email.")
+-- The named line has gone out since, and the page knows why the next one waits.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(3,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2),line(3,"waiting",why("update"))],lastSeq:3,more:false})
+check("the page names the next",$scene.model($s).notice.initial,"beta needs an update first. Write an email.")
+-- Without the details nobody knows whether the person can be reached.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+answer({chatId:"c",lines:[line(1)],lastSeq:1,more:false})
+$m=$scene.model($s)
+check("no details",[$m.notice.initial,$m.show_blocked,$m.show_email],["Couldn’t refresh the chat.",false,false])
+check("and nothing is sent",$chat.blocked(current(),false,"Next"),"The chat isn’t loaded yet.")
+-- The page alone can know why.
+fn page_only($line)
+  global $s
+  $s=$chat.new(false)
+  go({kind:"open",account:"a",chatId:"c"})
+  answer({error_code:"CHAT_TRANSPORT"},10)
+  answer({chatId:"c",lines:[line(1),$line],lastSeq:2,more:false})
+  return $scene.model($s)
+end
+$m=page_only(line(2,"waiting",why("notAllowed")))
+check("the page knows of a refusal",[$m.notice.initial,$m.show_email,$chat.blocked(current(),false,"Next")],[$sentence,true,$sentence])
+$m=page_only(line(2,"waiting",why("away")))
+check("the page knows who is away",[$m.notice.initial,$m.show_email],["beta is away. Try again later or write an email.",true])
+-- The details come after all, with another answer.
+page_only(line(2))
+check("still without them",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"chat"})
+answer({chatId:"c",meta:{list:[row(2)]},pages:[]})
+check("with them",[$scene.model($s).show_notice,current().available],[false,true])
+-- The page failed as well, so the details alone are not enough.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+answer({error_code:"CHAT_TRANSPORT"},10)
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"chat"})
+answer({chatId:"c",meta:{list:[row(2)]},pages:[]})
+check("the page is still missing",$scene.model($s).notice.initial,"Couldn’t load the chat.")
+-- The way back to the newest lines fails: the old ones are still on the screen.
+open_chat([line(1),line(2)])
+$s.panes[$s.active].loaded=false
+$s.panes[$s.active].note="Couldn’t load the chat."
+check("old lines are there",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+-- Also when the person can't be reached: a match that didn't come, over the lines from before.
+open_chat([line(1),line(2,"waiting",why("away"))],false)
+go({kind:"open",account:"a",chatId:"c",matchSeq:1})
+check("the match is asked for",current().running.purpose,"around")
+answer({error_code:"CHAT_TRANSPORT"},10)
+$m=$scene.model($s)
+check("the match didn’t come",[$m.notice.initial,$m.show_blocked],["Couldn’t refresh the chat. beta is away. Try again later or write an email.",false])
+-- A new chat has no details either, but there the server has said that it can’t reach the person.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+$s.panes[$s.active]=merge(current(),{id:nil,loaded:true,available:false,running:nil,meta_due:false})
+$m=$scene.model($s)
+check("a new chat",[$m.notice.initial,$m.show_email],["You can’t reach this person by chat.",true])
+-- What failed after the page was there says nothing about loading it.
+open_chat([line(1),line(2,"waiting",why("away"))],false)
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"state"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("the page is there",$scene.model($s).notice.initial,"beta is away. Try again later or write an email.")
+open_chat([line(1),line(2)])
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"state"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("also when the person can be reached",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+-- An older page that comes at the second try takes its note along, but no other one.
+fn older($rc)
+  $s.panes[$s.active].window={op:"lines",purpose:"before",args:{chatId:"c",limit:100,before:1}}
+  go({kind:"focus",focused:true})
+  check("an older page is asked for",(current().running ?? {}).purpose,"before")
+  answer(if $rc==0 then {chatId:"c",lines:[],lastSeq:2,more:false} else {error_code:"CHAT_TRANSPORT"} end,$rc)
+end
+open_chat([line(1),line(2)])
+older(10)
+check("it failed",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+older(0)
+check("it came",$scene.model($s).show_notice,false)
+open_chat([line(1),line(2)])
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"state"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+older(10)
+older(0)
+check("the lost news still counts",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+-- What came of a Discard stands before the reason, and the reason once.
+open_chat([line(1),line(2,"waiting",why("away"))],false)
+$s.panes[$s.active].note="The line had arrived."
+$m=$scene.model($s)
+check("the reason once",[$m.notice.initial,$m.show_blocked],["The line had arrived. beta is away. Try again later or write an email.",false])
+-- The first one has gone out, and the next is on its way.
+open_chat([line(1),line(2,"waiting",why("away")),line(3,"waiting",why("away"))],false)
+event(line(2))
+check("the next is on its way",$scene.model($s).notice.initial,"Wait for the previous line.")
+-- The details name a line that failed; the first one that waits is a later one.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(4),{stuck:{lineId:"line-1",seq:1,state:"failed",reason:why("gone")}})]})
+answer({chatId:"c",lines:[line(1,"failed",why("gone")),line(2,"waiting",why("away")),line(3,"waiting",why("away")),line(4,"waiting",why("away"))],lastSeq:4,more:false})
+answer({chatId:"c",pages:[{chatId:"c",lines:[line(1,"failed",why("gone"))],lastSeq:4,more:false}]})
+event(line(2))
+check("behind a failed one",title("line-3"),"You · Waiting")
+-- A Discard that came too late: its answer knows why the next one waits.
+open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting",why("update"))])
+go({kind:"discard"})
+answer(merge(row(3),{discard:"delivered",stuck:{lineId:"line-3",seq:3,state:"waiting",reason:why("away")}}))
+check("after a late Discard",title("line-3"),"You · Waiting: beta is away")
+-- A group with nobody else in it says so without its page too.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(2,false),{kind:"group",parentId:nil,left:false,peer:{email:nil,name:nil,available:false},members:[{id:"m1",email:"me@example.com",name:nil,me:true,available:true}]})]})
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("a group without its page",$scene.model($s).notice.initial,"Couldn’t load the chat. There’s nobody else here. Add somebody to chat.")
+-- A Discard brings new details as well.
+open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting")])
+go({kind:"discard"})
+answer(merge(row(3),{discard:"discarded",stuck:{lineId:"line-3",seq:3,state:"waiting",reason:why("away")}}))
+check("the next one after a Discard",title("line-3"),"You · Waiting: beta is away")
+-- A named failed line that arrives after all, by Retry: the next is asked for too.
+$s=$refused
+$s.panes[$s.active].meta.stuck.state="failed"
+event(line(5))
+check("a failed one arrives",(current().running ?? {}).purpose,"meta")
 -- An old place in the chat: the named line can be newer than the page.
 $s=$refused
 $s.panes[$s.active].detached=true
@@ -175,9 +357,25 @@ check("newer than an old place",(current().running ?? {}).purpose,"meta")
 open_chat([line(1),line(2,"waiting",why("notAllowed"))],false)
 $s.panes[$s.active].note="The line may have arrived."
 check("Discard’s answer stays",$scene.model($s).notice.initial,"The line may have arrived. "..$sentence)
+$s.panes[$s.active].note="Couldn’t discard the line. Try again."
+check("so does a Discard that failed",$scene.model($s).notice.initial,"Couldn’t discard the line. Try again. "..$sentence)
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:2})
 answer({chatId:"c",pages:[],meta:{list:[]}})
 check("the chat is gone",$scene.model($s).notice.initial,"This chat is no longer available.")
+$s.panes[$s.active].loaded=false
+check("also while it opens",[$scene.model($s).notice.initial,$scene.model($s).show_blocked],["This chat is no longer available.",false])
+$s.panes[$s.active].note="Couldn’t load the chat."
+check("or could not",$scene.model($s).notice.initial,"This chat is no longer available.")
+-- A chat that can’t be reached says why, when the details know it.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+$tail[99]=line(120,"waiting",why("away"))
+answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
+check("away, and not to be reached",$scene.model($s).notice.initial,"beta is away. Try again later or write an email.")
+$s.panes[$s.active].lines=[]
+$s.panes[$s.active].meta.stuck.reason=why("mailboxFull")
+check("full, and not to be reached",$scene.model($s).notice.initial,"Their mailbox is full. Try again later.")
 $s=$refused
 event(line(5,"waiting",why("notAllowed")))
 check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
