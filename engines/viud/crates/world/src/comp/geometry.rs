@@ -665,7 +665,10 @@ fn saved_floating_area(
     window: &Window,
 ) -> Option<(Rectangle<i32, Logical>, Option<Rectangle<i32, Logical>>)> {
     comp.float_geometry(id)
-        .map(|saved| (Rectangle::new(saved.location, saved.size), saved.usable))
+        .map(|saved| {
+            let place = Rectangle::new(saved.location, saved.size);
+            (place, saved.usable)
+        })
         .or_else(|| {
             target(comp, space, id, window).map(|(_, area)| {
                 (
@@ -1226,14 +1229,14 @@ fn titlebar_within(
         ),
         (area.loc.y.saturating_sub(top), top.max(1)),
     );
-    if before.x != area.loc.x
-        && keep_overhang(bar.0, (old.loc.x, old.size.w), (new.loc.x, new.size.w))
-    {
+    let old_x = (old.loc.x, old.size.w);
+    let new_x = (new.loc.x, new.size.w);
+    let old_y = (old.loc.y, old.size.h);
+    let new_y = (new.loc.y, new.size.h);
+    if before.x != area.loc.x && keep_overhang(bar.0, old_x, new_x) {
         to.x = area.loc.x;
     }
-    if before.y != area.loc.y
-        && keep_overhang(bar.1, (old.loc.y, old.size.h), (new.loc.y, new.size.h))
-    {
+    if before.y != area.loc.y && keep_overhang(bar.1, old_y, new_y) {
         to.y = area.loc.y;
     }
     to
@@ -1412,10 +1415,11 @@ fn apply_grab_step(
             let saved = if drag.placement == Placement::Floating {
                 drag.start_output.map(|output| {
                     let today = comp.usable.get(&output).copied().unwrap_or_default();
+                    let usable = restore_bounds(comp, grab.id, &output, today);
                     FloatGeometry {
                         location: start.loc,
                         size: start.size,
-                        usable: Some(restore_bounds(comp, grab.id, &output, today)),
+                        usable: Some(usable),
                         output,
                     }
                 })
@@ -1683,33 +1687,30 @@ mod tests {
     fn a_title_bar_inside_the_old_area_moves_into_the_new_one() {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
-        for (at, old, new, want) in [
-            (area(300, 4, 700, 420), pinned, docked, (300, 40)),
-            // Only the axis the bar covers: a window well below it stays.
-            (area(300, 500, 700, 420), pinned, docked, (300, 500)),
-            // Nothing changed: nothing moves.
-            (area(300, 4, 700, 420), pinned, pinned, (300, 4)),
-        ] {
-            assert_eq!(within(CSD, at, old, new), want);
-        }
+        let near = area(300, 4, 700, 420);
+        let low = area(300, 500, 700, 420);
+        assert_eq!(within(CSD, near, pinned, docked), (300, 40));
+        // Only the axis the bar covers: a window well below it stays.
+        assert_eq!(within(CSD, low, pinned, docked), (300, 500));
+        // Nothing changed: nothing moves.
+        assert_eq!(within(CSD, near, pinned, pinned), (300, 4));
     }
 
     #[test]
     fn an_intentional_overhang_stays_on_its_own_axis() {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
-        let left = area(40, 0, 960, 1000);
-        for (at, new, want) in [
-            // Over the left edge on purpose: x stays, y clears the bar.
-            (area(-80, 4, 340, 200), docked, (-80, 40)),
-            // Over the top edge on purpose: y stays.
-            (area(100, -8, 340, 200), docked, (100, -8)),
-            // A left bar instead: that window keeps y, and x clears the bar.
-            (area(100, -8, 340, 200), left, (100, -8)),
-            (area(4, 100, 340, 200), left, (40, 100)),
-        ] {
-            assert_eq!(within(CSD, at, pinned, new), want);
-        }
+        let left_bar = area(40, 0, 960, 1000);
+        let over_left = area(-80, 4, 340, 200);
+        let over_top = area(100, -8, 340, 200);
+        let clear = area(4, 100, 340, 200);
+        // Over the left edge on purpose: x stays, y clears the bar.
+        assert_eq!(within(CSD, over_left, pinned, docked), (-80, 40));
+        // Over the top edge on purpose: y stays.
+        assert_eq!(within(CSD, over_top, pinned, docked), (100, -8));
+        // A left bar instead: that window keeps y, and x clears the bar.
+        assert_eq!(within(CSD, over_top, pinned, left_bar), (100, -8));
+        assert_eq!(within(CSD, clear, pinned, left_bar), (40, 100));
     }
 
     #[test]
@@ -1719,42 +1720,40 @@ mod tests {
         let bar40 = area(0, 40, 1000, 960);
         // 30 of title bar; the frame hangs 8 over the top, and 22 show.
         let over = area(300, 22, 600, 420);
-        for (extents, at, new, want) in [
-            // A 20 bar leaves 2 showing: the overhang stays.
-            (TITLED, over, bar20, (300, 22)),
-            // A 40 bar hides the last of it: the window moves until all shows.
-            (TITLED, over, bar40, (300, 70)),
-            // The top row of a window without chrome, 8 over the edge, never
-            // showed: not the bar's doing, so it stays.
-            (CSD, area(300, -8, 600, 420), bar40, (300, -8)),
-            // Over the left edge, the title bar below the bar: x stays.
-            (TITLED, area(-80, 100, 600, 420), bar40, (-80, 100)),
-        ] {
-            assert_eq!(within(extents, at, pinned, new), want);
-        }
+        let edge = area(300, -8, 600, 420);
+        let below = area(-80, 100, 600, 420);
+        // A 20 bar leaves 2 showing: the overhang stays.
+        assert_eq!(within(TITLED, over, pinned, bar20), (300, 22));
+        // A 40 bar hides the last of it: the window moves until all shows.
+        assert_eq!(within(TITLED, over, pinned, bar40), (300, 70));
+        // The top row of a window without chrome, 8 over the edge, never
+        // showed: not the bar's doing, so it stays.
+        assert_eq!(within(CSD, edge, pinned, bar40), (300, -8));
+        // Over the left edge, the title bar below the bar: x stays.
+        assert_eq!(within(TITLED, below, pinned, bar40), (-80, 100));
     }
 
     #[test]
     fn a_title_bar_with_chrome_is_measured_above_the_content() {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
-        for (at, want) in [
-            // 30 of title bar above the content: the content lands 70 down.
-            (area(300, 34, 600, 420), (300, 70)),
-            // The content at y=4 keeps 4 of its title bar on screen while the
-            // bar is pinned; a 40 bar hides that too, so the window moves.
-            (area(300, 4, 600, 420), (300, 70)),
-            // The content at the top edge has its title bar whole off screen,
-            // never shown: not the bar's doing, so the window stays.
-            (area(300, 0, 600, 420), (300, 0)),
-        ] {
-            assert_eq!(within(TITLED, at, pinned, docked), want);
-        }
+        let near = area(300, 34, 600, 420);
+        let over = area(300, 4, 600, 420);
+        let edge = area(300, 0, 600, 420);
+        // 30 of title bar above the content: the content lands 70 down.
+        assert_eq!(within(TITLED, near, pinned, docked), (300, 70));
+        // The content at y=4 keeps 4 of its title bar on screen while the
+        // bar is pinned; a 40 bar hides that too, so the window moves.
+        assert_eq!(within(TITLED, over, pinned, docked), (300, 70));
+        // The content at the top edge has its title bar whole off screen,
+        // never shown: not the bar's doing, so the window stays.
+        assert_eq!(within(TITLED, edge, pinned, docked), (300, 0));
         // The chrome is outside the content, so the content origin is inset.
-        let to = titlebar_place(TITLED, area(300, 4, 600, 420), pinned);
+        let to = titlebar_place(TITLED, over, pinned);
         assert_eq!((to.x, to.y), (300, 30));
         // A window wider than the area opens at the area's edge.
-        let to = titlebar_place(CSD, area(300, 4, 2000, 420), docked);
+        let wide = area(300, 4, 2000, 420);
+        let to = titlebar_place(CSD, wide, docked);
         assert_eq!((to.x, to.y), (0, 40));
     }
 }

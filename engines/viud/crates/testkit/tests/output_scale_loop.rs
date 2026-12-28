@@ -454,6 +454,11 @@ fn rect(desk: &Desk, window: &Window) -> Option<Rectangle<i32, Logical>> {
     slot::rect(&desk.lp.inner.host_space().state, window)
 }
 
+/// The place a window is expected at: content `at`, of `size`.
+fn place(at: (i32, i32), size: (i32, i32)) -> Option<Rectangle<i32, Logical>> {
+    Some(Rectangle::new(at.into(), size.into()))
+}
+
 fn set_minimized(desk: &mut Desk, window: &Window, minimized: bool) {
     let registry = &mut desk.lp.inner.comp.registry;
     let handle = SurfaceHandle::of_window(window).unwrap();
@@ -481,7 +486,7 @@ fn leaves_full_screen_after_the_bar_docked(minimised: bool) {
     assert!(fullscreen(&mut desk, &window, false));
     assert_eq!(
         rect(&desk, &window),
-        Some(Rectangle::new((500, 40).into(), (340, 200).into())),
+        place((500, 40), (340, 200)),
         "minimised = {minimised}"
     );
 }
@@ -530,7 +535,7 @@ fn a_maximised_or_tiled_window_that_floats_again_after_the_bar_docked_comes_back
         // edge as a float is when the bar docks under it.
         assert_eq!(
             rect(&desk, &window),
-            Some(Rectangle::new((500, 42).into(), (340, 200).into())),
+            place((500, 42), (340, 200)),
             "tiled = {tiled}"
         );
     }
@@ -545,10 +550,7 @@ fn a_window_that_hung_over_the_left_edge_before_full_screen_still_does_afterward
     desk.reserve("top", 40);
     assert!(fullscreen(&mut desk, &window, false));
     // Only the covered axis moves.
-    assert_eq!(
-        rect(&desk, &window),
-        Some(Rectangle::new((-80, 40).into(), (340, 200).into()))
-    );
+    assert_eq!(rect(&desk, &window), place((-80, 40), (340, 200)));
 }
 
 #[test]
@@ -560,10 +562,7 @@ fn a_window_that_leaves_full_screen_after_the_bar_docked_and_undocked_is_where_i
     desk.reserve("top", 40);
     desk.reserve("top", 0);
     assert!(fullscreen(&mut desk, &window, false));
-    assert_eq!(
-        rect(&desk, &window),
-        Some(Rectangle::new((500, 4).into(), (340, 200).into()))
-    );
+    assert_eq!(rect(&desk, &window), place((500, 4), (340, 200)));
 }
 
 /// `scale` for a desk whose registry `pinned` already moved into the loop.
@@ -642,10 +641,7 @@ fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clea
     let record = window.fullscreen().unwrap();
     assert_eq!(record.restore_loc, (1536 - 340, 4).into());
     assert!(fullscreen(&mut desk, &window, false));
-    assert_eq!(
-        rect(&desk, &window),
-        Some(Rectangle::new((1536 - 340, 40).into(), (340, 200).into()))
-    );
+    assert_eq!(rect(&desk, &window), place((1536 - 340, 40), (340, 200)));
 
     // Gone meanwhile: as on `main`, the place follows the window to the
     // output that is left.
@@ -660,10 +656,7 @@ fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clea
     let record = window.fullscreen().unwrap();
     assert_eq!(record.restore_loc, (200, 4).into());
     assert!(fullscreen(&mut desk, &window, false));
-    assert_eq!(
-        rect(&desk, &window),
-        Some(Rectangle::new((200, 40).into(), (340, 200).into()))
-    );
+    assert_eq!(rect(&desk, &window), place((200, 40), (340, 200)));
 }
 
 #[test]
