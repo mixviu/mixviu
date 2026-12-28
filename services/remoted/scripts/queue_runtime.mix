@@ -46,7 +46,7 @@ fn connect($state, $row, $stage)
 end
 
 fn session_id($state, $row)
-  return $state.queue_connections[$row.item_id].id
+  return ($state.queue_connections[$row.item_id] ?? {}).id
 end
 
 fn probe($state, $row)
@@ -390,7 +390,8 @@ fn settlement($state, $saved, $body)
     $result = $policy.settle_local($intent, $temp, $target)
   else
     $result = $policy.settle_remote($intent, $temp, $target, {reachable: not (transport_unreachable($temp) or transport_unreachable($target)),
-      passes: $intent.passes, renames: $intent.renames, recheck_grant: $state.queue_work[$row.item_id].action == "recheck" and not $row.recheck_spent})
+      passes: $intent.passes, renames: $intent.renames,
+      recheck_grant: ($state.queue_work[$row.item_id] ?? {}).action == "recheck" and not $row.recheck_spent})
   end
   $result = $policy.interrupted_publication($row.interrupted_state ?? $row.state, $result)
   if $result.pass then
@@ -497,6 +498,12 @@ fn after_refusal($state, $saved, $body)
 end
 
 fn after_replace_delete($state, $saved, $body)
+  if $body.guard != nil then
+    $intent = merge($saved.row.intent, {replacement_deleted: false})
+    $saved = $store.save($state.db, $saved, {intent: $intent}, [])
+    if $body.guard == "target" then return guard_publication($state, $saved, $body.target) end
+    return recheck_publication($state, $saved)
+  end
   if contains(["Deleted", "NotFound"], $body.outcome) then
     return send_rename($state, $saved, {present: false})
   end
@@ -560,10 +567,23 @@ end
 
 fn checkpoint($state, $worker, $data)
   $job = $state.queue_jobs[$worker]
-  if $job == nil or $job.stage != "copy" or $data.token == nil then return $state end
+  if $job == nil or $job.stage != "copy" then return $state end
   $saved = $store.get($state.db, $job.item_id)
   $row = $saved.row
   if $row.attempt != $job.attempt or $row.partial == nil then return $state end
+  if $data.token == nil then
+    if $row.state == "running" and $data.bytes != nil and $state.publish then
+      $state.seq = $state.seq + 1
+      try
+        publish("remote.op", json_encode({v: 1, run: $state.run, seq: to_string($state.seq), op_id: $row.op_id,
+          item_id: $row.item_id, site_id: $row.site_id, attempt: $row.attempt, pane_generation: nil,
+          kind: "progress", bytes: $data.bytes, total: $row.total, rate_bps: nil, eta_s: nil, error_code: nil}), {retain: false})
+      catch $message
+        -- Latest-wins progress can be lost.
+      end
+    end
+    return $state
+  end
   $part = merge($row.partial, {offset: $data.offset, device: $data.device, inode: $data.inode})
   $store.save($state.db, $saved, {partial: $part, bytes: $data.offset}, [])
   remote_queue_checkpoint($worker, $data.token)
@@ -688,7 +708,7 @@ fn maintenance_delete($state, $row)
   $part = $row.partial
   $path = if $part != nil then $part.path else $row.leftovers[0].path end
   if $path == nil then return finish_work(release($state, $row), $row) end
-  $expected = if $row.destination.scheme == "file" and $part.inode != nil then
+  $expected = if $row.destination.scheme == "file" and $part != nil and $part.inode != nil then
     {inode: $part.inode, device: $part.device, type: "file"} else nil end
   return submit($state, $row, "maintenance_delete", {op: "delete", session: session_id($state, $row),
     item: $row.item_id, location: merge($row.destination, {path: $path}),
@@ -786,6 +806,11 @@ fn tick($state)
       $state = recheck_publication($state, $saved)
     elif $row.state == "running" and $row.folder == "children" and site_slots($state, $row.site_id) < 2 then
       $state = folder_status($state, $saved, $rows)
+    elif $row.folder != nil and contains(["pausing", "cancelling"], $row.state) then
+      $children = $store.children($state.db, $row.item_id)
+      if not any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil) then
+        $state = failed($state, $saved, "CANCELLED")
+      end
     elif $row.state == "running" and $row.agreed != nil and not $row.copy_verified and $row.intent == nil and $row.folder == nil then
       $state = probe($state, $row)
     elif (($row.state == "queued" or ($row.state == "retry_wait" and $row.due <= time()))

@@ -153,7 +153,8 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
         let native = Arc::clone(&native);
         let worker_id = id.clone();
         if thread::Builder::new().name("remote-transfer".into()).spawn(move || {
-            let worker = Worker { started: Instant::now(), activity: AtomicU64::default(), sender: &sender, signal: &signal };
+            let worker = Worker { started: Instant::now(), activity: AtomicU64::default(), progress_at: AtomicU64::default(),
+                sender: &sender, signal: &signal };
             #[cfg(test)]
             let fault = match &operation {
                 Operation::Rename { .. } => Some("rename_sent"),
@@ -167,7 +168,10 @@ pub(super) fn install(evaluator: &mut Evaluator, registrar: WorkerRegistrar, nat
             };
             #[cfg(test)]
             if let Some(point) = fault {
-                if point == "rename_sent" && record["result"]["outcome"] == "Unknown" {
+                if point == "rename_sent" && (record["result"]["outcome"] == "Unknown"
+                    || (std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some()
+                        && record["result"]["outcome"] == "Renamed"))
+                {
                     fixture_fault("reply_lost");
                 }
                 if matches!(record["result"]["outcome"].as_str(), Some("Renamed" | "Deleted" | "Unknown")) {
@@ -233,6 +237,7 @@ pub(super) fn fixture_fault(point: &str) {
 struct Worker<'a> {
     started: Instant,
     activity: AtomicU64,
+    progress_at: AtomicU64,
     sender: &'a WorkerSender,
     signal: &'a Signal,
 }
@@ -252,6 +257,14 @@ impl Worker<'_> {
 
     fn stalled(&self) -> bool {
         self.elapsed().saturating_sub(self.activity.load(Relaxed)) >= STALL.as_millis() as u64
+    }
+
+    fn progress(&self, offset: u64) {
+        let now = self.elapsed();
+        if now.saturating_sub(self.progress_at.load(Relaxed)) >= 250 {
+            self.progress_at.store(now, Relaxed);
+            self.sender.progress(json!({"bytes":offset.to_string()}));
+        }
     }
 
     fn checkpoint(&self, file: &File, offset: u64) -> remote::Result<()> {
@@ -474,6 +487,7 @@ impl Runtime {
             if !agrees(&seen, expected_target) && seen["present"] != false {
                 return Ok(json!({"guard":"target","target":seen}));
             }
+            let mode = if seen["present"] == false { RenameMode::NoClobber } else { mode };
             step.check()?;
             part.publish(&entry, mode)?
         } else {
@@ -486,6 +500,11 @@ impl Runtime {
                 if !agrees(&seen, expected_target) && seen["present"] != false {
                     return Ok(json!({"guard":"target","target":seen}));
                 }
+                let mode = if seen["present"] == false && peer.capabilities().no_clobber_rename {
+                    RenameMode::NoClobber
+                } else {
+                    mode
+                };
                 Ok(json!({"outcome":format!("{:?}", peer.rename(temporary, &target.path, mode, step)?)}))
             });
         };
@@ -581,12 +600,16 @@ fn scan(peer: &mut dyn Session, paths: &Paths, worker: &Worker<'_>, step: &Step<
     Ok(json!({"entries": entries}))
 }
 
-struct Upload<'a> { file: &'a File, worker: &'a Worker<'a> }
+struct Upload<'a> { file: &'a File, worker: &'a Worker<'a>, offset: u64 }
 
 impl Read for Upload<'_> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         let count = self.file.read(output)?;
-        if count > 0 { self.worker.touched(); }
+        if count > 0 {
+            self.offset += count as u64;
+            self.worker.touched();
+            self.worker.progress(self.offset);
+        }
         Ok(count)
     }
 }
@@ -594,7 +617,7 @@ impl Read for Upload<'_> {
 fn upload(handles: &Handles, peer: &mut dyn Session, temporary: &BytePath, source: &Json, worker: &Worker<'_>, step: &Step<'_>) -> Result<Json> {
     let mut file = handles.source_file.as_ref().ok_or(ErrorCode::Stale)?;
     file.seek(SeekFrom::Start(0)).map_err(io_code)?;
-    let written = peer.write_temporary(temporary, &mut Upload { file, worker }, step)?;
+    let written = peer.write_temporary(temporary, &mut Upload { file, worker, offset: 0 }, step)?;
     if observe(Stamp::file(file)) != *source || local_stat(&handles.local) != *source {
         return Err(ProviderError::SourceChanged.into());
     }
@@ -632,6 +655,7 @@ impl Write for Download<'_> {
             self.offset += written as u64;
             pending = &pending[written..];
             self.worker.touched();
+            self.worker.progress(self.offset);
             #[cfg(test)]
             if self.offset == written as u64 { fixture_fault("first_byte"); }
             if self.offset >= self.next_checkpoint {

@@ -22,7 +22,7 @@ use remote::{
 use rustix::process::{Pid, Signal, getgid, getuid, kill_process_group};
 
 const USER: &str = "fixture";
-const PASSWORD: &[u8] = b"synthetic-proftpd-fixture-93681a";
+pub(crate) const PASSWORD: &[u8] = b"synthetic-proftpd-fixture-93681a";
 const CONTENT: &[u8] = b"FTPS\r\n\x00\xff fixture bytes\n";
 const ORIGINAL: &[u8] = b"previous target";
 
@@ -35,7 +35,7 @@ impl CredentialSource for Credentials {
     }
 }
 
-struct Foreground(Child);
+pub(crate) struct Foreground(Child);
 
 impl Drop for Foreground {
     fn drop(&mut self) {
@@ -206,6 +206,10 @@ fn start(program: &Path, work: &Path, config: &str) -> (Foreground, u16) {
     );
 }
 
+pub(crate) fn start_fixture(program: &Path, work: &Path, data: &Path) -> (Foreground, u16) {
+    start(program, work, &server_config(program, work, data))
+}
+
 fn step() -> Step<'static> {
     Step {
         deadline: Instant::now() + Duration::from_secs(10),
@@ -247,8 +251,7 @@ fn exercise(program: &Path, work: &Path) {
         fs::write(data.join(std::ffi::OsStr::from_bytes(name)), CONTENT).unwrap();
     }
     fs::write(data.join("file"), ORIGINAL).unwrap();
-    let config = server_config(program, work, &data);
-    let (_child, port) = start(program, work, &config);
+    let (_child, port) = start_fixture(program, work, &data);
     let endpoint = Endpoint {
         host: "127.0.0.1".to_owned(),
         port,

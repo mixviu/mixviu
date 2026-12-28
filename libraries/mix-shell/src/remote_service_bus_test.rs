@@ -25,6 +25,12 @@ use std::{
 
 const WAIT: Duration = Duration::from_secs(3);
 
+#[path = "../../../tools/remote-ftps/tests/proftpd.rs"]
+pub(super) mod proftpd;
+#[allow(dead_code)]
+#[path = "../../remote/tests/sftp_openssh.rs"]
+mod sftp_openssh;
+
 #[test]
 fn child() {
     if std::env::var_os("REMOTED_PROOF_CHILD").is_some() {
@@ -138,6 +144,8 @@ struct Fixture {
     persistent: bool,
     plain: bool,
     lose_rename: bool,
+    real_ftps: bool,
+    real_sftp: Option<std::path::PathBuf>,
 }
 
 impl Fixture {
@@ -186,6 +194,8 @@ end
             persistent: false,
             plain: false,
             lose_rename: false,
+            real_ftps: false,
+            real_sftp: None,
         }
     }
 
@@ -229,6 +239,8 @@ end
             .env_remove("REMOTED_PROOF_PLAIN")
             .env_remove("REMOTED_PROOF_LOSE_RENAME")
             .env_remove("MIX_REMOTE_CHECKPOINT_BYTES")
+            .env_remove("REMOTED_PROOF_REAL_FTPS")
+            .env_remove("REMOTED_PROOF_REAL_SFTP")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
         if changed {
@@ -239,7 +251,7 @@ end
         }
         if let Some(fault) = self.fault {
             cmd.env("REMOTED_PROOF_FAULT", fault)
-                .env("MIX_REMOTE_CHECKPOINT_BYTES", "4");
+                .env("MIX_REMOTE_CHECKPOINT_BYTES", if self.real_sftp.is_some() { "131072" } else { "4" });
         }
         if self.persistent {
             let path = root.join("fake");
@@ -251,6 +263,12 @@ end
         }
         if self.lose_rename {
             cmd.env("REMOTED_PROOF_LOSE_RENAME", "1");
+        }
+        if self.real_ftps {
+            cmd.env("REMOTED_PROOF_REAL_FTPS", "1");
+        }
+        if let Some(config) = &self.real_sftp {
+            cmd.env("REMOTED_PROOF_REAL_SFTP", config);
         }
         self.process = Some(cmd.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -567,6 +585,152 @@ async fn queue_publication_crash_matrix() {
         let source_deletes = calls.lines().filter(|line| line.starts_with("delete ") && line.contains("L3ZpZGVvL/8=")).count();
         assert_eq!(source_deletes, usize::from(matches!(point, "source_delete_sent" | "replacement_deleted")), "{point}: {calls}");
     }
+}
+
+#[tokio::test]
+async fn queue_real_proftpd_publication_and_recovery() {
+    let Some(program) = std::env::var_os("REMOTE_FTPS_PROFTPD") else {
+        println!("Queue ProFTPD proof skipped: REMOTE_FTPS_PROFTPD is unset");
+        return;
+    };
+    let program = Path::new(&program);
+    assert!(program.is_absolute() && program.is_file());
+    for point in [None, Some("reservation"), Some("intent"), Some("rename_sent"), Some("reply_lost"),
+        Some("replacement_deleted"), Some("done"), Some("source_delete_sent")] {
+        let mut fixture = Fixture::new();
+        fixture.real_ftps = true;
+        fixture.fault = point;
+        crash_points(fixture.dir.path());
+        let server = fixture.dir.path().join("server");
+        let data = server.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let target = data.join("target");
+        let replacing = point == Some("replacement_deleted") || point.is_none();
+        if replacing { fs::write(&target, b"original").unwrap(); }
+        let (_daemon, port) = proftpd::start_fixture(program, &server, &data);
+        let desktop = fixture.client("dopus").await;
+        let client = desktop.client();
+        fixture.start(client, false, false).await;
+        let site = execute(client, "sites.add", json!({
+            "request_id":req(),"label":"Private FTPS","scheme":"ftps","host":"127.0.0.1","port":port,
+            "user":"fixture","start":{"utf8":data.to_str().unwrap()},"auth":{"kind":"password","profile_ref":null}
+        })).await;
+        login(client, &site).await;
+        let source = fixture.dir.path().join("source");
+        fs::write(&source, b"real FTPS queue file").unwrap();
+        let destination = json!({"scheme":"ftps","site_id":site["site_id"],"path":{"utf8":target.to_str().unwrap()}});
+        let kind = if point == Some("done") { "copy" } else { "move" };
+        let admitted = execute(client, "queue.add", json!({
+            "request_id": req(), "kind":kind, "entries":[{"source":local_operand(&source),"destination":destination}]
+        })).await;
+        let id = &admitted["item_ids"][0];
+        if replacing {
+            let waiting = wait_queue(client, id, "waiting").await;
+            let approval = question(client, &waiting).await;
+            assert_eq!(approval["details"]["size"], "8");
+            execute(client, "overwrite.answer", accept(&approval)).await;
+        }
+        if let Some(point) = point {
+            let marker = fixture.dir.path().join("fault");
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !marker.is_file() {
+                assert!(Instant::now() < deadline, "ProFTPD did not reach {point}: {}", queue_row(client, id).await);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            fixture.stop();
+            if point == "source_delete_sent" {
+                assert!(!source.exists());
+                fs::write(&source, b"new source").unwrap();
+            }
+            fixture.fault = None;
+            fixture.reopen(client, false).await;
+        }
+        if point == Some("reservation") {
+            let paused = wait_queue(client, id, "paused").await;
+            assert_eq!(paused["error_code"], "RESTART_UNCLEAN");
+            assert!(!target.exists());
+            continue;
+        }
+        let row = wait_queue(client, id, "done").await;
+        assert_eq!(fs::read(&target).unwrap(), b"real FTPS queue file", "{point:?}");
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1, "{point:?}");
+        if point.is_none() {
+            assert_eq!(row["source_deleted"], true);
+            assert!(!source.exists());
+        } else {
+            assert_eq!(row["source_deleted"], false, "{point:?}");
+            assert!(source.is_file(), "{point:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn queue_private_openssh_resume_replace_and_move() {
+    let Some(root) = std::env::var_os("REMOTED_PROOF_REAL_SFTP_ROOT") else {
+        if std::env::var_os("REMOTED_PROOF_OPENSSH").is_some() {
+            sftp_openssh::queue_namespace("remote_service::bus_test::queue_private_openssh_resume_replace_and_move");
+        } else {
+            println!("Queue OpenSSH proof skipped: REMOTED_PROOF_OPENSSH is unset");
+        }
+        return;
+    };
+    let root = Path::new(&root);
+    let (_daemon, port, config) = sftp_openssh::queue_server(root);
+    let content: Vec<u8> = (0..297_613).map(|index| (index % 251) as u8).collect();
+    let remote_file = root.join("remote-file");
+    fs::write(&remote_file, &content).unwrap();
+    let mut fixture = Fixture::new();
+    fixture.real_sftp = Some(config);
+    fixture.fault = Some("checkpoint");
+    crash_points(fixture.dir.path());
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = execute(client, "sites.add", json!({
+        "request_id":req(),"label":"Private SSH","scheme":"sftp","host":"queue.example","port":port,
+        "user":sftp_openssh::ACCOUNT,"start":{"utf8":root.to_str().unwrap()},"auth":{"kind":"key_file","profile_ref":null}
+    })).await;
+    let peer = json!({"scheme":"sftp","site_id":site["site_id"],"path":{"utf8":remote_file.to_str().unwrap()}});
+    let file = fixture.dir.path().join("resumed");
+    let ticket = execute(client, "queue.add", json!({
+        "request_id": req(),"kind":"copy","entries":[{"source":peer,"destination":local_operand(&file)}]
+    })).await;
+    let id = &ticket["item_ids"][0];
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !fixture.dir.path().join("fault").is_file() {
+        assert!(Instant::now() < deadline, "OpenSSH did not reach a durable checkpoint: {}", queue_row(client, id).await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fixture.fault = None;
+    fixture.reopen(client, false).await;
+    let row = wait_queue(client, id, "paused").await;
+    assert_eq!(row["bytes"], "131072");
+    let temporary = fs::read_dir(fixture.dir.path()).unwrap().filter_map(|entry| entry.ok()).find(|entry| {
+        entry.file_name().to_string_lossy().ends_with(".part")
+    }).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let inode = temporary.metadata().unwrap().ino();
+    execute(client, "queue.resume", json!({"request_id":req(),"item_id":id,"if_attempt":row["attempt"]})).await;
+    wait_queue(client, id, "done").await;
+    assert_eq!(fs::read(&file).unwrap(), content);
+    assert_eq!(fs::metadata(&file).unwrap().ino(), inode);
+    fs::write(&file, b"OpenSSH replacement").unwrap();
+    let sent = execute(client, "queue.add", json!({
+        "request_id":req(),"kind":"copy","entries":[{"source":local_operand(&file),"destination":peer}]
+    })).await;
+    let waiting = wait_queue(client, &sent["item_ids"][0], "waiting").await;
+    let approval = question(client, &waiting).await;
+    execute(client, "overwrite.answer", accept(&approval)).await;
+    wait_queue(client, &sent["item_ids"][0], "done").await;
+    assert_eq!(fs::read(&remote_file).unwrap(), b"OpenSSH replacement");
+    let moved = fixture.dir.path().join("moved");
+    let ticket = execute(client, "queue.add", json!({
+        "request_id":req(),"kind":"move","entries":[{"source":peer,"destination":local_operand(&moved)}]
+    })).await;
+    let row = wait_queue(client, &ticket["item_ids"][0], "done").await;
+    assert_eq!(row["source_deleted"], true);
+    assert_eq!(fs::read(&moved).unwrap(), b"OpenSSH replacement");
+    assert!(!remote_file.exists());
 }
 
 #[tokio::test]

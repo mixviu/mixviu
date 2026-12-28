@@ -133,7 +133,7 @@ end
 
 fn forget_question($state, $row)
   $op = $state.ops[$row.op_id]
-  if $op.challenge_id != nil then $state = $s.drop_question($state, $op.challenge_id) end
+  if $op != nil and $op.challenge_id != nil then $state = $s.drop_question($state, $op.challenge_id) end
   return $state
 end
 
@@ -145,8 +145,39 @@ fn cancel_intent($row, $patch)
     $patch.leftovers = $left
     $patch.partial = nil
   end
-  $patch.source_deleted = if $row.intent.delete_sent then nil else false end
+  $patch.source_deleted = if ($row.intent ?? {}).delete_sent then nil else false end
   return merge($patch, {intent: nil, agreed: nil, error_code: "CANCELLED", question_code: nil})
+end
+
+fn save_control($state, $saved, $patch, $children, $command)
+  if len($children) == 0 then return $store.save($state.db, $saved, $patch, []) end
+  sqlexec($state.db, "BEGIN IMMEDIATE")
+  try
+    $updated = $store.update_row($state.db, $saved, $patch, [])
+    for $child in $children
+      $row = $child.row
+      $busy = $state.queue_active[$row.item_id] != nil
+      if contains(["pause", "cancel"], $command) and contains(["queued", "running", "waiting", "retry_wait", "paused"], $row.state) then
+        if $command == "cancel" then
+          $next = if $busy then {state: "cancelling"} else cancel_intent($row, {state: "cancelled"}) end
+        else
+          $next = {state: if $busy then "pausing" else "paused" end, error_code: nil}
+        end
+        $store.update_row($state.db, $child, $next, [])
+      elif ($command == "retry" and contains(["failed", "cancelled"], $row.state)
+        or $command == "resume" and $row.state == "paused") then
+        $store.update_row($state.db, $child, {state: "queued", error_code: nil, due: nil, budget: 3,
+          resumed_after_begin: $row.started_bytes == true, intent: nil, agreed: nil,
+          resume_verified: $row.copy_verified == true and $row.error_code == "OVERWRITE_REQUIRED"}, [])
+      end
+    end
+    sqlexec($state.db, "COMMIT")
+    return $updated
+  catch $message, $error
+    sqlexec($state.db, "ROLLBACK")
+    if $error.code != nil and $error.code != "" then raise($error.code, $message) end
+    raise("IO", "Could not update the folder queue.")
+  end
 end
 
 fn control($state, $action, $p)
@@ -155,6 +186,8 @@ fn control($state, $action, $p)
   if $row.attempt != $p.if_attempt then raise("STALE", "The queue attempt changed.") end
   $command = if $action == "queue.resolve" then $p.decision else substr($action, 6) end
   $active = $state.queue_active[$row.item_id]
+  $children = if $row.parent_id == nil and $row.folder != nil then $store.children($state.db, $row.item_id) else [] end
+  $draining_children = any($children, fn($child) = $state.queue_active[$child.row.item_id] != nil)
   if $state.queue_work[$row.item_id] != nil then raise("BUSY", "The queue item has work in progress.") end
   if contains(["resume", "retry", "recheck"], $command) then
     $site = check_endpoint($state, $row)
@@ -162,7 +195,7 @@ fn control($state, $action, $p)
   elif $command == "delete-partial" and $row.destination.scheme != "file" then
     check_endpoint($state, $row)
   end
-  $next = $policy.control($row, $command, $active != nil)
+  $next = $policy.control($row, $command, $active != nil or $draining_children)
   $required = contains(["resume", "retry"], $command)
   $new = $s.reserve_op($state, $action, $row.site_id, nil, nil)
   $op = merge($new.op, {item_id: $row.item_id, attempt: $row.attempt})
@@ -178,8 +211,25 @@ fn control($state, $action, $p)
   end
   if $next == "removed" then $patch = merge($patch, {intent: nil, agreed: nil, review: nil}) end
   $needs_io = $command == "recheck" or ($command == "delete-partial" and ($row.partial != nil or len($row.leftovers) > 0))
-  if not $needs_io then $row = $store.save($state.db, $saved, $patch, []).row end
+  if not $needs_io then $row = save_control($state, $saved, $patch, $children, $command).row end
   if $active != nil and contains(["pausing", "cancelling"], $next) then remote_queue_cancel($active.worker) end
+  if contains(["pause", "cancel"], $command) then
+    for $child in $children
+      $child_row = $child.row
+      $job = $state.queue_active[$child_row.item_id]
+      if $job != nil and contains(["running", "waiting"], $child_row.state) then
+        remote_queue_cancel($job.worker)
+      elif $child_row.state == "waiting" then
+        $state = forget_question($state, $child_row)
+        $session = $state.queue_connections[$child_row.item_id]
+        if $session != nil then remote_drop_session($session.id) end
+        remote_queue_release($child_row.item_id)
+        $state.queue_connections = delete($state.queue_connections, $child_row.item_id)
+        $transfer = $state.ops[$child_row.op_id]
+        if $transfer != nil then $state = $s.finish($state, $transfer, nil, "CANCELLED") end
+      end
+    end
+  end
   $state = $s.phase($state, $op, "accepted", false, $logged)
   $op.state = "running"
   $state = $s.phase($state, $op, "started")

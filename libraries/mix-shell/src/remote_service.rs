@@ -68,6 +68,11 @@ impl CredentialSource for FixtureCredentials {
         if self.forgotten.lock().unwrap().contains(&handle.0) {
             return Err(ProviderError::SecretUnavailable);
         }
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some() {
+            step.check()?;
+            return Ok(remote::Secret::new(bus_test::proftpd::PASSWORD.to_vec()));
+        }
         remote::fake::FakeCredentialSource::default().password(handle, step)
     }
 }
@@ -128,6 +133,15 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         });
         ssh.set_peer(FakePeer::Sftp(peer));
         registry.register(Box::new(ssh)).expect("fixture scheme");
+        if std::env::var_os("REMOTED_PROOF_REAL_FTPS").is_some() {
+            registry.register(Box::new(remote::ftps::FtpsProvider::default())).expect("fixture FTPS scheme");
+        }
+        if let Some(config) = std::env::var_os("REMOTED_PROOF_REAL_SFTP") {
+            let provider = remote::sftp::SftpProvider::new(
+                "/usr/bin/ssh".into(), std::env::current_exe().unwrap(), Some(config.into()), None,
+            ).expect("fixture SFTP provider");
+            registry.register(Box::new(provider)).expect("fixture SFTP scheme");
+        }
         (registry, FixtureCredentials::default())
     };
     #[cfg(not(test))]

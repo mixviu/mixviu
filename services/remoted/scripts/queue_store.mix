@@ -108,6 +108,11 @@ fn at_state($db, $site_id, $state)
     [$site_id, $state]), fn($saved) = {revision: $saved.revision, row: json_parse($saved.record)})
 end
 
+fn children($db, $parent_id)
+  return map(sqlexec($db, "SELECT revision, record FROM queue_items WHERE parent_id = ? ORDER BY rowid", [$parent_id]),
+    fn($saved) = {revision: $saved.revision, row: json_parse($saved.record)})
+end
+
 fn check_destination($db, $row)
   if contains(["done", "failed", "cancelled", "removed"], $row.state) then return end
   $live = sqlexec($db, "SELECT 1 AS live FROM queue_items WHERE destination_key = ? AND item_id != ?
