@@ -10,8 +10,8 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    ByteName, BytePath, ByteString, CredentialHandle, ErrorCode, Result, TrustChallenge, TrustHandle,
-    TrustReplacement,
+    ByteName, BytePath, ByteString, CredentialHandle, ErrorCode, Result, TrustChallenge,
+    TrustHandle, TrustReplacement,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -39,8 +39,11 @@ impl Registry {
         let mut bytes = scheme.bytes();
         if scheme == "file"
             || !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-            || !bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()
-                || matches!(byte, b'+' | b'-' | b'.'))
+            || !bytes.all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'+' | b'-' | b'.')
+            })
         {
             return Err(ErrorCode::Argument);
         }
@@ -58,7 +61,10 @@ impl Registry {
     }
 
     pub fn get(&self, scheme: &str) -> Result<&dyn Provider> {
-        self.0.get(scheme).map(Box::as_ref).ok_or(ErrorCode::UnknownScheme)
+        self.0
+            .get(scheme)
+            .map(Box::as_ref)
+            .ok_or(ErrorCode::UnknownScheme)
     }
 }
 
@@ -154,7 +160,10 @@ impl Step<'_> {
 
 pub enum ConnectOutcome {
     Connected(Box<dyn Session>),
-    Waiting { challenge: TrustChallenge, pending: Box<dyn PendingConnect> },
+    Waiting {
+        challenge: TrustChallenge,
+        pending: Box<dyn PendingConnect>,
+    },
 }
 
 /// A continuation bound to the checked peer. The service calls accept only
