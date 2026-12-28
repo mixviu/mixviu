@@ -26,6 +26,7 @@ fn poll($s)
   if not $s.history_seeded then
     $s.history_seeded=true
     $s=start($s,"history","monitord.history",{series:["cpu.busy","cpu.core.*","mem.used","disk.*","net.*","tcp.*"],since:60,max_points:60})
+    if $s.inflight.history==nil then $s=rested($s) end
   end
   $s=start($s,"snapshot","monitord.snapshot",{})
   if $s.tab=="Processes" then $s=start($s,"processes","monitord.processes",$core.query($s)) end
@@ -38,14 +39,26 @@ fn reading($s)
 end
 -- The one-second clock. Nobody can see a hidden window, so it asks for nothing.
 -- When it is shown again it also asks for the last minute, which monitord keeps,
--- so the charts have no hole.
+-- so the charts have no hole. `fresh` holds the snapshots that came since then.
 fn tick($s,$hidden)
-  if $hidden then
-    if not $s.hidden then $s.hidden=true;$s.status=reading($s) end
-    return $s
+  if $hidden and not $s.hidden then
+    $s.hidden=true
+    for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+    if $s.connected and $s.error==nil then $s.status=reading($s) end
+  elif $s.hidden and not $hidden then
+    $s.hidden=false;$s.history_seeded=false;$s.fresh=[]
   end
-  if $s.hidden then $s.hidden=false;$s.history_seeded=false;$s.reseed=true end
+  if $hidden or $s.paused then return $s end
   return poll($s)
+end
+-- The minute has come, or will not come. Readings from before the rest go either
+-- way: beside newer ones they would look as if no time had passed.
+fn rested($s)
+  if $s.fresh==nil then return $s end
+  $s.rings={}
+  for $snapshot in $s.fresh $s.rings=$history.record($s.rings,$snapshot) end
+  $s.fresh=nil
+  return $s
 end
 fn requery($s)
   if $s.tab!="Processes" then return $s end
@@ -61,22 +74,23 @@ fn received($s,$d)
   if $tag.node!=$s.node or $s.inflight[$kind]==nil or $s.inflight[$kind].ticket!=$tag.ticket then return $s end
   $s.inflight[$kind]=nil;$answer=$d.body;$value=$answer.body
   if $d.rc!=0 or $answer.rc!=0 then
-    if $kind=="connections" then $s.connections=nil;$s.connections_error=$answer.message ?? to_string($d.body)
+    if $kind=="history" then $s=rested($s)
+    elif $kind=="connections" then $s.connections=nil;$s.connections_error=$answer.message ?? to_string($d.body)
     elif contains(["snapshot","processes"],$kind) then $s.error=$answer.message ?? to_string($d.body);$s.status="monitord is not answering" end
     return $s
   end
   if $kind=="snapshot" then
     if $s.snapshot!=nil and $s.snapshot.host!=$value.host then $s.rings={} end
-    $s.snapshot=$value;$s.rings=$history.record($s.rings,$value);$s.error=nil;$s.status=reading($s)
+    $s.snapshot=$value;$s.rings=$history.record($s.rings,$value)
+    if $s.fresh!=nil then $s.fresh=push($s.fresh,$value) end
+    $s.error=nil;$s.status=reading($s)
   elif $kind=="processes" then
     if type($value.rows)!="list" then $s.error="invalid processes reply";return $s end
     $s.processes=$value.rows;$s.total=$value.total ?? len($value.rows);$s.processes_loaded=true
     if $s.selected!=nil and not any($s.processes,fn($p)=$p.pid==$s.selected) then $s.selected=nil end
     $s.start_times=if $s.node=="" then viu_process("snapshot",{pids:map($s.processes,fn($p)=$p.pid)}) else {} end
   elif $kind=="history" then
-    -- After a rest the held readings are older than the seed, not newer.
-    if $s.reseed then $s.rings={};$s.reseed=false end
-    $s.rings=$history.seed($s.rings,$value)
+    $s=rested($s);$s.rings=$history.seed($s.rings,$value)
   elif $kind=="peers" then $s.peers=$wire.peers($value)
   elif $kind=="connections" then $s.connections=$value;$s.connections_error=nil end
   $s.serial=$s.serial+1;return $s

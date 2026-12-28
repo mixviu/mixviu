@@ -55,15 +55,14 @@ fn requery_monitor($s) return $fetch.requery($s) end
 fn watch_monitor($s,$node)
   if $s.node==$node then return $s end
   for $kind in ["snapshot","processes","history","connections"] $s=$fetch.cancel($s,$kind) end
-  $s.node=$node;$s.node_draft=$node;$s.snapshot=nil;$s.processes=[];$s.processes_loaded=false;$s.total=0;$s.history=[];$s.rings={};$s.history_seeded=false;$s.connections=nil;$s.connections_error=nil;$s.selected=nil;$s.error=nil;$s.status="Connecting to monitord…"
+  $s.node=$node;$s.node_draft=$node;$s.snapshot=nil;$s.processes=[];$s.processes_loaded=false;$s.total=0;$s.history=[];$s.rings={};$s.fresh=nil;$s.history_seeded=false;$s.connections=nil;$s.connections_error=nil;$s.selected=nil;$s.error=nil;$s.status="Connecting to monitord…"
   return $fetch.poll($s)
 end
 publish_monitor($state)
 on viu.tick
-  if $state.paused then return end
   $rested=$state.hidden
   $state=$fetch.tick($state,$event.args.hidden==true)
-  if not ($rested and $state.hidden) then publish_monitor($state) end
+  if not $state.paused and not ($rested and $state.hidden) then publish_monitor($state) end
 end
 on monitor.ping
   reply(0,json_encode({schema:"monitor.v1",version:$ctx.version}))
@@ -114,7 +113,7 @@ on monitor.tree
 end
 on monitor.pause
   if type($event.args.on)!="bool" then raise("PAUSE","Boolean required") end
-  $state.paused=$event.args.on;$state.status=if $state.paused then "Paused" else "Live" end;publish_monitor($state);reply(0,"{}")
+  $state.paused=$event.args.on;$state.status=$fetch.reading($state);publish_monitor($state);reply(0,"{}")
 end
 on monitor.select
   if busy_monitor($state) then return end
@@ -221,7 +220,7 @@ fn execute_monitor($s,$id,$origin)
     $s=$out.state
   elif $id=="file.refresh" then $s=$fetch.poll($s)
   elif $id=="file.quit" then $s.quitting=true;$s.window_close=true
-  elif $id=="view.pause" then $s.paused=not $s.paused;$s.status=if $s.paused then "Paused" else "Live" end;if not $s.paused then $s=$fetch.poll($s) end
+  elif $id=="view.pause" then $s.paused=not $s.paused;$s.status=$fetch.reading($s);if not $s.paused then $s=$fetch.poll($s) end
   elif $id=="view.processes" then $s.tab="Processes";$s=navigate_monitor($s)
   elif $id=="view.performance" then $s.tab="Performance";$s=navigate_monitor($s)
   elif $id=="view.tree" then $s.tree=not $s.tree;$s=$fetch.requery($s)

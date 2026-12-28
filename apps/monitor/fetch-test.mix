@@ -16,13 +16,30 @@ $live=$c.initial();$seen=$fetch.tick($live,false)
 if asked($live,$seen)!=3 then raise("TICK","The first tick asks for history, snapshot and processes") end
 if asked($seen,$fetch.tick($seen,false))!=2 then raise("TICK","A later tick asks for snapshot and processes") end
 $seen.rings={"cpu.busy":[1,2]}
+for $kind in ["snapshot","processes","history"] $seen.inflight[$kind]={ticket:9,id:"example"} end
 $rest=$fetch.tick($seen,true)
 if asked($seen,$rest)!=0 or asked($rest,$fetch.tick($rest,true))!=0 then raise("HIDDEN","A hidden window asked monitord for readings") end
 if not contains($rest.status,"hidden") or not deep_eq($rest.rings,$seen.rings) then raise("HIDDEN","A rest must say so and keep the charts") end
+if any(keys($rest.inflight),fn($k)=$rest.inflight[$k]!=nil) then raise("HIDDEN","An answer from before the rest could count as a new one") end
 $back=$fetch.tick($rest,false)
 if asked($rest,$back)!=3 then raise("SHOWN","A window that is shown again asks for the minute it missed") end
-$back.inflight={history:{ticket:9,id:"example"}}
-$back=$fetch.received($back,{tag:{owner:{node:"",kind:"history",ticket:9}},rc:0,body:{rc:0,body:{series:{"cpu.busy":[[1,7],[2,8]]}}}})
-if not deep_eq($back.rings["cpu.busy"],[7,8]) then raise("SHOWN","Readings from before the rest must not follow newer ones") end
+if len(keys($back.rings))!=0 then raise("SHOWN","Without the missed minute the charts begin again") end
 if asked($back,$fetch.tick($back,false))!=2 then raise("SHOWN","The history is asked for once") end
+-- The same with a host that takes the requests: the snapshot overtakes the history.
+fn answer($s,$kind,$rc,$body)
+  $s.inflight[$kind]={ticket:9,id:"example"}
+  return $fetch.received($s,{tag:{owner:{node:"",kind:$kind,ticket:9}},rc:0,body:{rc:$rc,body:$body}})
+end
+$busy=$v;$busy.cpu.busy=9
+$wait=$rest;$wait.hidden=false;$wait.fresh=[]
+$wait=answer($wait,"snapshot",0,$busy)
+$full=answer($wait,"history",0,{series:{"cpu.busy":[[1,7],[2,8]]}})
+if not deep_eq($full.rings["cpu.busy"],[7,8,9]) or $full.fresh!=nil then raise("SHOWN","The charts are the missed minute, then what came since") end
+if not deep_eq(answer($wait,"history",10,nil).rings["cpu.busy"],[9]) then raise("SHOWN","A failed history must not join old readings to new ones") end
+-- Paused: the window's state is still followed, and nothing is asked.
+$held=$rest;$held.paused=true
+$held=$fetch.tick($held,false)
+if asked($rest,$held)!=0 or $held.hidden or $fetch.reading($held)!="Paused" then raise("PAUSED","A paused window that is shown stays paused") end
+$held.paused=false
+if $fetch.reading($held)!="Live" or asked($held,$fetch.poll($held))!=3 then raise("PAUSED","It asks for the missed minute when it goes on") end
 print("Monitor fetch tickets, rest while hidden and TCP ranking pass")
