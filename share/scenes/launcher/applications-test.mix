@@ -130,3 +130,35 @@ $dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"mix.term",n
 check(len($dupes)==1 and $dupes[0].title=="Current","canonical duplicate retains current entry")
 print("PASS Applications unified lists, badges, search, recency, name ties and canonical identity")
 ')
+
+-- What the launcher reads again when something comes or goes on the Bus.
+$probe.run_case($root, '
+$state.ready = true
+$icon = {"hicolor:photo": "/icons/photo.svg"}
+fn notice($old, $new) return {args: {path: "services.registered", old: $old, new: $new}, headers: {}} end
+fn seen($event, $handler)
+  $state.icons = $icon
+  $before = $state.sequence
+  $handler($event)
+  return {reads: $state.sequence - $before, icons: len(keys($state.icons))}
+end
+$props = fn($event) = ui_props_changed($event)
+$apps = fn($event) = ui_apps_changed($event)
+$base = ["comp", $APPS, $REL]
+check(deep_eq(seen(notice($base, concat($base, ["calc"])), $props), {reads: 0, icons: 1}), "another program came: nothing to read")
+check(deep_eq(seen(notice(concat($base, ["calc"]), $base), $props), {reads: 0, icons: 1}), "another program left: nothing to read")
+check(deep_eq(seen(notice($base, ["comp", $REL]), $props), {reads: 0, icons: 1}), "the apps service left: the list stays")
+check(deep_eq(seen(notice(["comp", $REL], $base), $props), {reads: 1, icons: 0}), "the apps service came back: list and icons")
+check(deep_eq(seen(notice(["comp", $APPS], $base), $props), {reads: 1, icons: 1}), "the release service came back: the list, not the icons")
+check(deep_eq(seen({args: {gap: true}, headers: {gap: "true"}}, $props), {reads: 1, icons: 0}), "a gap may hide any of them")
+check(deep_eq(seen({args: {path: "apps.running"}, headers: {}}, $props), {reads: 1, icons: 1}), "a program started: the list, not the icons")
+check(deep_eq(seen({args: {path: "clients.count"}, headers: {}}, $props), {reads: 0, icons: 1}), "not about services")
+check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {}}, $apps), {reads: 1, icons: 1}), "a hidden entry changes no icon")
+for $reason in ["reload", "watch", "icon_theme"]
+  check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
+end
+$state.ready = false
+$r.ensure_ready = fn($c, $was) = $was
+check(seen(notice($base, concat($base, ["calc"])), $props).reads == 1 and $state.ready, "while the loader is not ready, any registration is a reason to look")
+print("PASS launcher reads again only when its own services come back")
+')

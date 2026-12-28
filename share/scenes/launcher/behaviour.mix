@@ -547,7 +547,8 @@ on apps.exited
   end
 end
 on apps.changed
-  $state.icons = {}
+  -- Hiding an entry changes no artwork, and each icon is a call of its own.
+  if $r.event_args($event).reason != "hidden_entries" then $state.icons = {} end
   schedule()
 end
 on props.changed
@@ -555,7 +556,11 @@ on props.changed
   -- A gap can hide any registration, whatever path it came with.
   $gap = $event.headers.gap == "true" or $a.gap == true
   if not $gap and $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
-  $state.icons = {}
+  $apps = $gap or $r.arrived($a, $APPS)
+  -- Every program that connects or leaves is announced here. Only the two that
+  -- the list comes from matter; opening the panel reads both again anyway.
+  if $state.ready and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
+  if $apps then $state.icons = {} end
   if not $state.ready and ($gap or $a.path == "services.registered") then
     $state.ready = $r.ready($ctx).ok
     if not $state.ready then return end
