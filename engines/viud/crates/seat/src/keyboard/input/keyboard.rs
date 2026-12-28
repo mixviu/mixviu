@@ -22,12 +22,14 @@ pub fn release_held_keys(loop_: &mut Loop) {
     // Collect the non-modifier held keycodes (the lock is released before we re-enter `input`).
     // A user key the user-key layer swallowed is skipped: the client never
     // saw its press, so it must not see a release either.
-    let user = &loop_.inner.comp.bindings.user;
+    let bindings = &loop_.inner.comp.bindings;
     let to_release: Vec<Keycode> = keyboard.with_pressed_keysyms(|syms| {
         syms.iter()
             .filter(|h| !is_modifier_keysym(h.modified_sym().raw()))
             .map(|h| h.raw_code())
-            .filter(|code| !user.is_swallowed(code.raw()))
+            .filter(|code| {
+                !bindings.user.is_swallowed(code.raw()) && !bindings.menu_took(code.raw())
+            })
             .collect()
     });
     if to_release.is_empty() {
@@ -324,6 +326,46 @@ fn input_event<I: InputBackend>(
         },
     );
 
+    // XKB's group action owns Alt+Space when the layout switch is configured.
+    // This holds for the menu below and for the binding table further down.
+    let binding_sym = binding_sym.filter(|sym| {
+        *sym != smithay::input::keyboard::keysyms::KEY_space
+            || keysym.raw() == smithay::input::keyboard::keysyms::KEY_space
+    });
+    let (binding_shortcut, binding_modifiers) =
+        nested_shortcut_view_on(_loop, seat, shortcut_sym, modifiers);
+    if seat == surfaces::SeatKind::Human
+        && world::comp::bindings::menu_key(
+            _loop,
+            key_code.raw(),
+            key_state == KeyState::Pressed,
+            binding_sym,
+            &binding_modifiers,
+        )
+    {
+        // Clear a held key carried in from the client. While the menu owns the
+        // seat nothing has the focus, so no client gets this release. In
+        // particular, Alt must not be listed as held on the next enter after
+        // it went up here.
+        if key_state == KeyState::Released && keyboard.forwarded_pressed_keys().contains(&key_code)
+        {
+            keyboard.input_forward(
+                &mut _loop.state,
+                key_code,
+                key_state,
+                serial,
+                time,
+                mods_changed,
+            );
+        } else if mods_changed {
+            // A modifier that went down under the menu was listed as held on
+            // the enter after it closed. The client gets no key for it, but
+            // must hear that it went up. Without a focus this does nothing.
+            keyboard.advertise_modifier_state(&mut _loop.state);
+        }
+        return;
+    }
+
     if seat == surfaces::SeatKind::Human
         && keysym.raw() == smithay::input::keyboard::keysyms::KEY_Escape
         && world::comp::placement_menu::escape(_loop, key_state == KeyState::Pressed)
@@ -357,7 +399,7 @@ fn input_event<I: InputBackend>(
     // Ctrl still Ctrl) — both the modifier bits and the key identity. The pen
     // capture above deliberately took the RAW pair: it records the physical combo
     // the user pressed, not what the compositor binds it to.
-    let (shortcut_sym, modifiers) = nested_shortcut_view_on(_loop, seat, shortcut_sym, modifiers);
+    let (shortcut_sym, modifiers) = (binding_shortcut, binding_modifiers);
 
     // The comp policy's key bindings before the compositor shortcuts and the client: a
     // key they take, and its release, never reaches a client. The

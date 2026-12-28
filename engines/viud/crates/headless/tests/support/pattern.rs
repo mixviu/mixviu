@@ -97,7 +97,9 @@ pub struct State {
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_mods: u32,
     pub keyboard_focus: Option<WlSurface>,
+    pub keyboard_group: u32,
     pub activated: bool,
     /// Every toplevel configure as `(width, height, maximized)`.
     pub configures: Vec<(i32, i32, bool)>,
@@ -1553,6 +1555,14 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keyboard_focus = Some(surface);
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                group,
+                ..
+            } => {
+                state.keyboard_mods = mods_depressed;
+                state.keyboard_group = group;
+            }
             _ => {}
         }
     }
