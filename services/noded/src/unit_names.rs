@@ -6,26 +6,60 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use bus::native_session::TransportIdentity;
+use bus::unit_peer::{system_instance, unified_cgroup, verify_peer_unit};
 
 const BOUND: [&str; 2] = ["secret", "portald-secrets"];
 
 #[derive(Clone, Default)]
 pub(super) struct UnitNames {
     instance: Option<Arc<str>>,
+    #[cfg(test)]
+    pub(super) peer_cgroup_fixture: Option<&'static str>,
 }
 
 impl UnitNames {
     pub(super) fn detect() -> std::io::Result<Self> {
         // Don't silently disable binding on a failed read at startup.
-        Ok(Self {
-            instance: bus::unit_peer::current_instance(Some("noded"))?.map(Arc::from),
-        })
+        let text = std::fs::read_to_string("/proc/self/cgroup")?;
+        Ok(Self::from_cgroups(&text))
+    }
+
+    pub(super) fn from_cgroups(text: &str) -> Self {
+        let instance = system_instance(text, Some("noded")).map(Arc::from);
+        if instance.is_none()
+            && text.split('\n').any(|line| {
+                !line.starts_with("0::")
+                    && line.splitn(3, ':').nth(2).is_some_and(|path| {
+                        path.split('/').any(|unit| {
+                            unit.strip_prefix("noded@")
+                                .and_then(|unit| unit.strip_suffix(".service"))
+                                .is_some_and(|instance| !instance.is_empty())
+                        })
+                    })
+            })
+        {
+            let reason = match unified_cgroup(text) {
+                None => "cgroup v1 has no unified entry",
+                Some("/") => "hybrid cgroup layout puts noded at the unified root",
+                Some(_) => "hybrid cgroup layout has no matching unified noded unit",
+            };
+            tracing::warn!(
+                reason,
+                "secret and portald-secrets are unprotected by unit binding"
+            );
+        }
+        Self {
+            instance,
+            #[cfg(test)]
+            peer_cgroup_fixture: None,
+        }
     }
 
     #[cfg(test)]
     pub(super) fn for_test(instance: &str) -> Self {
         Self {
             instance: Some(Arc::from(instance)),
+            ..Self::default()
         }
     }
 
@@ -50,7 +84,12 @@ impl UnitNames {
         else {
             return true;
         };
-        bus::unit_peer::verify_peer_unit(*peer_pid, pidfd, name, instance).is_err()
+        #[cfg(test)]
+        if let Some(path) = self.peer_cgroup_fixture {
+            return bus::unit_peer::verify_peer_cgroup(Ok(format!("0::{path}")), pidfd, name, instance)
+                .is_err();
+        }
+        verify_peer_unit(*peer_pid, pidfd, name, instance).is_err()
     }
 }
 

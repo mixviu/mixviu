@@ -319,14 +319,20 @@ taken. The journal and Bus refusal record use the same reason. No config
 can turn this off. Configured account checks still apply. Other names,
 including `portald`, keep their existing rules.
 
-Outside the instanced system unit the flag is false. Consumers that require
-binding should also treat an absent flag as false. In its instanced system
-unit, `secret` also checks the broker on every Unix connect. The process
-that called `listen` must be alive and in the exact system cgroup for
-`noded@<same instance>.service`. Without kernel support for `SO_PEERPIDFD`,
-noded refuses the bound registrations and the client refuses the broker.
-D-Bus name ownership and privileged processes able to move tasks between
-system units are outside this protection.
+Binding requires cgroup v2. The flag is false outside the instanced system
+unit or when its membership is visible only in a legacy hierarchy. Noded
+warns at startup when it finds the unit only in a cgroup v1 or hybrid layout.
+On a kernel without `SO_PEERPIDFD`, the flag is still true if binding is
+active, and every registration of either bound name is refused.
+
+Consumers that require binding should treat an absent flag as false. The
+flag is the listener's own report. A replacement broker can claim that
+binding is active. In its instanced system unit, `secret` also checks the
+broker on every Unix connect. The process that called `listen` must be alive
+and in the exact system cgroup for `noded@<same instance>.service`. The check
+refuses the broker when the kernel lacks `SO_PEERPIDFD`. D-Bus name ownership
+and privileged processes able to move tasks between system units are
+outside this protection.
 
 ## Remote delivery policy
 
