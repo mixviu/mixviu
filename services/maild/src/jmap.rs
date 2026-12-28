@@ -342,7 +342,7 @@ fn session_document(
             .get_mut(&acct)
             .expect("the session account was inserted above")
             .account_capabilities
-            .insert(chat::PROPERTY.into(), serde_json::json!({"maySend":true}));
+            .insert(chat::PROPERTY.into(), serde_json::json!({"maySend":true,"groupMembers":6}));
     }
 
     Session {
