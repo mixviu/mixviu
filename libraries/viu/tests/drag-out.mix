@@ -13,5 +13,6 @@ for $line in split($build.stdout,"\n")
   end
 end
 $opts={timeout:60,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_DRAG_EXE:$exe.toolkit}}
-run_argv_must([$exe.toolkit,"file_drag::tests::"],$opts)
-run_argv_must([$exe.viu,"app_host::tests::drag_test::","--ignored","--nocapture"],$opts)
+$source=run_argv([$exe.toolkit,"file_drag::"],$opts)
+$host=run_argv([$exe.viu,"app_host::tests::drag_test::","--ignored","--nocapture"],$opts)
+if not $source.ok or not $host.ok then exit(1) end

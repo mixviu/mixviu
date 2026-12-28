@@ -54,7 +54,7 @@ impl Relay {
             offer::Request::Receive { mime_type, fd } => {
                 assert_eq!(mime_type, URI);
                 assert_eq!(Some(item), self.chosen.as_ref());
-                if std::env::var("MIX_TEST_RELAY").unwrap() == "stall" {
+                if matches!(std::env::var("MIX_TEST_RELAY").unwrap().as_str(),"stall"|"child-close") {
                     self.stalled = Some(File::from(fd));
                 } else {
                     src.send(mime_type, fd.as_fd());
@@ -147,6 +147,7 @@ fn relay_between_apps() {
             device.selection(Some(&offer));
             s.relay.selections.push(offer);
 
+            if mode.starts_with("child-"){continue}
             // Crossing a child surface cannot authorise the root to receive.
             let child = receiver
                 .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
@@ -158,12 +159,14 @@ fn relay_between_apps() {
             device.leave();
         }
     }
-    let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return");
+    let refuse = matches!(mode.as_str(), "text" | "no-handler" | "return"|"child-refuse");
     let target = if mode == "return" { &sender } else { &receiver };
     let devices = {
         let mut s = state.lock().unwrap();
         let surface = if mode == "return" {
             s.origin.clone()
+        } else if mode.starts_with("child-"){
+            s.relay.child.clone()
         } else {
             s.target.clone()
         };
@@ -214,12 +217,17 @@ fn relay_between_apps() {
             device.leave();
         }
     }
+    if mode=="child-close" {
+        wait("read started",|s|s.relay.stalled.is_some());
+        state.lock().unwrap().relay.callbacks[1].done(52);
+    }
+    let started=Instant::now();
     wait("source completion", |s| s.destroyed);
     {
         let s = state.lock().unwrap();
-        assert_eq!(s.relay.timed_out, mode == "stall");
-        assert_eq!(s.relay.finished, !refuse && mode != "stall");
-        s.relay.callbacks[1].done(52);
+        assert_eq!(s.relay.timed_out, matches!(mode.as_str(),"stall"|"child-close"));
+        assert_eq!(s.relay.finished, !refuse && !s.relay.timed_out);
+        if mode=="child-close" {assert!(started.elapsed()<Duration::from_secs(1));} else {s.relay.callbacks[1].done(52);}
     }
     wait("paste then close", |s| s.relay.pasted && s.closed);
 }

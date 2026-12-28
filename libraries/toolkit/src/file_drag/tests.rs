@@ -246,6 +246,7 @@ impl Dispatch<WlDataDevice, ()> for ClientApp {
 }
 
 enum Case {
+    Writers,
     Drop,
     Refuse,
     Cancel,
@@ -409,6 +410,7 @@ fn exercise(case: Case) {
         assert!(egui::DragAndDrop::payload::<Vec<String>>(&ctx).is_none());
     }
     wait(|s| s.started);
+    let mut blocked = Vec::new();
     {
         let s = state.lock().unwrap();
         let src = s.source.as_ref().unwrap();
@@ -418,6 +420,15 @@ fn exercise(case: Case) {
             assert_eq!(s.types, [URI, TEXT]);
         }
         match case {
+            Case::Writers => {
+                for _ in 0..10 {
+                    let (read, mut write)=UnixStream::pair().unwrap();
+                    write.set_nonblocking(true).unwrap();
+                    while write.write(&[1;16384]).is_ok() {}
+                    src.send(URI.into(),write.as_fd());
+                    blocked.push(read);
+                }
+            }
             Case::Touch | Case::Unready => unreachable!(),
             Case::Stale | Case::Unfinished => {
                 let ptr = &s.pointers[0].1;
@@ -449,6 +460,22 @@ fn exercise(case: Case) {
                 device.drop();
             }
         }
+    }
+    if matches!(case,Case::Writers) {
+        let mut last=blocked.pop().unwrap();
+        last.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut body=Vec::new();
+        last.read_to_end(&mut body).unwrap();
+        let refused=body.iter().all(|b|*b==1);
+        state.lock().unwrap().source.as_ref().unwrap().cancelled();
+        wait(|s|s.destroyed);
+        for mut stream in blocked {
+            stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut data=Vec::new();
+            stream.read_to_end(&mut data).unwrap();
+            assert!(data.iter().all(|b|*b==1),"cancelled writer remained registered");
+        }
+        assert!(refused,"unbounded pending writers");
     }
     if matches!(case, Case::Drop | Case::Dopus) {
         target_queue.roundtrip(&mut target).unwrap();
@@ -495,6 +522,8 @@ fn exercise(case: Case) {
     stop.send(()).unwrap();
     thread.join().unwrap();
 }
+#[test]
+fn unread_writers_are_bounded_and_removed(){exercise(Case::Writers)}
 #[test]
 fn second_client_receives_paths() {
     exercise(Case::Drop)

@@ -4,6 +4,8 @@
 //! and origin surface, never a "last serial" from the keyboard or another seat.
 
 mod incoming;
+mod surfaces;
+pub use surfaces::{SurfaceGuard,register_surface};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
     calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
