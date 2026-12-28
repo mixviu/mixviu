@@ -86,7 +86,9 @@ impl Fixture {
             }
         });
         let lifecycle = if live {
-            Some(tokio::spawn(lifecycle::serve(face.clone(), server.clone(), broker.options(), broker.url.clone(), true)))
+            let mut options = broker.options();
+            options.incoming_capacity = Some(64);
+            Some(tokio::spawn(lifecycle::serve(face.clone(), server.clone(), options, broker.url.clone(), true)))
         } else {
             *face.bus.write().await = lifecycle::connect(&broker.options(), &broker.url, true).await.unwrap();
             assert!(face.bus.read().await.is_some());
