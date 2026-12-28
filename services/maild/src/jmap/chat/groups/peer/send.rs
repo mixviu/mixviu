@@ -163,7 +163,10 @@ impl Home {
         if !valid_sender(&p, node, &rule) {
             return Err(Refusal::Recipient.into());
         }
-        remember(&*self.conn()?, &p)?;
+        let _people = self.store.groups.peers.people.lock().unwrap();
+        let db = self.conn()?;
+        check_person(&db, &p)?.map_err(|code| Refusal::Peer(code.into(), node.into()))?;
+        remember(&db, &p)?;
         Ok(p)
     }
 

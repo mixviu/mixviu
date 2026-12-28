@@ -77,6 +77,8 @@ pub(crate) fn reason(db: &Connection, id: &str, seq: i64, row: &mut Value) -> md
 
 #[derive(Default)]
 pub(crate) struct Peers {
+    // Serialise admission of new identities through the filing commit.
+    people: Mutex<()>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,
 }
@@ -338,7 +340,6 @@ impl Home {
         let db = self.conn()?;
         let person = member(&db, "email", address)?.ok_or(Refusal::Recipient)?;
         anyhow::ensure!(!person.locked);
-        remember(&db, &from)?;
         Ok(json!({"key":full_key(&person.key,address),"name":person.name}))
     }
 }
@@ -362,6 +363,19 @@ fn valid_sender(from: &Person, node: &str, rule: &Rule) -> bool {
             .name
             .as_ref()
             .is_none_or(|n| n.len() <= 512 && !n.chars().any(char::is_control))
+}
+
+fn check_person(db: &Connection, p: &Person) -> Result<Result<(), &'static str>> {
+    let address = db.query_row(
+        "SELECT address FROM chat_people WHERE full_key=?1", [&p.key], |r| r.get::<_, String>(0),
+    ).optional()?;
+    if let Some(address) = address {
+        return Ok(if address == p.email { Ok(()) } else { Err("sender") });
+    }
+    let count = db.query_row(
+        "SELECT count(*) FROM chat_people WHERE domain=?1", [domain(&p.email)], |r| r.get::<_, i64>(0),
+    )?;
+    Ok(if count < 5000 { Ok(()) } else { Err("rate") })
 }
 
 fn remember(db: &Connection, p: &Person) -> Result<()> {
@@ -453,14 +467,13 @@ impl Home {
             return Ok(reject("topic"));
         }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
+        let _people = self.store.groups.peers.people.lock().unwrap();
         let target = {
             let db = self.conn()?;
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_people WHERE full_key=?1 AND address<>?2)",
-                params![wire.from.key, wire.from.email],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return Ok(reject("sender"));
+            match check_person(&db, &wire.from)? {
+                Err("rate") => return Ok(result("later", "rate")),
+                Err(code) => return Ok(reject(code)),
+                Ok(()) => {}
             }
             let Some(m) = member(&db, "chat_key", key)? else {
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
@@ -492,6 +505,7 @@ impl Home {
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
+            remember(&*self.conn()?, &wire.from)?;
             return Ok(filed);
         }
         if !self.policy(&target.address, &wire.from.email)? {
@@ -513,6 +527,7 @@ impl Home {
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
+            remember(&*self.conn()?, &wire.from)?;
             return Ok(filed);
         }
         if !self.policy(&target.address, &wire.from.email)? {
@@ -525,7 +540,6 @@ impl Home {
             if member(&db, "id", target.account)?.as_ref() != Some(&target) {
                 return Ok(result("later", "changed"));
             }
-            remember(&db, &wire.from)?;
             db.execute(
                 "DELETE FROM chat_peer_rate WHERE received<=?1",
                 [now - 60_000],
@@ -576,6 +590,7 @@ impl Home {
         }
         match received {
             Ok(_) => {
+                remember(&*self.conn()?, &wire.from)?;
                 checkpoint("peer-filed");
                 Ok(filed)
             }

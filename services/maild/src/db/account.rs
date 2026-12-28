@@ -55,6 +55,7 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              name TEXT, last_answer TEXT, answered_at INTEGER
          );
          CREATE INDEX IF NOT EXISTS chat_people_address ON chat_people(address);
+         CREATE INDEX IF NOT EXISTS chat_people_domain ON chat_people(domain);
          CREATE TABLE IF NOT EXISTS chat_peer_rate (
              sender TEXT NOT NULL, received INTEGER NOT NULL
          );
