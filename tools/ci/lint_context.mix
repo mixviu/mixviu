@@ -20,7 +20,8 @@ fn vocabulary($mix)
   $remote = []
   $source = "libraries/mix-shell/src/remote_service.rs"
   if is_file($source) then
-    for $m in re_find(read_file($source), '"(remote_[a-z_]+)",')
+    -- Both registration forms open with the name: register("x", f) and ("x", f).
+    for $m in re_find(read_file($source), '\(\s*"(remote_[a-z_]+)",')
       push($remote, $m.groups[0])
     end
     if len($remote) == 0 then raise("LINT_CONTEXT", "no remote registrations found") end
@@ -29,18 +30,20 @@ fn vocabulary($mix)
 end
 
 -- Which engine-registered names a file may call besides the builtins.
-fn scope($file)
+-- $root is the tree the file belongs to; its path there decides.
+fn scope($file, $root)
   if re_match(read_file($file), '(?m)^-- host: viu\r?$') then return "host" end
-  if re_match($file, '(^|/)services/remoted/scripts/[^/]+[.]mix$') then return "remote" end
+  $path = if starts_with($file, $root .. "/") then substr($file, len($root) + 1) else $file end
+  if re_match($path, '^services/remoted/scripts/[^/]+[.]mix$') then return "remote" end
   return ""
 end
 
-fn report($mix, $files)
+fn report($mix, $files, $root = cwd())
   $v = vocabulary($mix)
   $result = {diagnostics: []}
   -- CLI allowances apply to the entire invocation: partition by declared host.
   for $scope in ["", "host", "remote"]
-    $selected = filter($files, fn($f) = scope($f) == $scope)
+    $selected = filter($files, fn($f) = scope($f, $root) == $scope)
     $local = if $scope == "" then [] else $v[$scope] end
     if len($selected) > 0 then
       $argv = [$mix, "lint", "--json"]
