@@ -1,0 +1,237 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$file = require("neighbour_file.mix")
+$commands = ["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"]
+$seconds = 30 * 86400
+
+fn require_ok($ok, $message)
+  if not $ok then raise("NEIGHBOUR", $message) end
+end
+
+fn broker($command, $body={})
+  send noded $command body=$body timeout=3
+  require_ok($rc == 0, $command .. " failed. Use the local noded operator socket and check noded: " .. json_encode($reply))
+  return $reply
+end
+
+fn allow_action($name, $params)
+  return broker("noded.execute", {id:"allow." .. $name, params:$params})
+end
+
+fn mail_nodes()
+  send maild maild.nodes body={} timeout=3
+  require_ok($rc == 0, "Check that maild is running on this broker and answers maild.nodes: " .. json_encode($reply))
+  return $reply.nodes
+end
+
+fn setting_put($row, $fields)
+  send maild maild.props.set namespace=chat_neighbours merge=replace if_version=$row.version body=$fields timeout=3
+  require_ok($rc == 0, "Cannot update maild chat_neighbours. Check the operator socket or reread the setting: " .. json_encode($reply))
+  return $reply
+end
+
+fn account_name($name)
+  return type($name) == "string" and $name != "invalid-account" and len(re_find($name, "^[A-Za-z0-9_-]{1,64}$")) == 1
+end
+
+fn mail_account()
+  $services = filter(broker("noded.list"), fn($s) = $s.name == "maild")
+  $pid = ($services[0] ?? {}).pid
+  require_ok(type($pid) == "number" and $pid > 1 and exists("/proc/" .. $pid),
+    "Run on the maild host and check that maild registers its local PID")
+  $identity = split(trim(run_argv_must(["ps", "-p", to_string($pid), "-o", "euid=,euser:64="])))
+  $uid = $identity[0]
+  $name = $identity[1]
+  require_ok($uid != "0" and account_name($name), "Give maild its own service account")
+  $cmdline = read_file("/proc/" .. $pid .. "/cmdline")
+  $pids = split(trim(run_argv_must(["ps", "-u", $uid, "-o", "pid="])), "\n")
+  for $other in $pids
+    require_ok(read_file("/proc/" .. trim($other) .. "/cmdline") == $cmdline,
+      "Stop the other service using maild's account " .. $name .. " (PID " .. trim($other) .. ") or give maild its own account")
+  end
+  return $name
+end
+
+fn selector($entry)
+  return {node:$entry.node, account:$entry.account, service:$entry.service,
+    agent:$entry.agent ?? "deny", ids:$entry.ids, transport:$entry.transport,
+    commands:sort($entry.commands), note:$entry.note, seconds:$entry.seconds ?? 28800}
+end
+
+fn managed($entry)
+  return ($entry.service == "maild" and account_name($entry.account) and $entry.agent == "deny" and $entry.ids == nil and
+    contains(["tls", "ws-d2"], $entry.transport) and deep_eq(sort($entry.commands), $commands) and
+    len(re_find($entry.note ?? "", "^mail-neighbour " .. $entry.transport .. " [0-9]{4}-[0-9]{2}-[0-9]{2}$")) == 1)
+end
+
+fn choice($entries, $node, $place)
+  $matches = filter($entries, fn($e) = $e.node == $node)
+  for $entry in $matches
+    require_ok(managed($entry), "Leave the " .. $place .. " allow for " .. $node .. " alone: " .. json_encode($entry))
+  end
+  require_ok(len($matches) <= 1, $node .. " has duplicate " .. $place .. " allows. Review them before retrying")
+  return $matches[0]
+end
+
+fn startup_check($allows, $loaded, $bin, $helper)
+  $prepared = []
+  for $entry in $allows
+    $candidate = $entry
+    if $entry.transport == nil then
+      $matches = filter($loaded, fn($g) = deep_eq(selector(merge($g, {transport:nil})), selector($entry)))
+      $transports = unique(map($matches, fn($g) = $g.transport))
+      require_ok(len($transports) == 1, "Set the transport explicitly on the permanent allow for " .. $entry.node)
+      $candidate.transport = $transports[0]
+    end
+    push($prepared, $candidate)
+  end
+  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
+    {clear_env:true, stdin:json_encode($prepared), timeout:7})
+  require_ok($r.ok, "This noded doesn't know chat between machines yet or its private startup failed. Check the installed noded: " .. trim($r.stderr))
+  $actual = map(json_parse(trim($r.stdout)), fn($g) = selector($g))
+  for $g in $prepared
+    require_ok(any($actual, fn($a) = deep_eq($a, selector($g))), "The private noded did not list the permanent allow for " .. $g.node)
+  end
+end
+
+fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
+  $names = sort(unique(concat(map($allows, fn($g) = $g.node), map($status.runtime_allows, fn($g) = $g.node),
+    map($status.standing_allows, fn($g) = $g.node), $row.fields.neighbours ?? [], map($nodes, fn($n) = $n.node))))
+  for $node in $names
+    $permanent = filter($allows, fn($g) = $g.node == $node)
+    $runtime = filter($status.runtime_allows, fn($g) = $g.node == $node)
+    $loaded = filter($status.standing_allows, fn($g) = $g.node == $node)
+    $chat = contains($row.fields.neighbours ?? [], $node)
+    $record = filter($nodes, fn($n) = $n.node == $node)[0]
+    print($node .. " has permanent " .. json_encode($permanent) .. ", timed " .. json_encode($runtime) ..
+      ", loaded permanent " .. json_encode($loaded) .. ", chat_neighbours " .. to_string($chat) ..
+      ", and maild.nodes " .. json_encode($record) .. ".")
+    $missing = []
+    if len($permanent) == 0 then push($missing, "the config") end
+    if len($runtime) == 0 then push($missing, "the timed store") end
+    if not $chat then push($missing, "chat_neighbours") end
+    if $record == nil then push($missing, "maild.nodes") end
+    if len($missing) > 0 then print($node .. " is missing from " .. join($missing, ", ") .. ".") end
+    for $g in $permanent
+      if len($runtime) > 0 and not any($runtime, fn($r) = same_route($r, $g)) then
+        print($node .. " has different timed and permanent allows.")
+      end
+      if not any($loaded, fn($r) = same_route($r, $g)) then
+        print($node .. " has a permanent allow that the running noded has not loaded.")
+        if $started <= $mtime and any($runtime, fn($r) = same_route($r, $g) and date_parse($r.expires_utc) <= time() + 7 * 86400) then
+          print("Warning: " .. $node .. " has at most seven days left on its timed allow and noded has not started since the config was written.")
+        end
+      end
+    end
+    if any($loaded, fn($g) = not any($permanent, fn($p) = same_route($g, $p))) then
+      print($node .. " has a loaded permanent allow that differs from the config.")
+    end
+  end
+end
+
+fn same_route($a, $b)
+  return deep_eq(delete(delete(selector($a), "note"), "seconds"), delete(delete(selector($b), "note"), "seconds"))
+end
+
+fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $account_fn, $checkpoint)
+  $ping = broker("noded.ping")
+  $status = broker("noded.remote.status")
+  $info = broker("noded.info")
+  $nodes = mail_nodes()
+  send maild maild.props.get namespace=chat_neighbours timeout=3
+  require_ok($rc == 0, "Set maild chat_neighbours with a suffix and chat_group first: " .. json_encode($reply))
+  $row = $reply
+  $source = read_file($path)
+  $config = data_parse($source)
+  require_ok($config.node == $status.node and (($config.noded ?? {}).unix_socket ?? $ping.extensions["native-session-endpoint"]) == $ping.extensions["native-session-endpoint"],
+    "Select the node.conf.mix used by the local broker with MIX_NODE_CONFIG")
+  $allows = ($config.noded.remote ?? {}).allow ?? []
+  if $action == "list" then
+    report_nodes($allows, $status, $row, $nodes, date_parse($info.noded.started_at), stat($path).mtime)
+    try
+      startup_check($allows, concat($status.standing_allows, $status.runtime_allows), $bin, $helper)
+      print("The installed noded accepted the permanent allow list in a private start.")
+    catch $err
+      raise("STARTUP", "The next noded start may fail with the permanent allow list. " .. $err)
+    end
+    return nil
+  end
+  $add = $action == "add"
+  $timed = choice($status.runtime_allows, $node, "timed")
+  $permanent = choice($allows, $node, "permanent")
+  $loaded = choice($status.standing_allows, $node, "loaded permanent")
+  $old = $row.fields.neighbours ?? []
+  $fields = $row.fields
+  $fields.neighbours = filter($old, fn($n) = $n != $node)
+  $entry = $permanent
+  if $add then
+    require_ok($status.remote_policy == "enforce" and $config.noded.remote_policy == "enforce", "Set noded remote policy to enforce in the config and running broker first")
+    require_ok(($row.fields.suffix ?? "") != "" and ($row.fields.chat_group ?? "") != "", "Set the maild suffix and chat group first")
+    require_ok($node != $status.node, "Choose the other node's name")
+    $local_account = $account_fn()
+    $account = $opts.account ?? $local_account
+    $links = filter($status.links, fn($l) = $l.node == $node)
+    $live = ($links[0] ?? {}).admitted ?? []
+    $transport = $opts.transport ?? (if len($live) == 1 then $live[0] else nil end)
+    require_ok(contains(["tls", "ws-d2"], $transport), "Supply --transport tls or --transport ws-d2 when there is no single live link")
+    $entry = $permanent ?? {node:$node, account:$account, service:"maild", commands:$commands, agent:"deny",
+      transport:$transport, note:"mail-neighbour " .. $transport .. " " .. date_format(time(), "%Y-%m-%d", {utc:true})}
+    for $g in filter([$timed, $permanent, $loaded], fn($g) = $g != nil)
+      require_ok($g.account == $account and $g.transport == $transport, "Existing allow names a different account or transport: " .. json_encode($g))
+    end
+    $fields.neighbours = if contains($old, $node) then $old else concat($old, [$node]) end
+  end
+  $edit = if $add then $permanent == nil else $permanent != nil end
+  $after = if $edit then $file.edit_rule($source, $entry, $add) else $source end
+  $timed_change = if $add then $timed == nil else $timed != nil end
+  $mail_change = not deep_eq($old, $fields.neighbours)
+  if $add then startup_check(data_parse($after).noded.remote.allow, concat($status.standing_allows, $status.runtime_allows), $bin, $helper) end
+  if $opts["dry-run"] then
+    print($action .. " " .. $node .. " would change: " .. json_encode({permanent:$edit, timed:$timed_change, chat_neighbours:$mail_change}))
+    return nil
+  end
+  if $edit or $timed_change or $mail_change then
+    require_ok(flock($path .. ".mail-neighbour.lock"), "Another neighbour change is running. Retry once it finishes")
+    send maild maild.props.get namespace=chat_neighbours timeout=3
+    require_ok($rc == 0 and $reply.version == $row.version and read_file($path) == $source and
+      deep_eq(broker("noded.remote.status").runtime_allows, $status.runtime_allows),
+      "A neighbour setting changed during the check. Rerun the command")
+    if $edit then $file.check_file($path) end
+  end
+  if $add then
+    $grant = nil
+    $written = false
+    $updated = nil
+    try
+      $checkpoint("add.check")
+      if $timed_change then $grant = allow_action("grant", merge($entry, {seconds:$seconds})) end
+      $checkpoint("add.timed")
+      if $edit then $file.write_rule($path, $source, $after); $written = true end
+      $checkpoint("add.permanent")
+      if $mail_change then $updated = setting_put($row, $fields) end
+      $checkpoint("add.maild")
+      $now = mail_nodes()
+    catch $error
+      if $updated != nil then
+        try setting_put($updated, $row.fields) catch $err eprint("Restore chat_neighbours: " .. $err) end
+      end
+      if $written then
+        try $file.write_rule($path, $after, $source) catch $err eprint("Restore node.conf.mix: " .. $err) end
+      end
+      if $grant != nil then
+        try allow_action("revoke", {id:$grant.id}) catch $err eprint("Revoke " .. $grant.id .. ": " .. $err) end
+      end
+      raise("ADD", $error)
+    end
+    print("On " .. $node .. ": mix neighbour.mix add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
+    print("maild.nodes " .. json_encode(filter($now, fn($n) = $n.node == $node)[0]))
+    if $written then print("Before going back to an older noded, run mix neighbour.mix remove " .. $node .. " or that noded will fail to start.") end
+  else
+    if $mail_change then setting_put($row, $fields) end
+    $checkpoint("remove.maild")
+    if $timed_change then allow_action("revoke", {id:$timed.id}) end
+    $checkpoint("remove.timed")
+    if $edit then $file.write_rule($path, $source, $after) end
+    $checkpoint("remove.permanent")
+    print("maild already refuses " .. $node .. ". Any loaded permanent allow stays in noded until it starts again.")
+  end
+end

@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Invoked only by neighbour_test.mix on a scratch broker.
+$ops = require("neighbour_ops.mix")
+$action = args()[0]
+$node = args()[1]
+if $action == "set" then
+  send maild maild.props.set namespace=chat_neighbours merge=replace body={suffix:"example.com", chat_group:"mesh", neighbours:[]} timeout=2
+  print(json_encode($reply))
+  exit($rc)
+elif $action == "snapshot" then
+  send maild maild.props.get namespace=chat_neighbours timeout=2
+  if $rc != 0 then exit($rc) end
+  $settings = $reply
+  print(json_encode({settings:$settings, status:$ops.broker("noded.remote.status"), nodes:$ops.mail_nodes()}))
+  exit(0)
+end
+$stop = args()[3] ?? ""
+$opts = {"dry-run":args()[4] == "dry", transport:args()[5]}
+$cut = fn($step)
+  if $step == $stop then exit(79) end
+  if "error:" .. $step == $stop then raise("INJECTED", $step) end
+end
+$ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2],
+  dirname(realpath($0)) .. "/neighbour_probe.mix", $ops.mail_account, $cut)

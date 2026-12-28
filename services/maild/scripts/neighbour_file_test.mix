@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$file = require("neighbour_file.mix")
+$entry = {node:"beta", account:"maild", service:"maild", commands:["maild.peer.line"], note:"mail-neighbour ws-d2 2026-12-28", agent:"deny", transport:"ws-d2"}
+for $part in ["", "remote: {/*invalid*/}", "remote: {} # preserve\n", "remote: {allow: [ # keep é\n ]}",
+  'remote: {allow: [{node:"alpha", note:"literal [ ] # allow: }"}, # neighbour\n] }']
+  $text = "# example.com\nnode: alpha\nnoded: { # noded\n" .. replace($part, '\n', "\n") .. "\n}\n# tail\n"
+  $edited = nil
+  try
+    $edited = $file.edit_rule($text, $entry, true)
+  catch $error
+    if not contains($part, "invalid") then raise("FILE", $error) end
+  end
+  if contains($part, "invalid") then
+    if $edited != nil then raise("FILE", "Invalid configuration was edited") end
+  else
+    if $edited == $text then raise("FILE", "Missing allow") end
+    if $file.edit_rule($edited, $entry, false) != $text then raise("FILE", "Round trip changed unrelated bytes") end
+  end
+end
+print("Permanent allow insertion, removal, byte preservation and invalid-file refusal passed.")
