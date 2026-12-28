@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::net::IpAddr;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+
+use crate::{CertificateCheck, ConnectOutcome, ConnectRequest, CredentialKind, CredentialSource,
+    Descriptor, Endpoint, HostKeyIdentity, KnownHostsOptions, KnownHostsRef, PendingConnect, Provider,
+    ProviderError, Result, ReviewRequest, Session, SessionIdentity, Step, TrustBinding, TrustChallenge};
+
+use super::child::{Process, poll, poll_fd, retry};
+use super::session::SftpSession;
+
+const TOKEN: &str = "MIXD_SFTP_ASKPASS_TOKEN";
+const SOCKET: &str = "MIXD_SFTP_ASKPASS_SOCKET";
+const ASKPASS_MODE: &str = "MIXD_SFTP_ASKPASS";
+const MAX_CONFIG: usize = 64 * 1024;
+const MAX_PROMPT: usize = 2048;
+const MANAGED: &[&str] = &[
+    "-oControlPath=none", "-oControlMaster=no", "-oControlPersist=no", "-oBatchMode=no",
+    "-oFingerprintHash=sha256", "-oUpdateHostKeys=no", "-oKbdInteractiveAuthentication=no",
+    "-oPasswordAuthentication=no", "-oGSSAPIAuthentication=no", "-oHostbasedAuthentication=no",
+    "-oForwardAgent=no", "-oForwardX11=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
+    "-oVerifyHostKeyDNS=no", "-oVisualHostKey=no", "-oConnectionAttempts=1",
+    "-oServerAliveInterval=5", "-oServerAliveCountMax=2", "-T", "-a", "-x",
+];
+
+#[derive(Clone)]
+pub struct SftpProvider {
+    ssh: PathBuf,
+    helper: PathBuf,
+    config: Option<PathBuf>,
+    agent: Option<OsString>,
+}
+
+impl SftpProvider {
+    /// `helper` is the absolute path to mixd. The optional configuration and
+    /// agent socket come from the native host, never an operation or Bus call.
+    pub fn new(ssh: PathBuf, helper: PathBuf, config: Option<PathBuf>, agent: Option<OsString>) -> Result<Self> {
+        if !ssh.is_absolute() || !helper.is_absolute() || config.as_ref().is_some_and(|p| !p.is_absolute()) {
+            return Err(ProviderError::Argument);
+        }
+        Ok(Self { ssh, helper, config, agent })
+    }
+
+    /// Use the installed mixd executable and the session's configured SSH agent.
+    pub fn installed() -> Result<Self> {
+        Self::new(PathBuf::from("/usr/bin/ssh"), std::env::current_exe().map_err(|_| ProviderError::Unavailable)?,
+            None, std::env::var_os("SSH_AUTH_SOCK"))
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.ssh);
+        command.env_clear().env("LC_ALL", "C").env(ASKPASS_MODE, "1")
+            .env("SSH_ASKPASS_REQUIRE", "force").env("SSH_ASKPASS", &self.helper);
+        if let Some(config) = &self.config {
+            command.arg("-F").arg(config);
+        }
+        command
+    }
+
+    fn effective(&self, command: &mut Command, host: &str, step: &Step<'_>) -> Result<String> {
+        step.check()?;
+        let mut child = Process::spawn(command.args(["-G", "--", host]), false)?;
+        let result = (|| {
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = child.read(&mut buffer, step)?;
+                if n == 0 { break; }
+                if n > MAX_CONFIG - bytes.len() { return Err(ProviderError::Protocol); }
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            if !child.wait(step)?.success() { return Err(ProviderError::Argument); }
+            String::from_utf8(bytes).map_err(|_| ProviderError::Protocol)
+        })();
+        if matches!(result, Err(ProviderError::Cancelled | ProviderError::Timeout)) { child.drain(); }
+        result
+    }
+
+    fn check_jumps(&self, route: &str, step: &Step<'_>) -> Result<()> {
+        let hops: Vec<_> = route.split(',').collect();
+        if hops.len() > 8 { return Err(ProviderError::Unsupported); }
+        for hop in hops {
+            let (user, destination) = hop.rsplit_once('@').map_or((None, hop), |(u, h)| (Some(u), h));
+            let (host, port) = jump_destination(destination)?;
+            let mut command = self.command();
+            if let Some(user) = user {
+                if !safe_name(user) { return Err(ProviderError::Argument); }
+                command.args(["-l", user]);
+            }
+            if let Some(port) = port { command.args(["-p", port]); }
+            let config = self.effective(&mut command, host, step)?;
+            // OpenSSH does not propagate the destination's host verification
+            // or multiplexing options to its own ProxyJump subprocess.
+            if !matches!(field(&config, "stricthostkeychecking"), Some("true" | "yes" | "ask"))
+                || field(&config, "verifyhostkeydns").is_some_and(|v| v != "no" && v != "false")
+                || field(&config, "controlpath").is_some_and(|v| v != "none")
+                || field(&config, "proxycommand").is_some_and(|v| v != "none")
+                || field(&config, "proxyjump").is_some_and(|v| v != "none")
+            { return Err(ProviderError::TrustInvalid); }
+        }
+        Ok(())
+    }
+}
+
+struct Launch {
+    provider: SftpProvider,
+    host: String,
+    endpoint: Endpoint,
+    identity: SessionIdentity,
+    options: KnownHostsOptions,
+    request_options: KnownHostsOptions,
+    routed: bool,
+}
+
+impl Launch {
+    fn command(&self, enrol: bool) -> Command {
+        let mut command = self.provider.command();
+        command.args(MANAGED).args(["-l", &self.endpoint.user, "-p", &self.endpoint.port.to_string()]);
+        if let Some(alias) = &self.request_options.host_key_alias {
+            command.arg(format!("-oHostKeyAlias={alias}"));
+        }
+        if let Some(file) = &self.request_options.user_known_hosts_file {
+            // This option is parsed as a config line by OpenSSH.
+            command.arg(format!("-oUserKnownHostsFile=\"{}\"", file.to_string_lossy()));
+        }
+        if enrol {
+            command.args(["-oStrictHostKeyChecking=ask", "-oPreferredAuthentications=none",
+                "-oPubkeyAuthentication=no", "-oIdentityAgent=none"]);
+        } else {
+            command.args(["-oStrictHostKeyChecking=yes", "-oPreferredAuthentications=publickey", "-oPubkeyAuthentication=yes"]);
+            match self.identity.auth.kind {
+                CredentialKind::KeyFile => { command.args(["-oIdentitiesOnly=yes", "-oIdentityAgent=none"]); }
+                CredentialKind::AgentKey => { command.args(["-oIdentitiesOnly=no", "-oIdentityFile=none", "-oIdentityAgent=SSH_AUTH_SOCK"]); }
+                CredentialKind::Password => unreachable!("SSH password selection is rejected during connect"),
+            }
+        }
+        if (!enrol || self.routed) && let Some(agent) = &self.provider.agent {
+            command.env("SSH_AUTH_SOCK", agent);
+        }
+        command
+    }
+
+    fn start(&self, mut command: Command, step: &Step<'_>) -> Result<Process> {
+        step.check()?;
+        Process::spawn(command.args(["-s", "--", &self.host, "sftp"]), true)
+    }
+
+    fn working(self, step: &Step<'_>) -> Result<Box<dyn Session>> {
+        let process = self.start(self.command(false), step)?;
+        SftpSession::connect(process, self.identity, step).map(|session| Box::new(session) as Box<dyn Session>)
+    }
+}
+
+impl Provider for SftpProvider {
+    fn descriptor(&self) -> Descriptor {
+        Descriptor { scheme: "sftp", label: "SFTP", default_port: 22,
+            credential_kinds: &[CredentialKind::AgentKey, CredentialKind::KeyFile] }
+    }
+
+    fn connect(&self, request: &ConnectRequest<'_>, _: &dyn CredentialSource, step: &Step<'_>) -> Result<ConnectOutcome> {
+        if request.auth.kind == CredentialKind::Password { return Err(ProviderError::Unsupported); }
+        let host = request.auth.profile_ref.as_deref().unwrap_or(&request.endpoint.host);
+        if !safe_name(host) || !safe_name(&request.endpoint.user) || request.endpoint.port == 0 {
+            return Err(ProviderError::Argument);
+        }
+        let request_options = match request.trust {
+            Some(TrustBinding::KnownHosts(binding)) => binding.options.clone(),
+            Some(_) => return Err(ProviderError::TrustInvalid),
+            None => KnownHostsOptions::default(),
+        };
+        if request_options.host_key_alias.as_ref().is_some_and(|v| !safe_name(v))
+            || request_options.user_known_hosts_file.as_ref().is_some_and(|p| {
+                !p.is_absolute() || p.to_str().is_none_or(|s| s.contains(['\n', '\r', '"', '\\', '%', '$']))
+            })
+        { return Err(ProviderError::Argument); }
+
+        let mut launch = Launch {
+            provider: self.clone(), host: host.into(), endpoint: request.endpoint.clone(),
+            identity: SessionIdentity { scheme: "sftp", endpoint: request.endpoint.clone(), role: request.role,
+                auth: request.auth.clone(), credential: None, trust: request.trust.cloned() },
+            options: KnownHostsOptions::default(), request_options, routed: false,
+        };
+        let effective = self.effective(&mut launch.command(false), host, step)?;
+        let get = |key| field(&effective, key).ok_or(ProviderError::Protocol);
+        let hostname = get("hostname")?;
+        let user = get("user")?;
+        if !safe_name(hostname) || !safe_name(user) { return Err(ProviderError::Argument); }
+        launch.endpoint = Endpoint { host: hostname.into(), user: user.into(), port: get("port")?.parse().map_err(|_| ProviderError::Protocol)? };
+        launch.identity.endpoint = launch.endpoint.clone();
+        launch.options.host_key_alias = field(&effective, "hostkeyalias").map(str::to_owned);
+        launch.options.user_known_hosts_file = launch.request_options.user_known_hosts_file.clone();
+        if field(&effective, "proxycommand").is_some_and(|v| v != "none") { return Err(ProviderError::Unsupported); }
+        if let Some(route) = field(&effective, "proxyjump").filter(|v| *v != "none") {
+            self.check_jumps(route, step)?;
+            launch.routed = true;
+        }
+        let identity_files = fields(&effective, "identityfile").filter(|v| *v != "none").count();
+        match request.auth.kind {
+            CredentialKind::KeyFile if identity_files != 1 => return Err(ProviderError::AuthFailed),
+            CredentialKind::AgentKey if identity_files != 0 => return Err(ProviderError::AuthFailed),
+            _ => (),
+        }
+        if request.trust.is_some() {
+            return launch.working(step).map(ConnectOutcome::Connected);
+        }
+
+        // Probe in ask mode without a target credential. A peer OpenSSH
+        // already knows gives no prompt; the separate working launch is strict.
+        let listener = ChallengeSocket::new()?;
+        let mut command = launch.command(true);
+        command.env(TOKEN, &listener.token).env(SOCKET, &listener.path);
+        let mut process = launch.start(command, step)?;
+        match listener.challenge(&mut process, &launch, step) {
+            Ok(Some((stream, checked))) => {
+                let challenge = TrustChallenge::HostKey(checked.identity.clone());
+                Ok(ConnectOutcome::Waiting { challenge, pending: Box::new(Pending { process, stream, checked, launch, _listener: listener }) })
+            }
+            Ok(None) => {
+                drop(process);
+                launch.working(step).map(ConnectOutcome::Connected)
+            }
+            Err(error) => {
+                if matches!(error, ProviderError::Cancelled | ProviderError::Timeout) { process.drain(); }
+                Err(error)
+            }
+        }
+    }
+
+    fn review(&self, _: &ReviewRequest<'_>, _: &Step<'_>) -> Result<CertificateCheck> {
+        Err(ProviderError::Unsupported)
+    }
+}
+
+fn safe_name(value: &str) -> bool {
+    !value.starts_with('-') && (1..=192).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:%".contains(&b))
+}
+
+fn jump_destination(value: &str) -> Result<(&str, Option<&str>)> {
+    let (host, port) = if let Some(bracketed) = value.strip_prefix('[') {
+        let (host, rest) = bracketed.split_once(']').ok_or(ProviderError::Argument)?;
+        (host, if rest.is_empty() { None } else { Some(rest.strip_prefix(':').ok_or(ProviderError::Argument)?) })
+    } else {
+        value.split_once(':').map_or((value, None), |(h, p)| (h, Some(p)))
+    };
+    if !safe_name(host) || port.is_some_and(|p| p.parse::<u16>().ok().is_none_or(|p| p == 0)) {
+        return Err(ProviderError::Argument);
+    }
+    Ok((host, port))
+}
+
+fn fields<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    text.lines().filter_map(move |line| line.split_once(' ').filter(|(key, _)| *key == name).map(|(_, value)| value))
+}
+
+fn field<'a>(text: &'a str, name: &'a str) -> Option<&'a str> {
+    fields(text, name).next()
+}
+
+pub(super) fn failure(process: &Process) -> ProviderError {
+    let text = String::from_utf8_lossy(process.diagnostics());
+    if text.contains("REVOKED HOST KEY DETECTED") || text.contains("WARNING: REVOKED HOST KEY") {
+        ProviderError::TrustRevoked
+    } else if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        ProviderError::TrustChanged
+    } else if text.contains("Host key verification failed") {
+        ProviderError::TrustInvalid
+    } else if text.contains("Permission denied") || text.contains("passphrase") || text.contains("signing failed") {
+        ProviderError::AuthFailed
+    } else {
+        ProviderError::Disconnected
+    }
+}
+
+struct ChallengeSocket {
+    listener: UnixListener,
+    path: PathBuf,
+    directory: PathBuf,
+    token: String,
+}
+
+impl ChallengeSocket {
+    fn new() -> Result<Self> {
+        let mut random = [0; 48];
+        File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|_| ProviderError::Unavailable)?;
+        let name = random[..16].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let directory = Path::new("/tmp").join(format!("mixd-sftp-{name}"));
+        fs::DirBuilder::new().mode(0o700).create(&directory).map_err(|_| ProviderError::Io)?;
+        let path = directory.join("ask");
+        let listener = UnixListener::bind(&path).and_then(|listener| {
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        });
+        match listener {
+            Ok(listener) => Ok(Self { listener, path, directory, token: STANDARD_NO_PAD.encode(&random[16..]) }),
+            Err(_) => {
+                let _ = fs::remove_file(&path);
+                let _ = fs::remove_dir(&directory);
+                Err(ProviderError::Io)
+            }
+        }
+    }
+
+    fn challenge(&self, process: &mut Process, launch: &Launch, step: &Step<'_>) -> Result<Option<(UnixStream, CheckedPrompt)>> {
+        loop {
+            step.check()?;
+            process.drain_error()?;
+            match self.listener.accept() {
+                Ok((mut stream, _)) => {
+                    // The helper is a direct child of the expected OpenSSH
+                    // process. A proxy/jump prompt must never reach the dialog.
+                    if peer_parent(&stream) != Some(process.leader.pid()) { continue; }
+                    stream.set_nonblocking(true).map_err(|_| ProviderError::Io)?;
+                    let mut data = [0; MAX_PROMPT];
+                    let n = receive_prompt(&mut stream, &mut data, step)?;
+                    let input = std::str::from_utf8(&data[..n]).map_err(|_| ProviderError::Protocol)?;
+                    let (token, prompt) = input.split_once('\n').ok_or(ProviderError::Protocol)?;
+                    if token != self.token { continue; }
+                    let checked = checked_prompt(prompt, launch)?;
+                    return Ok(Some((stream, checked)));
+                }
+                Err(error) if retry(&error) => {
+                    if process.exited()? {
+                        process.wait(step)?;
+                        return match failure(process) {
+                            ProviderError::AuthFailed => Ok(None),
+                            other => Err(other),
+                        };
+                    }
+                    process.pause(Some((self.listener.as_raw_fd(), libc::POLLIN)), step)?;
+                }
+                Err(_) => return Err(ProviderError::Io),
+            }
+        }
+    }
+}
+
+impl Drop for ChallengeSocket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+fn peer_parent(stream: &UnixStream) -> Option<libc::pid_t> {
+    let mut peer = std::mem::MaybeUninit::<libc::ucred>::zeroed();
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, peer.as_mut_ptr().cast(), &mut size) };
+    if rc != 0 || size as usize != std::mem::size_of::<libc::ucred>() { return None; }
+    let peer = unsafe { peer.assume_init() };
+    if peer.pid <= 0 || peer.uid != unsafe { libc::geteuid() } { return None; }
+    let stat = fs::read_to_string(format!("/proc/{}/stat", peer.pid)).ok()?;
+    // comm is parenthesised and can contain spaces and parentheses.
+    stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(1)?.parse().ok()
+}
+
+fn receive_prompt(stream: &mut UnixStream, data: &mut [u8], step: &Step<'_>) -> Result<usize> {
+    let mut n = 0;
+    while n < data.len() {
+        step.check()?;
+        match stream.read(&mut data[n..]) {
+            Ok(0) => return Ok(n),
+            Ok(read) => n += read,
+            Err(error) if retry(&error) => poll(&mut [poll_fd(stream.as_raw_fd(), libc::POLLIN)], step)?,
+            Err(_) => return Err(ProviderError::Protocol),
+        }
+    }
+    Err(ProviderError::Protocol)
+}
+
+struct CheckedPrompt {
+    identity: HostKeyIdentity,
+    answer: String,
+}
+
+fn host_port(host: &str, port: u16) -> String {
+    if port == 22 { host.to_owned() } else { format!("[{host}]:{port}") }
+}
+
+fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
+    let endpoint = &launch.endpoint;
+    let expected = launch.options.host_key_alias.clone().unwrap_or_else(|| host_port(&endpoint.host, endpoint.port));
+    let mut lines = prompt.split('\n');
+    let line = lines.next().and_then(|line| line.strip_prefix("The authenticity of host '"))
+        .and_then(|line| line.strip_suffix(")' can't be established.")).ok_or(ProviderError::Protocol)?;
+    let (host, ip) = line.split_once(" (").ok_or(ProviderError::Protocol)?;
+    if host != expected { return Err(ProviderError::Protocol); }
+    if launch.routed {
+        if ip != "<no hostip for proxy command>" { return Err(ProviderError::Protocol); }
+    } else {
+        let address = if endpoint.port == 22 { Some(ip) } else {
+            ip.strip_prefix('[').and_then(|ip| ip.strip_suffix(&format!("]:{}", endpoint.port)))
+        }.ok_or(ProviderError::Protocol)?;
+        let ip = address.parse::<IpAddr>().map_err(|_| ProviderError::Protocol)?;
+        if endpoint.host.parse::<IpAddr>().is_ok_and(|expected| expected != ip) { return Err(ProviderError::Protocol); }
+    }
+    let (kind, fingerprint) = lines.next().and_then(|line| line.split_once(" key fingerprint is: SHA256:"))
+        .ok_or(ProviderError::Protocol)?;
+    let key_type = match kind {
+        "ED25519" => "ssh-ed25519", "RSA" => "ssh-rsa", "ECDSA" => "ecdsa",
+        "ED25519-SK" => "sk-ssh-ed25519@openssh.com", "ECDSA-SK" => "sk-ecdsa",
+        _ => return Err(ProviderError::Protocol),
+    };
+    if !matches!(lines.next(), Some("This key is not known by any other names."))
+        || !matches!(lines.next(), Some("Are you sure you want to continue connecting (yes/no/[fingerprint])? "))
+        || lines.next().is_some() || fingerprint.len() != 43
+    { return Err(ProviderError::Protocol); }
+    let fingerprint_sha256 = STANDARD_NO_PAD.decode(fingerprint).map_err(|_| ProviderError::Protocol)?
+        .try_into().map_err(|_| ProviderError::Protocol)?;
+    Ok(CheckedPrompt { identity: HostKeyIdentity { key_type: key_type.into(), fingerprint_sha256 }, answer: format!("SHA256:{fingerprint}\n") })
+}
+
+struct Pending {
+    process: Process,
+    stream: UnixStream,
+    checked: CheckedPrompt,
+    launch: Launch,
+    _listener: ChallengeSocket,
+}
+
+impl PendingConnect for Pending {
+    fn accept(self: Box<Self>, _: &dyn CredentialSource, step: &Step<'_>) -> Result<Box<dyn Session>> {
+        let Self { mut process, mut stream, checked, mut launch, _listener } = *self;
+        let answer = (|| {
+            let mut data = checked.answer.as_bytes();
+            while !data.is_empty() {
+                step.check()?;
+                match stream.write(data) {
+                    Ok(0) => return Err(ProviderError::Disconnected),
+                    Ok(n) => data = &data[n..],
+                    Err(error) if retry(&error) => poll(&mut [poll_fd(stream.as_raw_fd(), libc::POLLOUT)], step)?,
+                    Err(_) => return Err(ProviderError::Disconnected),
+                }
+            }
+            drop(stream);
+            process.wait(step)?;
+            match failure(&process) {
+                ProviderError::AuthFailed => Ok(()),
+                other => Err(other),
+            }
+        })();
+        if matches!(answer, Err(ProviderError::Cancelled | ProviderError::Timeout)) { process.drain(); }
+        answer?;
+        launch.identity.trust = Some(TrustBinding::KnownHosts(KnownHostsRef { options: launch.options.clone(), accepted_key: checked.identity }));
+        launch.working(step)
+    }
+}
+
+/// Native mixd entry point. OpenSSH execs the existing binary with the prompt
+/// as its sole argument. A marked invocation is never dispatched as Mix code.
+pub fn askpass(args: &[OsString]) -> Option<bool> {
+    if std::env::var_os(ASKPASS_MODE).as_deref() != Some(OsStr::new("1")) { return None; }
+    Some(askpass_reply(args).is_some())
+}
+
+fn askpass_reply(args: &[OsString]) -> Option<()> {
+    let [_, prompt] = args else { return None; };
+    let prompt = prompt.to_str()?;
+    let token = std::env::var(TOKEN).ok()?;
+    if prompt.len() + token.len() + 1 >= MAX_PROMPT || token.len() != 43 { return None; }
+    let mut stream = UnixStream::connect(std::env::var_os(SOCKET)?).ok()?;
+    // The parent owns the challenge expiry and closes the socket on drop.
+    stream.set_read_timeout(Some(Duration::from_secs(120))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
+    stream.write_all(token.as_bytes()).ok()?;
+    stream.write_all(b"\n").ok()?;
+    stream.write_all(prompt.as_bytes()).ok()?;
+    stream.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut reply = Vec::new();
+    stream.take(52).read_to_end(&mut reply).ok()?;
+    let fp = reply.strip_prefix(b"SHA256:")?.strip_suffix(b"\n")?;
+    if fp.len() != 43 || STANDARD_NO_PAD.decode(fp).ok()?.len() != 32 { return None; }
+    std::io::stdout().write_all(&reply).ok()
+}

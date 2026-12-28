@@ -32,8 +32,6 @@ pub use trust::*;
 /// let _provider = FakeProvider::new("example-protocol");
 /// ```
 pub mod fake;
-// The codec is exercised independently until the provider has an enrolment seam.
-#[cfg(test)]
-mod sftp;
+pub mod sftp;
 #[cfg(test)]
 mod tests;

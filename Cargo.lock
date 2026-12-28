@@ -6494,6 +6494,7 @@ dependencies = [
  "monitord",
  "noded",
  "paths",
+ "remote",
  "serde_json",
  "settingsd",
  "webd",
@@ -8803,6 +8804,7 @@ version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "datetime",
+ "libc",
  "serde",
  "serde_json",
  "zeroize",

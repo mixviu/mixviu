@@ -455,4 +455,11 @@ impl<T> Requests<T> {
     }
 }
 
+mod child;
+mod connect;
+mod session;
+
+pub use connect::{SftpProvider, askpass};
+
+#[cfg(test)]
 mod tests;
