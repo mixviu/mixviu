@@ -56,6 +56,7 @@ outage is reported as a D-Bus failure. See the [store contract](../secret/README
 D-Bus Lock returns an empty list for a key-file collection. Passphrase
 collections forward Lock to the store. When a call encounters a recoverable
 storage fault, the face tries unlock once before repeating the call.
+An item change may have been made even if the call times out.
 
 The face sends property invalidations with names only and reads properties
 from the store on demand. A full property read returns one error on a store

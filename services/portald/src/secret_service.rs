@@ -18,7 +18,7 @@ use std::{
 use bus::native_client::{BrokerUnit, NodedClient, VerifiedConnection};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Mutex, RwLock, watch},
+    sync::{Mutex, Notify, RwLock, oneshot, watch},
     time::Instant,
 };
 use zbus::{Connection, message::Header, zvariant::OwnedObjectPath};
@@ -33,6 +33,9 @@ const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const TIMEOUT: Duration = Duration::from_secs(2);
+const READ_BUDGET: Duration = Duration::from_secs(5);
+const WRITE_BUDGET: Duration = Duration::from_secs(20);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 type Result<T> = std::result::Result<T, Error>;
 type Paths = Vec<OwnedObjectPath>;
@@ -46,6 +49,7 @@ enum Error {
     PromptUnavailable(String),
     Recoverable(String),
     Timeout,
+    Stalled,
     // The standard D-Bus errors carry only fixed diagnostics.
     Dbus(zbus::fdo::Error),
 }
@@ -56,7 +60,7 @@ impl zbus::DBusError for Error {
             Self::IsLocked(_) => "org.freedesktop.Secret.Error.IsLocked",
             Self::NoSuchObject(_) => "org.freedesktop.Secret.Error.NoSuchObject",
             Self::NoSession(_) => "org.freedesktop.Secret.Error.NoSession",
-            Self::PromptUnavailable(_) | Self::Recoverable(_) | Self::Timeout => {
+            Self::PromptUnavailable(_) | Self::Recoverable(_) | Self::Timeout | Self::Stalled => {
                 "org.freedesktop.DBus.Error.Failed"
             }
             Self::Dbus(error) => return error.name(),
@@ -72,6 +76,7 @@ impl zbus::DBusError for Error {
             | Self::PromptUnavailable(hint)
             | Self::Recoverable(hint) => Some(hint),
             Self::Timeout => Some("The Secret Service call timed out."),
+            Self::Stalled => Some("The login collection service is unavailable."),
             Self::Dbus(error) => error.description(),
         }
     }
@@ -176,16 +181,81 @@ struct Face {
     stalled: watch::Sender<bool>,
     recovered: AtomicU64,
     recovery: Mutex<Option<(Instant, Error)>>,
-    // A completion can arrive before Unlock returns its prompt ID. Only
-    // prompt-producing Unlocks and prompt event settlement share this lock.
+    // Only one explicit Unlock can have an early prompt completion.
     prompt_order: Mutex<()>,
+    prompt_epoch: AtomicU64,
     objects: Mutex<objects::Objects>,
+    calls: std::sync::Mutex<Calls>,
+    calls_drained: Notify,
+    background: std::sync::Mutex<tokio::task::JoinSet<()>>,
 }
 
-async fn bounded<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(Duration::from_secs(5), call)
+#[derive(Default)]
+struct Calls {
+    total: usize,
+    senders: HashMap<String, usize>,
+    stopping: bool,
+}
+
+struct CallSlot(Arc<Face>, String);
+
+impl Drop for CallSlot {
+    fn drop(&mut self) {
+        let mut calls = self.0.calls.lock().unwrap();
+        let sender = calls.senders.get_mut(&self.1).unwrap();
+        *sender -= 1;
+        if *sender == 0 {
+            calls.senders.remove(&self.1);
+        }
+        calls.total -= 1;
+        if calls.total == 0 {
+            self.0.calls_drained.notify_one();
+        }
+    }
+}
+
+enum Undo {
+    None,
+    Session(OwnedObjectPath),
+    Prompt(OwnedObjectPath),
+}
+
+async fn bounded<T: Send + 'static>(
+    face: Arc<Face>,
+    conn: Connection,
+    who: String,
+    budget: Duration,
+    call: impl Future<Output = Result<T>> + Send + 'static,
+    undo: impl FnOnce(&T) -> Undo + Send + 'static,
+) -> Result<T> {
+    let slot = face.call_slot(&who)?;
+    let (send, reply) = oneshot::channel();
+    let (accept, accepted) = oneshot::channel();
+    tokio::spawn(async move {
+        let _slot = slot;
+        let result = call.await;
+        let undo = result.as_ref().map_or(Undo::None, undo);
+        if send.send(result).is_ok() && accepted.await.is_ok() {
+            return;
+        }
+        match undo {
+            Undo::None => {}
+            Undo::Session(path) => {
+                let _ = face.close_session(&conn, &who, &path).await;
+            }
+            Undo::Prompt(path) => {
+                if let Some(id) = path.as_str().strip_prefix(ROOT).and_then(|s| s.strip_prefix("/prompt/")) {
+                    face.dismiss_where(&conn, |prompt, pending| prompt == id && pending.owner == who, true).await;
+                }
+            }
+        }
+    });
+    let result = tokio::time::timeout(budget, reply)
         .await
         .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::unavailable())?;
+    let _ = accept.send(());
+    result
 }
 
 fn recoverable(code: &Value) -> bool {
@@ -206,8 +276,44 @@ impl Face {
             recovered: AtomicU64::new(0),
             recovery: Mutex::default(),
             prompt_order: Mutex::default(),
+            prompt_epoch: AtomicU64::new(0),
             objects: Mutex::default(),
+            calls: std::sync::Mutex::default(),
+            calls_drained: Notify::new(),
+            background: std::sync::Mutex::default(),
         }
+    }
+
+    fn call_slot(self: &Arc<Self>, who: &str) -> Result<CallSlot> {
+        let mut calls = self.calls.lock().unwrap();
+        if calls.stopping || calls.total >= 64 || calls.senders.get(who).copied().unwrap_or(0) >= 8 {
+            return Err(Error::failed("The Secret Service call limit was reached."));
+        }
+        calls.total += 1;
+        *calls.senders.entry(who.to_owned()).or_default() += 1;
+        Ok(CallSlot(self.clone(), who.to_owned()))
+    }
+
+    async fn drain_calls(&self) {
+        self.calls.lock().unwrap().stopping = true;
+        loop {
+            let drained = self.calls_drained.notified();
+            if self.calls.lock().unwrap().total == 0 {
+                return;
+            }
+            drained.await;
+        }
+    }
+
+    fn finish_in_background(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut background = self.background.lock().unwrap();
+        while background.try_join_next().is_some() {}
+        background.spawn(task);
+    }
+
+    async fn drain_background(&self) {
+        let mut background = std::mem::take(&mut *self.background.lock().unwrap());
+        while background.join_next().await.is_some() {}
     }
 
     fn check_store_binding(&self, props: &Value) -> Result<()> {
@@ -264,8 +370,11 @@ impl Face {
 
     async fn store_request(&self, command: &str, bytes: &str, probe: bool) -> Result<Json> {
         let mut stalled = self.stalled.subscribe();
-        if !probe && *stalled.borrow_and_update() {
-            return Err(Error::unavailable());
+        let cancel = command == "secret.prompt.cancel";
+        let unlock = command == "secret.unlock";
+        let write = matches!(command, "secret.item.create" | "secret.item.set" | "secret.item.delete");
+        if !probe && !cancel && *stalled.borrow_and_update() {
+            return Err(Error::Stalled);
         }
         let props = command == "secret.props.get";
         if !props && self.require_store_binding && !self.store_binding.load(Ordering::Acquire) {
@@ -273,16 +382,38 @@ impl Face {
                 "The login collection has not verified its broker unit.",
             ));
         }
-        let result = tokio::select! {
-            biased;
-            _ = stalled.changed(), if !probe => return Err(Error::unavailable()),
-            result = self.broker("secret", command, bytes) => result,
+        let link = self.bus.read().await.clone().ok_or_else(Error::unavailable)?;
+        let client = link.client();
+        let headers = BTreeMap::new();
+        let limit = if write { WRITE_TIMEOUT } else { TIMEOUT };
+        let result = if unlock {
+            // Retain the one reply that can carry a prompt even after the RPC
+            // deadline. The store scopes prompts to this verified connection.
+            let request = rpc_within(client, "secret", command, &headers, bytes, Duration::from_secs(120));
+            tokio::pin!(request);
+            match tokio::time::timeout(limit, &mut request).await {
+                Ok(result) => result,
+                Err(_) => {
+                    self.mark_stalled();
+                    if let Ok((0, reply)) = request.await
+                        && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
+                    {
+                        let request: Json = serde_json::from_str(bytes).map(Json).map_err(|_| Error::invalid())?;
+                        let cancel = Zeroizing::new(json!({"prompt":id,"on_behalf_of":request.0["on_behalf_of"]}).to_string());
+                        let _ = rpc(client, "secret", "secret.prompt.cancel", &headers, &cancel).await;
+                    }
+                    return Err(Error::Timeout);
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = stalled.changed(), if !probe && !cancel && !write => return Err(Error::Stalled),
+                result = rpc_within(client, "secret", command, &headers, bytes, limit) => result,
+            }
         };
         if matches!(result, Err(Error::Timeout)) {
-            self.stalled.send_if_modified(|stalled| {
-                let was_stalled = std::mem::replace(stalled, true);
-                !was_stalled
-            });
+            self.mark_stalled();
         }
         let (rc, reply) = result?;
         if rc == 0 {
@@ -305,6 +436,10 @@ impl Face {
             _ if recoverable(&reply.0["error"]) => Error::Recoverable(hint.into()),
             _ => Error::failed(hint),
         })
+    }
+
+    fn mark_stalled(&self) {
+        self.stalled.send_if_modified(|stalled| !std::mem::replace(stalled, true));
     }
 
     async fn recover(&self, who: &str, sequence: u64) -> Result<()> {
@@ -333,8 +468,11 @@ impl Face {
         *recovery = result
             .as_ref()
             .err()
+            .filter(|error| !matches!(error, Error::Stalled | Error::Timeout))
             .map(|error: &Error| (Instant::now(), error.clone()));
-        self.recovered.fetch_add(1, Ordering::Release);
+        if result.is_ok() || recovery.is_some() {
+            self.recovered.fetch_add(1, Ordering::Release);
+        }
         result
     }
 
@@ -352,25 +490,21 @@ impl Face {
         }
     }
 
-    async fn ready<'a>(&self, header: &'a Header<'_>, conn: &Connection) -> Result<&'a str> {
+    async fn ready<'a>(&self, who: &'a str, conn: &Connection) -> Result<&'a str> {
         if !self.owned.load(Ordering::Acquire) {
             return Err(Error::unavailable());
         }
-        let name = header.sender().ok_or_else(Error::invalid)?;
-        let dbus = zbus::fdo::DBusProxy::new(conn)
-            .await
-            .map_err(|_| Error::unavailable())?;
-        let uid = dbus
-            .get_connection_unix_user(name.clone().into())
-            .await
-            .map_err(|_| Error::unavailable())?;
+        let name = zbus::names::BusName::try_from(who).map_err(|_| Error::invalid())?;
+        let uid = tokio::time::timeout(TIMEOUT, async {
+            zbus::fdo::DBusProxy::new(conn).await?.get_connection_unix_user(name).await
+        }).await.map_err(|_| Error::Timeout)?.map_err(|_| Error::unavailable())?;
         // SAFETY: geteuid takes no arguments.
         if uid != unsafe { libc::geteuid() } {
             return Err(Error::Dbus(zbus::fdo::Error::AccessDenied(
                 "The caller must be the desk user.".into(),
             )));
         }
-        sender(header)
+        Ok(who)
     }
 
     async fn search(&self, who: &str, attributes: Value) -> Result<(Vec<String>, Vec<String>)> {
@@ -410,9 +544,20 @@ async fn rpc(
     headers: &BTreeMap<String, String>,
     body: &str,
 ) -> Result<(u8, Json)> {
+    rpc_within(client, service, command, headers, body, TIMEOUT).await
+}
+
+async fn rpc_within(
+    client: &NodedClient,
+    service: &str,
+    command: &str,
+    headers: &BTreeMap<String, String>,
+    body: &str,
+    limit: Duration,
+) -> Result<(u8, Json)> {
     let result = tokio::time::timeout(
-        TIMEOUT,
-        client.call_with_headers_raw_within(service, command, headers, body, TIMEOUT),
+        limit,
+        client.call_with_headers_raw_within(service, command, headers, body, limit),
     )
     .await
     .map_err(|_| Error::Timeout)?;

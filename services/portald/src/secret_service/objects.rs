@@ -27,11 +27,18 @@ pub(super) struct Pending {
     pub deadline: Instant,
 }
 
+pub(super) struct Done {
+    pub dismissed: bool,
+    pub unlocked: Vec<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Objects {
     pub items: BTreeSet<String>,
     pub sessions: HashMap<OwnedObjectPath, Session>,
     pub prompts: HashMap<String, Pending>,
+    pub early: Option<HashMap<String, Done>>,
+    pub item_revision: u64,
     pub serial: u64,
     owners: HashMap<String, std::sync::Weak<AtomicBool>>,
 }
@@ -156,13 +163,21 @@ impl Objects {
         conn: &Connection,
         previous: &BTreeSet<String>,
         next: BTreeSet<String>,
+        signal: bool,
     ) -> Result<()> {
         let missing: Vec<_> = previous.difference(&next).cloned().collect();
         for id in missing {
+            if signal && self.items.contains(&id) {
+                item_signal(conn, "ItemDeleted", &id).await?;
+            }
             self.remove_item(conn, &id).await?;
         }
         for id in next {
+            let added = !self.items.contains(&id);
             self.add_item(face, conn, &id).await?;
+            if signal && added {
+                item_signal(conn, "ItemCreated", &id).await?;
+            }
         }
         Ok(())
     }
@@ -195,61 +210,99 @@ impl Objects {
         Ok(p)
     }
 
-    pub async fn complete(
+}
+
+pub(super) async fn item_signal(conn: &Connection, signal: &str, id: &str) -> Result<()> {
+    let p = item_path(id);
+    for collection in [LOGIN, DEFAULT] {
+        conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(&p,))
+            .await
+            .map_err(internal)?;
+    }
+    Ok(())
+}
+
+impl Face {
+    pub async fn settle_done(self: &Arc<Self>, conn: &Connection, id: &str, pending: Pending, done: Done) {
+        let mut paths = Vec::new();
+        let mut dismissed = done.dismissed;
+        if !dismissed {
+            let mut objects = self.objects.lock().await;
+            for item in done.unlocked {
+                if objects.add_item(self, conn, &item).await.is_err() {
+                    dismissed = true;
+                    paths.clear();
+                    break;
+                }
+                paths.push(item_path(&item));
+            }
+        }
+        let _ = self.finish_prompt(conn, id, pending, dismissed, paths, false).await;
+    }
+
+    pub async fn close_session(&self, conn: &Connection, who: &str, path: &OwnedObjectPath) -> Result<()> {
+        let mut objects = self.objects.lock().await;
+        objects.cipher(who, path)?;
+        conn.object_server().remove::<interfaces::SessionObject, _>(path).await.map_err(internal)?;
+        objects.sessions.remove(path);
+        Ok(())
+    }
+
+    async fn complete(
         conn: &Connection,
         id: &str,
-        pending: Pending,
+        who: &str,
         dismissed: bool,
         unlocked: Paths,
     ) -> Result<()> {
         let p = prompt_path(id);
-        let destination = UniqueName::try_from(pending.owner).map_err(|_| Error::invalid())?;
-        let signal = conn
-            .emit_signal(
-                Some(destination),
-                &p,
-                PROMPT,
-                "Completed",
-                &(dismissed, Variant::new(unlocked)),
-            )
-            .await;
-        let remove = conn
-            .object_server()
-            .remove::<interfaces::Prompt, _>(&p)
-            .await;
-        signal.and(remove.map(|_| ())).map_err(internal)
+        let destination = UniqueName::try_from(who).map_err(|_| Error::invalid())?;
+        let body = (dismissed, Variant::new(unlocked));
+        // Never cancel an in-progress write or retry a successful one. Once
+        // claimed, a prompt has exactly one task responsible for its signal.
+        while !conn.is_closed() {
+            if conn.emit_signal(Some(destination.clone()), &p, PROMPT, "Completed", &body).await.is_ok() {
+                break;
+            }
+            let alive = tokio::time::timeout(TIMEOUT, async {
+                zbus::fdo::DBusProxy::new(conn).await?.name_has_owner(destination.clone().into()).await
+            }).await;
+            if matches!(alive, Ok(Ok(false))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        conn.object_server().remove::<interfaces::Prompt, _>(&p).await.map_err(internal)?;
+        Ok(())
     }
-}
 
-impl Face {
+    pub async fn finish_prompt(&self, conn: &Connection, id: &str, pending: Pending, dismissed: bool, unlocked: Paths, cancel_remote: bool) -> Result<()> {
+        let cancel = async {
+            if cancel_remote {
+                self.store_direct(&pending.owner, "secret.prompt.cancel", json!({"prompt":id}), true).await?;
+            }
+            Ok(())
+        };
+        let (signal, cancelled) = tokio::join!(Self::complete(conn, id, &pending.owner, dismissed, unlocked), cancel);
+        signal.and(cancelled)
+    }
+
     pub async fn dismiss_where(
         &self,
         conn: &Connection,
-        predicate: impl Fn(&Pending) -> bool,
+        predicate: impl Fn(&str, &Pending) -> bool,
         cancel_remote: bool,
     ) {
-        let matching = {
-            let mut objects = self.objects.lock().await;
-            let ids: Vec<_> = objects
-                .prompts
-                .iter()
-                .filter(|(_, p)| predicate(p))
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| objects.prompts.remove(&id).map(|p| (id, p)))
-                .collect::<Vec<_>>()
-        };
+        let matching = self.take_prompts(predicate).await;
         futures_util::future::join_all(matching.into_iter().map(|(id, pending)| async move {
-            let owner = pending.owner.clone();
-            let _ = Objects::complete(conn, &id, pending, true, Vec::new()).await;
-            if cancel_remote {
-                let _ = self
-                    .store_direct(&owner, "secret.prompt.cancel", json!({"prompt":id}), true)
-                    .await;
-            }
+            let _ = self.finish_prompt(conn, &id, pending, true, Vec::new(), cancel_remote).await;
         }))
         .await;
+    }
+
+    pub async fn take_prompts(&self, predicate: impl Fn(&str, &Pending) -> bool) -> Vec<(String, Pending)> {
+        let mut objects = self.objects.lock().await;
+        objects.prompts.extract_if(|id, prompt| predicate(id, prompt)).collect()
     }
 }
 
