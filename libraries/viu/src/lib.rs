@@ -80,6 +80,7 @@ pub mod terminal;
 pub mod thumbnail;
 pub mod timers;
 pub mod tree_table;
+mod drag_label;
 pub mod view;
 mod widget_rects;
 pub mod widgets;

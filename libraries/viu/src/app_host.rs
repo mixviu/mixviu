@@ -70,6 +70,7 @@ struct Host {
     paste_waits: std::collections::VecDeque<String>,
     paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
+    file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
     selection_waits: BTreeMap<u64, SelectionWait>,
     platform_results: std::collections::VecDeque<Value>,
@@ -897,10 +898,17 @@ impl eframe::App for Host {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.frame(ui);
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source);
+        }
     }
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        for outcome in self.file_drag.iter().flat_map(|s| s.outcomes()).collect::<Vec<_>>() {
+            let result = if outcome.dropped { "dropped" } else { "cancelled" };
+            self.dispatch("viu.files.drag_ended".into(), json!({"result":result,"paths":outcome.paths}), BTreeMap::new(), None);
+        }
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -2881,6 +2889,7 @@ fn create_with_theme(
         paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
+        file_drag: None,
         selection_sequence: 0,
         selection_waits: BTreeMap::new(),
         platform_results: Default::default(),
@@ -3511,7 +3520,11 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            use raw_window_handle::HasDisplayHandle;
+            use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+            if let (Ok(display), Ok(window)) = (cc.display_handle(), cc.window_handle()) {
+                // SAFETY: the host joins the worker before eframe drops the window.
+                host.file_drag = unsafe { toolkit::file_drag::Source::new(display.as_raw(), window.as_raw(), wake.clone()) };
+            }
             // SAFETY: eframe keeps its display alive until after Host drops,
             // matching the pinned gold window/selection-worker ownership.
             if host.native_selection {
