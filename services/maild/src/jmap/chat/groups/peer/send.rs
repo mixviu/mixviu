@@ -2,6 +2,33 @@
 
 use super::*;
 
+fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)> {
+    let copies = reply["to"].as_array()?;
+    if reply["revision"] != 0 || copies.len() != 1 || copies[0]["key"] != key {
+        return None;
+    }
+    match (copies[0]["state"].as_str()?, copies[0]["reason"].as_str()?) {
+        ("filed", "ok") => Some(("filed", "ok")),
+        ("gone", "gone") => Some(("gone", "gone")),
+        ("dropped", "tooLarge") => Some(("dropped", "tooLarge")),
+        ("dropped", "notAllowed") => Some(("later", "notAllowed")),
+        ("later", reason) => ["later", "notAllowed", "locked", "unknown", "changed", "mailboxFull", "rate"]
+            .into_iter().find(|code| *code == reason).map(|code| ("later", code)),
+        _ => None,
+    }
+}
+
+fn refusal(command: &str, message: &str) -> &'static str {
+    match message {
+        "unavailable" if command == "maild.peer.person" => "unavailable",
+        "rate" => "rate",
+        "later" | "remote_work_limit" => "later",
+        "notAllowed" | "service" | "account" | "policy" | "allow" | "notNeighbour"
+            | "remoteOnly" | "remote_not_allowed" => "notAllowed",
+        _ => "update",
+    }
+}
+
 impl Home {
     pub(super) fn call_peer(
         &self,
@@ -9,20 +36,29 @@ impl Home {
         command: &str,
         body: Value,
     ) -> Result<Value, &'static str> {
-        let answer = self.exchange(node, command, body);
+        let key = body["to"][0].as_str().unwrap_or_default().to_owned();
+        let person_address = body["address"].as_str().unwrap_or_default().to_owned();
+        let answer = self.exchange(node, command, body).and_then(|value| {
+            let valid = match command {
+                "maild.peer.line" => line_answer(&value, &key).is_some(),
+                "maild.peer.person" => serde_json::from_value::<Person>(json!({
+                    "key":value["key"], "email":person_address, "name":value["name"]
+                }))
+                .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
+                "maild.peer.hello" => value["allowed"] == true,
+                _ => false,
+            };
+            if valid { Ok(value) } else { Err("update") }
+        });
         self.contact(node, None, answer.as_ref().err().copied());
         if let Err(code) = &answer {
             self.history(node, command, code);
         }
         if let Ok(value) = &answer
-            && let Some(state) = value["to"][0]["state"].as_str()
+            && let Some((state, reason)) = line_answer(value, &key)
             && state != "filed"
         {
-            self.history(
-                node,
-                command,
-                value["to"][0]["reason"].as_str().unwrap_or(state),
-            );
+            self.history(node, command, reason);
         }
         if matches!(answer, Err("away")) {
             self.away(node, command == "maild.peer.hello");
@@ -66,30 +102,7 @@ impl Home {
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => Ok(value),
                 Ok(::bus::PortReply::AppError { message, .. }) => {
-                    let message = message.to_ascii_lowercase();
-                    Err(if message == "unavailable" {
-                        "unavailable"
-                    } else if message.contains("unknown command")
-                        || message.contains("unknown action")
-                        || message == "update"
-                    {
-                        "update"
-                    } else if message.contains("later") || message.contains("work_limit") {
-                        "later"
-                    } else if matches!(
-                        message.as_str(),
-                        "service" | "account" | "policy" | "allow" | "notneighbour" | "remoteonly" | "notallowed"
-                    ) || message.contains("not_allowed")
-                    {
-                        "notAllowed"
-                    } else if matches!(
-                        message.as_str(),
-                        "chat" | "remotefiles" | "invalid" | "sender" | "target" | "text" | "topic"
-                    ) {
-                        "invalid"
-                    } else {
-                        "away"
-                    })
+                    Err(refusal(command, &message))
                 }
                 _ => Err("away"),
             }
@@ -385,19 +398,9 @@ impl Home {
         };
         checkpoint("receipt");
         let (state, reason) = if let Some(outcome) = blocked { outcome } else { match &reply {
-            Ok(reply) if reply["to"][0]["key"] == key && reply["revision"] == 0 => {
-                let to = &reply["to"][0];
-                match (to["state"].as_str(), to["reason"].as_str()) {
-                    (Some("filed"), Some("ok")) => ("filed", "ok"),
-                    (Some("gone"), Some("gone")) => ("gone", "gone"),
-                    (Some("dropped"), Some("tooLarge")) => ("dropped", "tooLarge"),
-                    (_, Some(reason)) => ("later", reason),
-                    _ => ("later", "update"),
-                }
-            }
+            Ok(reply) => line_answer(reply, key).unwrap_or(("later", "update")),
             Err("removed") => ("dropped", "removed"),
             Err(code) => ("later", *code),
-            _ => ("later", "update"),
         }};
         if reply.is_ok() && matches!((state, reason), ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")) {
             self.conn()?.execute(
