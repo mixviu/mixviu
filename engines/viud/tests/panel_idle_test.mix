@@ -22,7 +22,7 @@ end
 if len(args()) == 0 then
   $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 40})
   $red = []
-  for $i in range(0, len($cases) - 1)
+  for $i = 0 to len($cases) - 1
     $run = $runs[$i]
     print("CASE " .. $cases[$i] .. " rc=" .. to_string($run.exit_code) .. " ms=" .. to_string($run.duration_ms))
     print($run.stdout .. $run.stderr)
@@ -118,7 +118,7 @@ fn quiet()
     if not deep_eq($now,$last) then $since=monotonic(); $last=$now end
     $started=len(filter(split(read_file($tmp .. "/calls"),"\n"),fn($line) = $line!=""))
     $completed=len(filter(split(read_file($tmp .. "/completed"),"\n"),fn($line) = $line!=""))
-    if $started==$completed and not $s.rebuilding and not $s.dirty and not $s.tray_dirty and not $s.notes_dirty and not $s.windows_dirty and monotonic()-$since>=0.3 then return end
+    if $started==$completed and not $s.rebuilding and not $s.dirty and $s.registry_queued != true and not $s.tray_dirty and not $s.notes_dirty and not $s.windows_dirty and monotonic()-$since>=0.3 then return end
     sleep(0.05)
   end
   raise("PANEL_IDLE_TEST","panel did not become quiescent: " .. json_encode($s))
@@ -369,7 +369,7 @@ on panel.test.observe async
       $retry[$source .. "_retrying"]=$state[$source .. "_retrying"]
       $retry[$source .. "_delay"]=$state[$source .. "_delay"]
     end
-    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
+    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,registry_queued:$state.registry_queued,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
     sleep(0.02)
   end
 end
@@ -523,10 +523,12 @@ print(json_encode({rc:$rc,value:$body}))
       $result=json_parse(run_argv_must([$mix,$tmp .. "/retry.mix"],{clear_env:true,env:$vars,timeout:10}))
       check($result.rc==0 and not $result.value.dirty,"concurrent read did not succeed")
     end
+    $reads=calls_for($command)
     if $mode=="reset" then remove($tmp .. "/retry-hold") end
     wait_state($source .. "_retrying",false)
     wait_state($source .. "_delay",0.25)
     idle(1.2)
+    if $mode=="reset" then check(calls_for($command)==$reads,"a retry read again after another read had succeeded") end
     print("PASS " .. $case .. " preserves retry liveness and base delay")
     exit(0)
   elif starts_with($case,"comp-failure-") then
