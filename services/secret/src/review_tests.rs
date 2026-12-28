@@ -28,6 +28,208 @@ pub(crate) fn archived_stamp(root: &Path) -> String {
 }
 
 #[test]
+fn unlock_restores_into_absent_and_reset_collection() {
+    for reset in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut s = Service::new(load(root));
+        let files = ["collection/login.mx", "keys/login.key"].map(|path| root.join(path));
+        let id = if reset {
+            let id = create(&mut s.store);
+            assert_eq!(s.handle(&local("prefs"), "secret.reset", &json!({})).0, 0);
+            let stamp = archived_stamp(root);
+            for dest in &files {
+                fs::copy(dest.with_added_extension(format!("lost-{stamp}")), dest).unwrap();
+            }
+            id
+        } else {
+            assert_eq!(
+                call(&mut s, "secret.unlock", json!({})),
+                json!({"unlocked":[]})
+            );
+            let backup = tempfile::tempdir().unwrap();
+            let id = create(&mut load(backup.path()));
+            disk::directory(&root.join("keys")).unwrap();
+            for (name, dest) in ["collection/login.mx", "keys/login.key"].iter().zip(&files) {
+                fs::copy(backup.path().join(name), dest).unwrap();
+            }
+            id
+        };
+        assert_eq!(s.store.state(), "absent");
+        s.events.clear();
+        let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+        assert_eq!(reply, json!({"unlocked":[id]}));
+        let (topic, props) = s.events.last().unwrap();
+        assert_eq!(topic, "secret.props.changed");
+        assert_eq!(props["state"], "unlocked");
+        assert_eq!(props["item_count"], 1);
+    }
+}
+
+#[test]
+fn unlock_checks_ids_against_replacement_in_locked_and_open_stores() {
+    for locked in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut s = Service::new(load(root));
+        let old = create(&mut s.store);
+        let restored = create(&mut load(backup.path()));
+        if locked {
+            call(&mut s, "secret.lock", json!({}));
+        }
+        for path in ["collection/login.mx", "keys/login.key"] {
+            fs::copy(backup.path().join(path), root.join(path)).unwrap();
+        }
+        let search = call(&mut s, "secret.search", json!({"attributes":{}}));
+        assert_eq!(
+            search[if locked { "locked" } else { "unlocked" }],
+            json!([old])
+        );
+        s.events.clear();
+        let request = json!({"ids":[old]});
+        let (_, reply) = s.handle(&local("app"), "secret.unlock", &request);
+        assert_eq!(reply["error"], "not_found");
+        let (topic, props) = s.events.last().unwrap();
+        assert_eq!(topic, "secret.props.changed");
+        assert_eq!(props["generation"], 1);
+        assert_eq!(props["item_count"], 1);
+        assert_eq!(props["state"], "unlocked");
+        s.events.clear();
+        let reply = call(&mut s, "secret.unlock", json!({"ids":[restored]}));
+        assert_eq!(reply, json!({"unlocked":[restored]}));
+        assert!(s.events.is_empty());
+    }
+}
+
+#[test]
+fn library_unlock_key_loads_a_restored_key_file_collection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = load(root);
+    let id = create(&mut load(backup.path()));
+    fs::rename(backup.path().join("keys"), root.join("keys")).unwrap();
+    fs::copy(
+        backup.path().join("collection/login.mx"),
+        root.join("collection/login.mx"),
+    )
+    .unwrap();
+    store.unlock_key().unwrap();
+    assert!(store.items().unwrap().contains_key(&id));
+}
+
+#[test]
+fn unlock_drops_open_key_for_missing_or_unsafe_key_files() {
+    for fault in ["missing key", "missing directory", "unsafe mode"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut s = Service::new(load(root));
+        create(&mut s.store);
+        let login = root.join("collection/login.mx");
+        let original = fs::read(&login).unwrap();
+        let key_dir = root.join("keys");
+        let key = key_dir.join("login.key");
+        let saved = fs::read(&key).unwrap();
+        let expected = match fault {
+            "unsafe mode" => {
+                fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+                "unsafe_permissions"
+            }
+            "missing key" => {
+                fs::rename(&key, root.join("saved.key")).unwrap();
+                "key_missing"
+            }
+            _ => {
+                fs::rename(&key_dir, root.join("saved")).unwrap();
+                "key_missing"
+            }
+        };
+        let (_, reply) = s.handle(&local("app"), "secret.unlock", &json!({}));
+        assert_eq!(reply["error"], expected);
+        assert!(s.store.open.is_none());
+        let (topic, props) = s.events.last().unwrap();
+        assert_eq!(topic, "secret.props.changed");
+        assert_eq!(props["state"], expected);
+        assert!(fs::read(login).unwrap() == original);
+        match fault {
+            "unsafe mode" => {
+                assert!(fs::read(&key).unwrap() == saved);
+                assert_eq!(key.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            }
+            "missing key" => {
+                assert!(!key.exists());
+                assert!(fs::read(root.join("saved.key")).unwrap() == saved);
+            }
+            _ => {
+                assert!(!key_dir.exists());
+                assert!(fs::read(root.join("saved/login.key")).unwrap() == saved);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unlock_keeps_open_passphrase_store_and_detects_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let login = root.join("collection/login.mx");
+    let mut s = Service::new(load(root));
+    let id = create(&mut s.store);
+    s.store.change_protection(Some(pass(1))).await.unwrap();
+    let backup = fs::read(&login).unwrap();
+    let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+    assert_eq!(reply, json!({"unlocked":[id]}));
+    assert!(s.events.is_empty());
+    assert_eq!(
+        s.store.unlock_passphrase(pass(1)).await,
+        Err(Error::Invalid)
+    );
+    assert_eq!(s.store.state(), "unlocked");
+
+    s.store.change_protection(Some(pass(2))).await.unwrap();
+    fs::write(&login, &backup).unwrap();
+    let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+    assert!(reply["prompt"].is_string());
+    assert_eq!(s.events.last().unwrap().1["state"], "locked");
+    assert_eq!(s.events.last().unwrap().1["generation"], 2);
+    s.store.unlock_passphrase(pass(1)).await.unwrap();
+
+    s.store.change_protection(Some(pass(2))).await.unwrap();
+    fs::write(&login, backup).unwrap();
+    s.store.unlock_passphrase(pass(1)).await.unwrap();
+    assert!(s.store.items().unwrap().contains_key(&id));
+    assert_eq!(s.store.generation(), 2);
+}
+
+#[tokio::test]
+async fn reset_event_reports_key_count_and_clears_refused_move() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Service::new(load(root));
+    create(&mut s.store);
+    s.store.change_protection(Some(pass(1))).await.unwrap();
+    call(&mut s, "secret.lock", json!({}));
+    let (topic, props) = s.events.last().unwrap();
+    assert_eq!(topic, "secret.props.changed");
+    assert_eq!(props["old_keys"], 1);
+
+    s.store.unlock_passphrase(pass(1)).await.unwrap();
+    s.store.change_protection(None).await.unwrap();
+    disk::FAIL_MOVE_AT.with(|n| n.set(1));
+    s.store.change_protection(Some(pass(1))).await.unwrap();
+    assert!(s.store.move_refused);
+    assert_eq!(s.store.old_keys, 1);
+    s.events.clear();
+    assert_eq!(s.handle(&local("prefs"), "secret.reset", &json!({})).0, 0);
+    let (topic, props) = s.events.last().unwrap();
+    assert_eq!(topic, "secret.props.changed");
+    assert_eq!(props["state"], "absent");
+    assert_eq!(props["key_move"], "ok");
+    assert_eq!(props["old_keys"], 2);
+}
+
+#[test]
 fn startup_faults_refuse_writes_and_unlock_reloads_both_files() {
     for (name, state) in [
         ("keys/login.key", "unsafe_permissions"),
@@ -561,6 +763,7 @@ fn external_store_or_key_change_refuses_write_without_overwrite() {
         assert_eq!(reply["error"], "changed");
         assert!(reply["hint"].as_str().unwrap().contains("secret.unlock"));
         assert_eq!(s.store.state(), "changed");
+        assert_eq!(s.events.last().unwrap().1["item_count"], 0);
         check();
         assert!(s.store.open.is_none() && snapshot() == before);
         fs::write(path, original).unwrap();

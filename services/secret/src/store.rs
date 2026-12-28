@@ -34,19 +34,17 @@ impl Store {
             open: None,
             fault: None,
         };
-        let _ = store.reload();
+        let _ = store.reload(store.disk.read());
         store.history.lifecycle("start", store.state());
         Ok(store)
     }
     // Keep the process lock and audit trail across recovery. Never use a
     // previous table or protection mode to interpret the replacement file.
-    fn reload(&mut self) -> Result<()> {
+    fn reload(&mut self, bytes: Result<Option<Vec<u8>>>) -> Result<()> {
         self.lock();
         self.image = None;
         self.fault = None;
-        self.image = self
-            .disk
-            .read()
+        self.image = bytes
             .and_then(|bytes| bytes.map(Image::parse).transpose())
             .inspect_err(|e| self.fault = Some(*e))?;
         if self.mode() == Mode::KeyFile {
@@ -54,12 +52,27 @@ impl Store {
         }
         Ok(())
     }
-    pub(crate) fn retry_fault(&mut self) -> Result<()> {
-        match self.fault {
-            Some(e) if self.fatal() => Err(e),
-            Some(_) => self.reload(),
-            None => Ok(()),
+    pub(crate) fn refresh_for_unlock(&mut self) -> Result<bool> {
+        if self.fatal() {
+            return Err(self.fault.unwrap());
         }
+        let bytes = self.disk.read();
+        let current = self.image.as_ref().map(|i| i.bytes.as_slice());
+        if self.fault.is_some() || !bytes.as_ref().is_ok_and(|b| b.as_deref() == current) {
+            self.count_keys();
+            self.reload(bytes)?;
+            return Ok(true);
+        }
+        if let Some(image) = &self.image
+            && image.mode == Mode::KeyFile
+            && self.open.is_some()
+        {
+            self.check_key(image).inspect_err(|e| {
+                self.lock();
+                self.fault = Some(*e);
+            })?;
+        }
+        Ok(false)
     }
     pub fn state(&self) -> &'static str {
         match (self.fault, &self.image, &self.open) {
@@ -116,10 +129,10 @@ impl Store {
         }
     }
     pub fn unlock_key(&mut self) -> Result<()> {
-        self.retry_fault()?;
+        self.refresh_for_unlock()?;
         self.open_key()
     }
-    fn open_key(&mut self) -> Result<()> {
+    pub(crate) fn open_key(&mut self) -> Result<()> {
         if self.mode() != Mode::KeyFile {
             return Err(Error::Invalid);
         }
@@ -133,7 +146,7 @@ impl Store {
         self.verify(&key)
     }
     pub async fn unlock_passphrase(&mut self, pass: Zeroizing<Vec<u8>>) -> Result<()> {
-        self.retry_fault()?;
+        self.refresh_for_unlock()?;
         let image = self.image.as_ref().ok_or(Error::Locked)?;
         if self.open.is_some() || image.mode != Mode::Passphrase {
             return Err(Error::Invalid);
@@ -151,9 +164,12 @@ impl Store {
         if let Some(image) = &self.image
             && image.mode == Mode::KeyFile
         {
-            image.unwrap_master(&self.disk.key_read()?)?;
+            self.check_key(image)?;
         }
         Ok(())
+    }
+    fn check_key(&self, image: &Image) -> Result<()> {
+        image.unwrap_master(&self.disk.key_read()?).map(drop)
     }
     fn unchanged(&mut self) -> Result<()> {
         self.check_files()

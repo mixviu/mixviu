@@ -43,7 +43,9 @@ History under `<Var>/secret/history` retains operator metadata for up to 30 days
 
 ### States and errors
 
-Read `state` first. When the service cannot parse a collection, the default protection and zero counts for items and generation do not establish that the store is empty. After fixing a recoverable fault, call `secret.unlock`. It reads the collection again, checks its current protection and uses the key file or returns a prompt. An absent store unlocks successfully with an empty list.
+Read `state` first. When the service cannot parse a collection, the default protection and zero counts for items and generation do not establish that the store is empty. Call `secret.unlock` after restoring a backup or fixing a recoverable fault. It checks the files on disk in every non-fatal state, then uses the key file or returns a prompt if the passphrase collection is locked. An open collection with unchanged files stays open. An absent store unlocks successfully with an empty list.
+
+The next write or `secret.unlock` detects a replacement. Until then, reads serve the in-memory collection. After a restore the generation can stay the same or decrease. Watch `secret.props.changed` even if the generation is unchanged.
 
 | State | Meaning |
 |---|---|
@@ -53,7 +55,7 @@ Read `state` first. When the service cannot parse a collection, the default prot
 | `key_missing` | The key is missing, unreadable, the wrong length or does not open this collection. Restore the matching key. |
 | `unsafe_permissions` | The collection, key or key directory failed a privacy check. Check ownership and modes. |
 | `io` | The service could not read the collection. Check storage access. |
-| `changed` | A write detected a different collection or key. The service refused the write and locked the store. Check both files before unlocking. |
+| `changed` | A write detected a different collection or key. The service refused the write and locked the store. The item count is zero until reload. Check both files before unlocking. |
 | `damaged` | The file failed parsing or body authentication. Restore a verified backup. |
 | `crypto` | A cryptographic operation failed while opening the store. |
 | `directory_sync` | A rename could not be confirmed durable. The service stops. |
@@ -91,6 +93,6 @@ To close access to old copies, delete the `login.key.lost-*` files and old backu
 
 ### Writes
 
-Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A failed directory sync after any rename or an incomplete reset locks the store and stops the process. Check the files on restart. If moving the old key fails after a protection change, the new protection stays in effect and the next passphrase unlock retries the move. Turning the passphrase off requires the move to succeed before installing the fresh key.
+Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** Unsafe permissions on the collection directory itself or on its lock file prevent startup because the service needs a safe lock before it can register. A failed directory sync after any rename or an incomplete reset locks the store and stops the process. Check the files on restart. If moving the old key fails after a protection change, the new protection stays in effect and the next passphrase unlock retries the move. Turning the passphrase off requires the move to succeed before installing the fresh key.
 
 Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before moving the key aside. Disabling it commits the new key first.

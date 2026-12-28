@@ -24,7 +24,9 @@ pub fn directory(path: &Path) -> Result<()> {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
-    let m = path.symlink_metadata()?;
+    check_directory(path.symlink_metadata()?)
+}
+fn check_directory(m: fs::Metadata) -> Result<()> {
     if !m.is_dir() || m.uid() != uid() || m.mode() & 0o7777 != 0o700 {
         return Err(Error::Unsafe);
     }
@@ -211,7 +213,14 @@ impl Disk {
         Ok(Some(bytes))
     }
     pub fn key_read(&self) -> Result<Key> {
-        directory(&self.key_dir)?;
+        let meta = self.key_dir.symlink_metadata().map_err(|e| {
+            if e.kind() == ErrorKind::NotFound {
+                Error::KeyMissing
+            } else {
+                e.into()
+            }
+        })?;
+        check_directory(meta)?;
         let read = || -> Result<Key> {
             let mut f = private(&self.key(), false)?;
             if f.metadata()?.len() != 32 {
