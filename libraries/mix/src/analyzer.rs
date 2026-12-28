@@ -4889,7 +4889,10 @@ fn check_event_assignments(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) 
                 | StmtKind::FieldAssignment { object: name, .. }
                 | StmtKind::IndexAssignment { object: name, .. }
                 | StmtKind::PathAssignment { root: name, .. }
-                    if name == "event" => check(scope, line),
+                    if name == "event" =>
+                {
+                    check(scope, line)
+                }
                 StmtKind::For { body, .. } => {
                     if matches!(
                         Evaluator::numeric_loop_list_mutation(body),

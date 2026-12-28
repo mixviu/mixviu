@@ -56,7 +56,10 @@ fn event_diagnostics(src: &str) -> Vec<(&'static str, Severity, Option<usize>)> 
         .into_iter()
         .filter(|d| matches!(d.code, "MIX-E1515" | "MIX-W2319"))
         .map(|d| {
-            assert!(d.message.contains("$event is read-only while a handler runs"));
+            assert!(
+                d.message
+                    .contains("$event is read-only while a handler runs")
+            );
             assert!(d.hint.unwrap().contains("$copy = merge($event,"));
             (d.code, d.severity, d.line)
         })
