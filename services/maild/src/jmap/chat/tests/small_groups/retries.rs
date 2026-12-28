@@ -131,7 +131,9 @@ async fn until(f: &Fixture, ready: impl Fn() -> bool) {
             "passes {} timers {} tasks {}",
             f.store.groups.passes.load(Relaxed),
             f.store.groups.timers.load(Relaxed),
-            tokio::runtime::Handle::current().metrics().num_alive_tasks()
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks()
         );
         tokio::task::yield_now().await;
     }
