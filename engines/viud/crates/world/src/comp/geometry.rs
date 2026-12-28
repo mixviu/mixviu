@@ -1029,10 +1029,7 @@ fn usable_around(
         .get(&output.name())
         .copied()
         .unwrap_or_default();
-    Some((
-        output.name(),
-        usable_area(&output, space.output_geometry(&output)?, reserved),
-    ))
+    Some((output.name(), usable_area(&output, space.output_geometry(&output)?, reserved)))
 }
 
 #[derive(Default)]
@@ -1659,15 +1656,26 @@ mod tests {
         Rectangle::new((x, y).into(), (w, h).into())
     }
 
+    /// The rule's answer as plain coordinates.
+    fn within(
+        extents: (i32, i32, i32),
+        area: Rectangle<i32, Logical>,
+        old: Rectangle<i32, Logical>,
+        new: Rectangle<i32, Logical>,
+    ) -> (i32, i32) {
+        let to = titlebar_within(extents, area, old, new);
+        (to.x, to.y)
+    }
+
     #[test]
     fn a_title_bar_inside_the_old_area_moves_into_the_new_one() {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
-        assert_eq!(titlebar_within((0, 0, 0), area(300, 4, 700, 420), pinned, docked), (300, 40).into());
+        assert_eq!(within((0, 0, 0), area(300, 4, 700, 420), pinned, docked), (300, 40));
         // Only the axis the bar covers: a window well below it stays.
-        assert_eq!(titlebar_within((0, 0, 0), area(300, 500, 700, 420), pinned, docked), (300, 500).into());
-        // Nothing changed: nothing moves, however far the window hangs out.
-        assert_eq!(titlebar_within((0, 0, 0), area(300, 4, 700, 420), pinned, pinned), (300, 4).into());
+        assert_eq!(within((0, 0, 0), area(300, 500, 700, 420), pinned, docked), (300, 500));
+        // Nothing changed: nothing moves.
+        assert_eq!(within((0, 0, 0), area(300, 4, 700, 420), pinned, pinned), (300, 4));
     }
 
     #[test]
@@ -1675,29 +1683,31 @@ mod tests {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
         // Over the left edge on purpose: x stays, y clears the bar.
-        assert_eq!(titlebar_within((0, 0, 0), area(-80, 4, 340, 200), pinned, docked), (-80, 40).into());
+        assert_eq!(within((0, 0, 0), area(-80, 4, 340, 200), pinned, docked), (-80, 40));
         // Over the top edge on purpose: y stays.
-        assert_eq!(titlebar_within((0, 0, 0), area(100, -8, 340, 200), pinned, docked), (100, -8).into());
-        // A left bar instead: the window over the top edge keeps y, x clears it.
+        assert_eq!(within((0, 0, 0), area(100, -8, 340, 200), pinned, docked), (100, -8));
+        // A left bar instead: that window keeps y, and x clears the bar.
         let left = area(40, 0, 960, 1000);
-        assert_eq!(titlebar_within((0, 0, 0), area(100, -8, 340, 200), pinned, left), (100, -8).into());
-        assert_eq!(titlebar_within((0, 0, 0), area(4, 100, 340, 200), pinned, left), (40, 100).into());
+        assert_eq!(within((0, 0, 0), area(100, -8, 340, 200), pinned, left), (100, -8));
+        assert_eq!(within((0, 0, 0), area(4, 100, 340, 200), pinned, left), (40, 100));
     }
 
     #[test]
     fn an_overhang_the_bar_hides_entirely_is_given_up() {
         let pinned = area(0, 0, 1000, 1000);
+        let bar20 = area(0, 20, 1000, 980);
+        let bar40 = area(0, 40, 1000, 960);
         // 30 of title bar; the frame hangs 8 over the top, and 22 show.
         let over = area(300, 22, 600, 420);
         // A 20 bar leaves 2 showing: the overhang stays.
-        assert_eq!(titlebar_within((1, 30, 1), over, pinned, area(0, 20, 1000, 980)), (300, 22).into());
+        assert_eq!(within((1, 30, 1), over, pinned, bar20), (300, 22));
         // A 40 bar hides the last of it: the window moves until all of it shows.
-        assert_eq!(titlebar_within((1, 30, 1), over, pinned, area(0, 40, 1000, 960)), (300, 70).into());
+        assert_eq!(within((1, 30, 1), over, pinned, bar40), (300, 70));
         // The top row of a window without chrome, 8 over the edge, never showed:
         // not the bar's doing, so it stays.
-        assert_eq!(titlebar_within((0, 0, 0), area(300, -8, 600, 420), pinned, area(0, 40, 1000, 960)), (300, -8).into());
-        // Over the left edge, with the title bar below the bar: x stays, y is already clear.
-        assert_eq!(titlebar_within((1, 30, 1), area(-80, 100, 600, 420), pinned, area(0, 40, 1000, 960)), (-80, 100).into());
+        assert_eq!(within((0, 0, 0), area(300, -8, 600, 420), pinned, bar40), (300, -8));
+        // Over the left edge, the title bar below the bar: x stays, y is clear.
+        assert_eq!(within((1, 30, 1), area(-80, 100, 600, 420), pinned, bar40), (-80, 100));
     }
 
     #[test]
@@ -1705,10 +1715,10 @@ mod tests {
         let pinned = area(0, 0, 1000, 1000);
         let docked = area(0, 40, 1000, 960);
         // 30 of title bar above the content: the content lands 70 down.
-        assert_eq!(titlebar_within((1, 30, 1), area(300, 34, 600, 420), pinned, docked), (300, 70).into());
+        assert_eq!(within((1, 30, 1), area(300, 34, 600, 420), pinned, docked), (300, 70));
         // The content at y=4 has its whole title bar above the screen: an
         // overhang on purpose, so the top axis stays.
-        assert_eq!(titlebar_within((1, 30, 1), area(300, 4, 600, 420), pinned, docked), (300, 4).into());
+        assert_eq!(within((1, 30, 1), area(300, 4, 600, 420), pinned, docked), (300, 4));
         // The chrome is outside the content, so the content origin is inset.
         assert_eq!(titlebar_place((1, 30, 1), area(300, 4, 600, 420), pinned), (300, 30).into());
         // A window wider than the area opens at the area's edge.

@@ -154,14 +154,13 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
             .float_geometry(id)
             .map(|saved| (saved.location, saved.size, saved.output))
     };
-    assert_eq!(
-        place_of(left),
-        Some((left_float.location, left_float.size, left_float.output))
-    );
-    assert_eq!(
-        place_of(right),
-        Some((right_float.location, right_float.size, right_float.output))
-    );
+    for (id, before) in [(left, left_float), (right, right_float)] {
+        let after = place_of(id).unwrap();
+        assert_eq!(
+            (after.0, after.1, after.2.as_str()),
+            (before.location, before.size, before.output.as_str())
+        );
+    }
     assert_eq!(
         host.comp.float_geometry(left).map(|saved| saved.usable),
         Some(host.space.state.output_geometry(&host.output))

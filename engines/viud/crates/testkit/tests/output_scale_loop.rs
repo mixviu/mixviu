@@ -492,7 +492,7 @@ fn a_window_that_leaves_full_screen_after_the_bar_docked_comes_back_clear() {
 }
 
 #[test]
-fn a_window_that_leaves_full_screen_after_the_bar_docked_comes_back_clear_when_minimised_meanwhile() {
+fn a_minimised_window_that_leaves_full_screen_after_the_bar_docked_comes_back_clear() {
     leaves_full_screen_after_the_bar_docked(true);
 }
 
@@ -589,16 +589,14 @@ fn titled(desk: &mut Desk, at: (i32, i32)) -> (Window, i32) {
         .host_space_mut()
         .state
         .map_element(window.clone(), at, false);
-    window
-        .toplevel()
-        .unwrap()
-        .with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
-    window.toplevel().unwrap().send_configure();
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    toplevel.send_configure();
     desk.h.roundtrip();
     desk.h.client.commit(&surface);
     desk.h.roundtrip();
-    let top = decor::window::placement_extents(&window).unwrap().top.ceil() as i32;
-    (window, top)
+    let extents = decor::window::placement_extents(&window).unwrap();
+    (window, extents.top.ceil() as i32)
 }
 
 #[test]
@@ -633,7 +631,7 @@ fn a_window_whose_title_bar_the_bar_hides_entirely_moves_until_it_shows_again() 
 }
 
 #[test]
-fn a_window_that_leaves_full_screen_after_its_output_changed_or_went_away_lands_as_before_and_clear() {
+fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clear() {
     // Zoomed meanwhile: as on `main`, the place is carried into the new size.
     let mut desk = Desk::new(100, Transform::Normal);
     let window = desk.window((3400, 4), (340, 200));
