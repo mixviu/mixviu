@@ -7,14 +7,21 @@ impl Home {
     pub(super) fn history(&self, node: &str, action: &str, reason: &str) {
         let record = || -> Result<()> {
             let db = self.conn()?;
+            let now = now_ms();
+            // The same refusal is noted once a minute, as contact notes its
+            // rows, so a neighbour cannot push out the rows about reachability.
+            let noted = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_peer_history
+                 WHERE node=?1 AND action=?2 AND reason=?3 AND at>?4)",
+                params![node, action, reason, now - 60_000],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if noted {
+                return Ok(());
+            }
             db.execute(
                 "INSERT INTO chat_peer_history VALUES(?1,?2,?3,?4)",
-                params![
-                    datetime::Utc::now().timestamp_millis(),
-                    node,
-                    action,
-                    reason
-                ],
+                params![now, node, action, reason],
             )?;
             db.execute(
                 "DELETE FROM chat_peer_history WHERE rowid<=last_insert_rowid()-1000",
