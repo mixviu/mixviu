@@ -495,7 +495,10 @@ fn diagnostic_failure(bytes: &[u8]) -> ProviderError {
     let text = String::from_utf8_lossy(bytes);
     let mut previous = ["", ""];
     let mut warning = None;
-    for line in text.split_inclusive('\n').map_while(|line| line.strip_suffix('\n')) {
+    for line in text
+        .split_inclusive('\n')
+        .map_while(|line| line.strip_suffix('\n'))
+    {
         // Every subsequent line may belong to the peer's disconnect text.
         if line.starts_with("Received disconnect from ") {
             break;
@@ -511,12 +514,16 @@ fn diagnostic_failure(bytes: &[u8]) -> ProviderError {
         } else if line == HOST_KEY_FAILED {
             return warning.unwrap_or(ProviderError::Disconnected);
         } else if let Some((identity, methods)) = line.split_once(": Permission denied (")
-            && identity.split_once('@').is_some_and(|(user, host)| safe_name(user) && safe_name(host))
+            && identity
+                .split_once('@')
+                .is_some_and(|(user, host)| safe_name(user) && safe_name(host))
         {
             // The method list is supplied by the peer. Even a malformed list
             // ends the scan here so later lines cannot be read as diagnostics.
             return if methods.strip_suffix(").").is_some_and(|methods| {
-                methods.bytes().all(|b| b.is_ascii_alphanumeric() || b"-@.,_".contains(&b))
+                methods
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-@.,_".contains(&b))
             }) {
                 ProviderError::AuthFailed
             } else {
@@ -535,12 +542,15 @@ fn revoked_key_file(line: &str) -> bool {
     else {
         return false;
     };
-    key.split_once(" SHA256:").is_some_and(|(kind, fingerprint)| {
-        safe_name(kind)
-            && fingerprint.len() == 43
-            && fingerprint.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
-            && !file.is_empty()
-    })
+    key.split_once(" SHA256:")
+        .is_some_and(|(kind, fingerprint)| {
+            safe_name(kind)
+                && fingerprint.len() == 43
+                && fingerprint
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+                && !file.is_empty()
+        })
 }
 
 struct ChallengeSocket {
@@ -927,13 +937,19 @@ mod tests {
             (denied, ProviderError::AuthFailed),
             (changed.trim_end(), ProviderError::Disconnected),
             (HOST_KEY_CHANGED, ProviderError::Disconnected),
-            ("user@example.org: Permission denied by peer\n", ProviderError::Disconnected),
+            (
+                "user@example.org: Permission denied by peer\n",
+                ProviderError::Disconnected,
+            ),
         ] {
             assert_eq!(diagnostic_failure(text.as_bytes()), expected);
         }
         for text in [&changed[..], &revoked[..], denied] {
             let stderr = format!("Received disconnect from example.org: closed\n{text}");
-            assert_eq!(diagnostic_failure(stderr.as_bytes()), ProviderError::Disconnected);
+            assert_eq!(
+                diagnostic_failure(stderr.as_bytes()),
+                ProviderError::Disconnected
+            );
         }
     }
 

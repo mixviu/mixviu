@@ -1281,13 +1281,27 @@ fn exercise(root: &Path) {
     drop(listing);
     let mut tiny_session =
         session(connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
-    let mut tiny_listing = tiny_session.list(&remote_path(&directory), &step()).unwrap();
+    let mut tiny_listing = tiny_session
+        .list(&remote_path(&directory), &step())
+        .unwrap();
     assert!(matches!(
-        tiny_listing.next_page(PageBudget { entries: 4, encoded_bytes: 1 }, &step()),
+        tiny_listing.next_page(
+            PageBudget {
+                entries: 4,
+                encoded_bytes: 1
+            },
+            &step()
+        ),
         Err(ProviderError::Protocol)
     ));
     assert!(matches!(
-        tiny_listing.next_page(PageBudget { entries: 4, encoded_bytes: 4096 }, &step()),
+        tiny_listing.next_page(
+            PageBudget {
+                entries: 4,
+                encoded_bytes: 4096
+            },
+            &step()
+        ),
         Err(ProviderError::Disconnected)
     ));
     assert_eq!(
