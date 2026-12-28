@@ -157,6 +157,8 @@ impl SftpProvider {
                 field(&config, "stricthostkeychecking"),
                 Some("true" | "yes" | "ask")
             ) || field(&config, "verifyhostkeydns").is_some_and(|v| v != "no" && v != "false")
+                || field(&config, "nohostauthenticationforlocalhost")
+                    .is_some_and(|v| v != "no" && v != "false")
                 || field(&config, "controlpath").is_some_and(|v| v != "none")
                 || field(&config, "proxycommand").is_some_and(|v| v != "none")
                 || field(&config, "proxyjump").is_some_and(|v| v != "none")
@@ -198,15 +200,17 @@ impl Launch {
             ));
         }
         if enrol {
-            command.args([
-                "-oBatchMode=no",
-                "-oStrictHostKeyChecking=ask",
-                "-oPreferredAuthentications=none",
-                "-oPubkeyAuthentication=no",
-                "-oIdentityAgent=none",
-            ]).env(ASKPASS_MODE, "1")
-              .env("SSH_ASKPASS_REQUIRE", "force")
-              .env("SSH_ASKPASS", &self.provider.helper);
+            command
+                .args([
+                    "-oBatchMode=no",
+                    "-oStrictHostKeyChecking=ask",
+                    "-oPreferredAuthentications=none",
+                    "-oPubkeyAuthentication=no",
+                    "-oIdentityAgent=none",
+                ])
+                .env(ASKPASS_MODE, "1")
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env("SSH_ASKPASS", &self.provider.helper);
         } else {
             command.args([
                 "-oBatchMode=yes",
@@ -247,8 +251,12 @@ impl Launch {
             command.arg(format!("-oHostKeyAlias={alias}"));
         }
         match &self.route {
-            Some(route) => { command.arg(format!("-oProxyJump={route}")); }
-            None => { command.arg("-oProxyCommand=none"); }
+            Some(route) => {
+                command.arg(format!("-oProxyJump={route}"));
+            }
+            None => {
+                command.arg("-oProxyCommand=none");
+            }
         }
         command.args(["-s", "--", &self.host, "sftp"]);
         command
@@ -336,8 +344,14 @@ impl Provider for SftpProvider {
         };
         launch.identity.endpoint = launch.endpoint.clone();
         launch.options.host_key_alias = field(&effective, "hostkeyalias")
-            .filter(|alias| *alias != "none").map(str::to_owned);
-        if launch.options.host_key_alias.as_deref().is_some_and(|alias| !safe_name(alias)) {
+            .filter(|alias| *alias != "none")
+            .map(str::to_owned);
+        if launch
+            .options
+            .host_key_alias
+            .as_deref()
+            .is_some_and(|alias| !safe_name(alias))
+        {
             return Err(ProviderError::Argument);
         }
         launch.options.user_known_hosts_file = launch.request_options.user_known_hosts_file.clone();
@@ -409,11 +423,15 @@ fn safe_name(value: &str) -> bool {
 }
 
 fn safe_known_hosts(path: &Path) -> bool {
-    path.is_absolute() && path.to_str().is_some_and(|path| {
-        path.len() <= 4096 && path.chars().all(|ch| {
-            !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '"' | '\'' | '\\' | '%' | '$')
+    path.is_absolute()
+        && path.to_str().is_some_and(|path| {
+            path.len() <= 4096
+                && path.chars().all(|ch| {
+                    !ch.is_whitespace()
+                        && !ch.is_control()
+                        && !matches!(ch, '"' | '\'' | '\\' | '%' | '$')
+                })
         })
-    })
 }
 
 fn jump_destination(value: &str) -> Result<(&str, Option<&str>)> {
@@ -678,18 +696,30 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
             let mut names = 0;
             while let Some(entry) = lines.peek().and_then(|line| line.strip_prefix("    ")) {
                 lines.next();
-                if let Some(omitted) = entry.strip_prefix('(').and_then(|line| line.strip_suffix(" additional names omitted)")) {
-                    if names != 8 || !positive_decimal(omitted) { return Err(ProviderError::Protocol); }
+                if let Some(omitted) = entry
+                    .strip_prefix('(')
+                    .and_then(|line| line.strip_suffix(" additional names omitted)"))
+                {
+                    if names != 8 || !positive_decimal(omitted) {
+                        return Err(ProviderError::Protocol);
+                    }
                     break;
                 }
                 let (location, name) = entry.rsplit_once(": ").ok_or(ProviderError::Protocol)?;
                 let (file, line) = location.rsplit_once(':').ok_or(ProviderError::Protocol)?;
                 names += 1;
-                if names > 8 || file.is_empty() || name.is_empty() || !positive_decimal(line)
+                if names > 8
+                    || file.is_empty()
+                    || name.is_empty()
+                    || !positive_decimal(line)
                     || entry.chars().any(char::is_control)
-                { return Err(ProviderError::Protocol); }
+                {
+                    return Err(ProviderError::Protocol);
+                }
             }
-            if names == 0 { return Err(ProviderError::Protocol); }
+            if names == 0 {
+                return Err(ProviderError::Protocol);
+            }
         }
         _ => return Err(ProviderError::Protocol),
     }
@@ -711,13 +741,18 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
 }
 
 fn positive_decimal(value: &str) -> bool {
-    value.as_bytes().first().is_some_and(|&first| matches!(first, b'1'..=b'9'))
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(|&first| matches!(first, b'1'..=b'9'))
         && value.bytes().all(|byte| byte.is_ascii_digit())
         && value.parse::<u64>().is_ok()
 }
 
 fn finish_enrolment(process: &mut Process, step: &Step<'_>) -> Result<()> {
-    if process.wait(step)?.success() { return Ok(()); }
+    if process.wait(step)?.success() {
+        return Ok(());
+    }
     match failure(process) {
         ProviderError::AuthFailed => Ok(()),
         other => Err(other),
@@ -880,18 +915,45 @@ mod tests {
             "-x",
         ];
         for (enrol, strict, batch, auth) in [
-            (true, "-oStrictHostKeyChecking=ask", "-oBatchMode=no", ["-oPreferredAuthentications=none", "-oPubkeyAuthentication=no", "-oIdentityAgent=none"]),
-            (false, "-oStrictHostKeyChecking=yes", "-oBatchMode=yes", ["-oPreferredAuthentications=publickey", "-oPubkeyAuthentication=yes", "-oIdentitiesOnly=yes"]),
+            (
+                true,
+                "-oStrictHostKeyChecking=ask",
+                "-oBatchMode=no",
+                [
+                    "-oPreferredAuthentications=none",
+                    "-oPubkeyAuthentication=no",
+                    "-oIdentityAgent=none",
+                ],
+            ),
+            (
+                false,
+                "-oStrictHostKeyChecking=yes",
+                "-oBatchMode=yes",
+                [
+                    "-oPreferredAuthentications=publickey",
+                    "-oPubkeyAuthentication=yes",
+                    "-oIdentitiesOnly=yes",
+                ],
+            ),
         ] {
             let probe = launch.command(enrol);
-            assert!(expected.iter().all(|arg| probe.get_args().any(|item| item == *arg)));
+            assert!(
+                expected
+                    .iter()
+                    .all(|arg| probe.get_args().any(|item| item == *arg))
+            );
             let command = launch.launch_command(enrol);
             assert_eq!(command.get_program(), "/usr/bin/ssh");
             let args: Vec<_> = command.get_args().collect();
             assert!(
                 expected
                     .iter()
-                    .chain([&strict, &batch, &"-oHostName=192.0.2.10", &"-oProxyCommand=none"])
+                    .chain([
+                        &strict,
+                        &batch,
+                        &"-oHostName=192.0.2.10",
+                        &"-oProxyCommand=none"
+                    ])
                     .chain(auth.iter())
                     .all(|arg| args.contains(&OsStr::new(arg)))
             );
@@ -901,7 +963,9 @@ mod tests {
                 enrol.then_some(OsStr::new("/opt/mix/bin/mixd"))
             );
             assert_eq!(
-                env.get(OsStr::new("SSH_ASKPASS_REQUIRE")).copied().flatten(),
+                env.get(OsStr::new("SSH_ASKPASS_REQUIRE"))
+                    .copied()
+                    .flatten(),
                 enrol.then_some(OsStr::new("force"))
             );
             assert_eq!(env.contains_key(OsStr::new(ASKPASS_MODE)), enrol);
@@ -912,11 +976,30 @@ mod tests {
     #[test]
     fn launch_names_and_known_hosts_overrides_reject_unsafe_values() {
         let too_long = "x".repeat(4097);
-        for value in ["-start", "line\nbreak", "a'b", "a\"b", "a b", "a%b", &too_long] {
+        for value in [
+            "-start",
+            "line\nbreak",
+            "a'b",
+            "a\"b",
+            "a b",
+            "a%b",
+            &too_long,
+        ] {
             assert!(!safe_name(value), "accepted an invalid name");
         }
-        for value in ["-file", "/line\nbreak", "/a'b", "/a\"b", "/a b", "/a%b", &format!("/{too_long}")] {
-            assert!(!safe_known_hosts(Path::new(value)), "accepted an invalid path");
+        for value in [
+            "-file",
+            "/line\nbreak",
+            "/a'b",
+            "/a\"b",
+            "/a b",
+            "/a%b",
+            &format!("/{too_long}"),
+        ] {
+            assert!(
+                !safe_known_hosts(Path::new(value)),
+                "accepted an invalid path"
+            );
         }
         assert!(safe_name("target.example.org"));
         assert!(safe_known_hosts(Path::new("/home/user/known_hosts")));
@@ -929,8 +1012,16 @@ mod tests {
         launch.options.host_key_alias = Some("display.example.org".into());
         for enrol in [true, false] {
             let command = launch.launch_command(enrol);
-            assert!(command.get_args().any(|arg| arg == "-oProxyJump=fixture@jump.example.org:2222"));
-            assert!(command.get_args().any(|arg| arg == "-oHostKeyAlias=display.example.org"));
+            assert!(
+                command
+                    .get_args()
+                    .any(|arg| arg == "-oProxyJump=fixture@jump.example.org:2222")
+            );
+            assert!(
+                command
+                    .get_args()
+                    .any(|arg| arg == "-oHostKeyAlias=display.example.org")
+            );
             assert!(!command.get_args().any(|arg| arg == "-oProxyCommand=none"));
         }
     }
@@ -958,12 +1049,27 @@ mod tests {
         let checked = checked_prompt(&prompt, &launch).unwrap();
         assert_eq!(checked.identity.fingerprint_sha256, [0; 32]);
         assert_eq!(checked.answer, format!("SHA256:{fingerprint}\n"));
+        let header = "This host key is known by the following other names/addresses:";
+        let names = "\n    /home/user/known_hosts:2: other.example.org".repeat(8);
+        let alternate = prompt.replace(
+            "This key is not known by any other names.",
+            &format!("{header}{names}\n    (2 additional names omitted)"),
+        );
+        assert_eq!(
+            checked_prompt(&alternate, &launch).unwrap().answer,
+            checked.answer
+        );
         for wrong in [
             prompt.replace("2222", "2223"),
             prompt.replacen("192.0.2.10", "192.0.2.11", 1),
             prompt.trim_end().into(),
             format!("{prompt}\n"),
             "Enter passphrase for key: ".into(),
+            alternate.replace(
+                "(2 additional names omitted)",
+                "(0 additional names omitted)",
+            ),
+            alternate.replace("known_hosts:2:", "known_hosts:bad:"),
         ] {
             assert!(matches!(
                 checked_prompt(&wrong, &launch),

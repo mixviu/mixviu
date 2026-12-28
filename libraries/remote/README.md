@@ -51,8 +51,8 @@ enrolment outside remoted. OpenSSH's versioned POSIX rename extension
 enables atomic replacement. Plain rename is available without a verified
 no-clobber guarantee.
 
-The `sftp-fixture` test feature requires OpenSSH client and server binaries
-and Bubblewrap with user and PID namespaces. The test binary handles the
+The `sftp-fixture` test feature requires OpenSSH 9.8 or newer and Bubblewrap
+with user and PID namespaces. The test binary handles the
 same native askpass entry point as `mixd`, with a private account database,
 temporary SSH files and a fixture agent. It follows the disposable `sshd`
 fixture setup from #1302.

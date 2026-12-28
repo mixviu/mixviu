@@ -85,10 +85,17 @@ pub(super) struct Process {
 
 impl Process {
     pub(super) fn spawn(command: &mut Command, pipe_input: bool) -> Result<Self> {
-        let reaper = REAPER.get_or_init(|| start_reaper(|recv| {
-            std::thread::Builder::new().name("sftp-reaper".into()).spawn(move || reap_children(recv))?;
-            Ok(())
-        })).as_ref().map_err(|error| *error)?;
+        let reaper = REAPER
+            .get_or_init(|| {
+                start_reaper(|recv| {
+                    std::thread::Builder::new()
+                        .name("sftp-reaper".into())
+                        .spawn(move || reap_children(recv))?;
+                    Ok(())
+                })
+            })
+            .as_ref()
+            .map_err(|error| *error)?;
         command
             .stdin(if pipe_input {
                 Stdio::piped()
@@ -291,7 +298,6 @@ impl Process {
         self.wait(step)?;
         Ok(())
     }
-
 }
 
 impl Drop for Process {

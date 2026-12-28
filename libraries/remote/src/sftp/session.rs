@@ -457,7 +457,10 @@ impl Session for SftpSession {
                 ReadExtent::Full => 0,
                 ReadExtent::OffsetToEof(offset) => offset,
             };
-            let remaining = meta.size.map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity)).transpose()?;
+            let remaining = meta
+                .size
+                .map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity))
+                .transpose()?;
             let handle = wire.handle(Request::OpenRead(path.as_bytes()), step)?;
             opened = true;
             let bytes = download(&mut wire, &handle, offset, meta.size, sink, step)?;
@@ -467,7 +470,10 @@ impl Session for SftpSession {
             }
             Ok(ReadCompletion { bytes })
         })();
-        if !result.as_ref().is_err_and(|&error| opened || needs_close(error)) {
+        if !result
+            .as_ref()
+            .is_err_and(|&error| opened || needs_close(error))
+        {
             *self.slot.lock().unwrap() = Slot::Ready(wire);
         }
         result
@@ -495,7 +501,10 @@ impl Session for SftpSession {
             wire.status(Request::Close(&handle), step)?;
             WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
         })();
-        if !result.as_ref().is_err_and(|&error| opened || needs_close(error)) {
+        if !result
+            .as_ref()
+            .is_err_and(|&error| opened || needs_close(error))
+        {
             *self.slot.lock().unwrap() = Slot::Ready(wire);
         }
         result
@@ -629,7 +638,9 @@ fn download(
         while eof.is_none() && !probing_end && chunks.len() < window.size {
             // Ask once at the known end to distinguish EOF from a growing file.
             probing_end = known_end == Some(next);
-            let len = if probing_end { size } else {
+            let len = if probing_end {
+                size
+            } else {
                 (known_end.unwrap_or(u64::MAX) - next).min(size.into()) as u32
             };
             if len == 0 {
@@ -644,7 +655,9 @@ fn download(
                     done: false,
                 },
             );
-            if !probing_end { next += u64::from(len); }
+            if !probing_end {
+                next += u64::from(len);
+            }
         }
         if chunks.is_empty() {
             return Ok(cursor - offset);
@@ -653,9 +666,12 @@ fn download(
         let chunk = chunks.get_mut(&start).ok_or(ProviderError::Protocol)?;
         match reply {
             Payload::Data(data) => {
-                let returned = start.checked_add(chunk.data.len() as u64 + data.len() as u64)
+                let returned = start
+                    .checked_add(chunk.data.len() as u64 + data.len() as u64)
                     .ok_or(ProviderError::Integrity)?;
-                if eof.is_some_and(|eof| returned > eof) || known_end.is_some_and(|end| returned > end) {
+                if eof.is_some_and(|eof| returned > eof)
+                    || known_end.is_some_and(|end| returned > end)
+                {
                     return Err(ProviderError::Integrity);
                 }
                 chunk.data.extend_from_slice(&data);
