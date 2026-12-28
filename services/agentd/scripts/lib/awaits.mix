@@ -445,7 +445,8 @@ on agent.session.await desc "await an operation {session, service, op, deadline_
     await_drain()
     -- Between turns there is no turn end to sleep at. A session that has had
     -- none stays up: not every agent can reopen a conversation it never had.
-    if await_had_turn($id) then await_suspend($id) end
+    -- Nor does one with a setting on its way: ending the agent loses the answer.
+    if await_had_turn($id) and sets_out($id) == 0 then await_suspend($id) end
     await_arm()
   end
 end
