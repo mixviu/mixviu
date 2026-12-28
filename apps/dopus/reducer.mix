@@ -451,7 +451,7 @@ fn dp_intent($s,$contract,$a)
       if not dp_drop_allowed($sources,$value.destination,$s.busy) then raise("UNAVAILABLE","This destination cannot receive the dragged items") end
       if ($value.ctrl ?? false) or ($value.shift ?? false) then return dp_start_operation($s,{kind:if $value.ctrl ?? false then "copy" else "move" end,sources:$sources,destination:$value.destination}) end
       if $s.form.open then raise("BUSY","Answer the current dialog first") end
-      $s=dp_form($s,"drop",$dp.dp_leaf_text($value.destination),"Move or copy "..to_string(len($sources)).." item(s) here?",nil,{sources:$sources,destination:$value.destination})
+      $s=dp_form($s,"drop",$dp.dp_leaf_text($value.destination),"Move or copy "..$dp.dp_count(len($sources)).." here?",nil,{sources:$sources,destination:$value.destination})
       $s.form.choices=[{id:"move",label:"Move Here",enabled:true,default:true},{id:"copy",label:"Copy Here",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]
     elif $action!="activate-pane" then raise("INVALID_ARGUMENT","Unknown tree action") end
     return $s

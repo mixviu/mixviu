@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc,
 };
 use std::thread::JoinHandle;
@@ -230,6 +230,7 @@ pub enum Refusal {
 /// `Full` means the caller must keep/retry that operation or show a refusal.
 pub struct Runtime {
     queued: Arc<AtomicUsize>,
+    file_receiver: Arc<AtomicU64>,
     capacity: usize,
     tx: Option<mpsc::SyncSender<Request>>,
     rx: Option<mpsc::Receiver<Completion>>,
@@ -266,6 +267,8 @@ impl Runtime {
         let (tx, commands) = mpsc::sync_channel(capacity);
         let queued = Arc::new(AtomicUsize::new(0));
         let worker_queued = queued.clone();
+        let file_receiver = Arc::new(AtomicU64::new(0));
+        let worker_receiver = file_receiver.clone();
         // At most capacity queued requests, one in flight and one initial load.
         let (results, rx) = mpsc::sync_channel(capacity + 2);
         let interrupt = Arc::new(AtomicBool::new(false));
@@ -450,6 +453,10 @@ impl Runtime {
                     #[cfg(feature = "test-support")]
                     cpu_elapsed: crate::app_host::test_support::thread_cpu().saturating_sub(cpu_start),
                     generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), refused, elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
+                let receiver=current.as_ref().and_then(|(generation,eval,..)| {
+                    eval.handler_is_async("viu.files.dropped",0).map(|_|*generation)
+                });
+                worker_receiver.store(receiver.unwrap_or(0),Ordering::Release);
                 if results.send(completion).is_err() { break; }
                 wake();
             }
@@ -457,6 +464,7 @@ impl Runtime {
         }).expect("start Mix worker");
         Self {
             queued,
+            file_receiver,
             capacity,
             tx: Some(tx),
             rx: Some(rx),
@@ -601,6 +609,14 @@ impl Runtime {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn file_receiver(&self) -> u64 {
+        if self.file_receiver.load(Ordering::Acquire) == self.generation {
+            self.generation
+        } else {
+            0
+        }
     }
     pub fn sequence(&self) -> u64 {
         self.sequence
