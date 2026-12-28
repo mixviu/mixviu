@@ -152,7 +152,7 @@ end
 -- maild tries the oldest line only, and the later ones wait for the same reason. It names only the one it tried.
 fn same_reason($p,$first)
   if $shape.waits($first) then
-    $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>$first.seq then merge($line,{reason:$first.reason}) else $line end)
+    $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>=$first.seq then merge($line,{reason:$first.reason}) else $line end)
   end
   return $p
 end
