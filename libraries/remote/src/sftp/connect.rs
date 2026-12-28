@@ -691,7 +691,13 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
     }
     let (kind, fingerprint) = lines
         .next()
-        .and_then(|line| line.split_once(" key fingerprint is: SHA256:"))
+        .and_then(|line| {
+            // OpenSSH 10.1 added the colon and dropped the full stop.
+            line.split_once(" key fingerprint is: SHA256:").or_else(|| {
+                line.strip_suffix('.')?
+                    .split_once(" key fingerprint is SHA256:")
+            })
+        })
         .ok_or(ProviderError::Protocol)?;
     let key_type = match kind {
         "ED25519" => "ssh-ed25519",
@@ -704,7 +710,10 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
     let confirm = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
     let mut lines = lines.peekable();
     match lines.next() {
-        Some("This key is not known by any other names.") => (),
+        // OpenSSH 8.7 has no full stop here.
+        Some(
+            "This key is not known by any other names." | "This key is not known by any other names",
+        ) => (),
         Some("This host key is known by the following other names/addresses:") => {
             let mut names = 0;
             while let Some(entry) = lines.peek().and_then(|line| line.strip_prefix("    ")) {
@@ -1062,6 +1071,18 @@ mod tests {
         let checked = checked_prompt(&prompt, &launch).unwrap();
         assert_eq!(checked.identity.fingerprint_sha256, [0; 32]);
         assert_eq!(checked.answer, format!("SHA256:{fingerprint}\n"));
+        let before_10_1 = prompt.replace(
+            &format!("is: SHA256:{fingerprint}"),
+            &format!("is SHA256:{fingerprint}."),
+        );
+        let version_8_7 = before_10_1.replace("any other names.", "any other names");
+        for older in [&before_10_1, &version_8_7] {
+            assert_ne!(older, &prompt);
+            assert_eq!(
+                checked_prompt(older, &launch).unwrap().answer,
+                checked.answer
+            );
+        }
         let header = "This host key is known by the following other names/addresses:";
         let names = "\n    /home/user/known_hosts:2: other.example.org".repeat(8);
         let alternate = prompt.replace(
@@ -1076,6 +1097,8 @@ mod tests {
             prompt.replace("2222", "2223"),
             prompt.replacen("192.0.2.10", "192.0.2.11", 1),
             prompt.trim_end().into(),
+            prompt.replace("is: SHA256", "is SHA256"),
+            before_10_1.replace("is SHA256", "is: SHA256"),
             format!("{prompt}\n"),
             "Enter passphrase for key: ".into(),
             alternate.replace(
