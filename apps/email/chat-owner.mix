@@ -336,7 +336,7 @@ fn chat_owner_intent($input)
   -- $event belongs to the host inside a handler, and is read-only there.
   $act=$owned_chat_scene.intent($chat_state,$input)
   if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
-  if $act.kind=="submit" then $act.lineId=uuid() end
+  if contains(["submit","member_add","confirm_change"],$act.kind) then $act.lineId=uuid() end
   chat_owner_update($act)
   return {rc:0,body:{}}
 end
@@ -347,7 +347,7 @@ end
 fn chat_owner_read_current($request)
   $p=chat_owner_pane()
   $slot=$chat_state.redirects[$request.slot] ?? $request.slot
-  return $p!=nil and $chat_state.active==$slot and $p.bottom and not $p.detached
+  return $p!=nil and $chat_state.active==$slot and not $p.people and $p.bottom and not $p.detached
 end
 fn chat_owner_info()
   $pane=chat_owner_pane()

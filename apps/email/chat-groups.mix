@@ -48,6 +48,53 @@ fn person($m,$members)
   end
   return $name
 end
+fn member($p,$id)
+  return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
+end
+fn can_change($p)
+  return $p.group==true and $p.meta!=nil and not $p.meta.left and $p.capable and $p.sendable!=false and $p.pending==nil
+end
+-- The question retains the original person. Only that ID can be confirmed.
+fn change($p,$e,$now)
+  if $e.kind=="people" then
+    $p.people=not ($p.people==true)
+    $p.question=nil
+    $p.people_note=""
+    return $p
+  end
+  if $e.kind=="cancel_change" then $p.question=nil;return $p end
+  if not can_change($p) then return $p end
+  $p.people_note=""
+  if $e.kind=="member_input" then $p.add_text=$e.text;return $p end
+  if $e.kind=="ask" then
+    $who=member($p,$e.memberId)
+    if $who!=nil then $p.question=$who end
+    return $p
+  end
+  $who=nil
+  $target={id:$p.id}
+  if $e.kind=="member_add" then
+    $email=$e.email ?? $p.add_text ?? ""
+    $choice=recipients([$email],true)
+    if $choice.note!=nil then $p.people_note="Enter one email address.";return $p end
+    if by_email($p.meta.members,$choice.to)!=nil then $p.people_note="That person is already here. Choose somebody else.";return $p end
+    if len($p.meta.members)>=6 then
+      $p.people_note="Six people are already here. Start a new chat or reply to fewer people."
+      return $p
+    end
+    $target.add=[$choice.to]
+  elif $e.kind=="confirm_change" and $p.question!=nil and $p.question.id==$e.memberId then
+    $p.question=nil
+    $who=member($p,$e.memberId)
+    if $who==nil then $p.people_note="That person has already left. Check the list.";return $p end
+    $target.remove=[$who.id]
+  else return $p end
+  $p.pending={lineId:$e.lineId,mine:true,text:"",files:[],state:"waiting",target:$target,at_ms:$now,
+    membership:true,leaving:($who ?? {}).me==true}
+  $p.mutation="send"
+  $p.note=""
+  return $p
+end
 fn by_email($members,$email)
   return filter($members,fn($m)=lower($m.email)==lower($email))[0]
 end

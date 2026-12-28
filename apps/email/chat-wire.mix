@@ -187,7 +187,15 @@ fn dispatch($entry,$session,$op,$args,$transport)
   if $op=="send" then
     if not $support.send then raise("ROUTE","Chat is unavailable.") end
     if not $shape.string_ok($args.text,65536) then raise("TOO_LONG","This line is too long for chat.") end
-    if not $shape.files_ok($args.files ?? []) or (trim($args.text)=="" and len($args.files ?? [])==0) then
+    $change=$args.add!=nil or $args.remove!=nil
+    if $change then
+      $items=$args.add ?? $args.remove
+      if (not $support.groups or ($args.add!=nil and $args.remove!=nil) or not $shape.id_ok($args.id) or
+          type($items)!="list" or len($items)!=1 or not $shape.id_ok($items[0])) then
+        raise("REFUSED","Choose one person to add or take out.")
+      end
+    end
+    if not $shape.files_ok($args.files ?? []) or (not $change and trim($args.text)=="" and len($args.files ?? [])==0) then
       raise("REFUSED","Chat request refused.")
     end
     $method="Email/set"
