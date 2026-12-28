@@ -122,6 +122,16 @@ check("it goes",$scene.model($s).show_notice,false)
 open_chat([line(1),line(2,"waiting",why("notAllowed"))],false)
 $m=$scene.model($s)
 check("in place of the other sentence",[$m.notice.initial,$m.show_blocked],[$sentence,false])
+-- The line may be older than the page. The chat’s details name it, until it has arrived.
+$tail=[]
+for $i=21 to 120 push($tail,line($i,"delivered",nil,false)) end
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120),{stuck:{lineId:"line-5",seq:5,state:"waiting",reason:why("notAllowed")}})]})
+answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
+check("an old line, not allowed",[$scene.model($s).notice.initial,current().running],[$sentence,nil])
+event(line(5))
+check("an old line has arrived",$scene.model($s).show_notice,false)
 open_chat([line(1)],false)
 check("which stays without a reason",$scene.model($s).notice.initial,"You can’t reach this person by chat.")
 

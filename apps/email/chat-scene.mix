@@ -216,7 +216,7 @@ fn model($state)
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
-  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason elif ($p.note ?? "")!="" then $p.note else $reasons.note($p.lines ?? []) end
+  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason elif ($p.note ?? "")!="" then $p.note else $reasons.note($p) end
   if $people then
     $notice=$p.people_note ?? ""
   end

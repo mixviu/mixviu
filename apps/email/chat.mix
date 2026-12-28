@@ -157,6 +157,7 @@ fn exact($p,$seq,$line)
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
+  if $line.state=="delivered" and (($p.meta ?? {}).stuck ?? {}).seq==$seq then $p.meta.stuck=nil end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
@@ -206,7 +207,7 @@ fn blocked($p,$enabled,$text)
   if $p.left then return $groups.left_note($p) end
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then
-    $why=$reasons.note($p.lines ?? [])
+    $why=$reasons.note($p)
     return if $why!="" then $why else $reasons.unreachable(nil) end
   end
   if $p.pending!=nil then return "Wait for the previous line." end

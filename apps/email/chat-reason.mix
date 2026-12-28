@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Words for a line, or a person, on another machine's mail server. maild gives a
 -- code and that machine's name; a string is a group's change that wasn't made.
-fn known($reason)
+fn is_map($reason)
   return type($reason)=="map"
 end
 fn desk($reason,$start=false)
@@ -10,7 +10,7 @@ fn desk($reason,$start=false)
 end
 fn state_text($line,$fallback)
   $why=$line.reason
-  if not known($why) then return $fallback end
+  if not is_map($why) then return $fallback end
   $name=desk($why)
   $words=if $line.state=="waiting" then {
       away:"Waiting: "..$name.." is away",
@@ -32,14 +32,18 @@ fn refused($why)
   return desk($why,true).." doesn’t accept chat from this desk. Its operator has to allow it."
 end
 -- One sentence for a chat whose lines wait for the other desk's operator.
-fn note($lines)
+fn note($p)
+  $lines=filter($p.lines ?? [],fn($line)=$line.mine)
+  -- The newest such line can be older than the page.
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and not any($lines,fn($line)=$line.seq==$stuck.seq) then push($lines,$stuck) end
   for $line in $lines
-    if $line.mine and $line.state=="waiting" and known($line.reason) and $line.reason.code=="notAllowed" then return refused($line.reason) end
+    if $line.state=="waiting" and is_map($line.reason) and $line.reason.code=="notAllowed" then return refused($line.reason) end
   end
   return ""
 end
 fn unreachable($why)
-  if known($why) then
+  if is_map($why) then
     if $why.code=="notAllowed" then return refused($why) end
     if $why.code=="away" then return desk($why,true).." is away. Try again later or write an email." end
     if $why.code=="update" then return desk($why,true).." needs an update first. Write an email." end
