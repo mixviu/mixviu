@@ -366,7 +366,7 @@ fn stage_capture($mix, $test_env, $bin = nil, $prebuilt = nil)
     $exe = $harnesses.capture_replay_path($prebuilt, $bin)
     try
       run_step([$exe, "--test-threads=1"], $capture_env)
-      for $filter in ["review_", "placement_", "moved_window_clip"]
+      for $filter in ["review_", "placement_", "moved_window_clip", "window_menu"]
         run_step([$exe, $filter, "--ignored", "--test-threads=1"], $capture_env)
       end
     finally
@@ -383,7 +383,7 @@ fn stage_capture($mix, $test_env, $bin = nil, $prebuilt = nil)
   $harness = ["--test-threads=1"]
   if not $planning and env("GITHUB_ACTIONS") == "true" then push($harness, "--show-output") end
   run_step(concat($capture_test, concat(["--"], $harness)), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
-  for $filter in ["review_", "placement_", "moved_window_clip"]
+  for $filter in ["review_", "placement_", "moved_window_clip", "window_menu"]
     run_step(concat($capture_test, concat([$filter, "--", "--ignored"], $harness)), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
   end
 end
