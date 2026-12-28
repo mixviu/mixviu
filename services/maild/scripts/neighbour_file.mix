@@ -109,9 +109,10 @@ fn check_file($path)
   return $mode
 end
 
-fn write_rule($path, $before, $after)
+fn write_rule($path, $before, $after, $save_previous=true)
   $dir = dirname($path)
   $mode = check_file($path)
+  data_parse($before)
   $stage = trim(run_argv_must(["mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
   $backup = nil
   try
@@ -123,11 +124,21 @@ fn write_rule($path, $before, $after)
     if read_file($path) != $before or stat($path, {follow_symlinks:false}).ino != $mode.ino then
       raise("CONFIG", "node.conf.mix changed during the edit. Rerun the command")
     end
-    $backup = trim(run_argv_must(["mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
-    run_argv_must(["cp", "--preserve=mode,ownership", "--", $path, $backup])
-    if read_file($backup) != $before then raise("CONFIG", "node.conf.mix changed while saving its previous version") end
-    fsync($backup)
-    rename($backup, $path .. ".mail-neighbour.previous")
+    if $save_previous then
+      $store = $dir .. "/.mail-neighbour-backups"
+      if not exists($store) then
+        mkdir($store, {parents:false})
+        chmod($store, 0o700)
+      end
+      $meta = stat($store, {follow_symlinks:false})
+      if not $meta.is_dir or $meta.uid != 0 or $meta.perm != 0o700 then raise("CONFIG", "Use a private root-owned backup directory") end
+      $backup = trim(run_argv_must(["mktemp", $store .. "/previous.XXXXXXXX"]))
+      run_argv_must(["cp", "--preserve=mode,ownership", "--", $path, $backup])
+      if read_file($backup) != $before then raise("CONFIG", "node.conf.mix changed while saving its previous version") end
+      fsync($backup)
+      rename($backup, $store .. "/" .. basename($path) .. ".previous")
+      fsync($store)
+    end
     rename($stage, $path)
   finally
     if is_file($stage) then remove($stage) end

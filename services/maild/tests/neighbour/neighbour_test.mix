@@ -4,7 +4,7 @@ $mix = realpath("/proc/self/exe")
 $noded = realpath(args()[0])
 $maild = realpath(args()[1])
 $dir = dirname(realpath($0))
-$fixture = $dir .. "/../src/jmap/chat/tests/nodes/inventory.mix"
+$fixture = $dir .. "/../../src/jmap/chat/tests/nodes/inventory.mix"
 $cli = $dir .. "/neighbour_fixture_cli.mix"
 $jmap = "https://mixviu.ai/jmap/chat"
 $root = trim(run_argv_must(["mktemp", "-d", "/tmp/mail-neighbour.XXXXXXXX"]))
@@ -35,7 +35,7 @@ fn start_mail($n)
   $env = $n.env
   $env.CHAT_FIXTURE = $n.name
   $env.MAILD_TEST_ROOT = $n.base .. "/mail"
-  $n.maild = spawn(["/usr/sbin/runuser", "-u", "daemon", "--", $maild,
+  $n.maild = spawn(["/usr/sbin/runuser", "-p", "-u", "daemon", "--", $maild,
       "--ignored", "--exact", "jmap::chat::tests::nodes::server", "--nocapture"],
     {cwd:$env.MAILD_TEST_ROOT, env:$env, clear_env:true, stderr:{file:$n.base .. "/maild.log"}, die_with_parent:true})
   retry_bus($n, 'send maild maild.nodes timeout=0.3; exit($rc)')

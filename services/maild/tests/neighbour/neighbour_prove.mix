@@ -2,7 +2,7 @@
 -- Run only on a CBC worker, from the repository root.
 $mix = realpath("/proc/self/exe")
 $dir = dirname(realpath($0))
-run_argv_must([$mix, $dir .. "/neighbour_file_test.mix"], {stdout:"inherit", stderr:"inherit"})
+run_argv_must(["sudo", "-n", "--", $mix, $dir .. "/neighbour_file_test.mix", "write"], {stdout:"inherit", stderr:"inherit"})
 run_argv_must(["cargo", "build", "--locked", "-p", "noded"], {stdout:"inherit", stderr:"inherit", timeout:1800})
 $build = run_argv_must(["cargo", "test", "--locked", "-p", "maild", "--lib", "--no-run", "--message-format=json"],
   {stderr:"inherit", timeout:1800, max_output:32000000})
