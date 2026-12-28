@@ -332,6 +332,11 @@ try
     fixture("documents/launcher.txt", $lead .. "[Desktop Entry]\nExec=true\n")
     file_refusal({path: $tmp .. "/documents/launcher.txt"}, "PROGRAM_REFUSED")
   end
+  fixture("documents/about.md", "A launcher looks like this:\n\n[Desktop Entry]\nExec=true\n")
+  file_open($tmp .. "/documents/about.md", "text/markdown")
+  fixture("documents/mz-red.txt", "MZ report\n\u{1b}[31mred\u{1b}[0m\n")
+  file_open($tmp .. "/documents/mz-red.txt", "text/plain")
+  file_open($tmp .. "/documents/mz-red.txt", "text/plain", "user")
   fixture("documents/mz.txt", "MZ is also how a sentence can start\n")
   file_open($tmp .. "/documents/mz.txt", "text/plain")
   for $name in ["windows.txt", "windows.png"]

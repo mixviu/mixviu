@@ -770,11 +770,13 @@ fn open_file_type($path, $st, $user)
   $types = concat([$type.mime], $type.parents)
   $text = bytes_to_string($sample, {lossy: true})
   $control = re_match($text, "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]")
+  $nul = re_match($text, "\\x00")
   $binary = ["application/x-pie-executable", "application/x-sharedlib", "application/x-ms-dos-executable", "application/x-msdownload"]
-  if bytes_starts_with($sample, "\u{7f}ELF") or (bytes_starts_with($sample, "MZ") and $control) or $type.mime == "application/x-executable" or any($types, fn($mime) = contains($binary, $mime)) then return nil end
+  if bytes_starts_with($sample, "\u{7f}ELF") or (bytes_starts_with($sample, "MZ") and $nul) or $type.mime == "application/x-executable" or any($types, fn($mime) = contains($binary, $mime)) then return nil end
   -- Shared-mime-info also places textual interpreters under x-executable.
   $programs = ["application/x-executable", "text/x-script", "application/x-shellscript", "application/x-sh", "text/x-shellscript", "text/x-python", "application/x-python", "application/x-perl", "text/x-ruby", "application/x-ruby", "text/javascript", "application/javascript", "text/x-lua", "application/x-powershell", "text/x-mix"]
-  $desktop = contains($types, "application/x-desktop") or ends_with(lower($path), ".desktop") or re_match($text, "(?m)^\\x{FEFF}?\\[Desktop Entry\\]")
+  -- Only comments and blank lines may come before a launcher's first group.
+  $desktop = contains($types, "application/x-desktop") or ends_with(lower($path), ".desktop") or re_match($text, "\\A\\x{FEFF}?(?:[ \\t\\r]*(?:#[^\\n]*)?\\n)*[ \\t]*\\[Desktop Entry\\]")
   $exec_bit = floor($st.perm / 64) % 2 == 1 or floor($st.perm / 8) % 2 == 1 or $st.perm % 2 == 1
   -- The database derives JSON from JavaScript, but JSON is data.
   $json = contains($types, "application/json") or $type.mime == "application/json5"
@@ -790,7 +792,7 @@ fn open_file_type($path, $st, $user)
   -- Coerce text by content, including a script with a misleading extension.
   -- Logs hold colour codes and sources form feeds: only a NUL, or control
   -- characters in a file of no known type, make it binary.
-  $opaque = re_match($text, "\\x00") or ($control and $type.mime == "application/octet-stream")
+  $opaque = $nul or ($control and $type.mime == "application/octet-stream")
   return $opaque ? nil : {mime: "text/plain", text: true}
 end
 

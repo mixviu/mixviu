@@ -56,7 +56,8 @@ type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
 `text/plain` default, and an execute bit alone doesn't stop a picture or
 a PDF. Binary programs are refused in both modes, including a Windows
-program under another name (`MZ` bytes with control characters). JSON is
+program under another name (`MZ` at the start and a NUL). An executable
+text file that holds a NUL is refused as well. JSON is
 treated as data, although the MIME database derives it from JavaScript.
 
 Files and directories require an explicit `[Default Applications]` handler
