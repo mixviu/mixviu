@@ -1244,8 +1244,10 @@ mod tests {
         );
         assert_eq!(crate::decorations::times_shown(&ctx), 0);
         // Shown again without the opt-in: an app that rests needs a pass.
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
         assert!(!ctx.has_requested_repaint());
         owner.publish(Decision {
             hidden: false,

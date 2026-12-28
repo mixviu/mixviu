@@ -89,6 +89,9 @@ if $slow.fresh!=nil or $slow.inflight.history!=nil or len($slow.rings["cpu.busy"
 -- Another host behind the same name: what waited came from the old one.
 $other=$busy;$other.host="another";$old=$wait;$old.fresh=[$v,$v]
 if len(answer($old,"snapshot",0,$other).fresh)!=1 then raise("HOST","Readings of two hosts would share one chart") end
-$old.fresh=nil;$old=answer($old,"snapshot",0,$other)
+$old.fresh=nil
+for $kind in ["history","processes","connections"] $old.inflight[$kind]={ticket:9,id:"example"} end
+$old=answer($old,"snapshot",0,$other)
+if any(keys($old.inflight),fn($k)=$old.inflight[$k]!=nil) then raise("HOST","The old host's answers would count as the new one's") end
 if len($old.fresh ?? [])!=1 or len(keys($old.rings))!=0 then raise("HOST","The new host's own minute is owed") end
 print("Monitor fetch tickets, rest while hidden and TCP ranking pass")

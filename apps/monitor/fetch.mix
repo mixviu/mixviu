@@ -85,9 +85,12 @@ fn rested($s)
   $s.fresh=nil
   return $s
 end
--- Another host behind the same name: its charts begin again, with its own minute.
+-- Another host behind the same name: its charts begin again, with its own minute,
+-- and what the old host was asked for must not come in as the new one's.
 fn host_of($s,$snapshot)
-  if $s.snapshot!=nil and $s.snapshot.host!=$snapshot.host then $s.rings={};$s.fresh=[] end
+  if $s.snapshot==nil or $s.snapshot.host==$snapshot.host then return $s end
+  for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+  $s.rings={};$s.fresh=[]
   return $s
 end
 -- A refresh that waits for its answers asks for the minute itself, when owed.
