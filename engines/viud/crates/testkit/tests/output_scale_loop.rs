@@ -356,6 +356,13 @@ fn docked_bar_spares_other_outputs_fullscreen_and_pointer_grabs() {
         assert_eq!(desk.at(&full), (0, 0));
         assert_eq!(desk.at(&grabbed), (100, 4));
         assert_eq!(desk.at(&free), (600, 40));
+        desk.lp.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::of_window(&grabbed).unwrap(),
+            op: InteractiveOp::End,
+        });
+        policy_host::control::apply_interactive(&mut desk.lp);
+        policy_host::control::refresh_usable(&mut desk.lp);
+        assert_eq!(desk.at(&grabbed), (100, 40));
     }
 }
 
