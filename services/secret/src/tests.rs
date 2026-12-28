@@ -130,8 +130,10 @@ fn broker_unit_flag_requires_an_instanced_system_cgroup_v2_path() {
 
     let required = super::broker_unit_requested(&[]).unwrap();
     assert_eq!(
-        crate::bus_loop::broker_unit_requirement::<()>(required, || panic!("unexpected cgroup check"))
-            .unwrap(),
+        crate::bus_loop::broker_unit_requirement::<()>(required, || panic!(
+            "unexpected cgroup check"
+        ))
+        .unwrap(),
         None
     );
     assert!(super::broker_unit_requested(&["--require-broker".into()]).is_err());
