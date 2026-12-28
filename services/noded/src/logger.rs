@@ -1031,7 +1031,8 @@ mod tests {
             "outcome": "delivered", "message_type": "response", "from": "secret",
             "to": "example", "command": "secret.item.get", "size": 123, "dropped_count": 0,
             "payload": {"body":{"items":[{"secret":"sentinel-response"}]}}
-        })).unwrap();
+        }))
+        .unwrap();
         history.event(response, now).unwrap();
         history.flush().unwrap();
         let output = std::fs::read_to_string(tmp.0.join("bus.jsonl")).unwrap();
