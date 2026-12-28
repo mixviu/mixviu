@@ -168,7 +168,8 @@ fn route(args: &[OsString]) -> Route {
         if name == "secret" {
             return Route::Secret(1);
         }
-        if name == "mixd" && matches!(&args[1..], [run, svc, ..] if run == "run" && svc == "secret") {
+        if name == "mixd" && matches!(&args[1..], [run, svc, ..] if run == "run" && svc == "secret")
+        {
             return Route::Secret(3);
         }
     }

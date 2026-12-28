@@ -86,8 +86,13 @@ impl UnitNames {
         };
         #[cfg(test)]
         if let Some(path) = self.peer_cgroup_fixture {
-            return bus::unit_peer::verify_peer_cgroup(Ok(format!("0::{path}")), pidfd, name, instance)
-                .is_err();
+            return bus::unit_peer::verify_peer_cgroup(
+                Ok(format!("0::{path}")),
+                pidfd,
+                name,
+                instance,
+            )
+            .is_err();
         }
         verify_peer_unit(*peer_pid, pidfd, name, instance).is_err()
     }

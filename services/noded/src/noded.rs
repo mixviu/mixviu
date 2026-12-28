@@ -12413,7 +12413,8 @@ pub(crate) mod tests {
             assert!(logs.contains(reason));
             output.clear();
         }
-        let names = super::unit_names::UnitNames::from_cgroups(&format!("0::{system_unit}\n{legacy}"));
+        let names =
+            super::unit_names::UnitNames::from_cgroups(&format!("0::{system_unit}\n{legacy}"));
         assert!(names.active());
         let names = super::unit_names::UnitNames::from_cgroups("0::/\n1:name=systemd:/\n");
         assert!(!names.active());

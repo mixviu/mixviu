@@ -77,7 +77,12 @@ pub fn verify_peer_unit(
     service: &str,
     required: &str,
 ) -> io::Result<()> {
-    verify_peer_cgroup(std::fs::read_to_string(format!("/proc/{pid}/cgroup")), pidfd, service, required)
+    verify_peer_cgroup(
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")),
+        pidfd,
+        service,
+        required,
+    )
 }
 
 /// Verify a cgroup listing read for the original peer's PID.

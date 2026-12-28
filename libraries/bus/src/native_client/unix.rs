@@ -24,6 +24,15 @@ pub struct BrokerAccount {
     pub gid: u32,
 }
 
+/// A broker unit requirement derived from the caller's own cgroup.
+pub struct BrokerUnit(String);
+
+impl BrokerUnit {
+    pub fn for_current_instance() -> std::io::Result<Option<Self>> {
+        Ok(crate::unit_peer::current_instance(None)?.map(Self))
+    }
+}
+
 /// Kernel credentials captured from the Unix server at connect time.
 /// They are a snapshot, not a claim about the process at a later instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,8 +105,13 @@ impl UnixConnectOptions {
     /// false outside an instanced system service, or an error if procfs
     /// cannot be read.
     pub fn require_broker_unit_for_current_instance(&mut self) -> std::io::Result<bool> {
-        self.required_broker_instance = crate::unit_peer::current_instance(None)?;
+        self.required_broker_instance = BrokerUnit::for_current_instance()?.map(|unit| unit.0);
         Ok(self.required_broker_instance.is_some())
+    }
+
+    /// Apply a requirement captured before resolving the broker configuration.
+    pub fn require_broker_unit(&mut self, unit: BrokerUnit) {
+        self.required_broker_instance = Some(unit.0);
     }
 
     pub(crate) fn tcp_allowed(&self) -> bool {

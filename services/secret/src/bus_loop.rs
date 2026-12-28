@@ -8,7 +8,7 @@ use crate::{
     service::{COMMANDS, Service, wipe},
 };
 use anyhow::Context;
-use bus::{BoundedDeliveryEvent, ConnState, SupervisedClient};
+use bus::{BoundedDeliveryEvent, ConnState, SupervisedClient, native_client::BrokerUnit};
 use paths::Root;
 use std::{
     collections::BTreeMap,
@@ -24,30 +24,33 @@ use zeroize::{Zeroize, Zeroizing};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) fn broker_unit_binding(
+pub(crate) fn broker_unit_requirement<T>(
     required: bool,
-    enable: impl FnOnce() -> std::io::Result<bool>,
-) -> anyhow::Result<bool> {
+    detect: impl FnOnce() -> std::io::Result<Option<T>>,
+) -> anyhow::Result<Option<T>> {
     if !required {
-        return Ok(false);
+        return Ok(None);
     }
-    if !enable().context("--require-broker-unit cannot read the caller's cgroup v2 membership")? {
-        anyhow::bail!("--require-broker-unit needs an instanced system service in the caller's cgroup v2 path");
-    }
-    Ok(true)
+    let unit = detect()
+        .context("--require-broker-unit cannot read the caller's cgroup v2 membership")?
+        .context(
+            "--require-broker-unit needs an instanced system service in the caller's cgroup v2 path",
+        )?;
+    Ok(Some(unit))
 }
 
 pub fn run(require_broker_unit: bool) -> anyhow::Result<()> {
-    let mut options = bus::client_helpers::unix_connect_options(
-        bus::client_helpers::resolve_broker_account()?,
-    )?;
-    options.allow_unverified_tcp_fallback = false;
-    let binding = broker_unit_binding(require_broker_unit, || {
-        options.require_broker_unit_for_current_instance()
-    })
-    .inspect_err(|error| eprintln!("secret: {error:#}"))?;
+    let unit = broker_unit_requirement(require_broker_unit, BrokerUnit::for_current_instance)
+        .inspect_err(|error| eprintln!("secret: {error:#}"))?;
+    let binding = unit.is_some();
     if !binding {
         eprintln!("secret: broker system unit is not checked (use --require-broker-unit)");
+    }
+    let mut options =
+        bus::client_helpers::unix_connect_options(bus::client_helpers::resolve_broker_account()?)?;
+    options.allow_unverified_tcp_fallback = false;
+    if let Some(unit) = unit {
+        options.require_broker_unit(unit);
     }
     let var = paths::root(Root::Var);
     let etc = paths::root(Root::Etc);

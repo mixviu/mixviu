@@ -81,7 +81,10 @@ pub fn create(s: &mut Store) -> String {
 #[test]
 fn system_unit_requires_desk_user_session_paths_and_unlimited_retries() {
     let unit = include_str!("../units/secret@.service");
-    assert!(unit.lines().any(|line| line == "ExecStart=@{prefix}/bin/mixd run secret --require-broker-unit"));
+    assert!(
+        unit.lines()
+            .any(|line| line == "ExecStart=@{prefix}/bin/mixd run secret --require-broker-unit")
+    );
     let (dependencies, service) = unit.split_once("[Service]").unwrap();
     assert!(dependencies.lines().any(|l| l == "StartLimitIntervalSec=0"));
     for directive in [
@@ -104,20 +107,33 @@ fn broker_unit_flag_requires_an_instanced_system_cgroup_v2_path() {
         (format!("0::{system_unit}\n"), true),
         (format!("1:name=systemd:{system_unit}\n"), false),
         (format!("0::/\n1:name=systemd:{system_unit}\n"), false),
-        ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/secret@5.service\n".into(), false),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/secret@5.service\n".into(),
+            false,
+        ),
     ] {
-        let result = crate::bus_loop::broker_unit_binding(required, || {
-            Ok(bus::unit_peer::system_instance(&text, None).is_some())
+        let result = crate::bus_loop::broker_unit_requirement(required, || {
+            Ok(bus::unit_peer::system_instance(&text, None))
         });
         if allowed {
-            assert!(result.unwrap(), "{text}");
+            assert_eq!(result.unwrap(), Some("5"), "{text}");
         } else {
-            assert!(result.unwrap_err().to_string().contains("caller's cgroup v2 path"), "{text}");
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("caller's cgroup v2 path"),
+                "{text}"
+            );
         }
     }
 
     let required = super::broker_unit_requested(&[]).unwrap();
-    assert!(!crate::bus_loop::broker_unit_binding(required, || panic!("unexpected cgroup check")).unwrap());
+    assert_eq!(
+        crate::bus_loop::broker_unit_requirement::<()>(required, || panic!("unexpected cgroup check"))
+            .unwrap(),
+        None
+    );
     assert!(super::broker_unit_requested(&["--require-broker".into()]).is_err());
 }
 

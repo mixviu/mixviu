@@ -117,12 +117,24 @@ async fn hardened_secret_survives_restart_on_real_noded() {
             assert!(!status.success());
             break;
         }
-        assert!(Instant::now() < until, "secret started without a system unit");
+        assert!(
+            Instant::now() < until,
+            "secret started without a system unit"
+        );
         sleep(Duration::from_millis(20)).await;
     }
     let mut log = String::new();
-    strict.0.stderr.take().unwrap().read_to_string(&mut log).unwrap();
-    assert!(log.contains("--require-broker-unit needs an instanced system service"), "{log}");
+    strict
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut log)
+        .unwrap();
+    assert!(
+        log.contains("--require-broker-unit needs an instanced system service"),
+        "{log}"
+    );
     assert!(!dir.join("var/secret").exists());
 
     let mut broker = start(&dir.join("noded"), &["serve", "--no-monitor", "--no-log"]);
