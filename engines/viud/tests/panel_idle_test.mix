@@ -309,6 +309,12 @@ end
     -- below exercise conservative same-name/coalesced hints exactly once.
     $behaviour=replace_must($behaviour,"      queue_registry()\n","      fixture_registry($a)\n")
   end
+  -- A notice that says which names registered again gives the roster itself.
+  -- Hold that way in closed for the same cases. A panel that has no such way
+  -- in yet stays as it is.
+  if contains(["registry-burst","registry-rejected","registry-arrival","registry-task-start","clock"],$case) then
+    $behaviour=replace($behaviour,"      services_noticed($a)\n","      return\n")
+  end
   write_file($tmp .. "/panel.mix", $behaviour .. '
 fn fixture_registry($change)
   for $name in [$COMP,$APPS,$TRAY,$NOTIFY]
