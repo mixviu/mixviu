@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
+use std::{path::PathBuf, str::FromStr};
+
 use zeroize::Zeroizing;
 
-use crate::{BytePath, Location, Result, Step};
+use crate::{BytePath, Location, ProviderError, Result, Step};
 
 /// The native store reference. Its value is an owned site id, never the
 /// credential returned by the store.
@@ -45,6 +47,8 @@ impl Secret {
 /// Native password store access. Implementations fetch without caching
 /// and bound store I/O using [`Step::network_wait`].
 pub trait CredentialSource: Send + Sync {
+    /// Fetch a login password. OpenSSH reads unencrypted key files itself.
+    /// Key-file passphrases are outside this interface.
     fn password(&self, credential: &CredentialHandle, step: &Step<'_>) -> Result<Secret>;
 }
 
@@ -55,17 +59,95 @@ pub enum TrustBinding {
     KnownHosts(KnownHostsRef),
 }
 
-/// Reference to the OpenSSH known_hosts binding for the selected endpoint.
+/// Options passed to OpenSSH on enrolment and on the strict reconnect.
+/// Absent fields leave the corresponding OpenSSH configuration in effect.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct KnownHostsOptions {
+    /// OpenSSH `HostKeyAlias`, independent of the SSH profile name.
+    pub host_key_alias: Option<String>,
+    /// OpenSSH `UserKnownHostsFile`.
+    pub user_known_hosts_file: Option<PathBuf>,
+}
+
+/// Evidence for display from the checked OpenSSH host-key prompt.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KnownHostsRef(pub String);
+pub struct HostKeyIdentity {
+    pub key_type: String,
+    pub fingerprint_sha256: [u8; 32],
+}
+
+/// OpenSSH writes the entry during the credential-free ask launch, once
+/// the authorised helper answers its bound prompt. The provider passes
+/// the same options on the strict working launch. OpenSSH alone checks
+/// the key on reconnect. The accepted key metadata is for display.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KnownHostsRef {
+    pub options: KnownHostsOptions,
+    pub accepted_key: HostKeyIdentity,
+}
+
+/// An RFC 3339 certificate validity time in UTC with an uppercase `Z`.
+/// Uses calendar values in `YYYY-MM-DDTHH:MM:SSZ` at whole-second precision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CertificateTime(String);
+
+impl CertificateTime {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CertificateTime {
+    type Err = ProviderError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let bytes = value.as_bytes();
+        if bytes.len() != 20 {
+            return Err(ProviderError::Protocol);
+        }
+        let separators = [
+            bytes[4], bytes[7], bytes[10], bytes[13], bytes[16], bytes[19],
+        ];
+        if separators != *b"--T::Z" {
+            return Err(ProviderError::Protocol);
+        }
+        let number = |range| {
+            let digits: &str = value.get(range).ok_or(ProviderError::Protocol)?;
+            if !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+                return Err(ProviderError::Protocol);
+            }
+            digits.parse::<u16>().map_err(|_| ProviderError::Protocol)
+        };
+        let year = number(0..4)?;
+        let month = number(5..7)?;
+        let day = number(8..10)?;
+        let leap_year =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap_year => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            _ => return Err(ProviderError::Protocol),
+        };
+        if !(1..=days).contains(&day)
+            || number(11..13)? > 23
+            || number(14..16)? > 59
+            || number(17..19)? > 59
+        {
+            return Err(ProviderError::Protocol);
+        }
+        Ok(Self(value.into()))
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CertificateIdentity {
     pub fingerprint_sha256: [u8; 32],
     pub subject: String,
     pub names: Vec<String>,
-    pub valid_from_utc: String,
-    pub valid_until_utc: String,
+    pub valid_from_utc: CertificateTime,
+    pub valid_until_utc: CertificateTime,
 }
 
 /// Only local verification results and bounded identity fields belong here.
@@ -94,7 +176,7 @@ impl CertificateCheck {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TrustChallenge {
     CertificatePin(Box<CertificateCheck>),
-    HostKey { fingerprint_sha256: [u8; 32] },
+    HostKey(HostKeyIdentity),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

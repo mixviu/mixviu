@@ -9,7 +9,7 @@ use std::{
 use serde_json::{from_str, json, to_value};
 
 use crate::{
-    fake::{FakeCredentialSource, FakePeer, FakeProvider, FakeReply},
+    fake::{FakeCredentialSource, FakePeer, FakeProvider, FakeReply, FakeSsh},
     *,
 };
 
@@ -226,6 +226,51 @@ fn stat_failures_only_prove_absence_with_not_found() {
         to_value(ErrorCode::PublicationUncertain).unwrap(),
         "PUBLICATION_UNCERTAIN"
     );
+    assert_eq!(
+        to_value(ErrorCode::OutcomeUnknown).unwrap(),
+        "OUTCOME_UNKNOWN"
+    );
+}
+
+#[test]
+fn rename_reports_definite_server_refusals() {
+    let mut session = browse(&FakeProvider::new("r1"));
+    let target = path(b"/video/target");
+    for (source, outcome) in [
+        (b"/missing".as_slice(), RenameOutcome::NotFound),
+        (b"/denied".as_slice(), RenameOutcome::PermissionDenied),
+        (b"/refused".as_slice(), RenameOutcome::Refused),
+    ] {
+        assert_eq!(
+            session.rename(&path(source), &target, RenameMode::NoClobber, &step()),
+            Ok(outcome)
+        );
+    }
+    assert_eq!(session.stat(&target, &step()), Err(ProviderError::NotFound));
+}
+
+#[test]
+fn certificate_times_require_utc_calendar_values() {
+    let valid = "2028-02-29T23:59:59Z";
+    assert_eq!(valid.parse::<CertificateTime>().unwrap().as_str(), valid);
+    for invalid in [
+        "2026-07-01T00:00:00+00:00",
+        "2026-07-01T00:00:00z",
+        "2026-07-01T00:00:00.1Z",
+        "2026-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-01-00T00:00:00Z",
+        "2026-00-01T00:00:00Z",
+        "2026-01-01T24:00:00Z",
+        "2026-01-01T00:60:00Z",
+        "2026-01-01T00:00:60Z",
+    ] {
+        assert_eq!(
+            invalid.parse::<CertificateTime>(),
+            Err(ProviderError::Protocol),
+            "{invalid}"
+        );
+    }
 }
 
 #[test]
@@ -301,7 +346,7 @@ fn one_enumeration_obeys_both_page_budgets_and_rejects_oversized_entry() {
 
 #[test]
 fn ftps_login_requires_a_matching_pin_or_public_trust() {
-    let mut provider = FakeProvider::new("r1");
+    let provider = FakeProvider::new("r1");
     let credentials = FakeCredentialSource::default();
     let endpoint = endpoint();
     let auth = AuthSelection {
@@ -320,10 +365,10 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
         credential: Some(&handle),
         trust: Some(&old_pin),
     };
-    provider.peer = FakePeer::Ftps(CertificateCheck {
+    provider.set_peer(FakePeer::Ftps(CertificateCheck {
         publicly_trusted: true,
         ..FakeProvider::certificate()
-    });
+    }));
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Err(ProviderError::TrustChanged)
@@ -345,11 +390,11 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
 
     request.trust = Some(&current_pin);
     for (signature_ok, dates_ok) in [(false, true), (true, false)] {
-        provider.peer = FakePeer::Ftps(CertificateCheck {
+        provider.set_peer(FakePeer::Ftps(CertificateCheck {
             signature_ok,
             dates_ok,
             ..FakeProvider::certificate()
-        });
+        }));
         assert!(matches!(
             provider.connect(&request, &credentials, &step()),
             Err(ProviderError::TrustInvalid)
@@ -363,7 +408,7 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
         ..FakeProvider::certificate()
     };
     assert!(name_mismatch.acceptable());
-    provider.peer = FakePeer::Ftps(name_mismatch.clone());
+    provider.set_peer(FakePeer::Ftps(name_mismatch.clone()));
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Ok(ConnectOutcome::Connected(_))
@@ -371,7 +416,7 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
     assert_eq!(credentials.reads.load(Ordering::Relaxed), 1);
     request.trust = None;
     for check in [FakeProvider::certificate(), name_mismatch] {
-        provider.peer = FakePeer::Ftps(check);
+        provider.set_peer(FakePeer::Ftps(check));
         let ConnectOutcome::Waiting {
             challenge: TrustChallenge::CertificatePin(_),
             pending,
@@ -382,6 +427,21 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
         drop(pending);
         assert_eq!(credentials.reads.load(Ordering::Relaxed), 1);
     }
+    let ConnectOutcome::Waiting { pending, .. } =
+        provider.connect(&request, &credentials, &step()).unwrap()
+    else {
+        panic!("expected a certificate challenge");
+    };
+    let mut replacement = evidence.clone();
+    replacement.identity.fingerprint_sha256 = [9; 32];
+    provider.set_peer(FakePeer::Ftps(replacement));
+    assert!(matches!(
+        pending.accept(&credentials, &step()),
+        Err(ProviderError::TrustChanged)
+    ));
+    assert_eq!(credentials.reads.load(Ordering::Relaxed), 1);
+    provider.set_peer(FakePeer::Ftps(FakeProvider::certificate()));
+
     let ConnectOutcome::Waiting {
         challenge: TrustChallenge::CertificatePin(_),
         pending,
@@ -391,7 +451,7 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
     };
     pending.accept(&credentials, &step()).unwrap();
     assert_eq!(credentials.reads.load(Ordering::Relaxed), 2);
-    provider.peer = FakePeer::Ftps(evidence);
+    provider.set_peer(FakePeer::Ftps(evidence));
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Ok(ConnectOutcome::Connected(_))
@@ -402,16 +462,38 @@ fn ftps_login_requires_a_matching_pin_or_public_trust() {
 
 #[test]
 fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
-    let mut provider = FakeProvider::new("r1");
+    let provider = FakeProvider::new("r1");
     let credentials = FakeCredentialSource::default();
     let endpoint = endpoint();
     let auth = AuthSelection {
         kind: CredentialKind::AgentKey,
         profile_ref: None,
     };
-    let known = KnownHostsRef("current-host-key".into());
+    let known = KnownHostsRef {
+        options: KnownHostsOptions {
+            host_key_alias: Some("fixture-files".into()),
+            user_known_hosts_file: Some("/home/user/.ssh/known_hosts".into()),
+        },
+        accepted_key: FakeSsh::default().host_key,
+    };
+    let known_peer = || FakeSsh {
+        options: known.options.clone(),
+        host_key: known.accepted_key.clone(),
+        known_hosts: Some(known.clone()),
+        revoked: false,
+    };
+    let unknown_peer = || FakeSsh {
+        known_hosts: None,
+        ..known_peer()
+    };
     let binding = TrustBinding::KnownHosts(known.clone());
-    let changed = TrustBinding::KnownHosts(KnownHostsRef("old-host-key".into()));
+    let changed = TrustBinding::KnownHosts(KnownHostsRef {
+        options: KnownHostsOptions {
+            host_key_alias: Some("other-fixture".into()),
+            ..known.options.clone()
+        },
+        accepted_key: known.accepted_key.clone(),
+    });
     let mut request = ConnectRequest {
         endpoint: &endpoint,
         role: SessionRole::Browse,
@@ -419,10 +501,7 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
         credential: None,
         trust: Some(&binding),
     };
-    provider.peer = FakePeer::Sftp {
-        known_hosts: Some(known.clone()),
-        revoked: false,
-    };
+    provider.set_peer(FakePeer::Sftp(known_peer()));
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Ok(ConnectOutcome::Connected(_))
@@ -437,32 +516,66 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
         provider.connect(&request, &credentials, &step()),
         Err(ProviderError::TrustChanged)
     ));
-    provider.peer = FakePeer::Sftp {
-        known_hosts: None,
-        revoked: false,
-    };
+    request.trust = Some(&binding);
+    let mut changed_peer = known_peer();
+    changed_peer.host_key.fingerprint_sha256 = [9; 32];
+    provider.set_peer(FakePeer::Sftp(changed_peer));
+    assert!(matches!(
+        provider.connect(&request, &credentials, &step()),
+        Err(ProviderError::TrustChanged)
+    ));
+    provider.set_peer(FakePeer::Sftp(unknown_peer()));
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),
         Err(ProviderError::TrustChanged)
     ));
     request.trust = None;
     let ConnectOutcome::Waiting {
-        challenge: TrustChallenge::HostKey { .. },
+        challenge: TrustChallenge::HostKey(host_key),
         pending,
     } = provider.connect(&request, &credentials, &step()).unwrap()
     else {
         panic!("expected a host-key challenge");
     };
+    assert_eq!(host_key.key_type, "ssh-ed25519");
+    assert_eq!(host_key.fingerprint_sha256, [3; 32]);
+    let mut changed_peer = unknown_peer();
+    changed_peer.host_key.fingerprint_sha256 = [9; 32];
+    provider.set_peer(FakePeer::Sftp(changed_peer));
+    assert!(matches!(
+        pending.accept(&credentials, &step()),
+        Err(ProviderError::TrustChanged)
+    ));
     assert_eq!(provider.login_attempts.load(Ordering::Relaxed), 2);
-    pending
-        .accept(&credentials, &step())
-        .unwrap()
-        .close(&step())
-        .unwrap();
-    provider.peer = FakePeer::Sftp {
-        known_hosts: Some(known),
-        revoked: true,
+    provider.set_peer(FakePeer::Sftp(unknown_peer()));
+    let ConnectOutcome::Waiting { pending, .. } =
+        provider.connect(&request, &credentials, &step()).unwrap()
+    else {
+        panic!("expected a host-key challenge");
     };
+    let session = pending.accept(&credentials, &step()).unwrap();
+    assert_eq!(session.identity().trust.as_ref(), Some(&binding));
+    session.close(&step()).unwrap();
+
+    let mut display_only = known.clone();
+    display_only.accepted_key.fingerprint_sha256 = [0; 32];
+    let display_only = TrustBinding::KnownHosts(display_only);
+    let key_file = AuthSelection {
+        kind: CredentialKind::KeyFile,
+        profile_ref: Some("fixture-files".into()),
+    };
+    request.auth = &key_file;
+    request.trust = Some(&display_only);
+    let ConnectOutcome::Connected(session) =
+        provider.connect(&request, &credentials, &step()).unwrap()
+    else {
+        panic!("expected OpenSSH to verify the stored key");
+    };
+    assert_eq!(session.identity().trust.as_ref(), Some(&binding));
+    provider.set_peer(FakePeer::Sftp(FakeSsh {
+        revoked: true,
+        ..known_peer()
+    }));
     for trust in [None, Some(&binding)] {
         request.trust = trust;
         assert!(matches!(
@@ -470,7 +583,7 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
             Err(ProviderError::TrustRevoked)
         ));
     }
-    assert_eq!(provider.login_attempts.load(Ordering::Relaxed), 3);
+    assert_eq!(provider.login_attempts.load(Ordering::Relaxed), 4);
     assert_eq!(credentials.reads.load(Ordering::Relaxed), 0);
 }
 
@@ -548,10 +661,7 @@ fn lost_mutation_replies_leave_effects_to_be_checked() {
     assert!(session.stat(&target, &step).is_ok());
     assert_eq!(session.delete(&target, &step), Ok(DeleteOutcome::Unknown));
     assert_eq!(session.stat(&target, &step), Err(ProviderError::NotFound));
-    assert_eq!(
-        session.mkdir(&directory, &step),
-        Err(ProviderError::Disconnected)
-    );
+    assert_eq!(session.mkdir(&directory, &step), Ok(MkdirOutcome::Unknown));
     assert_eq!(
         session.stat(&directory, &step).unwrap().kind,
         Some(EntryType::Directory)
@@ -572,9 +682,10 @@ fn blocked_wait_polls_cancellation_and_deadline_after_send() {
     };
     assert_eq!(
         session.mkdir(&directory, &cancelled),
-        Err(ProviderError::Cancelled)
+        Ok(MkdirOutcome::Unknown)
     );
     assert!(polls.load(Ordering::Relaxed) >= 3);
+    assert!(Instant::now() < cancelled.deadline);
     assert!(session.stat(&directory, &step()).is_ok());
 
     let wait = step().network_wait().unwrap();

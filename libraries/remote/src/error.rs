@@ -51,8 +51,8 @@ impl ProviderError {
 }
 
 /// Fixed service codes. Provider failures retain their wire spelling.
-/// All other variants are assigned by the service. In particular it maps
-/// unknown mutation outcomes using its durable intent and settling rules.
+/// All other variants are assigned by the service, which maps unknown
+/// mutation outcomes according to whether a pane or queue sent the request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -68,6 +68,9 @@ pub enum ErrorCode {
     OverwriteRequired,
     OverwriteRefused,
     WorkerDied,
+    /// A pane rename, delete or mkdir may have happened. Refresh the folder
+    /// and leave the next action to the caller.
+    OutcomeUnknown,
     /// Wire code for publication that needs reconciliation.
     PublicationUncertain,
     /// Wire code for source deletion that needs reconciliation.

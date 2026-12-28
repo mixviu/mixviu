@@ -39,10 +39,81 @@ impl Node {
 
 pub enum FakePeer {
     Ftps(CertificateCheck),
-    Sftp {
-        known_hosts: Option<KnownHostsRef>,
-        revoked: bool,
-    },
+    Sftp(FakeSsh),
+}
+
+impl FakePeer {
+    fn credential_kinds(&self) -> &'static [CredentialKind] {
+        match self {
+            Self::Ftps(_) => &[CredentialKind::Password],
+            Self::Sftp(_) => &[CredentialKind::AgentKey, CredentialKind::KeyFile],
+        }
+    }
+}
+
+/// Simulates the OpenSSH child and its known_hosts entry.
+pub struct FakeSsh {
+    pub host_key: HostKeyIdentity,
+    pub options: KnownHostsOptions,
+    pub known_hosts: Option<KnownHostsRef>,
+    pub revoked: bool,
+}
+
+impl Default for FakeSsh {
+    fn default() -> Self {
+        Self {
+            host_key: HostKeyIdentity {
+                key_type: "ssh-ed25519".into(),
+                fingerprint_sha256: [3; 32],
+            },
+            options: KnownHostsOptions::default(),
+            known_hosts: None,
+            revoked: false,
+        }
+    }
+}
+
+impl FakeSsh {
+    fn strict(&self, options: Option<&KnownHostsOptions>) -> Result<Option<KnownHostsRef>> {
+        if self.revoked {
+            return Err(ProviderError::TrustRevoked);
+        }
+        if let Some(entry) = &self.known_hosts {
+            if options.unwrap_or(&self.options) != &entry.options
+                || self.host_key != entry.accepted_key
+            {
+                return Err(ProviderError::TrustChanged);
+            }
+        } else if options.is_some() {
+            return Err(ProviderError::TrustChanged);
+        }
+        Ok(self.known_hosts.clone())
+    }
+
+    fn enrol(
+        &mut self,
+        options: KnownHostsOptions,
+        approved: &HostKeyIdentity,
+    ) -> Result<KnownHostsRef> {
+        if self.revoked {
+            return Err(ProviderError::TrustRevoked);
+        }
+        // The bound askpass exchange still has to represent the approved peer.
+        if &self.host_key != approved {
+            return Err(ProviderError::TrustChanged);
+        }
+        if self.known_hosts.is_some() {
+            return self
+                .strict(Some(&options))?
+                .ok_or(ProviderError::TrustChanged);
+        }
+        let entry = KnownHostsRef {
+            options,
+            accepted_key: approved.clone(),
+        };
+        self.known_hosts = Some(entry.clone());
+        Ok(entry)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -85,7 +156,7 @@ pub struct FakeProvider {
     files: Arc<Mutex<BTreeMap<BytePath, Node>>>,
     pub login_attempts: Arc<AtomicUsize>,
     pub listings: Arc<AtomicUsize>,
-    pub peer: FakePeer,
+    peer: Arc<Mutex<FakePeer>>,
     pub mutation_reply: FakeReply,
     pub confirm_upload_size: bool,
 }
@@ -111,10 +182,14 @@ impl FakeProvider {
             files: Arc::new(Mutex::new(files)),
             login_attempts: Arc::new(AtomicUsize::new(0)),
             listings: Arc::new(AtomicUsize::new(0)),
-            peer: FakePeer::Ftps(Self::certificate()),
+            peer: Arc::new(Mutex::new(FakePeer::Ftps(Self::certificate()))),
             mutation_reply: FakeReply::Received,
             confirm_upload_size: true,
         }
+    }
+
+    pub fn set_peer(&self, peer: FakePeer) {
+        *self.peer.lock().unwrap() = peer;
     }
 
     pub fn certificate() -> CertificateCheck {
@@ -123,8 +198,8 @@ impl FakeProvider {
                 fingerprint_sha256: [2; 32],
                 subject: "files.example.org".into(),
                 names: vec!["files.example.org".into()],
-                valid_from_utc: "2026-01-01T00:00:00Z".into(),
-                valid_until_utc: "2027-01-01T00:00:00Z".into(),
+                valid_from_utc: "2026-01-01T00:00:00Z".parse().unwrap(),
+                valid_until_utc: "2027-01-01T00:00:00Z".parse().unwrap(),
             },
             signature_ok: true,
             dates_ok: true,
@@ -147,16 +222,23 @@ fn parent(path: &BytePath) -> Option<BytePath> {
     BytePath::new(bytes[..slash.max(1)].to_vec()).ok()
 }
 
+fn check_certificate(check: &CertificateCheck, pin: Option<&CertificateIdentity>) -> Result<()> {
+    if pin.is_some_and(|pin| pin.fingerprint_sha256 != check.identity.fingerprint_sha256) {
+        return Err(ProviderError::TrustChanged);
+    }
+    if !check.acceptable() {
+        return Err(ProviderError::TrustInvalid);
+    }
+    Ok(())
+}
+
 impl Provider for FakeProvider {
     fn descriptor(&self) -> Descriptor {
         Descriptor {
             scheme: self.scheme,
             label: "Fixture provider",
             default_port: 21,
-            credential_kinds: match self.peer {
-                FakePeer::Ftps(_) => &[CredentialKind::Password],
-                FakePeer::Sftp { .. } => &[CredentialKind::AgentKey, CredentialKind::KeyFile],
-            },
+            credential_kinds: self.peer.lock().unwrap().credential_kinds(),
         }
     }
 
@@ -167,11 +249,8 @@ impl Provider for FakeProvider {
         step: &Step<'_>,
     ) -> Result<ConnectOutcome> {
         step.check()?;
-        if !self
-            .descriptor()
-            .credential_kinds
-            .contains(&request.auth.kind)
-        {
+        let peer = self.peer.lock().unwrap();
+        if !peer.credential_kinds().contains(&request.auth.kind) {
             return Err(ProviderError::Unsupported);
         }
         let mut session = FakeSession {
@@ -189,79 +268,98 @@ impl Provider for FakeProvider {
                 trust: request.trust.cloned(),
             },
         };
-        let (challenge, accepted_binding) = match (&self.peer, request.trust) {
+        let (challenge, ssh_options) = match (&*peer, request.trust) {
             (FakePeer::Ftps(check), binding) => {
-                if let Some(binding) = binding {
-                    let matches_pin = matches!(
-                        binding, TrustBinding::CertificatePin(pin)
-                            if pin.fingerprint_sha256 == check.identity.fingerprint_sha256
-                    );
-                    if !matches_pin {
-                        return Err(ProviderError::TrustChanged);
-                    }
+                let pin = match binding {
+                    Some(TrustBinding::CertificatePin(pin)) => Some(pin),
+                    None => None,
+                    _ => return Err(ProviderError::TrustChanged),
+                };
+                check_certificate(check, pin)?;
+                if pin.is_none() && !check.trusted_without_pin() {
+                    (
+                        Some(TrustChallenge::CertificatePin(Box::new(check.clone()))),
+                        None,
+                    )
+                } else {
+                    (None, None)
                 }
-                if !check.acceptable() {
-                    return Err(ProviderError::TrustInvalid);
-                }
-                if binding.is_some() || check.trusted_without_pin() {
-                    return session
-                        .login(credentials, step)
-                        .map(ConnectOutcome::Connected);
-                }
-                (
-                    TrustChallenge::CertificatePin(Box::new(check.clone())),
-                    TrustBinding::CertificatePin(check.identity.clone()),
-                )
             }
-            (FakePeer::Sftp { revoked: true, .. }, _) => {
-                return Err(ProviderError::TrustRevoked);
-            }
-            (FakePeer::Sftp { known_hosts, .. }, binding) => {
-                if let Some(binding) = binding
-                    && !matches!(binding, TrustBinding::KnownHosts(expected)
-                        if Some(expected) == known_hosts.as_ref())
-                {
-                    return Err(ProviderError::TrustChanged);
+            (FakePeer::Sftp(ssh), binding) => {
+                let options = match binding {
+                    Some(TrustBinding::KnownHosts(entry)) => Some(&entry.options),
+                    None => None,
+                    _ => return Err(ProviderError::TrustChanged),
+                };
+                if let Some(entry) = ssh.strict(options)? {
+                    session.identity.trust = Some(TrustBinding::KnownHosts(entry));
+                    (None, None)
+                } else {
+                    (
+                        Some(TrustChallenge::HostKey(ssh.host_key.clone())),
+                        Some(ssh.options.clone()),
+                    )
                 }
-                if known_hosts.is_some() {
-                    session.identity.trust = known_hosts.clone().map(TrustBinding::KnownHosts);
-                    return session
-                        .login(credentials, step)
-                        .map(ConnectOutcome::Connected);
-                }
-                (
-                    TrustChallenge::HostKey {
-                        fingerprint_sha256: [3; 32],
-                    },
-                    TrustBinding::KnownHosts(KnownHostsRef("fixture-approved".into())),
-                )
             }
         };
-        session.identity.trust = Some(accepted_binding);
-        Ok(ConnectOutcome::Waiting {
-            challenge,
-            pending: Box::new(FakePending(session)),
-        })
+        drop(peer);
+        match challenge {
+            Some(challenge) => Ok(ConnectOutcome::Waiting {
+                pending: Box::new(FakePending {
+                    session,
+                    peer: Arc::clone(&self.peer),
+                    challenge: challenge.clone(),
+                    ssh_options,
+                }),
+                challenge,
+            }),
+            None => session
+                .login(credentials, step)
+                .map(ConnectOutcome::Connected),
+        }
     }
 
     fn review(&self, _: &ReviewRequest<'_>, step: &Step<'_>) -> Result<CertificateCheck> {
         step.check()?;
-        match &self.peer {
+        match &*self.peer.lock().unwrap() {
             FakePeer::Ftps(check) => Ok(check.clone()),
-            FakePeer::Sftp { .. } => Err(ProviderError::Unsupported),
+            FakePeer::Sftp(_) => Err(ProviderError::Unsupported),
         }
     }
 }
 
-struct FakePending(FakeSession);
+struct FakePending {
+    session: FakeSession,
+    peer: Arc<Mutex<FakePeer>>,
+    challenge: TrustChallenge,
+    ssh_options: Option<KnownHostsOptions>,
+}
 
 impl PendingConnect for FakePending {
     fn accept(
-        self: Box<Self>,
+        mut self: Box<Self>,
         credentials: &dyn CredentialSource,
         step: &Step<'_>,
     ) -> Result<Box<dyn Session>> {
-        self.0.login(credentials, step)
+        step.check()?;
+        let binding = match (
+            &mut *self.peer.lock().unwrap(),
+            self.challenge,
+            self.ssh_options,
+        ) {
+            (FakePeer::Ftps(check), TrustChallenge::CertificatePin(approved), None) => {
+                check_certificate(check, Some(&approved.identity))?;
+                TrustBinding::CertificatePin(approved.identity)
+            }
+            (FakePeer::Sftp(ssh), TrustChallenge::HostKey(approved), Some(options)) => {
+                let entry = ssh.enrol(options, &approved)?;
+                ssh.strict(Some(&entry.options))?;
+                TrustBinding::KnownHosts(entry)
+            }
+            _ => return Err(ProviderError::TrustChanged),
+        };
+        self.session.identity.trust = Some(binding);
+        self.session.login(credentials, step)
     }
 }
 
@@ -324,6 +422,35 @@ fn new_path(files: &BTreeMap<BytePath, Node>, path: &BytePath) -> Result<()> {
     Ok(())
 }
 
+fn rename_file(
+    files: &mut BTreeMap<BytePath, Node>,
+    from: &BytePath,
+    to: &BytePath,
+    mode: RenameMode,
+) -> RenameOutcome {
+    match lookup(files, from) {
+        Ok(Node::File(_)) => {}
+        Ok(_) => return RenameOutcome::Unsupported,
+        Err(ProviderError::NotFound) => return RenameOutcome::NotFound,
+        Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
+        Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
+        Err(_) => return RenameOutcome::Refused,
+    }
+    match new_path(files, to) {
+        Ok(()) => {}
+        Err(ProviderError::Exists) if mode == RenameMode::NoClobber => {
+            return RenameOutcome::TargetExists;
+        }
+        Err(ProviderError::Exists) if matches!(lookup(files, to), Ok(Node::File(_))) => {}
+        Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
+        Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
+        Err(_) => return RenameOutcome::Refused,
+    }
+    let node = files.remove(from).unwrap();
+    files.insert(to.clone(), node);
+    RenameOutcome::Renamed
+}
+
 impl Session for FakeSession {
     fn identity(&self) -> &SessionIdentity {
         &self.identity
@@ -373,13 +500,16 @@ impl Session for FakeSession {
         lookup(&self.files.lock().unwrap(), path)?.metadata()
     }
 
-    fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()> {
+    fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {
         step.check()?;
         let mut files = self.files.lock().unwrap();
         new_path(&files, path)?;
         files.insert(path.clone(), Node::Directory);
         drop(files);
-        self.mutation_reply.wait(step)
+        Ok(match self.mutation_reply.wait(step) {
+            Ok(()) => MkdirOutcome::Created,
+            Err(_) => MkdirOutcome::Unknown,
+        })
     }
 
     fn rename(
@@ -393,23 +523,9 @@ impl Session for FakeSession {
         if mode == RenameMode::Plain {
             return Ok(RenameOutcome::Unsupported);
         }
-        let mut files = self.files.lock().unwrap();
-        match lookup(&files, from)? {
-            Node::File(_) => {}
-            _ => return Ok(RenameOutcome::Unsupported),
-        }
-        match new_path(&files, to) {
-            Err(ProviderError::Exists) if mode == RenameMode::NoClobber => {
-                return Ok(RenameOutcome::TargetExists);
-            }
-            Err(ProviderError::Exists) if matches!(lookup(&files, to)?, Node::File(_)) => {}
-            result => result?,
-        }
-        let node = files.remove(from).unwrap();
-        files.insert(to.clone(), node);
-        drop(files);
+        let reply = rename_file(&mut self.files.lock().unwrap(), from, to, mode);
         Ok(match self.mutation_reply.wait(step) {
-            Ok(()) => RenameOutcome::Renamed,
+            Ok(()) => reply,
             Err(_) => RenameOutcome::Unknown,
         })
     }
