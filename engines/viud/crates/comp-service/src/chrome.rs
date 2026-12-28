@@ -1311,6 +1311,41 @@ mod tests {
         desk.assert_calls(3, 3).await;
     }
     #[tokio::test]
+    async fn notice_field_departure_is_undone_by_the_next_full_read() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // A notice from before the last read says that the target left; the
+        // one that has it again is lost, and noded says so with a gap.
+        desk.notice(&["chrome-observer", "comp-idle", "settingsd"], &[])
+            .await;
+        desk.settle().await;
+        assert!(!has_bar("example-app"), "a departed target kept its bar");
+        desk.hints
+            .send(hint(json!({"gap":true}), false))
+            .await
+            .unwrap();
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        assert!(has_bar("example-app"), "the bar stayed away for good");
+    }
+    #[tokio::test]
+    async fn notice_field_new_target_after_a_gap_reads_the_registry() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.hints
+            .send(hint(json!({"gap":true}), false))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        // Until the next notice a new target asks noded, as before.
+        targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
+        desk.noded.wait("noded.list", 3).await;
+        desk.settle().await;
+        desk.assert_calls(3, 3).await;
+    }
+    #[tokio::test]
     async fn notice_field_from_an_earlier_connection_reads_the_registry() {
         let _guard = IDLE_LOCK.lock().await;
         let mut desk = Desk::start().await;
