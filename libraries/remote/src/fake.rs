@@ -407,7 +407,9 @@ impl FakeSession {
         }
         self.disconnected = self
             .dead_sessions
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
             .is_ok();
         Ok(Box::new(self))
     }

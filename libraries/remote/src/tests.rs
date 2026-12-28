@@ -68,7 +68,10 @@ fn fake_dead_session_rejects_calls_before_mutation() {
         dead.rename(&source, &target, RenameMode::Plain, &step()),
         Err(ProviderError::Disconnected)
     );
-    assert_eq!(dead.stat(&source, &step()), Err(ProviderError::Disconnected));
+    assert_eq!(
+        dead.stat(&source, &step()),
+        Err(ProviderError::Disconnected)
+    );
     let mut working = browse(&provider);
     assert!(working.stat(&source, &step()).is_ok());
     assert_eq!(working.stat(&target, &step()), Err(ProviderError::NotFound));
@@ -96,7 +99,10 @@ fn plain_rename_can_replace_a_target_created_after_preflight() {
         publisher.rename(&temporary, &target, RenameMode::AtomicReplace, &step()),
         Ok(RenameOutcome::Unsupported)
     );
-    assert_eq!(publisher.stat(&target, &step()), Err(ProviderError::NotFound));
+    assert_eq!(
+        publisher.stat(&target, &step()),
+        Err(ProviderError::NotFound)
+    );
     other
         .write_temporary(&target, &mut &b"unapproved target"[..], &step())
         .unwrap();
@@ -107,9 +113,14 @@ fn plain_rename_can_replace_a_target_created_after_preflight() {
 
     // A fresh session sees the same evidence as a rename without a racer.
     let mut recovery = browse(&provider);
-    assert_eq!(recovery.stat(&temporary, &step()), Err(ProviderError::NotFound));
+    assert_eq!(
+        recovery.stat(&temporary, &step()),
+        Err(ProviderError::NotFound)
+    );
     let mut bytes = Vec::new();
-    recovery.read(&target, ReadExtent::Full, &mut bytes, &step()).unwrap();
+    recovery
+        .read(&target, ReadExtent::Full, &mut bytes, &step())
+        .unwrap();
     assert_eq!(bytes, b"upload");
 }
 
