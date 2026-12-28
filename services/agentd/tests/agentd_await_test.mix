@@ -257,6 +257,17 @@ try
   close_session($s)
 
   $s = start("resumer")
+  prompt($s, "work")
+  wait_status($s, "ready")
+  call("agent.session.set", {session: $s, option: "model", value: "slow-refused"})
+  $late = register($s, "setting-to-be-refused", {})
+  sleep(0.3)
+  check("one that will be refused keeps it up too", status($s) == "ready")
+  check("and it sleeps once the setting is refused", wait_status($s, "waiting") and len(events($s, "setting_result")) == 0 and row($late).state == "pending")
+  call("agent.await.cancel", {await: $late})
+  close_session($s)
+
+  $s = start("resumer")
   $a1 = register($s, "one", {note: "finish my job"})
   prompt($s, "work then wait")
   check("suspends at turn boundary", wait_status($s, "waiting"))

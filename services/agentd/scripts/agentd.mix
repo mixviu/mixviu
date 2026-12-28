@@ -952,7 +952,7 @@ fn on_reply($id, $msg)
     $S.sessions[$id].agent_info = $res.agentInfo
     $rpc = next_rpc()
     $s = $S.sessions[$id]
-    $mcp = $a.mcp_entry($MCP_BIN, $id, $BUS_ENV)
+    $mcp = $a.mcp_entry(($CONF.agents[$s.agent].mcp ?? {argv: [$MCP_BIN]}).argv, $id, $BUS_ENV)
     $extra_mcp = $s.extra_mcp
     for $server in $extra_mcp
       if $server.type == "http" and ($res.agentCapabilities.mcpCapabilities ?? {}).http != true then

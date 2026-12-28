@@ -13,7 +13,8 @@
 --   FSWRITE P|T fs/write_text_file P with text T; echo wrote or err:<code>
 --   CONFIG      echo the config options set so far (config:id=value,...)
 -- session/set_config_option records the value; a value starting slow- is
--- answered after one second, so a prompt sent behind it has to wait.
+-- answered after one second, so a prompt sent behind it has to wait;
+-- slow-refused is refused then.
 -- For either setting, slow-reply holds its reply until the next setting
 -- has been answered, reversing the two replies without reversing the sets.
 -- readline() is nil at EOF (an older mix gives ""; ACP never sends an
@@ -276,6 +277,10 @@ loop
     out({id: $m.id, result: {stopReason: $stop}})
   elif $m.method == "session/set_config_option" then
     if starts_with(to_string($m.params.value), "slow-") then sleep(1) end
+    if $m.params.value == "slow-refused" then
+      out({id: $m.id, error: {code: -32602, message: "setting refused"}})
+      continue
+    end
     $config[$m.params.configId] = $m.params.value
     $set_reply = {id: $m.id, result: {configOptions: $metadata.configOptions ?? []}}
   elif $m.method == "session/set_mode" then
