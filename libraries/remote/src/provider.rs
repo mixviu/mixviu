@@ -346,7 +346,9 @@ impl ListingPage {
 /// again when it wakes.
 pub trait Listing: Send {
     /// An entry that cannot fit an empty page fails with PROTOCOL. An error
-    /// ends the enumeration. Later pulls return an empty terminal page.
+    /// ends the enumeration and later pulls return `Disconnected`, so a cut
+    /// listing never looks complete. After the last page, later pulls return
+    /// an empty terminal page.
     /// Dropping an unfinished listing ends its session: the provider closes
     /// it and the next call returns `Disconnected`.
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage>;
