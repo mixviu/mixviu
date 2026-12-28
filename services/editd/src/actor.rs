@@ -1354,10 +1354,8 @@ impl Actor {
                     Ok(o) => o,
                     Err(e) => {
                         release(self);
-                        return Err(self.with_ctx(crate::refusal::io_error(
-                            &format!("reading {}", dest.display()),
-                            &e,
-                        )));
+                        let shown = dest.display().to_string();
+                        return Err(self.with_ctx(files::read_error(&shown, &e)));
                     }
                 };
                 let expect = match observed {
@@ -1669,7 +1667,7 @@ async fn read_disk(
                         return Err(files::file_not_found(&shown));
                     }
                     Err(e) => {
-                        return Err(crate::refusal::io_error(&format!("reading {shown}"), &e));
+                        return Err(files::read_error(&shown, &e));
                     }
                 };
                 let id = DiskIdentity::from_parts(stat, &bytes);

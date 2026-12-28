@@ -30,6 +30,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -204,18 +205,34 @@ fn regular(meta: &std::fs::Metadata) -> std::io::Result<()> {
 
 /// Read a whole regular file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
 ///
-/// `O_NONBLOCK` keeps the open from waiting for the writer of a named pipe; it
-/// changes nothing for a regular file. The type is checked before the open, as
-/// opening a device can itself do something, and again on the open file, so a
-/// path swapped in between cannot get past it.
+/// Opening a device can itself do something, and opening a named pipe waits for
+/// its writer, so the path is held first and only a regular file is opened.
 pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
-    regular(&std::fs::metadata(path)?)?;
-    let file = OpenOptions::new()
+    read_held(&hold(path)?)
+}
+
+/// Hold what `path` names now without opening it (`O_PATH`).
+fn hold(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
+        .custom_flags(libc::O_PATH)
+        .open(path)
+}
+
+/// Read the held file through its descriptor, never by its path again: whatever
+/// is put at the path meanwhile is not opened.
+fn read_held(held: &File) -> std::io::Result<(Stat, Vec<u8>)> {
+    regular(&held.metadata()?)?;
+    let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd())).map_err(|e| {
+        // The held file exists, so this is a missing /proc. `NotFound` would
+        // read as an absent file, which a save may create.
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::io::Error::other("cannot open the file through /proc/self/fd")
+        } else {
+            e
+        }
+    })?;
     let meta = file.metadata()?;
-    regular(&meta)?;
     let mut bytes = Vec::with_capacity(meta.len().min(MAX_FILE_BYTES + 1) as usize);
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     Ok((Stat::of(&meta), bytes))
@@ -263,7 +280,7 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
 
 /// A failed read. A path that is no regular file, whenever that was seen, is
 /// `bad_path` with a hint.
-fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
+pub fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
     use std::io::ErrorKind::{InvalidInput, IsADirectory};
     // An error number is the system's own answer about a file it did read.
     if e.raw_os_error().is_none() && matches!(e.kind(), InvalidInput | IsADirectory) {
@@ -522,6 +539,22 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         within(move || save(&dest, b"new", Expect::Identity(base), false)).unwrap_err();
         assert!(temp_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_path_swapped_after_the_check_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "held").unwrap();
+        let held = hold(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        fifo(&path);
+        // An open by path would wait for the pipe's writer, or read nothing.
+        let (_, bytes) = within(move || read_held(&held)).unwrap();
+        assert_eq!(bytes, b"held");
+        let pipe = hold(&path).unwrap();
+        let err = within(move || read_held(&pipe)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[test]
