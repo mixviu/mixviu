@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Files live in private directories under a single process lock.
-use crate::{Error, Result, crypto::{self, Key}, format::MAX};
+use crate::{
+    Error, Result,
+    crypto::{self, Key},
+    format::MAX,
+};
 use std::{
     ffi::CString,
     fs::{self, DirBuilder, File, OpenOptions},
@@ -74,9 +78,22 @@ fn move_new(src: &Path, dst: &Path) -> Result<()> {
     let name = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| Error::Unsafe);
     let (from, to) = (name(src)?, name(dst)?);
     // SAFETY: both C strings stay live across the syscall.
-    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
         let e = std::io::Error::last_os_error();
-        return Err(if e.kind() == ErrorKind::AlreadyExists { Error::Busy } else { Error::Io });
+        return Err(if e.kind() == ErrorKind::AlreadyExists {
+            Error::Busy
+        } else {
+            Error::Io
+        });
     }
     Ok(())
 }
@@ -183,7 +200,7 @@ impl Disk {
             _ => {
                 let key = self.key_read()?;
                 // A previous first use may have died just after rename.
-                private(&self.key(),false)?.sync_all()?;
+                private(&self.key(), false)?.sync_all()?;
                 sync_parent(&self.key())?;
                 Ok(key)
             }
@@ -222,16 +239,21 @@ impl Disk {
         let stamp = datetime::Utc::now().timestamp_millis();
         let lost = self.dir.join(format!("login.mx.lost-{stamp}"));
         let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
-        let move_key = key_file && match self.key().symlink_metadata() {
-            Ok(meta) => {
-                directory(&self.key_dir)?;
-                if !meta.is_file() { return Err(Error::Unsafe); }
-                if lost_key.try_exists()? { return Err(Error::Busy); }
-                true
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => false,
-            Err(_) => return Err(Error::Io),
-        };
+        let move_key = key_file
+            && match self.key().symlink_metadata() {
+                Ok(meta) => {
+                    directory(&self.key_dir)?;
+                    if !meta.is_file() {
+                        return Err(Error::Unsafe);
+                    }
+                    if lost_key.try_exists()? {
+                        return Err(Error::Busy);
+                    }
+                    true
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => false,
+                Err(_) => return Err(Error::Io),
+            };
         // A crash between renames leaves the old key at its original path.
         // First use reuses it, so the archived store remains recoverable.
         move_new(&path, &lost)?;

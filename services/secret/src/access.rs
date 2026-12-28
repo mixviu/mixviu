@@ -35,11 +35,7 @@ impl Caller<'_> {
             |p| json!({"uid":p.uid,"pid":p.pid,"connection_id":hex::encode(p.connection)}),
         )
     }
-    pub fn check(
-        &self,
-        verb: &str,
-        body: &Value,
-    ) -> Result<Option<Value>> {
+    pub fn check(&self, verb: &str, body: &Value) -> Result<Option<Value>> {
         let p = self.principal.as_ref().ok_or(Error::Forbidden)?;
         if self.origin != Some("local") || self.from.is_empty() || p.uid != disk::uid() {
             return Err(Error::Forbidden);

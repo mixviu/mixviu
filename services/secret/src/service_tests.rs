@@ -113,13 +113,29 @@ fn reject_origin_principal_missing_from_agents_and_false_delegation() {
     portal.principal.as_mut().unwrap().connection = [1; 16];
     portal.principal.as_mut().unwrap().epoch = [4; 16];
     assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 0);
-    for bad in [json!(null),json!(123),json!("1.2"),json!(":1"),json!(":1."),json!(":1..2"),json!(":foo.bar"),json!(":1.2\n"),json!(format!(":1.{}", "2".repeat(253)))] {
+    for bad in [
+        json!(null),
+        json!(123),
+        json!("1.2"),
+        json!(":1"),
+        json!(":1."),
+        json!(":1..2"),
+        json!(":foo.bar"),
+        json!(":1.2\n"),
+        json!(format!(":1.{}", "2".repeat(253))),
+    ] {
         let request = json!({"on_behalf_of":{"sender":bad}});
-        assert_eq!(s.handle(&portal, "secret.props.get", &request).1["error"], "invalid");
+        assert_eq!(
+            s.handle(&portal, "secret.props.get", &request).1["error"],
+            "invalid"
+        );
     }
     let request = json!({"id":"lock","params":delegated});
     for caller in [&portal, &app] {
-        assert_eq!(s.handle(caller, "secret.execute", &request).1["error"], "forbidden");
+        assert_eq!(
+            s.handle(caller, "secret.execute", &request).1["error"],
+            "forbidden"
+        );
     }
     assert!(
         !call(&mut s, "secret.history", json!({}))

@@ -116,7 +116,11 @@ pub async fn serve(service: Service, client: Arc<SupervisedClient>) -> anyhow::R
     result
 }
 
-pub(crate) async fn serve_with(mut service: Service, client: Arc<SupervisedClient>, tx:mpsc::Sender<Event>) -> anyhow::Result<()> {
+pub(crate) async fn serve_with(
+    mut service: Service,
+    client: Arc<SupervisedClient>,
+    tx: mpsc::Sender<Event>,
+) -> anyhow::Result<()> {
     let mut incoming = client
         .deliveries_bounded()
         .ok_or_else(|| anyhow::anyhow!("no delivery stream"))?;
@@ -159,7 +163,11 @@ pub(crate) async fn serve_with(mut service: Service, client: Arc<SupervisedClien
                 Some(BoundedDeliveryEvent::Command(delivery)) => {
                     let principal = delivery.principal().map(Identity::from);
                     let mut cmd = delivery.into_command();
-                    if cmd.is_topic_delivery() || cmd.generation != generation { continue }
+                    if cmd.is_topic_delivery() || cmd.generation != generation {
+                        wipe(&mut cmd.args);
+                        cmd.body.zeroize();
+                        continue
+                    }
                     let caller = Caller {
                         origin: cmd.header("broker_origin"),
                         from: &cmd.from,

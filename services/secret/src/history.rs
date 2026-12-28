@@ -84,7 +84,7 @@ impl History {
         Ok(())
     }
     pub fn append(&mut self, node: &str, kind: &str, data: Value) {
-        self.degraded = self.try_append(node,kind,data).is_err();
+        self.degraded = self.try_append(node, kind, data).is_err();
         if self.degraded {
             // Never append a recovery record to a possibly torn row.
             self.day.clear();

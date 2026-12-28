@@ -10509,6 +10509,11 @@ pub(crate) mod tests {
                 assert_eq!(delivered.get("from"), Some(caller));
                 assert_eq!(delivered.get("broker_origin"), Some("local"));
                 assert!(delivered.get("Broker_Origin").is_none());
+                msg.set("Broker_Origin", "local");
+                super::stamp_broker_origin(&mut msg, super::BrokerOrigin::Mesh);
+                let forwarded = bus_mod::parse(&msg.to_wire()).unwrap();
+                assert_eq!(forwarded.get("broker_origin"), Some("mesh"));
+                assert!(forwarded.get("Broker_Origin").is_none());
             }
         }
     }

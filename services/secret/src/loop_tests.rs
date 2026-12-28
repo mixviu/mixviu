@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::{bus_loop::serve_with, disk,service::Service, service_tests::{call,local},tests::*};
-use bus::native_client::{NodedClient,SupervisedClient,UnixConnectOutcome,VerifiedConnection};
+use crate::{
+    bus_loop::serve_with,
+    disk,
+    service::Service,
+    service_tests::{call, local},
+    tests::*,
+};
+use bus::native_client::{NodedClient, SupervisedClient, UnixConnectOutcome, VerifiedConnection};
 use serde_json::json;
-use std::{sync::Arc,time::Duration};
-use tokio::{sync::mpsc,time::timeout};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::mpsc, time::timeout};
 
-async fn clients(broker:&test_broker::Broker) -> (Arc<SupervisedClient>,VerifiedConnection) {
+async fn clients(broker: &test_broker::Broker) -> (Arc<SupervisedClient>, VerifiedConnection) {
     let client = SupervisedClient::connect_options("secret", &broker.url)
-        .verified_unix(broker.options()).bounded_incoming_rpc(32).connect().await.unwrap();
+        .verified_unix(broker.options())
+        .bounded_incoming_rpc(32)
+        .connect()
+        .await
+        .unwrap();
     let UnixConnectOutcome::VerifiedUnix(app) =
-        NodedClient::connect_unix("example",&broker.url,&broker.options(),None).await.unwrap()
-        else {panic!("unverified")};
-    (Arc::new(client),app)
+        NodedClient::connect_unix("example", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("unverified")
+    };
+    (Arc::new(client), app)
 }
 
 #[tokio::test]
@@ -20,30 +34,43 @@ async fn stalled_publisher_drops_events_keeps_latest_props_and_allows_reads() {
     let broker = test_broker::Broker::start();
     let tmp = tempfile::tempdir().unwrap();
     let service = Service::new(load(tmp.path()));
-    let (client,app) = clients(&broker).await;
-    let (tx,mut rx) = mpsc::channel(1);
-    tx.try_send(("blocked".into(),json!({}))).unwrap();
-    let task = tokio::spawn(serve_with(service,client.clone(),tx));
+    let (client, app) = clients(&broker).await;
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(("blocked".into(), json!({}))).unwrap();
+    let task = tokio::spawn(serve_with(service, client.clone(), tx));
     // No publisher consumes the queue until all calls have completed.
-    timeout(Duration::from_secs(3),async {
+    timeout(Duration::from_secs(3), async {
         let app = app.client();
         for _ in 0..3 {
-            let created = app.call("secret","secret.item.create",body()).await.unwrap();
+            let created = app
+                .call("secret", "secret.item.create", body())
+                .await
+                .unwrap();
             let batch = json!({"ids":[created["id"]]});
-            let read = app.call("secret","secret.item.get",batch).await.unwrap();
-            assert!(read["items"][0]["secret"]=="c3ludGhldGlj");
+            let read = app.call("secret", "secret.item.get", batch).await.unwrap();
+            assert!(read["items"][0]["secret"] == "c3ludGhldGlj");
         }
-        assert_eq!(rx.recv().await.unwrap().0,"blocked");
-        let (topic,props) = rx.recv().await.unwrap();
-        assert_eq!(topic,"secret.props.changed");
-        assert_eq!(props["generation"],3);
+        assert_eq!(rx.recv().await.unwrap().0, "blocked");
+        let (topic, props) = rx.recv().await.unwrap();
+        assert_eq!(topic, "secret.props.changed");
+        assert_eq!(props["generation"], 3);
         assert!(rx.try_recv().is_err());
         disk::FAIL_SYNC_AT.with(|n| n.set(1));
-        let (rc,error,_) = app.call_with_headers_raw("secret","secret.item.create",&Default::default(),&body().to_string()).await.unwrap();
-        assert_eq!(rc,10);
+        let (rc, error, _) = app
+            .call_with_headers_raw(
+                "secret",
+                "secret.item.create",
+                &Default::default(),
+                &body().to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rc, 10);
         assert!(error.contains("directory_sync"));
         assert!(task.await.unwrap().is_err());
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     app.client().close().await;
     client.close().await;
 }
@@ -56,43 +83,67 @@ async fn prompt_limits_and_disconnect_dismissals_after_reconnect() {
     store.change_protection(Some(pass(1))).await.unwrap();
     store.lock();
     let mut service = Service::new(store);
-    for _ in 0..8 { call(&mut service,"secret.unlock",json!({})); }
-    assert_eq!(service.handle(&local("app"),"secret.unlock",&json!({})).1["error"],"busy");
+    for _ in 0..8 {
+        call(&mut service, "secret.unlock", json!({}));
+    }
+    assert_eq!(
+        service.handle(&local("app"), "secret.unlock", &json!({})).1["error"],
+        "busy"
+    );
     for n in 0..15 {
         let request = json!({"on_behalf_of":{"sender":format!(":1.{n}")}});
         for _ in 0..8 {
-            assert_eq!(service.handle(&local("portald"),"secret.unlock",&request).0,0);
+            assert_eq!(
+                service
+                    .handle(&local("portald"), "secret.unlock", &request)
+                    .0,
+                0
+            );
         }
-        assert_eq!(service.handle(&local("portald"),"secret.unlock",&request).1["error"],"busy");
+        assert_eq!(
+            service
+                .handle(&local("portald"), "secret.unlock", &request)
+                .1["error"],
+            "busy"
+        );
     }
     let mut other = local("other");
-    other.principal.as_mut().unwrap().connection=[5;16];
-    assert_eq!(service.handle(&other,"secret.unlock",&json!({})).1["error"],"busy");
+    other.principal.as_mut().unwrap().connection = [5; 16];
+    assert_eq!(
+        service.handle(&other, "secret.unlock", &json!({})).1["error"],
+        "busy"
+    );
     service.expire(None);
     service.events.clear();
     let mut broker = test_broker::Broker::bounce_stable();
-    let (client,app) = clients(&broker).await;
-    let (tx,mut rx) = mpsc::channel(8);
-    let task = tokio::spawn(serve_with(service,client.clone(),tx));
+    let (client, app) = clients(&broker).await;
+    let (tx, mut rx) = mpsc::channel(8);
+    let task = tokio::spawn(serve_with(service, client.clone(), tx));
     let mut prompts = Vec::new();
     for _ in 0..3 {
-        let reply = app.client().call("secret","secret.unlock",json!({})).await.unwrap();
+        let reply = app
+            .client()
+            .call("secret", "secret.unlock", json!({}))
+            .await
+            .unwrap();
         prompts.push(reply["prompt"].clone());
     }
     let before = client.connection_generation();
     broker.bounce();
-    timeout(Duration::from_secs(12),async {
+    timeout(Duration::from_secs(12), async {
         for _ in 0..3 {
-            let (topic,event) = rx.recv().await.unwrap();
-            assert!(client.connection_generation()>before);
-            assert_eq!(topic,"secret.prompt.done");
-            assert_eq!(event["dismissed"],true);
+            let (topic, event) = rx.recv().await.unwrap();
+            assert!(client.connection_generation() > before);
+            assert_eq!(topic, "secret.prompt.done");
+            assert_eq!(event["dismissed"], true);
             assert!(prompts.contains(&event["prompt"]));
-            prompts.retain(|id| id!=&event["prompt"]);
+            prompts.retain(|id| id != &event["prompt"]);
         }
         assert!(prompts.is_empty());
         client.close().await;
         task.await.unwrap().unwrap();
         assert!(rx.recv().await.is_none());
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }

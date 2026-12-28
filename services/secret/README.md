@@ -4,7 +4,7 @@ The optional user unit `secret@.service` runs `mixd run secret`. It is disabled 
 
 ## What is protected
 
-The first create needs no prompt. It writes a random 32-byte key to `<Etc>/secret-key/login.key` before creating `<Var>/secret/login.mx`. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
+The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key causes `key_missing` and stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
 
@@ -20,23 +20,29 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 
 | Command | Input and result |
 |---|---|
-| `props.get` | Returns state, protection (`key-file` or `passphrase`), item_count and generation. |
+| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count and generation. |
 | `search` | Supply attributes. Subset equality gives locked and unlocked ID arrays. |
-| `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Times are Unix seconds. |
+| `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Callers starting with `mcp-` always receive an empty label. Times are Unix seconds. |
 | `item.get` | Supply ids for an items array of id, secret and content_type. |
 | `item.create` | Supply label, attributes, secret and content_type. Optional replace matches the full attribute set. Returns id. |
 | `item.set` | Supply id and any of label, attributes and secret. |
 | `item.delete` | Supply ids. The batch is atomic. |
 | `unlock` | Optional ids. Returns all unlocked IDs or a prompt ID. |
-| `prompt.show`, `prompt.cancel` | Supply prompt. Show returns prompt_unavailable. Cancel, lock, shutdown and the 120-second deadline dismiss outstanding prompts. |
+| `prompt.show`, `prompt.cancel` | Supply prompt. Show returns prompt_unavailable. Cancel, lock, disconnect, shutdown and the 120-second deadline dismiss outstanding prompts. |
 | `lock` | Drops plaintext and keys. |
-| `history` | Optional UTC since and until strings and limit (default 100, maximum 1000). Returns rows. |
+| `history` | Optional UTC since and until strings and limit (default 100, maximum 1000). An unreadable history returns empty rows with `history` set to `degraded`. |
 | `actions`, `execute` | List actions or send id and params for lock, unlock, search, delete or history. |
 
-Only `prefs` may call `secret.reset`. It moves the old file to `login.mx.lost-<timestamp>`. Only `portald` can supply `on_behalf_of`, bound to the epoch and connection from its first call. Use a numeric D-Bus unique name in sender. The service records that name, ignoring free-form app hints. Restart the service to bind a replacement portal.
+Only `prefs` may call `secret.reset`. It archives a key-file store as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. Keep the pair together. If interrupted between renames, the key remains at its original path. A passphrase store needs only the archived collection.
 
-Follow `secret.props.changed` for state snapshots, `secret.changed` for kind and IDs, and `secret.prompt.done` for prompt, dismissed and unlocked. Only this service can publish those topics. History under `<Var>/secret/history` retains operator metadata for up to 30 days in 1 MiB segments within 8 MiB, with startup and pruning gaps.
+Only a verified local caller registered as `portald` can supply top-level `on_behalf_of`, including after a restart. The numeric D-Bus unique name in `sender` is audit information and grants no authority. Free-form app hints are ignored. Prompts belong to the connection and delegated sender that requested them. Each such caller can have eight open, with a service limit of 128. Disconnect dismissals are published after reconnection.
+
+Follow `secret.props.changed` for state snapshots, `secret.changed` for kind and IDs, and `secret.prompt.done` for prompt, dismissed and unlocked. Only this service can publish those topics. A full publisher queue drops events and retains the newest pending props. Refresh with `props.get` after a gap.
+
+History under `<Var>/secret/history` retains operator metadata for up to 30 days in 1 MiB segments within 8 MiB. It records gaps at startup, after pruning and when writing resumes after an outage. During a write failure, history is `degraded`. Reads and committed changes keep their normal results.
 
 ## Storage
+
+Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure after rename locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup.
 
 Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before removing the key. Disabling it commits the new key first.

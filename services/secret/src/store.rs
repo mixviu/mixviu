@@ -94,7 +94,9 @@ impl Store {
         }
     }
     pub fn unlock_key(&mut self) -> Result<()> {
-        if let Some(e) = self.fault && e != Error::KeyMissing {
+        if let Some(e) = self.fault
+            && e != Error::KeyMissing
+        {
             return Err(e);
         }
         if self.mode() != Mode::KeyFile {
@@ -135,7 +137,10 @@ impl Store {
         Ok(())
     }
     pub(crate) fn fatal(&self) -> bool {
-        matches!(self.fault, Some(Error::DirectorySync | Error::ResetIncomplete))
+        matches!(
+            self.fault,
+            Some(Error::DirectorySync | Error::ResetIncomplete)
+        )
     }
     fn written<T>(&mut self, result: Result<T>) -> Result<T> {
         if let Err(e @ (Error::DirectorySync | Error::ResetIncomplete)) = result {

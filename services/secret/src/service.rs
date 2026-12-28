@@ -92,7 +92,7 @@ impl Service {
             events: Vec::new(),
         }
     }
-    pub(crate) fn props(&self) -> Value {
+    fn props(&self) -> Value {
         json!({"state":self.store.state(),"protection":self.store.mode().name(),
             "history":self.store.history.status(),
             "item_count":self.store.image.as_ref().map_or(0,|i|i.table.len()),"generation":self.store.generation()})
@@ -131,8 +131,14 @@ impl Service {
         if self.store.mode() == Mode::KeyFile {
             self.store.unlock_key()?
         } else if self.store.open.is_none() {
-            if self.prompts.len() >= 128 || self.prompts.values()
-                .filter(|p| &p.owner == owner && p.sender == sender).count() >= 8 {
+            if self.prompts.len() >= 128
+                || self
+                    .prompts
+                    .values()
+                    .filter(|p| &p.owner == owner && p.sender == sender)
+                    .count()
+                    >= 8
+            {
                 return Err(Error::Busy);
             }
             let id = hex::encode(crypto::random::<16>()?);
@@ -192,7 +198,11 @@ impl Service {
                 self.dismiss(id);
                 Ok(json!({}))
             }
-            "secret.history" => self.store.history.query(b),
+            "secret.history" => Ok(self
+                .store
+                .history
+                .query(b)
+                .unwrap_or_else(|_| json!({"rows":[],"history":"degraded"}))),
             "secret.reset" => {
                 self.store.reset()?;
                 self.expire(None);
@@ -234,7 +244,8 @@ impl Service {
                 }
             }
             let principal = caller.principal.as_ref().ok_or(Error::Forbidden)?;
-            let reply = self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?;
+            let reply =
+                self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?;
             data["ids"] = match verb {
                 "secret.item.create" => json!([reply["id"]]),
                 "secret.item.info" | "secret.item.set" => json!([b["id"]]),

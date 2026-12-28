@@ -74,28 +74,35 @@ async fn hardened_secret_survives_restart_on_real_noded() {
     let node = json!({"node":"example","wg_ip":std::net::Ipv4Addr::LOCALHOST,
         "noded":{"port":0,"unix_socket":socket}});
     fs::write(&config, node.to_string()).unwrap();
-    fs::write(dir.join("etc/mesh.conf.mix"), r#"{"node_name":"example","peers":[]}"#).unwrap();
+    fs::write(
+        dir.join("etc/mesh.conf.mix"),
+        r#"{"node_name":"example","peers":[]}"#,
+    )
+    .unwrap();
     let user = Command::new("id").arg("-un").output().unwrap();
     assert!(user.status.success());
     let user = String::from_utf8(user.stdout).unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_mixd"));
     symlink(binary, dir.join("noded")).unwrap();
     let start = |exe: &Path, args: &[&str]| {
-        Process(Command::new(exe)
-            .args(args)
-            .env_clear()
-            .current_dir(dir)
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.join("home"))
-            .env("MIX_RUN", dir.join("run"))
-            .env("MIX_VAR", dir.join("var"))
-            .env("MIX_ETC", dir.join("etc"))
-            .env("MIX_NODE_CONFIG", &config)
-            .env("MIX_BUS_SOCKET", &socket)
-            .env("MIX_NODED_URL", format!("unix://{}", socket.display()))
-            .env("MIX_BROKER_ACCOUNT", user.trim())
-            .env("LOGS_DIRECTORY", dir.join("log"))
-            .spawn().unwrap())
+        Process(
+            Command::new(exe)
+                .args(args)
+                .env_clear()
+                .current_dir(dir)
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.join("home"))
+                .env("MIX_RUN", dir.join("run"))
+                .env("MIX_VAR", dir.join("var"))
+                .env("MIX_ETC", dir.join("etc"))
+                .env("MIX_NODE_CONFIG", &config)
+                .env("MIX_BUS_SOCKET", &socket)
+                .env("MIX_NODED_URL", format!("unix://{}", socket.display()))
+                .env("MIX_BROKER_ACCOUNT", user.trim())
+                .env("LOGS_DIRECTORY", dir.join("log"))
+                .spawn()
+                .unwrap(),
+        )
     };
     let mut broker = start(&dir.join("noded"), &["serve", "--no-monitor", "--no-log"]);
     let app = connect(dir, "example-app", &mut broker).await;
@@ -108,7 +115,10 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         loop {
             assert!(service.0.try_wait().unwrap().is_none(), "secret exited");
             if let Ok(props) = app.call("secret", "secret.props.get", json!({})).await {
-                assert_eq!(props["state"], if id.is_none() { "absent" } else { "unlocked" });
+                assert_eq!(
+                    props["state"],
+                    if id.is_none() { "absent" } else { "unlocked" }
+                );
                 break;
             }
             assert!(Instant::now() < until, "secret did not register");
@@ -117,16 +127,29 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         if id.is_none() {
             let body = json!({"label":"fixture","secret":"c3ludGhldGlj",
                 "attributes":{"type":"example"},"content_type":"text/plain"});
-            let created = app.call("secret","secret.item.create",body).await.unwrap();
+            let created = app
+                .call("secret", "secret.item.create", body)
+                .await
+                .unwrap();
             id = Some(created["id"].as_str().unwrap().to_owned());
         }
         let batch = json!({"ids":[id]});
-        let reply = app.call("secret","secret.item.get",batch.clone()).await.unwrap();
+        let reply = app
+            .call("secret", "secret.item.get", batch.clone())
+            .await
+            .unwrap();
         assert!(reply["items"][0]["secret"] == "c3ludGhldGlj");
-        let (rc, refusal, _) = agent.client()
-            .call_with_headers_raw("secret","secret.item.get",&Default::default(),&batch.to_string())
-            .await.unwrap();
-        assert_eq!(rc,10);
+        let (rc, refusal, _) = agent
+            .client()
+            .call_with_headers_raw(
+                "secret",
+                "secret.item.get",
+                &Default::default(),
+                &batch.to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rc, 10);
         assert!(refusal.contains("forbidden"));
         service.terminate().await;
     }

@@ -44,7 +44,10 @@ fn first_use_restart_lock_and_missing_key() {
     let login = root.join("collection/login.mx");
     let original = fs::read(&login).unwrap();
     assert_eq!(original[10], 2);
-    assert_eq!(u32::from_le_bytes(original[11..15].try_into().unwrap()), 600_000);
+    assert_eq!(
+        u32::from_le_bytes(original[11..15].try_into().unwrap()),
+        600_000
+    );
     assert_eq!(key.metadata().unwrap().mode() & 0o777, 0o600);
     assert_eq!(
         key.parent().unwrap().metadata().unwrap().mode() & 0o777,
