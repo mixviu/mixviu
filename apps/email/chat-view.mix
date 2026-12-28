@@ -109,8 +109,10 @@ fn public_rows($account,$mixed)
   for $id in $mixed.ids
     $r=$mixed.chats[$id]
     if $r!=nil then
-      push($rows,{key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
-        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq})
+      $public={key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
+      if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
+      push($rows,$public)
     end
   end
   return $rows
