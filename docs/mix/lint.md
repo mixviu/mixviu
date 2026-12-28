@@ -21,7 +21,7 @@ mix lint [--json | --data] [--needs] [--deny-warnings] [--require-version]
 - `-` reads stdin (at most once); relative `require()` paths from stdin resolve against the current directory.
 - `--allow-global NAME` / `--allow-function NAME` declare names an embedder or environment provides (repeatable). A file can declare its own with a [`-- lint: globals` pragma](#in-file-pragmas-01170).
 - `--fix` (0.117.0) applies each finding's **quick fix** to the file and lints the result again, so the report shows what is left; it prints `applied N fix(es)` to stderr. Only mechanical rewrites carry one (today `MIX-W2312`, bareword `null` → `nil`), and each edit is checked against the text at its position before it is made. Stdin is never rewritten.
-- `--needs` prints what each function and handler may touch, above the ordinary report. See [What a function touches](#what-a-function-touches---needs).
+- `--needs` prints what the file's top level and each function and handler may touch, above the ordinary report, and adds the list to `--json` and `--data`. See [What a function touches](#what-a-function-touches---needs).
 - The `mix` binary's shell extensions (`ai`, `ai_diagnose`, `context`) are known callables: calling one is never `MIX-E1102`, and defining a function with one of those names is `MIX-W2313`.
 - If script parsing fails, lint tries the same strict-data parser as `load_data()`.
   A successful fallback exits cleanly and prints `validated as strict data (not
@@ -242,7 +242,7 @@ move, since a code's letter fixes its severity permanently. It is now
   stand down silently for a dynamic path, a rebound `$m` (or one that is
   also a parameter), a module whose top-level `return` replaces the
   auto-export or that uses `source`/`include`, and a file that does.
-- **MIX-E1601** (0.117.0) refuses a malformed [`-- lint:` pragma](#in-file-pragmas-01170): a bare `ignore` or `ignore-file`, an unknown code or directive, a `globals` with no valid names, a `needs` that names no class, an unknown one, or `none` beside a class, that sits below code, or that is the file's second.
+- **MIX-E1601** (0.117.0) refuses a malformed [`-- lint:` pragma](#in-file-pragmas-01170): a bare `ignore` or `ignore-file`, an unknown code or directive, a `globals` with no valid names, a `needs` that names no class, an unknown one, or `none` beside a class, that sits below code, that is the file's second, or that sits in an `ssh_mix` body, where nothing checks it.
 - **MIX-W2317** warns on a bareword used as a condition, or as an operand
   of its `and`, `or` or `not`. The word is a string, and a string that is
   not empty is true, so `if APPLY then` runs its branch whatever `$APPLY`
@@ -266,7 +266,7 @@ move, since a code's letter fixes its severity permanently. It is now
   true: `if run_argv([…]).ok then`, `if run_rc("…").rc == 0 then`.
   `sh "…" && …`, a call of your own function, `true && …` and `$rc == 0 && …`
   stay silent.
-- **MIX-W2320** warns when a function, a handler or a stored lambda reaches a capability class that the file's [`-- lint: needs` pragma](#what-a-function-touches---needs) does not declare, one warning per function and class, with the path to the call. A file without the pragma gets none.
+- **MIX-W2320** warns when the top level, a function, a handler or a stored lambda reaches a capability class that the file's [`-- lint: needs` pragma](#what-a-function-touches---needs) does not declare, one warning per function and class, with the path to the call. A file without the pragma gets none.
 - **MIX-W2401**: one `source`/`include` anywhere disables the undefined-name checks for the whole file (the loaded file can define anything) — reported once so you know analysis is degraded. Prefer `require()`: it is isolated, statically resolvable, and E1401/E1402 verify literal-path modules parse.
 - **MIX-W2402** warns when a heredoc literal contains bare `$NAME` and `NAME` is bound somewhere in the same visible universe. Heredocs interpolate `${NAME}`, not `$NAME`, so the bare form often means a generated config was silently corrupted. It does not fire for `${NAME}`, `$(` command substitution, explicitly escaped `\$NAME`, all-digit names such as `$1`, unknown names, or ordinary double-quoted strings. The warning is lint-only: bare `$NAME` still evaluates to literal `$NAME`, and intentional literal output requires no change. In a heredoc that ships as an `ssh_mix` body it stays silent for the names the **remote** program owns: the call's `bindings`/`env` keys and whatever the body binds itself. There, bare is exactly right, and `${NAME}` would splice the local value into the remote source. Any other bound name still warns.
 - **MIX-E1303** (0.90.0; was `MIX-W2403` from 0.74.0) errors at the *definition* of a function whose name is a builtin: the builtin wins at every call site (a builtin-named dot-call even desugars at parse time), so the definition is unreachable by name. The worst shape this produces is a script that keeps running while its own function quietly stops being called, and every release that adds a builtin name arms it again for older scripts. It was a warning on the theory that a compat shim for an older mix is legitimate authoring; the fleet refuted that — two sites across 785 scripts, neither a shim: one a hand-rolled `ends_with` duplicating the builtin, the other an `fn mix_version()` in a pre-commit hook written to report a *named* interpreter's version and silently answering with the running one's, a live wrong answer that sat behind a warning for sixteen releases. Lint is also the only gate an `ssh_mix` body passes through, and a warning stops nothing by default. The builtin still wins at a call site; the fix is to rename. Since 0.118.0 the **runtime refuses the definition** as well (`FN_SHADOWS_BUILTIN`), before the first statement for a top-level `fn`: `mix --check` is syntax-only, so a script that skipped `mix lint` used to run on and fail far from the cause (`fn run($argv)` died as `run(): argument 1 (cmd) must be string`). Since 0.118.0 the name set also includes the higher-order builtins (`count`, `map`, `filter`, `sort_by`, …), which slipped past this check before. Since 0.91.0 the check also covers the evaluator's inline forms that sit outside the builtin table's dispatch gate — `serve_name`, `printf` and its stdio siblings, and the Bus forms `quit`, `reply`, `subscribe` and the rest — which beat a same-named function just the same: `fn quit() return 1 end; print(quit())` printed `nil` with no diagnostic before. Since 0.92.0 the runtime agrees in operand position too: the binary-operator fast path used to call a user `fn printf` for `printf("B") .. "|"` while a bare `printf("B")` called the builtin; now the builtin wins in both.
@@ -300,11 +300,13 @@ for the runtime contract and module behaviour.
 
 ## What a function touches: `--needs`
 
-`mix lint --needs FILE` prints one line per function and `on` handler, with
-the [capability classes](capabilities.md#the-nine-capability-classes) it can
-reach and one shortest path to each:
+`mix lint --needs FILE` prints a line for the file's own top-level code and one
+per function and `on` handler, with the
+[capability classes](capabilities.md#the-nine-capability-classes) it can reach
+and one shortest path to each:
 
 ```text
+notes.mix:2: top level: fs-read via require (2) > read_file (config.mix:3)
 notes.mix:4: fn title: none
 notes.mix:8: fn save: fs-write via write_file (9)
 notes.mix:12: on notes.save: fs-write via save (13) > write_file (9); bus via reply (14)
@@ -312,19 +314,21 @@ notes.mix:17: fn tell: none | unknown via $visit (18)
 ```
 
 A number is the line of the call. A call written in another file names it:
-`run_argv (lib/core.mix:120)`.
+`run_argv (lib/core.mix:120)`. A path of more than eight steps shows the first
+six, `...` and the last.
 
-A file can then declare the classes its functions may reach, at the top,
-above the first line of code:
+A file can then declare the classes its code may reach, above the first line
+of code:
 
 ```mix
 -- lint: needs fs-read, bus
 ```
 
-`-- lint: needs none` declares that they reach none, which suits a `core.mix`
-of pure functions beside the file that does the work. A function that reaches
-an undeclared class is `MIX-W2320`. A declared class that nothing reaches is
-not reported, and a file with no declaration is not checked.
+`-- lint: needs none` declares that it reaches none, which suits a `core.mix`
+of pure functions beside the file that does the work. A function, a handler or
+the top level that reaches an undeclared class is `MIX-W2320`. A declared class
+that nothing reaches is not reported, and a file with no declaration is not
+checked.
 
 How a class is counted:
 
@@ -334,27 +338,36 @@ How a class is counted:
   `unsubscribe`, `port_exists`, `noded_register` and `bus_reconnect` included,
   are `bus`. `source` and `include` are `fs-read`, and `unknown` for what they
   run.
-- **Left out**: `exit`, `panic`, `require` and `script_path`, which nearly
-  every script calls.
+- **Left out**: `exit`, `panic`, `script_path` and the read that `require` does,
+  which nearly every script has.
+- **A literal `require()` runs the module's top level** on the first load, so
+  every unit that requires a module is charged with what its top level touches.
+  A module lint cannot read or parse is `unknown`.
 - **An option counts where the builtin reads it**: `http_get($u, {ca_file: $p})`
   adds `fs-read`, and the same key in the body of an `http_post` does not.
 - **A handler's body is its own line.** Registering it costs nothing.
+  `task_start("cmd", …)` starts the handlers of that name, so it reaches what
+  they touch. A name that is computed, or has no handler in the file, is
+  `unknown`.
 - **A lambda counts where it is called**: by `map` and the other builtins that
   take a function, or through a variable bound once. One that is stored,
   returned or passed on gets a line of its own, `fn <lambda>`.
+- **A local that may hold a function hides the one of its name**, as it does
+  when the program runs, so the call is `unknown` too. `$config = config()` is
+  taken to hold no function.
 - **`$m.f()` is followed** when `$m` is bound once to a literal `require()`, by
-  the rule `MIX-W2314` uses, and carries what `f` touches in its own file. What
-  the module does while it loads is not counted.
+  the rule `MIX-W2314` uses, and carries what `f` touches in its own file.
 
 `unknown` is everything lint cannot follow: a parameter called as a function, a
 member of any other value, a computed `require()`, a host function, an options
-argument that is not a literal map. It is shown and never reported, so read
-`none | unknown` as "nothing seen", not as "pure".
+argument that is not a literal map, and in a file that uses `source` or
+`include`, any call the loaded file could answer. It is shown and never
+reported, so read `none | unknown` as "nothing seen", not as "pure".
 
-The list covers functions and handlers, not the file's top-level code, and not
-what an `ssh_mix` body does on the other host. This is a lint, not a sandbox:
-it changes nothing at run time, where the
-[capability policy](capabilities.md) does the enforcing.
+The list leaves out what an `ssh_mix` body does on the other host, and a
+`needs` pragma in one is refused. This is a lint, not a sandbox: it changes
+nothing at run time, where the [capability policy](capabilities.md) does the
+enforcing.
 
 An older `mix lint` refuses the pragma as malformed (`MIX-E1601`).
 
@@ -373,8 +386,8 @@ flag. There are four, and they have no runtime effect:
 
 The first declares names injected by `ssh_mix` bindings, an embedder or a
 `source`; the second declares
-[what the file's functions may touch](#what-a-function-touches---needs); the
-third suppresses MIX-W2402 on the next line of code only; the last suppresses
+[what the file may touch](#what-a-function-touches---needs); the third
+suppresses MIX-W2402 on the next line of code only; the last suppresses
 MIX-D3015 everywhere in the file.
 
 - `globals` is the in-file `--allow-global`: each name counts as bound, so a
@@ -442,7 +455,6 @@ Every existing key keeps its meaning, including `"note"` severity and
   "capabilities": ["fs-read", "network", "process"],
   "handlers": [],
   "functions": [],
-  "needs": [],
   "summary": {"errors": 1, "warnings": 0, "notes": 0, "denied_warnings": false}
 }
 ```
@@ -487,7 +499,7 @@ Embedders can derive external function names from declared context files;
 `services/webd/vhosts/embed.conf.mix` is the webd source gate's declaration.
 
 `needs` (additive under schema 3) is the [`--needs`](#what-a-function-touches---needs)
-list, present with or without that flag:
+list, present only with that flag:
 
 ```json
 {
@@ -497,7 +509,7 @@ list, present with or without that flag:
 }
 ```
 
-`kind` is `function`, `handler` or `lambda`. `unknown` is `null`, or
+`kind` is `top-level`, `function`, `handler` or `lambda`. `unknown` is `null`, or
 `{"why": "…", "path": […]}` for one call lint could not follow.
 
 ## Remote bodies — lint sees inside `ssh_mix` (0.69.0)

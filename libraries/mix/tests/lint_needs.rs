@@ -114,8 +114,8 @@ fn stopping_and_finding_code_are_no_need() {
         ("exit(1)", ""),
         ("panic(\"no\")", ""),
         ("return script_path()", ""),
-        ("$m = require(\"nowhere.mix\")", ""),
-        // A computed path can load anything, so it is unknown, not fs-read.
+        // The read is left out. What the file does when it loads is not.
+        ("$m = require(\"nowhere.mix\")", "?"),
         ("$m = require($p)", "?"),
     ]);
 }
@@ -263,6 +263,7 @@ fn classes_travel_up_calls_with_the_shortest_path() {
     assert_eq!(
         describe(src),
         [
+            "1: top level: none",
             "1: fn save: fs-write via write_file (2)",
             "4: fn store: fs-write via save (5) > write_file (2)",
             "7: fn main: fs-write via store (9) > save (5) > write_file (2)",
@@ -356,14 +357,21 @@ fn a_lambda_nobody_calls_here_is_listed_on_its_own() {
     assert_eq!(lambda.line, 2);
     // One that is called is part of its caller, and not listed.
     let called = needs("fn f($p) = map($p, fn($x) = read_file($x))\n");
-    assert_eq!(called.len(), 1, "{called:?}");
+    assert!(
+        called.iter().all(|n| n.kind != NeedsKind::Lambda),
+        "{called:?}"
+    );
 }
 
 #[test]
 fn a_parameter_shadows_a_function_of_its_name() {
     let src = "fn save() = write_file(\"a\", \"b\")\nfn f($save) = save()\nfn g()\n  $save = save()\n  return $save\nend\n";
     assert_eq!(of(src, "fn f"), "fs-write ?");
-    assert_eq!(of(src, "fn g"), "fs-write", "a result is not a function");
+    assert_eq!(
+        of(src, "fn g"),
+        "fs-write",
+        "its own result is taken not to be a function"
+    );
 }
 
 // ── modules ──────────────────────────────────────────────────────────
@@ -384,7 +392,7 @@ fn a_module_call_carries_what_the_export_touches() {
     assert_eq!(pick(&found, "fn h"), "?", "an exported variable");
     assert_eq!(pick(&found, "fn i"), "process");
     assert_eq!(pick(&found, "fn j"), "process");
-    let handler = &found[0];
+    let handler = found.iter().find(|n| n.kind == NeedsKind::Handler).unwrap();
     let path = handler.classes[0].path.join(" > ");
     assert!(path.starts_with("$core.start (3) > _spawn ("), "{path}");
     assert!(path.ends_with("core.mix:2)"), "{path}");
@@ -440,7 +448,10 @@ fn only_a_single_literal_require_is_followed() {
             "source may rebind it",
         ),
     ] {
-        assert_eq!(pick(&needs_at(&dir, src), "fn f"), "?", "{why}");
+        let found = pick(&needs_at(&dir, src), "fn f");
+        // The one that loads the module itself also runs its top level.
+        let want = if why == "no variable" { "fs-read ?" } else { "?" };
+        assert_eq!(found, want, "{why}");
     }
 }
 
@@ -577,4 +588,359 @@ fn the_declaration_is_checked_when_the_list_is_not_asked_for() {
     assert!(found.needs.is_empty());
     assert_eq!(found.diagnostics.len(), 1, "{:?}", found.diagnostics);
     assert_eq!(found.diagnostics[0].code, "MIX-W2320");
+}
+
+// ── locals that hide a function ──────────────────────────────────────
+
+#[test]
+fn a_call_result_may_hide_the_function_of_its_name() {
+    let src = "fn helper() = 0\nfn make_cb() = fn() = env(\"HOME\")\nfn check()\n  $helper = make_cb()\n  return helper()\nend\nfn show()\n  $read_file = fn() = env(\"HOME\")\n  return \"${read_file()}\"\nend\n";
+    assert_eq!(of(src, "fn check"), "?");
+    assert_eq!(of(src, "fn show"), "env");
+    for (value, want) in [
+        ("save()", "fs-write"),
+        ("save($p)", "fs-write"),
+        ("mk()", "fs-write ?"),
+        ("$q()", "fs-write ?"),
+        ("$q.make()", "fs-write ?"),
+        ("get_or($q, 1, nil)", "fs-write ?"),
+        ("if $q then mk() else nil end", "fs-write ?"),
+        // A result that cannot be a function hides nothing.
+        ("trim($p)", "fs-write"),
+        ("nil", "fs-write"),
+    ] {
+        let src = format!(
+            "fn mk() = 1\nfn save($x = 1) = write_file(\"a\", $x)\nfn f($p, $q)\n  $save = {value}\n  return save($p)\nend\n"
+        );
+        assert_eq!(of(&src, "fn f"), want, "$save = {value}");
+    }
+}
+
+#[test]
+fn a_module_that_returns_a_function_hides_one_too() {
+    let dir = tree(
+        "writer",
+        &[(
+            "writer.mix",
+            "fn make() return fn($p) = write_file($p, \"x\") end\n",
+        )],
+    );
+    let found = needs_at(
+        &dir,
+        "-- lint: needs none\n$lib = require(\"writer.mix\")\nfn save($p) return $p end\nfn go($out)\n  $save = $lib.make()\n  return save($out)\nend\n",
+    );
+    assert_eq!(pick(&found, "fn go"), "?");
+}
+
+#[test]
+fn a_hidden_function_stays_hidden_in_a_lambda_but_not_in_a_nested_function() {
+    let src = "fn mk() = 1\nfn save() = 2\nfn f($l)\n  $save = mk()\n  return map($l, fn($x) = save())\nend\nfn g()\n  $save = mk()\n  fn inner() = save()\n  return inner()\nend\n";
+    assert_eq!(of(src, "fn f"), "?");
+    assert_eq!(of(src, "fn g"), "");
+    assert_eq!(of(src, "fn inner"), "");
+}
+
+#[test]
+fn an_interpolated_call_has_its_own_lookup() {
+    let with = |setup: &str, call: &str| {
+        of(
+            &format!("fn mk() = 1\nfn f($p)\n{setup}\n  return \"${{{call}}}\"\nend\n"),
+            "fn f",
+        )
+    };
+    // Builtins cannot be called there, so with no such local it raises.
+    assert_eq!(with("", "read_file($p)"), "");
+    assert_eq!(with("  $read_file = \"text\"", "read_file($p)"), "");
+    assert_eq!(with("  $read_file = mk()", "read_file($p)"), "?");
+    assert_eq!(of("fn f($env) = \"${env(1)}\"\n", "fn f"), "?");
+    assert_eq!(
+        of(
+            "fn mk() = 1\nfn save() = 2\nfn f()\n  $save = mk()\n  return \"${save()}\"\nend\n",
+            "fn f"
+        ),
+        "?"
+    );
+}
+
+#[test]
+fn a_prelude_name_can_be_hidden() {
+    assert_eq!(
+        of("fn f($sum) = sum([1])\n", "fn f"),
+        "?",
+        "a parameter comes first"
+    );
+    // As a module, its functions see its variables as locals.
+    let src = "fn mk() = 1\n$sum = mk()\nfn f() = sum([1])\n";
+    assert_eq!(of(src, "fn f"), "?");
+}
+
+#[test]
+fn the_prelude_itself_touches_nothing() {
+    let found = needs(include_str!("../std/prelude.mix"));
+    assert!(found.len() > 2, "{found:?}");
+    for row in &found {
+        assert_eq!(short(row), "", "{row:?}");
+    }
+}
+
+// ── the top level ────────────────────────────────────────────────────
+
+#[test]
+fn the_top_level_has_a_line_of_its_own() {
+    let src = "fn save() = write_file(\"a\", \"b\")\n$x = 1\nsave()\n";
+    assert_eq!(
+        describe(src),
+        [
+            "1: fn save: fs-write via write_file (1)",
+            "2: top level: fs-write via save (3) > write_file (1)",
+        ]
+    );
+    let top = needs("print(read_file(\"x\"))\n");
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].kind, NeedsKind::TopLevel);
+    assert_eq!(top[0].kind.wire_name(), "top-level");
+    assert_eq!(top[0].name, "<top level>");
+    assert!(needs("-- only a comment\n").is_empty());
+}
+
+#[test]
+fn needs_none_covers_what_the_file_does_when_it_runs() {
+    for (src, class, path) in [
+        (
+            "$save = fn($p) = write_file($p, \"x\")\n$save(\"boot\")\n$api = {save: $save}\nfn store($h) return $h.save(\"y\") end\n",
+            "fs-write",
+            "$save (3) > write_file (2)",
+        ),
+        (
+            "$save = fn() = write_file(\"out\", \"x\")\n$save()\n",
+            "fs-write",
+            "$save (3) > write_file (2)",
+        ),
+        (
+            "$seen = map([1], fn($p) = read_file($p))\n",
+            "fs-read",
+            "map (2) > read_file (2)",
+        ),
+        ("write_file(\"a\", \"b\")\n", "fs-write", "write_file (2)"),
+    ] {
+        let found = findings(&format!("-- lint: needs none\n{src}"));
+        assert_eq!(
+            found,
+            [(
+                "MIX-W2320",
+                2,
+                format!(
+                    "top level reaches {class}, which `-- lint: needs none` does not declare: {path}"
+                )
+            )],
+            "{src}"
+        );
+    }
+    // Its first line of code takes the suppression.
+    let src = "-- lint: needs none\n-- lint: ignore MIX-W2320\n$x = 1\nwrite_file(\"a\", \"b\")\n";
+    assert_eq!(findings(src), []);
+}
+
+#[test]
+fn a_lambda_keeps_its_line_until_a_reported_unit_calls_it() {
+    let lambdas = |src: &str| {
+        needs(src)
+            .into_iter()
+            .filter(|n| n.kind == NeedsKind::Lambda)
+            .map(|n| (n.line, short(&n)))
+            .collect::<Vec<_>>()
+    };
+    // Two that only call each other.
+    let pair = "$a = fn($n) = $b($n)\n$b = fn($n) = write_file(\"x\", $a($n))\n";
+    let both = vec![(1, "fs-write".to_string()), (2, "fs-write".to_string())];
+    assert_eq!(lambdas(pair), both);
+    assert_eq!(lambdas(&format!("{pair}$a(1)\n")), []);
+    // One that only calls itself.
+    let own = "$a = fn($n) = $a(read_file($n))\n";
+    assert_eq!(lambdas(own), [(1, "fs-read".to_string())]);
+    // One called by a lambda that has a line.
+    let chain = "$a = fn($n) = read_file($n)\n$t = {go: fn() = $a(1)}\n";
+    assert_eq!(lambdas(chain), [(2, "fs-read".to_string())]);
+}
+
+// ── loading a module ─────────────────────────────────────────────────
+
+#[test]
+fn a_require_runs_the_module() {
+    let dir = tree(
+        "init",
+        &[
+            ("init.mix", "write_file(\"out\", \"x\")\nfn go() = 1\n"),
+            ("outer.mix", "$i = require(\"init.mix\")\n"),
+            ("value.mix", "return {a: env(\"A\")}\n"),
+            ("pure.mix", "fn go() = 1\n"),
+            ("broken.mix", "fn go(\n"),
+        ],
+    );
+    let load =
+        |name: &str| pick(&needs_at(&dir, &format!("fn f() = require(\"{name}\")\n")), "fn f");
+    assert_eq!(load("init.mix"), "fs-write");
+    assert_eq!(load("outer.mix"), "fs-write");
+    assert_eq!(load("value.mix"), "env", "its exports are computed");
+    assert_eq!(load("pure.mix"), "", "the read of require itself is left out");
+    assert_eq!(load("broken.mix"), "?");
+    assert_eq!(load("gone.mix"), "?");
+    let found = needs_at(&dir, "$i = require(\"init.mix\")\nfn f() = $i.go()\n");
+    assert_eq!(pick(&found, "fn f"), "", "it is loaded already");
+    let top = found.iter().find(|n| n.kind == NeedsKind::TopLevel).unwrap();
+    let path = top.classes[0].path.join(" > ");
+    assert!(path.starts_with("require (1) > write_file ("), "{path}");
+    assert!(path.ends_with("init.mix:1)"), "{path}");
+}
+
+// ── tasks ────────────────────────────────────────────────────────────
+
+#[test]
+fn a_task_reaches_the_handlers_of_its_name() {
+    let src = "on save async\n  write_file(\"out\", \"x\")\nend\non save\n  env(\"A\")\nend\nfn queue_save() = task_start(\"save\", \"\")\nfn other() = task_start(\"gone\", \"\")\nfn named($n) = task_start($n, \"\")\n";
+    assert_eq!(of(src, "fn queue_save"), "fs-write process env");
+    assert_eq!(of(src, "fn other"), "process ?");
+    assert_eq!(of(src, "fn named"), "process ?");
+    let dir = tree(
+        "task",
+        &[("t.mix", "fn start() = task_start(\"save\", \"\")\n")],
+    );
+    // A module's task runs a handler of the program that loaded it.
+    let found = needs_at(
+        &dir,
+        "$t = require(\"t.mix\")\non save async\n  env(\"A\")\nend\nfn f() = $t.start()\n",
+    );
+    assert_eq!(pick(&found, "fn f"), "process ?");
+}
+
+// ── more options ─────────────────────────────────────────────────────
+
+#[test]
+fn a_multipart_form_field_is_not_an_option() {
+    let url = "\"https://example.com\"";
+    check(&[
+        (
+            &format!("http_post_multipart({url}, {{ca_file: \"label\"}}, {{}})"),
+            "network",
+        ),
+        (
+            &format!("http_post_multipart({url}, {{}}, {{ca_file: \"label\"}})"),
+            "network",
+        ),
+        (
+            &format!("http_post_multipart({url}, {{}}, {{}}, {{ca_file: \"x\"}})"),
+            "fs-read network",
+        ),
+        (
+            &format!("http_post_multipart({url}, {{}}, {{}}, {{}}, {{ca_file: \"x\"}})"),
+            "fs-read network",
+        ),
+        (
+            &format!("http_post_multipart({url}, $p, $q, {{}}, {{timeout: 5}})"),
+            "network",
+        ),
+    ]);
+}
+
+// ── size and spelling of the report ──────────────────────────────────
+
+#[test]
+fn a_long_chain_shows_a_short_path() {
+    const LONG: usize = 1000;
+    let mut src = String::new();
+    for i in 0..LONG - 1 {
+        src.push_str(&format!("fn f{i}() = f{}()\n", i + 1));
+    }
+    src.push_str(&format!("fn f{}() = env(\"HOME\")\n", LONG - 1));
+    let found = needs(&src);
+    let row = |name: &str| found.iter().find(|n| n.name == name).unwrap();
+    assert_eq!(
+        row("f0").classes[0].path,
+        [
+            "f1 (1)",
+            "f2 (2)",
+            "f3 (3)",
+            "f4 (4)",
+            "f5 (5)",
+            "f6 (6)",
+            "...",
+            "env (1000)"
+        ]
+    );
+    // Eight steps are shown whole, nine are not.
+    let whole = &row("f992").classes[0].path;
+    assert_eq!(whole.len(), 8);
+    assert!(!whole.contains(&"...".to_string()), "{whole:?}");
+    assert!(row("f991").classes[0].path.contains(&"...".to_string()));
+    let steps: usize = found.iter().flat_map(|n| &n.classes).map(|c| c.path.len()).sum();
+    assert!(steps <= 8 * LONG, "{steps}");
+}
+
+#[test]
+fn a_path_is_spelled_in_ascii() {
+    let found = needs(
+        "fn f()\n  $x = <<END\n$(date)\nEND\n  return $x\nend\nfn g($q) = \"${q[1](2)}\"\nfn h($q) = $q[$q](1)\nfn i($q) = (get_or($q, 1, nil))(1)\n",
+    );
+    let rows: Vec<String> = found.iter().map(FunctionNeeds::describe).collect();
+    assert_eq!(
+        rows[1..],
+        [
+            "process via $(...) (2)",
+            "none | unknown via q[...] (7)",
+            "none | unknown via $q[...] (8)",
+            "none | unknown via (...) (9)",
+        ]
+    );
+    assert!(rows.iter().all(|row| row.is_ascii()), "{rows:?}");
+}
+
+// ── what a sourced file may change ───────────────────────────────────
+
+#[test]
+fn a_sourced_file_may_rebind_or_redefine_anything() {
+    let plain = "$cb = fn() = 1\n$o = {timeout: 5}\nfn save() = 1\n";
+    let calls = "fn a() = $cb()\nfn b() = http_get(\"u\", {}, $o)\nfn c() = save()\nfn d() = \"x\".save()\n";
+    let alone = needs(&format!("{plain}{calls}"));
+    let sourcing = needs(&format!("source \"more.mix\"\n{plain}{calls}"));
+    for (title, before, after) in [
+        ("fn a", "", "?"),
+        ("fn b", "network", "network ?"),
+        ("fn c", "", "?"),
+        ("fn d", "", "?"),
+    ] {
+        assert_eq!(pick(&alone, title), before, "{title}");
+        assert_eq!(pick(&sourcing, title), after, "{title}");
+    }
+}
+
+#[test]
+fn a_module_is_read_again_for_other_host_functions() {
+    let dir = tree(
+        "hosts",
+        &[(
+            "m.mix",
+            "fn host_draw() = 1\nfn start() = host_draw()\n",
+        )],
+    );
+    let src = "$m = require(\"m.mix\")\nfn f() = $m.start()\n";
+    let file = dir.join("main.mix");
+    let file = file.to_str().unwrap();
+    let plain = AnalyzerConfig::default();
+    let hosted = AnalyzerConfig {
+        extensions: vec!["host_draw".to_string()],
+        ..plain.clone()
+    };
+    for _ in 0..2 {
+        assert_eq!(pick(&run(src, file, &plain).0, "fn f"), "");
+        assert_eq!(pick(&run(src, file, &hosted).0, "fn f"), "?");
+    }
+}
+
+#[test]
+fn a_declaration_in_a_remote_body_is_refused() {
+    let src = "$h = \"host\"\n$r = ssh_mix($h, '-- lint: needs none\nprint(1)\n')\nprint($r)\n";
+    let found = findings(src);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0, found[0].1), ("MIX-E1601", 2));
+    assert!(found[0].2.contains("not checked in a remote body"));
 }
