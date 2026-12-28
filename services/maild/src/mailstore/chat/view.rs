@@ -445,7 +445,9 @@ impl SqliteMailStore {
                         params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
                     let uncertain=tx.tx().execute(
                         "UPDATE mail_chat_attempts SET flight=NULL,reason='mayHaveArrived'
-                         WHERE chat_id=?1 AND seq=?2 AND tries>0",params![id,seq]).map_err(sql)?!=0;
+                         WHERE chat_id=?1 AND seq=?2 AND tries>0
+                         -- A final no, unless an earlier try of a line to somebody gone had no answer.
+                         AND reason<>'tooLarge' AND NOT (reason='gone' AND tries=1)",params![id,seq]).map_err(sql)?!=0;
                     if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;

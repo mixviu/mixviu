@@ -181,9 +181,11 @@ impl Session {
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
         let mut previous = Rule::default();
+        let mut unreadable = false;
         loop {
             let rule = settings.borrow_and_update().clone();
             if rule.unreadable {
+                unreadable = true;
                 if settings.changed().await.is_err() {
                     break;
                 }
@@ -195,8 +197,13 @@ impl Session {
             for node in previous.neighbours.difference(&rule.neighbours) {
                 self.home.online(node);
             }
-            for node in rule.neighbours.difference(&previous.neighbours) {
-                self.home.hello(node);
+            // A node that came back while the setting could not be read was
+            // turned away, so its timer still runs. Ask each one again.
+            let asked = std::mem::take(&mut unreadable);
+            for node in &rule.neighbours {
+                if asked || !previous.neighbours.contains(node) {
+                    self.home.hello(node);
+                }
             }
             self.home.refresh_routes();
             previous = rule;
@@ -209,7 +216,9 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let result = if matches!(command.as_str(), "maild.nodes" | "maild.history") {
+        let result = if self.over_limit(&cmd.caller()) {
+            Err("rate")
+        } else if matches!(command.as_str(), "maild.nodes" | "maild.history") {
             if matches!(cmd.caller(), Caller::Local(_)) {
                 let home = self.home.clone();
                 let history = command == "maild.history";
@@ -279,35 +288,36 @@ impl Session {
         .await;
     }
 
-    async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
-        if matches!(
-            cmd.command().command.as_str(),
-            "maild.peer.line" | "maild.peer.person"
-        ) && let Caller::Remote(peer) = cmd.caller()
-        {
-            let now = now_ms();
-            let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
-            let cutoff = now - 60_000;
-            calls.retain(|_, times| times.back().is_some_and(|last| *last > cutoff));
-            if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
-                return Err("rate");
-            }
-            let times = calls.entry(peer.node.clone()).or_default();
-            while times.front().is_some_and(|first| *first <= cutoff) {
-                times.pop_front();
-            }
-            if times.len() >= 600 {
-                return Err("rate");
-            }
-            times.push_back(now);
+    /// Counts every call from another node, before any other work for it.
+    fn over_limit(&self, caller: &Caller) -> bool {
+        let Caller::Remote(peer) = caller else {
+            return false;
+        };
+        let now = now_ms();
+        let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
+        let cutoff = now - 60_000;
+        calls.retain(|_, times| times.back().is_some_and(|last| *last > cutoff));
+        if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
+            return true;
         }
+        let times = calls.entry(peer.node.clone()).or_default();
+        while times.front().is_some_and(|first| *first <= cutoff) {
+            times.pop_front();
+        }
+        if times.len() >= 600 {
+            return true;
+        }
+        times.push_back(now);
+        false
+    }
+
+    async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
         let rule = self.home.rule();
         if rule.unreadable {
             return Err("later");
         }
         // Observe mode may omit the verified remote principal entirely.
-        if !rule.neighbours.is_empty() && !self.identity().await.is_some_and(|local| local.enforce)
-        {
+        if !rule.neighbours.is_empty() && !self.identity().await.ok_or("later")?.enforce {
             return Err("policy");
         }
         let Caller::Remote(peer) = cmd.caller() else {
@@ -319,7 +329,7 @@ impl Session {
         if peer.service.as_deref() != Some("maild") {
             return Err("service");
         }
-        let local = self.identity().await.ok_or("policy")?;
+        let local = self.identity().await.ok_or("later")?;
         if peer.node == local.node {
             return Err("remoteOnly");
         }
@@ -332,10 +342,7 @@ impl Session {
         {
             return Err("allow");
         }
-        let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
-        if body["v"] != 1 || body["kind"] != "pair" {
-            return Err("update");
-        }
+        let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid");
         let node = peer.node.clone();
         let incoming = if peer.allow.as_deref().unwrap().starts_with("standing-") {
             "standing"
@@ -355,6 +362,11 @@ impl Session {
             }
             home.contact(&node, Some(incoming), None);
             home.online(&node);
+            // Whatever it asks, the node is back.
+            let body = body?;
+            if body["v"] != 1 || body["kind"] != "pair" {
+                return Err("update");
+            }
             match command.as_str() {
                 "maild.peer.hello" => Ok(json!({"allowed":true})),
                 "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
@@ -537,10 +549,9 @@ impl Home {
         }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
         let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
-        let denied = || result("later", "notAllowed");
         let now = now_ms();
         let _people = self.store.groups.peers.people.lock().unwrap();
-        let target = {
+        let (target, full) = {
             let db = self.conn()?;
             db.execute(
                 "DELETE FROM chat_peer_rate WHERE received<=?1",
@@ -558,20 +569,17 @@ impl Home {
                 "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
                 params![wire.from.key, now],
             )?;
-            let binding = check_person(&db, &wire.from)?;
-            if let Err(code) = binding {
-                if !allowed {
-                    return Ok(denied());
-                }
-                if code == "rate" {
-                    return Ok(result("later", "rate"));
-                }
-                return Ok(reject(code));
+            // Before the target is looked at, so the time taken tells nothing.
+            if !allowed {
+                return Ok(result("later", "notAllowed"));
             }
+            // Too many people from there: only a line that is here already counts.
+            let full = match check_person(&db, &wire.from)? {
+                Ok(()) => false,
+                Err("rate") => true,
+                Err(code) => return Ok(reject(code)),
+            };
             let Some(m) = member(&db, "chat_key", key)? else {
-                if !allowed {
-                    return Ok(denied());
-                }
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
                     params![key,domain(to)],|r|r.get::<_,bool>(0))?;
                 return Ok(if gone {
@@ -580,10 +588,10 @@ impl Home {
                     result("later", "unknown")
                 });
             };
-            m
+            (m, full)
         };
         if full_key(key, &target.address) != to {
-            return Ok(if allowed { reject("target") } else { denied() });
+            return Ok(reject("target"));
         }
         let chat = Chat {
             id: id.to_string(),
@@ -596,11 +604,13 @@ impl Home {
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
         {
-            remember(&*self.conn()?, &wire.from)?;
+            if !full {
+                remember(&*self.conn()?, &wire.from)?;
+            }
             return Ok(filed);
         }
-        if !allowed {
-            return Ok(denied());
+        if full {
+            return Ok(result("later", "rate"));
         }
         if let Some(existing) = self.store.chat(target.account, &chat.id)?
             && (existing.peer_key != chat.peer_key || existing.topic != chat.topic)
