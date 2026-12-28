@@ -169,3 +169,240 @@ async fn rejoin_drops_old_and_intervening_lines(){
         assert_eq!(history.last().unwrap()["event"]["add"][0]["email"],BOB);
     }
 }
+
+async fn reopen(f:&mut Fixture,root:&std::path::Path){
+    f.db=Db::connect(root.join("mail.db").to_str().unwrap(),root.join("blobs").to_str().unwrap()).await.unwrap();
+    f.db.migrate().await.unwrap();
+    f.store=Arc::new(SqliteMailStore::new(Arc::new(SqliteCasMds::open(root.join("mds")).unwrap()),"example.com"));
+    f.store.set_push_sender(f.push.clone());
+    let pending=f.store.upgrade_chats().unwrap();
+    resume(&f.db,&f.store,&f.domains,pending);
+}
+
+#[tokio::test]
+async fn kill_child(){
+    let Ok(path)=std::env::var("MAILD_TEST_ROOT") else{return};
+    let mut f=Fixture::new().await;
+    reopen(&mut f,std::path::Path::new(&path)).await;
+    let args=serde_json::from_str(&std::env::var("MAILD_TEST_REQUEST").unwrap()).unwrap();
+    f.send(f.alice,args).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    panic!("checkpoint not reached")
+}
+
+#[tokio::test]
+async fn kill_at_every_commit(){
+    for point in ["checked","filed","list","copies","receipt","settled"]{
+        let mut f=Fixture::new().await;
+        let root=f.root.path().to_owned();
+        let c=create_account(&f.db,C);
+        let args=first(&[BOB,C]);
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","jmap::chat::tests::small_groups::kill_child","--nocapture"])
+            .env("MAILD_TEST_ROOT",&root).env("MAILD_TEST_STOP",point)
+            .env("MAILD_TEST_REQUEST",args.to_string()).spawn().unwrap();
+        let start=Instant::now();
+        while !root.join("paused").exists(){
+            if child.try_wait().unwrap().is_some() || start.elapsed()>Duration::from_secs(15){
+                let _=child.kill();let _=child.wait();panic!("missed {point}")
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        reopen(&mut f,&root).await;
+        if point=="checked"{
+            assert!(f.store_items(f.alice).is_empty());
+        }else{
+            tokio::time::timeout(Duration::from_secs(10),async{
+                loop{
+                    let ready=f.store.read_chat(f.alice,|db|Ok(db.query_row(
+                        "SELECT count(*) FROM mail_chat_lines WHERE state='delivered'",[],|r|r.get::<_,i32>(0)).unwrap())).unwrap();
+                    if ready==1{break}
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            for a in [f.alice,f.bob,c]{assert_eq!(f.store_items(a).len(),1,"{point}")}
+        }
+        f.send(f.alice,args.clone()).await;
+        let mut changed=args;changed["text"]=json!("changed");
+        f.refuse(f.alice,changed).await;
+        assert_eq!(f.db.conn.lock().unwrap().query_row("SELECT count(*) FROM chat_group_changes",[],|r|r.get::<_,i32>(0)).unwrap(),1);
+        for a in [f.alice,f.bob,c]{assert_eq!(f.store_items(a).len(),1,"{point}")}
+    }
+}
+
+#[tokio::test]
+async fn idle_has_no_timer_or_reads(){
+    use std::sync::atomic::Ordering::Relaxed;
+    let f=Fixture::new().await;
+    create_account(&f.db,C);
+    let sent=f.send(f.alice,first(&[BOB,C])).await;
+    assert_eq!(sent["state"],"delivered");
+    let q=&f.store.groups;
+    let reads=q.passes.load(Relaxed);
+    assert!(reads>=2);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(q.passes.load(Relaxed),reads);
+    assert_eq!(q.timers.load(Relaxed),0);
+}
+
+async fn filled(f:&Fixture)->Value{
+    let mut args=first(&[BOB,C]);
+    args["text"]=json!("z".repeat(12000));
+    let id=f.send(f.alice,args).await["chatId"].clone();
+    f.update_quota(f.bob,12000);
+    id
+}
+
+#[tokio::test]
+async fn full_member_drains_in_order_and_caps_waiters(){
+    let f=Fixture::new().await;
+    let c=create_account(&f.db,C);
+    let id=filled(&f).await;
+    let large=say(&id,&"L".repeat(5000));
+    assert_eq!(f.send(f.alice,large.clone()).await["state"],"waiting");
+    for n in 1..=500 {
+        if n%50==0 {f.clear_rate()}
+        f.send(f.alice,say(&id,&n.to_string())).await;
+    }
+    let history=f.history(f.alice,&id).await;
+    assert_eq!(history[501]["copies"]["missing"][0]["state"],"dropped");
+    assert_eq!(history[500]["copies"]["missing"][0]["state"],"waiting");
+    assert_eq!(f.history(c,&id).await.len(),502);
+    assert_eq!(f.history(f.bob,&id).await.len(),1);
+    f.update_quota(f.bob,0);
+    f.send(f.alice,large).await;
+    tokio::time::timeout(Duration::from_secs(90),async{
+        while f.group_row(f.bob,&id).await["lastSeq"]!=501{tokio::time::sleep(Duration::from_millis(100)).await}
+    }).await.unwrap();
+    let history=f.history(f.bob,&id).await;
+    assert_eq!(history[1]["text"],"L".repeat(5000));
+    for n in 1..500{assert_eq!(history[n+1]["text"],n.to_string())}
+}
+
+#[tokio::test]
+async fn trash_delete_discard_and_progress(){
+    let f=Fixture::new().await;
+    let c=create_account(&f.db,C);
+    let id=filled(&f).await;
+    let send=|text:&str|f.send(f.alice,say(&id,text));
+    let trash=send("trash").await;
+    let key=id.as_str().unwrap();
+    f.chat_call(f.alice,"Chat/set",json!({"update":{(key):{"trashTo":2}}})).await.unwrap();
+    let gone=send("gone").await;
+    f.store.delete_email(f.alice,item(&gone["id"])).unwrap();
+    let partial=send("partial").await;
+    assert_eq!(f.discard_group(&id,&partial).await,"delivered");
+    f.update_quota(c,12000);
+    let none=send("none").await;
+    assert_eq!(f.discard_group(&id,&none).await,"discarded");
+    for a in [f.bob,c]{f.update_quota(a,0)}
+    send("end").await;
+    let history=f.history(f.bob,&id).await;
+    assert_eq!(history.len(),3);
+    assert_eq!(history[1]["text"],"trash");
+    assert_eq!(trash["state"],"waiting");
+}
+
+mod timing;
+
+#[tokio::test]
+async fn random_six_mailboxes(){
+    let mut f=Fixture::new().await;
+    let mut ids=f.six();
+    let emails=[ALICE,BOB,C,D,E,F];
+    let mut active=[true;6];
+    let mut seed=rand::random::<u64>();
+    println!("group seed={seed}");
+    let mut draw=|limit:usize|{
+        seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed>>32) as usize % limit
+    };
+    let mut start=first(&emails[1..]);
+    let initial="x".repeat(8000);
+    start["text"]=json!(initial);
+    let id=f.send(ids[0],start).await["chatId"].clone();
+    let mut expected=vec![vec![initial.clone()];6];
+    for n in 1..=320{
+        if n%30==0 {f.clear_rate()}
+        let text=format!("step {n}");
+        let target=1+draw(5);
+        let writers:Vec<_>=(0..6).filter(|&i|active[i]).collect();
+        let sender=writers[draw(writers.len())];
+        let mut recipients=active;
+        let mut args=match draw(12) {
+            0 if active[target] && writers.len()>2=>{
+                let key=f.member_id(&id,emails[target]).await;
+                active[target]=false;
+                change(&id,"remove",&key)
+            }
+            1 if !active[target]=>{
+                active[target]=true;
+                recipients[target]=true;
+                change(&id,"add",&json!(emails[target]))
+            }
+            2 if active[target] && writers.len()>2=>{
+                let key=f.member_id(&id,emails[target]).await;
+                let mut args=change(&id,"remove",&key);
+                args["text"]=json!(text);
+                f.send(ids[target],args).await;
+                for i in 0..6{if active[i]{expected[i].push(text.clone())}}
+                active[target]=false;
+                continue
+            }
+            3 if expected[target].len()>1=>{
+                let history=f.history(ids[target],&id).await;
+                let index=1+draw(history.len()-1);
+                f.store.delete_email(ids[target],item(&history[index]["id"])).unwrap();
+                expected[target].remove(index);
+                continue
+            }
+            4 if active[target] && sender!=target && expected[target].first()==Some(&initial)=>{
+                f.update_quota(ids[target],5000);
+                let line=f.send(ids[sender],say(&id,&text)).await;
+                assert_eq!(line["state"],"waiting");
+                if sender==0 && writers.len()>2 {
+                    assert_eq!(f.discard_group(&id,&line).await,"delivered");
+                    recipients[target]=false;
+                }else{
+                    f.update_quota(ids[target],0);
+                    f.send(ids[sender],json!({"id":id,"lineId":line["lineId"],"text":text})).await;
+                }
+                f.update_quota(ids[target],0);
+                for i in 0..6{if recipients[i]{expected[i].push(text.clone())}}
+                continue
+            }
+            5 if n%3==0=>{
+                let root=f.root.path().to_owned();
+                reopen(&mut f,&root).await;
+                continue
+            }
+            6 if writers.len()>2=>{
+                f.db.conn.lock().unwrap().execute("DELETE FROM accounts WHERE id=?1",[ids[target]]).unwrap();
+                ids[target]=create_account(&f.db,emails[target]);
+                active[target]=false;
+                expected[target].clear();
+                recipients[target]=false;
+                f.send(ids[0],say(&id,&text)).await;
+                for i in 0..6{if recipients[i]{expected[i].push(text.clone())}}
+                continue
+            }
+            _=>say(&id,&text)
+        };
+        args["text"]=json!(text);
+        f.send(ids[sender],args).await;
+        for i in 0..6{if recipients[i]{expected[i].push(text.clone())}}
+    }
+    for i in 0..6{
+        let row=f.group_row(ids[i],&id).await;
+        if expected[i].is_empty(){assert!(row.is_null());continue}
+        assert_eq!(row["left"],!active[i]);
+        if active[i] {
+            let members=row["members"].as_array().unwrap();
+            for j in 0..6{assert_eq!(members.iter().any(|p|p["email"]==emails[j]),active[j])}
+        }
+        let actual=f.history(ids[i],&id).await;
+        assert_eq!(actual.iter().map(|l|l["text"].as_str().unwrap()).collect::<Vec<_>>(),expected[i],"account {i}");
+    }
+}

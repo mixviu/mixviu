@@ -17,6 +17,10 @@ pub(in crate::jmap::chat) fn handover(account:i32)->&'static std::sync::RwLock<(
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    #[cfg(test)]
+    pub(crate) passes:std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) timers:std::sync::atomic::AtomicUsize,
     active:Mutex<HashMap<Route,mpsc::UnboundedSender<Done>>>,
 }
 
@@ -109,6 +113,8 @@ impl Home {
                 }
                 continue
             }
+            #[cfg(test)]
+            self.store.groups.timers.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             tokio::select!{
                 Some(done)=rx.recv()=>{
                     delay=1;
@@ -119,10 +125,14 @@ impl Home {
                 }
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(300)
             }
+            #[cfg(test)]
+            self.store.groups.timers.fetch_sub(1,std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     fn oldest(&self,(account,id,key):&Route)->Result<Option<Parcel>>{
+        #[cfg(test)]
+        self.store.groups.passes.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.read_chat(*account,|db|{
             let mut stmt=db.prepare_cached(
                 "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash
