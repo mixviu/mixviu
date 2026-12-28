@@ -997,7 +997,8 @@ async fn a_call_cut_by_an_unreadable_setting_is_later_and_records_nothing() -> R
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     let rows = || -> Result<i64> {
-        Ok(a.db().query_row("SELECT count(*) FROM chat_peer_history", [], |r| r.get(0))?)
+        Ok(a.db()
+            .query_row("SELECT count(*) FROM chat_peer_history", [], |r| r.get(0))?)
     };
     let before = (a.nodes().await?, rows()?);
     // The call waits before its second look at the setting.
@@ -1014,7 +1015,11 @@ async fn a_call_cut_by_an_unreadable_setting_is_later_and_records_nothing() -> R
     assert_eq!(sent?["state"], "waiting");
     fs::remove_file(a.root.join("delay-line"))?;
     let heard = until(async || Ok(a.lines("a", &id).await?[1]["reason"]["code"] == "later")).await;
-    anyhow::ensure!(heard.is_ok(), "the line says {}", a.lines("a", &id).await?[1]);
+    anyhow::ensure!(
+        heard.is_ok(),
+        "the line says {}",
+        a.lines("a", &id).await?[1]
+    );
     let after = a.nodes().await?;
     for field in ["awaySince", "reason", "lastAnswer", "incoming", "outgoing"] {
         assert_eq!(after[field], before.0[field], "{after}");
