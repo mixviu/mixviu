@@ -830,6 +830,460 @@ mod tests {
         targets(BTreeSet::new());
     }
 
+    /// Every request `comp` sends to noded, by command. A registry read is
+    /// two calls, so both are counted.
+    struct NodedCalls {
+        _client: SupervisedClient,
+        rows: Arc<std::sync::Mutex<Vec<Value>>>,
+        changes: tokio::sync::watch::Sender<u64>,
+        task: tokio::task::JoinHandle<()>,
+    }
+    impl NodedCalls {
+        async fn start(broker: &test_broker::Broker) -> Self {
+            let client = idle_bus::connect(broker, "chrome-observer").await;
+            let mut incoming = client.incoming().unwrap();
+            client
+                .call(
+                    "noded",
+                    "noded.observe.start",
+                    json!({"filter":{"commands":["noded.props.get","noded.list"]},"body":"none"}),
+                )
+                .await
+                .unwrap();
+            let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let captured = rows.clone();
+            let (changes, _) = tokio::sync::watch::channel(0_u64);
+            let bump = changes.clone();
+            let task = tokio::spawn(async move {
+                while let Some(command) = incoming.recv().await {
+                    if command.command != "noded.observe.event" {
+                        continue;
+                    }
+                    let row: Value = serde_json::from_str(&command.body).unwrap();
+                    let mine = row["from"] == "comp-idle";
+                    captured.lock().unwrap().push(row);
+                    if mine {
+                        bump.send_modify(|seen| *seen += 1);
+                    }
+                }
+            });
+            Self {
+                _client: client,
+                rows,
+                changes,
+                task,
+            }
+        }
+        fn count(&self, command: &str) -> usize {
+            self.rows
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|row| row["from"] == "comp-idle" && row["command"] == command)
+                .count()
+        }
+        async fn wait(&self, command: &str, count: usize) {
+            let mut changes = self.changes.subscribe();
+            idle_bus::ready("noded call count", async {
+                loop {
+                    changes.borrow_and_update();
+                    if self.count(command) >= count {
+                        break;
+                    }
+                    changes.changed().await.expect("observer stopped");
+                }
+            })
+            .await;
+        }
+        // The whole interval with no request from comp; the first one fails
+        // this at once.
+        async fn assert_idle(&self, duration: std::time::Duration) {
+            let mut changes = self.changes.subscribe();
+            changes.borrow_and_update();
+            assert!(
+                tokio::time::timeout(duration, changes.changed())
+                    .await
+                    .is_err(),
+                "comp asked noded: {:?}",
+                self.rows
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["from"] == "comp-idle")
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    impl Drop for NodedCalls {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// Applies chrome updates as the engine loop does; nothing else reaches it.
+    struct Sink;
+    impl crate::service::CompEngine for Sink {
+        fn snapshot(
+            &mut self,
+            _: &comp_model::snapshot::ReadScopes,
+        ) -> Option<comp_model::snapshot::CompSnapshot> {
+            None
+        }
+        fn set(
+            &mut self,
+            _: &str,
+            _: &Value,
+            _: Option<u64>,
+        ) -> comp_model::reply::ControlReply {
+            comp_model::reply::ControlReply::Body(json!({}))
+        }
+        fn window(&mut self, _: &comp_model::request::WindowOp) -> comp_model::reply::ControlReply {
+            comp_model::reply::ControlReply::Body(json!({}))
+        }
+        fn input(&mut self, _: &comp_model::request::InputOp) -> comp_model::reply::ControlReply {
+            comp_model::reply::ControlReply::Body(json!({}))
+        }
+        fn panel(
+            &mut self,
+            _: &comp_model::observation::PanelRequest,
+        ) -> comp_model::reply::ControlReply {
+            comp_model::reply::ControlReply::Body(json!({}))
+        }
+        fn start_long(
+            &mut self,
+            _: comp_model::request::LongOp,
+            _: crate::service::LongReply,
+            _: std::time::Instant,
+        ) {
+        }
+        fn services_live(&mut self, _: &BTreeSet<String>) {}
+        fn watch_props(&mut self, _: bool) -> bool {
+            true
+        }
+        fn renew_pointer_lease(&mut self) {}
+    }
+
+    /// comp's settings worker on a desk with one target, after its first
+    /// read: one registry read, two calls, and one title bar form. Real
+    /// registry notices are dropped; each test names its own.
+    struct Desk {
+        settings: idle_bus::Service,
+        app: idle_bus::Service,
+        hints: tokio::sync::mpsc::Sender<IncomingCommand>,
+        noded: NodedCalls,
+        wiring: crate::port::PortWiring,
+        starter: crate::port::PortStarter,
+        task: tokio::task::JoinHandle<()>,
+        forward: tokio::task::JoinHandle<()>,
+        native_forward: tokio::task::JoinHandle<()>,
+        broker: test_broker::Broker,
+    }
+    /// The roster of the desk, as noded sorts it.
+    const DESK: [&str; 4] = ["chrome-observer", "comp-idle", "example-app", "settingsd"];
+    /// Long enough for a failed read's first retry; an idle comp is silent.
+    const SETTLED: std::time::Duration = std::time::Duration::from_millis(1200);
+    impl Desk {
+        async fn start() -> Self {
+            let broker = test_broker::Broker::start();
+            let settings = idle_bus::Service::start(&broker, "settingsd").await;
+            let app = idle_bus::Service::start(&broker, "example-app").await;
+            targets(BTreeSet::from(["example-app".into()]));
+            let noded = NodedCalls::start(&broker).await;
+            let (client, mut incoming, native_forward) =
+                idle_bus::native(&broker, "comp-idle").await;
+            let (send, events) = tokio::sync::mpsc::channel(64);
+            let hints = send.clone();
+            let forward = tokio::spawn(async move {
+                while let Some(event) = incoming.recv().await {
+                    if event.topic() != Some("noded.props.changed")
+                        && send.send(event).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let (wiring, starter) = crate::port::prepare(
+                crate::port::PortIdentity {
+                    service: "comp-idle".into(),
+                    version: "test".into(),
+                    backend: "nested",
+                    engine: "test",
+                    noded_url: broker.url.clone(),
+                },
+                crate::no_waker(),
+            )
+            .unwrap();
+            let ingress = starter.ingress().clone();
+            let live = Arc::new(AtomicU64::new(client.connection_generation()));
+            let task = tokio::spawn(async move {
+                run(&client, ingress, events, live).await;
+            });
+            let mut desk = Self {
+                settings,
+                app,
+                hints,
+                noded,
+                wiring,
+                starter,
+                task,
+                forward,
+                native_forward,
+                broker,
+            };
+            desk.settings.wait("settings.get", 1).await;
+            desk.app.wait("example-app.ui.titlebar.form", 1).await;
+            desk.noded.wait("noded.list", 1).await;
+            desk.settle().await;
+            desk.assert_calls(1, 1);
+            assert_eq!(
+                desk.app.count("example-app.ui.titlebar.form"),
+                1,
+                "the first read fetches the target once"
+            );
+            desk
+        }
+        /// Waits until the worker owes nothing, then applies what it queued.
+        async fn settle(&mut self) {
+            self.settings.checkpoint("comp-idle").await;
+            self.wiring.service.service(&mut Sink);
+        }
+        fn assert_calls(&self, reads: usize, lists: usize) {
+            assert_eq!(
+                self.noded.count("noded.props.get"),
+                reads,
+                "registry reads by comp"
+            );
+            assert_eq!(
+                self.noded.count("noded.list"),
+                lists,
+                "identity reads by comp"
+            );
+        }
+        async fn notice(&self, new: &[&str], reregistered: &[&str]) {
+            self.hints
+                .send(hint(
+                    json!({"path":"services.registered","old":[],"new":new,"reregistered":reregistered}),
+                    false,
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            self.task.abort();
+            self.forward.abort();
+            self.native_forward.abort();
+            targets(BTreeSet::new());
+        }
+    }
+    /// A registry notice as noded sends it to comp.
+    fn hint(body: Value, gap: bool) -> IncomingCommand {
+        let mut headers = BTreeMap::from([
+            ("topic".into(), "noded.props.changed".into()),
+            ("broker_service".into(), "noded".into()),
+            ("broker_origin".into(), "local".into()),
+        ]);
+        if gap {
+            headers.insert("gap".into(), "true".into());
+        }
+        IncomingCommand {
+            generation: 1,
+            from: "noded".into(),
+            command: "props.changed".into(),
+            id: None,
+            args: Value::Null,
+            body: body.to_string(),
+            headers,
+        }
+    }
+    fn has_bar(service: &str) -> bool {
+        decor::window::live_menu_services().iter().any(|name| name == service)
+    }
+
+    #[tokio::test]
+    async fn notice_field_another_program_asks_noded_nothing() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
+        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
+            .await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(1, 1);
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            1,
+            "an unrelated arrival re-read the target"
+        );
+    }
+    #[tokio::test]
+    async fn notice_field_listing_a_target_reads_its_bar_once() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // Both lists hold the target: a restart inside noded's cap. Only the
+        // field shows it.
+        desk.notice(&DESK, &["example-app"]).await;
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(1, 1);
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            2,
+            "a listed target is read once"
+        );
+    }
+    #[tokio::test]
+    async fn notice_field_arrival_is_read_once_and_departure_sends_nothing() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // A target that is not registered yet: the read that follows owes
+        // nothing for it.
+        targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2);
+        let late = idle_bus::Service::start(&desk.broker, "late-app").await;
+        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
+            .await;
+        late.wait("late-app.ui.titlebar.form", 1).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2);
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            1,
+            "an arrival re-read an unchanged target"
+        );
+        assert!(has_bar("late-app"), "the arrived target has a bar");
+        // It leaves: nothing is sent, and its bar is gone.
+        late.client.shutdown().await;
+        drop(late);
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(2, 2);
+        assert!(!has_bar("late-app"), "a departed target kept its bar");
+    }
+    #[tokio::test]
+    async fn notice_field_absent_reads_the_registry_as_before() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1);
+        // An older noded: both calls, as before.
+        desk.hints
+            .send(idle_bus::Service::registration_hint(&DESK))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2);
+        // A field that is not a list is no field.
+        desk.hints
+            .send(hint(
+                json!({"path":"services.registered","new":DESK,"reregistered":"none"}),
+                false,
+            ))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 3).await;
+        desk.settle().await;
+        desk.assert_calls(3, 3);
+        // So a new target is a registry read again.
+        let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
+        targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
+        desk.noded.wait("noded.list", 4).await;
+        desk.settle().await;
+        desk.assert_calls(4, 4);
+    }
+    #[tokio::test]
+    async fn notice_field_gap_reads_the_registry_as_before() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1);
+        // A gap in the header, whatever the field says.
+        desk.hints
+            .send(hint(
+                json!({"path":"services.registered","new":DESK,"reregistered":[]}),
+                true,
+            ))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2);
+        // A gap in the body.
+        desk.hints
+            .send(hint(
+                json!({"path":"services.registered","new":DESK,"reregistered":[],"gap":true}),
+                false,
+            ))
+            .await
+            .unwrap();
+        desk.noded.wait("noded.list", 3).await;
+        desk.settle().await;
+        desk.assert_calls(3, 3);
+    }
+    #[tokio::test]
+    async fn notice_field_while_a_read_is_owed_keeps_the_read() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1);
+        // A gap while noded is stalled: the read it owes fails and waits
+        // for its retry.
+        let paused = desk.broker.pause();
+        desk.hints.send(hint(json!({"gap":true}), false)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+        // The notice with the field must not cancel it.
+        desk.notice(&DESK, &[]).await;
+        drop(paused);
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(2, 2);
+    }
+    #[tokio::test]
+    async fn notice_field_new_target_reads_its_bar_and_asks_noded_nothing() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        let late = idle_bus::Service::start(&desk.broker, "late-app").await;
+        // noded says it arrived, with the field: no read, and it is no
+        // target yet.
+        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
+            .await;
+        desk.settle().await;
+        desk.assert_calls(1, 1);
+        // A new target that is present: its bar is read, noded is asked
+        // nothing.
+        targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
+        late.wait("late-app.ui.titlebar.form", 1).await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(1, 1);
+        assert_eq!(
+            late.count("late-app.ui.titlebar.form"),
+            1,
+            "the new target's bar is read once"
+        );
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            1,
+            "a new target re-read an unchanged one"
+        );
+        // It stops being a target: nothing is sent.
+        targets(BTreeSet::from(["example-app".into()]));
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(1, 1);
+        assert_eq!(late.count("late-app.ui.titlebar.form"), 1);
+    }
+
     #[test]
     fn titlebar_routes_keep_application_viewport_contracts() {
         assert_eq!(
