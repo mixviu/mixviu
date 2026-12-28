@@ -166,6 +166,13 @@ impl Home {
         change: Option<&Change>,
         apply: bool,
     ) -> Result<Audience> {
+        let gate = apply.then(|| {
+            self.store
+                .groups
+                .membership(id)
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if apply && let Some((revision,people))=tx.query_row(
@@ -293,6 +300,7 @@ impl Home {
         }
         tx.commit()?;
         drop(conn);
+        drop(gate);
         for account in notify {
             self.store.group_changed(account, id);
         }

@@ -8,6 +8,11 @@ type Route = (i32, String, String);
 type Done = oneshot::Sender<()>;
 
 impl Queues {
+    pub(super) fn membership(&self, id: &str) -> &std::sync::RwLock<()> {
+        let stripe = blake3::hash(id.as_bytes()).as_bytes()[0] as usize;
+        &self.membership[stripe % self.membership.len()]
+    }
+
     pub(super) fn lane(&self, account: i32) -> std::sync::MutexGuard<'_, ()> {
         self.lanes[account as usize % self.lanes.len()]
             .lock()
@@ -25,11 +30,53 @@ pub(crate) struct Queues {
     // Readers file concurrently. Discard takes the writer before checking
     // receipts and cancelling rows, so no copy can land behind its answer.
     delivery: [std::sync::RwLock<()>; 32],
+    membership: [std::sync::RwLock<()>; 32],
+    #[cfg(test)]
+    pause: Mutex<Option<Pause>>,
     #[cfg(test)]
     pub(crate) passes: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(crate) timers: std::sync::atomic::AtomicUsize,
     active: Mutex<HashMap<Route, mpsc::UnboundedSender<Done>>>,
+}
+
+#[cfg(test)]
+struct Pause {
+    point: &'static str,
+    account: i32,
+    reached: oneshot::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Queues {
+    pub(crate) fn pause_at(
+        &self,
+        point: &'static str,
+        account: i32,
+    ) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, wait) = oneshot::channel();
+        let (go, resume) = std::sync::mpsc::channel();
+        *self.pause.lock().unwrap() = Some(Pause {
+            point,
+            account,
+            reached,
+            resume,
+        });
+        (wait, go)
+    }
+
+    pub(super) fn checkpoint(&self, point: &str, account: i32) {
+        let pause = self
+            .pause
+            .lock()
+            .unwrap()
+            .take_if(|p| p.account == account && p.point == point);
+        if let Some(p) = pause {
+            let _ = p.reached.send(());
+            p.resume.recv_timeout(Duration::from_secs(15)).unwrap();
+        }
+    }
 }
 
 pub(crate) fn resume(
@@ -65,6 +112,23 @@ enum Outcome {
     Later,
     Dropped,
     Gone,
+}
+
+impl Parcel {
+    fn excluded(&self, list: &List, key: &str) -> Option<Outcome> {
+        let rev = self.revision;
+        if list.revision < rev {
+            return Some(Outcome::Later);
+        }
+        let receiver = list
+            .seats
+            .iter()
+            .any(|s| s.key == key && s.joined <= rev && s.left.is_none_or(|l| l == rev));
+        let sender = list.seats.iter().any(|s| {
+            s.key == self.actor.key && s.joined <= rev && s.left.is_none_or(|l| l >= rev)
+        });
+        (!receiver || !sender).then_some(Outcome::Dropped)
+    }
 }
 
 impl Home {
@@ -290,20 +354,8 @@ impl Home {
             tracing::warn!("missing group or author, check accounts database");
             return Ok(Outcome::Later);
         };
-        let rev = p.revision;
-        if list.revision < rev {
-            return Ok(Outcome::Later);
-        }
-        if !list
-            .seats
-            .iter()
-            .any(|s| s.key == key && s.joined <= rev && s.left.is_none_or(|l| l == rev))
-            || !list
-                .seats
-                .iter()
-                .any(|s| s.key == sender.key && s.joined <= rev && s.left.is_none_or(|l| l >= rev))
-        {
-            return Ok(Outcome::Dropped);
+        if let Some(outcome) = p.excluded(&list, key) {
+            return Ok(outcome);
         }
         if !tokio::runtime::Handle::current().block_on(admitted(
             &self.domains,
@@ -318,6 +370,7 @@ impl Home {
         if receiver.quota > 0 && raw.len() as u64 > receiver.quota {
             return Ok(Outcome::Dropped);
         }
+        let message = import(blob, &parse(&raw)?, datetime::Utc::now().timestamp_millis());
         let pins = if p.files.is_empty() {
             None
         } else {
@@ -332,28 +385,72 @@ impl Home {
                 Err(e) => return Err(e.into()),
             }
         };
-        let message = import(blob, &parse(&raw)?, datetime::Utc::now().timestamp_millis());
+        #[cfg(test)]
+        self.store.groups.checkpoint("prepared", receiver.account);
+        let result = self.handoff(p, &sender, &receiver, &line, &message);
+        if let Some(pins) = pins {
+            tokio::runtime::Handle::current().block_on(pins.finish());
+        }
+        result
+    }
+
+    // Keep the list stable through the store commit. Never wait on policy
+    // or file services here. Changed accounts need a fresh admission check.
+    fn handoff(
+        &self,
+        p: &Parcel,
+        sender: &Member,
+        receiver: &Member,
+        line: &str,
+        message: &EmailImport,
+    ) -> Result<Outcome> {
+        let id = &p.chat.id;
+        let _gate = self
+            .store
+            .groups
+            .membership(id)
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        {
+            let db = self.conn()?;
+            if removed(&db, &receiver.key)? {
+                return Ok(Outcome::Gone);
+            }
+            if removed(&db, &sender.key)? {
+                return Ok(Outcome::Dropped);
+            }
+            let Some(list) = List::read(&db, id)? else {
+                return Ok(Outcome::Later);
+            };
+            if let Some(outcome) = p.excluded(&list, &receiver.key) {
+                return Ok(outcome);
+            }
+            for m in [sender, receiver] {
+                if member(&db, "chat_key", &m.key)?.as_ref() != Some(m) {
+                    return Ok(Outcome::Later);
+                }
+            }
+        }
+        #[cfg(test)]
+        self.store.groups.checkpoint("filing", receiver.account);
         let stamp = Stamp {
             sender: &p.actor,
             sent_id: &p.sent,
             parent: p.parent.as_deref(),
             change: p.event.as_ref(),
             request: None,
-            revision: Some(rev),
+            revision: Some(p.revision),
         };
         let result = self.store.file_line(
             receiver.account,
             receiver.quota,
             &p.chat,
-            &line,
-            &message,
+            line,
+            message,
             &p.files,
             false,
             |db, seq| stamp.write(db, id, seq, receiver.account),
         );
-        if let Some(pins) = pins {
-            tokio::runtime::Handle::current().block_on(pins.finish());
-        }
         match result {
             Ok(_) => Ok(Outcome::Filed),
             Err(e) if matches!(e.downcast_ref(), Some(Refusal::OverQuota)) => Ok(Outcome::Later),
