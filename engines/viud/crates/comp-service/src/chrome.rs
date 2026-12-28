@@ -432,6 +432,9 @@ pub(crate) async fn run(
                             presentation_delay = std::time::Duration::from_secs(1);
                         }
                         bars_dirty.retain(|name| current.contains(name));
+                        // Nothing follows its form from here, so the next full
+                        // read must find it new, as a read would have left it.
+                        incarnations.retain(|name, _| current.contains(name));
                     } else {
                         registry_dirty = true;
                         registry_retry = None;
