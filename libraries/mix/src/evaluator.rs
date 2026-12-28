@@ -16800,7 +16800,10 @@ impl Evaluator {
     /// and nothing shows whether the process has it.
     fn env_fallback(&self, name: &str) -> Option<Value> {
         let policy = { self.globals.borrow().capability_policy.clone() };
-        if policy.is_some_and(|p| p.check_class(crate::builtins::CapabilityClass::Env).is_err()) {
+        if policy.is_some_and(|p| {
+            p.check_class(crate::builtins::CapabilityClass::Env)
+                .is_err()
+        }) {
             return None;
         }
         std::env::var(name).ok().map(Value::String)
