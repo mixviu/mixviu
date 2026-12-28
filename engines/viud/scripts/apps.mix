@@ -365,8 +365,8 @@ fn open_local_file($request)
   if $id == nil and $type.text then $id = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), true) end
   if $id == nil then
     $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types, $mime)), fn($entry) = $entry.id))
-    $usable = sort(map(filter($apps, fn($entry) = contains($candidates, $entry.id) and not $entry.terminal and $a.file_exec_valid($entry.exec, $entry)), fn($entry) = $entry.id))
-    $line = $mime .. "=" .. ($usable[0] ?? "your-handler") .. ".desktop;"
+    $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
+    $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
     $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
     return $r
