@@ -150,8 +150,14 @@ impl Windows {
                     .view
                     .apply_model(model.clone())
                     .expect("validated child model");
+                let title = descriptor["title"].as_str().unwrap();
+                // Drawing the owner does not redraw its deferred windows, so
+                // a change such as an opened requester would wait for input.
+                if child.model != model || child.title != title {
+                    ctx.request_repaint_of(child.viewport);
+                }
                 child.model = model;
-                child.title = descriptor["title"].as_str().unwrap().into();
+                child.title = title.into();
             } else {
                 let source = descriptor["scene"].as_str().unwrap().to_owned();
                 let mut view = crate::gold_frame::mount(&source, model.clone())
@@ -557,5 +563,31 @@ mod tests {
             0
         );
         assert!(windows.take_one().is_none());
+    }
+
+    #[test]
+    fn a_changed_model_redraws_its_window_and_an_unchanged_one_does_not() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.viewport_id));
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",children:[]}}\n```\n";
+        let mut sync = |open: bool| {
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":[{"key":"new","title":"New","size":[400,300],"scene":source,"model":{"open":open}}]}),
+                &Default::default(),
+                false,
+            );
+        };
+        let child = ViewportId::from_hash_of(("child-test", "new"));
+        sync(false);
+        sync(false);
+        assert!(!asked.lock().unwrap().contains(&child));
+        sync(true);
+        assert!(asked.lock().unwrap().contains(&child));
     }
 }

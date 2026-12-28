@@ -616,7 +616,10 @@ mod chooser_tests {
             ("saved", json!({"path":new,"replace":false}))
         );
         let attach = form(json!({"open":true}));
-        assert_eq!(chooser_answer(&attach, chosen(&here)), ("picked", json!([here])));
+        assert_eq!(
+            chooser_answer(&attach, chosen(&here)),
+            ("picked", json!([here]))
+        );
         for ended in [Outcome::Cancelled, Outcome::Failed("gone".into())] {
             assert_eq!(chooser_answer(&attach, ended), ("cancel", Value::Null));
         }
