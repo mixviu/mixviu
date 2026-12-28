@@ -311,7 +311,13 @@ impl Face {
     }
 
     fn call_sender_left(&self, who: &str) {
-        if let Some(sender) = self.call_senders.lock().unwrap().remove(who).and_then(|weak| weak.upgrade()) {
+        if let Some(sender) = self
+            .call_senders
+            .lock()
+            .unwrap()
+            .remove(who)
+            .and_then(|weak| weak.upgrade())
+        {
             sender.gone.send_replace(true);
         }
     }
@@ -323,7 +329,9 @@ impl Face {
         }
         let sender = self.call_sender(who);
         let local = sender.slots.clone().try_acquire_owned().ok();
-        let immediate = local.as_ref().and_then(|_| self.calls.clone().try_acquire_owned().ok());
+        let immediate = local
+            .as_ref()
+            .and_then(|_| self.calls.clone().try_acquire_owned().ok());
         let (local, total) = if let Some(total) = immediate {
             (local.unwrap(), total)
         } else {
@@ -349,7 +357,11 @@ impl Face {
                 } => slots?,
             }
         };
-        Ok(CallSlot { _total: total, _local: local, _sender: sender })
+        Ok(CallSlot {
+            _total: total,
+            _local: local,
+            _sender: sender,
+        })
     }
 
     async fn drain_calls(&self) {

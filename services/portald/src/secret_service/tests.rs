@@ -589,7 +589,9 @@ async fn slow_create_set_and_delete_survive_a_concurrent_read_timeout() {
 
 #[tokio::test]
 async fn queued_calls_wait_for_capacity_and_wake_on_stall_departure_and_stop() {
-    let Some(f) = Fixture::new().await else { return };
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
     let who = f.client.unique_name().unwrap().as_str();
     let other = f.server.unique_name().unwrap().as_str();
     let mut local = Vec::new();
@@ -597,15 +599,25 @@ async fn queued_calls_wait_for_capacity_and_wake_on_stall_departure_and_stop() {
         local.push(f.face.call_slot(who, &f.server).await.unwrap());
     }
     let expired = bounded(
-        f.face.clone(), f.server.clone(), who.to_owned(), Duration::from_millis(20),
-        async { Ok(()) }, |_| Undo::None,
-    ).await;
+        f.face.clone(),
+        f.server.clone(),
+        who.to_owned(),
+        Duration::from_millis(20),
+        async { Ok(()) },
+        |_| Undo::None,
+    )
+    .await;
     assert!(matches!(expired, Err(Error::Timeout)));
     let mut queued = Box::pin(f.face.call_slot(who, &f.server));
     assert!(futures_util::poll!(&mut queued).is_pending());
     let mut all = Vec::new();
     for i in CALLS_PER_SENDER..CALLS_TOTAL {
-        all.push(f.face.call_slot(&format!(":99.{i}"), &f.server).await.unwrap());
+        all.push(
+            f.face
+                .call_slot(&format!(":99.{i}"), &f.server)
+                .await
+                .unwrap(),
+        );
     }
     let mut waiting_global = Box::pin(f.face.call_slot(other, &f.server));
     assert!(futures_util::poll!(&mut waiting_global).is_pending());
@@ -622,7 +634,9 @@ async fn queued_calls_wait_for_capacity_and_wake_on_stall_departure_and_stop() {
         match interruption {
             "stall" => f.face.mark_stalled(),
             "departure" => f.face.call_sender_left(who),
-            _ => { f.face.stopping.send_replace(true); }
+            _ => {
+                f.face.stopping.send_replace(true);
+            }
         }
         let result = timeout(Duration::from_millis(300), wait).await.unwrap();
         if interruption == "stall" {

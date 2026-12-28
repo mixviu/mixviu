@@ -207,17 +207,30 @@ impl Disk {
             return Ok(());
         }
         let parent = self.key_dir.parent().ok_or(Error::Unsafe)?;
-        let parent = CString::new(parent.as_os_str().as_encoded_bytes()).map_err(|_| Error::Unsafe)?;
+        let parent =
+            CString::new(parent.as_os_str().as_encoded_bytes()).map_err(|_| Error::Unsafe)?;
         // SAFETY: parent is a live, NUL-terminated path. Use this process's effective IDs.
-        if unsafe { libc::faccessat(libc::AT_FDCWD, parent.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) } == 0 {
+        if unsafe {
+            libc::faccessat(
+                libc::AT_FDCWD,
+                parent.as_ptr(),
+                libc::W_OK | libc::X_OK,
+                libc::AT_EACCESS,
+            )
+        } == 0
+        {
             return Ok(());
         }
         let error = std::io::Error::last_os_error();
-        Err(if error.kind() == ErrorKind::PermissionDenied || error.raw_os_error() == Some(libc::EROFS) {
-            Error::Unsafe
-        } else {
-            Error::Io
-        })
+        Err(
+            if error.kind() == ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(libc::EROFS)
+            {
+                Error::Unsafe
+            } else {
+                Error::Io
+            },
+        )
     }
     pub fn login_present(&self) -> Result<bool> {
         present(&self.login())

@@ -667,14 +667,21 @@ async fn sixty_get_all_calls_from_one_client_leave_room_for_another() {
     for n in 0..60 {
         let label = format!("synthetic item {n}");
         let attrs = HashMap::from([("fixture", label.as_str())]);
-        let item = login.create_item(&label, attrs, VALUE, false, TYPE).await.unwrap();
+        let item = login
+            .create_item(&label, attrs, VALUE, false, TYPE)
+            .await
+            .unwrap();
         items.push((item.item_path.clone(), label));
     }
     let read = |connection: Connection, (path, label): (OwnedObjectPath, String)| async move {
         let props = proxy(&connection, path.as_str(), PROPERTIES).await;
         let mut values: Dictionary = props.call("GetAll", &(ITEM,)).await.unwrap();
-        assert_eq!(String::try_from(values.remove("Label").unwrap()).unwrap(), label);
-        let attrs = HashMap::<String, String>::try_from(values.remove("Attributes").unwrap()).unwrap();
+        assert_eq!(
+            String::try_from(values.remove("Label").unwrap()).unwrap(),
+            label
+        );
+        let attrs =
+            HashMap::<String, String>::try_from(values.remove("Attributes").unwrap()).unwrap();
         assert_eq!(attrs, HashMap::from([("fixture".to_owned(), label)]));
         assert!(!bool::try_from(values.remove("Locked").unwrap()).unwrap());
         for field in ["Created", "Modified"] {
@@ -684,10 +691,14 @@ async fn sixty_get_all_calls_from_one_client_leave_room_for_another() {
     let sample = items[0].clone();
     tokio::time::timeout(Duration::from_secs(6), async {
         tokio::join!(
-            futures_util::future::join_all(items.into_iter().map(|item| read(client.clone(), item))),
+            futures_util::future::join_all(
+                items.into_iter().map(|item| read(client.clone(), item))
+            ),
             read(other, sample),
         );
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -702,24 +713,42 @@ async fn first_save_requires_a_provisioned_key_folder_when_etc_is_read_only() {
         std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let status = Command::new(executable)
-            .uid(65534).gid(65534)
-            .args(["--exact", "first_save_requires_a_provisioned_key_folder_when_etc_is_read_only", "--nocapture"])
-            .status().unwrap();
+            .uid(65534)
+            .gid(65534)
+            .args([
+                "--exact",
+                "first_save_requires_a_provisioned_key_folder_when_etc_is_read_only",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     }
     let Some(mut f) = Fixture::new() else { return };
     let etc = f.dir.path().join("etc");
     let key_dir = etc.join("secret-key");
-    let mode = |bits| std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(bits)).unwrap();
+    let mode =
+        |bits| std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(bits)).unwrap();
     mode(0o555);
     f.start_store();
     let native = f.native().await;
     let call = |command, body: Json| {
         let native = &native;
-        async move { native.call_with_headers_raw("secret", command, &Default::default(), &body.to_string()).await.unwrap() }
+        async move {
+            native
+                .call_with_headers_raw("secret", command, &Default::default(), &body.to_string())
+                .await
+                .unwrap()
+        }
     };
-    wait(async || native.call("secret", "secret.props.get", json!({})).await.is_ok()).await;
+    wait(async || {
+        native
+            .call("secret", "secret.props.get", json!({}))
+            .await
+            .is_ok()
+    })
+    .await;
     let body = json!({"label":"fixture","attributes":{},"secret":"eA==","content_type":TYPE,"replace":false});
     let (props, search, create) = tokio::join!(
         native.call("secret", "secret.props.get", json!({})),
@@ -744,7 +773,16 @@ async fn first_save_requires_a_provisioned_key_folder_when_etc_is_read_only() {
     unlocked.unwrap();
     assert!(created.unwrap()["id"].is_string());
     assert!(key_dir.join("login.key").is_file());
-    assert_eq!(native.call("secret", "secret.search", json!({"attributes":{}})).await.unwrap()["unlocked"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        native
+            .call("secret", "secret.search", json!({"attributes":{}}))
+            .await
+            .unwrap()["unlocked"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 async fn unlock_prompt(conn: &Connection) -> OwnedObjectPath {
