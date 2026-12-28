@@ -175,7 +175,10 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
 fn take_on_open(
     headers: Option<&Value>,
     opts: Option<&Value>,
-) -> MixResult<(Option<std::rc::Rc<crate::scope::MixFunction>>, Option<Value>)> {
+) -> MixResult<(
+    Option<std::rc::Rc<crate::scope::MixFunction>>,
+    Option<Value>,
+)> {
     if let Some(Value::Map(map)) = headers
         && map.contains_key("on_open")
     {
