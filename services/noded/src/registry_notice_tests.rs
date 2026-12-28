@@ -222,6 +222,18 @@ fn notice(names: &[&str], again: &[&str]) -> Option<(Json, Json)> {
     Some((serde_json::json!(names), serde_json::json!(again)))
 }
 
+/// Nothing about the roster has arrived: the cap holds the burst. The
+/// retained `world.noded` republish moves `topics.*` on the same topic.
+fn held(rx: &mut mpsc::Receiver<String>) {
+    while let Ok(wire) = rx.try_recv() {
+        let body: Json = serde_json::from_str(&bus::parse(&wire).unwrap().body).unwrap();
+        assert!(
+            !body["path"].as_str().unwrap().starts_with("services."),
+            "the cap holds the burst: {body}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn restart_inside_the_window_is_listed() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
@@ -233,7 +245,7 @@ async fn restart_inside_the_window_is_listed() {
     fixture.step("disconnect:comp", "comp", None).await;
     tokio::time::advance(Duration::from_millis(30)).await;
     fixture.step("register:comp", "comp", Some(IDS[1])).await;
-    assert!(rx.try_recv().is_err(), "the cap holds the burst");
+    held(&mut rx);
     fixture.settle().await;
     assert_eq!(
         listed(&mut rx).await,
@@ -247,7 +259,7 @@ async fn restart_inside_the_window_is_listed() {
         listed(&mut rx).await,
         notice(&["comp", "other", "shell"], &[])
     );
-    assert!(rx.try_recv().is_err());
+    held(&mut rx);
 }
 
 #[tokio::test(start_paused = true)]
@@ -263,10 +275,11 @@ async fn leave_return_leave_inside_the_window_is_a_departure() {
         tokio::time::advance(Duration::from_millis(30)).await;
         fixture.step(cause, "comp", id).await;
     }
-    assert!(rx.try_recv().is_err(), "the cap holds the burst");
+    held(&mut rx);
     fixture.settle().await;
     // It has simply left: absent from `new`, so not listed.
     assert_eq!(listed(&mut rx).await, notice(&["shell"], &[]));
+    held(&mut rx);
 }
 
 #[tokio::test(start_paused = true)]
@@ -280,7 +293,7 @@ async fn reverted_burst_publishes_with_no_name() {
     // The roster is unchanged, yet still published for a reader that saw
     // the burst, and nobody registered again.
     assert_eq!(listed(&mut rx).await, notice(&["shell"], &[]));
-    assert!(rx.try_recv().is_err());
+    held(&mut rx);
 }
 
 #[tokio::test(start_paused = true)]
