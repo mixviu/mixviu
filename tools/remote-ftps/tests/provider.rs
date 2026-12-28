@@ -361,7 +361,11 @@ fn exhausted_tls13_tickets_report_protection_required_without_reconnecting() {
                 .write_temporary(&path(b"/upload.part"), &mut &FILE[..], &step())
                 .map(|_| ()),
         };
-        assert_eq!(result, Err(ProviderError::ProtectionRequired), "{operation}");
+        assert_eq!(
+            result,
+            Err(ProviderError::ProtectionRequired),
+            "{operation}"
+        );
         assert_eq!(fixture.events().matches("DATA RESUMED\n").count(), 2);
         assert_eq!(fixture.events().matches("CONNECTED\n").count(), 2);
         assert_eq!(

@@ -461,6 +461,18 @@ impl Control {
         })
     }
 
+    fn closed_data_error(&mut self, step: &Step<'_>) -> ProviderError {
+        // A server can close the data socket before sending the reason on
+        // control, for example when the data handshake did not resume.
+        match self.reply(step) {
+            Ok(reply) if refusal(reply.code) == ProviderError::ProtectionRequired => {
+                ProviderError::ProtectionRequired
+            }
+            Err(error @ (ProviderError::Cancelled | ProviderError::Timeout)) => error,
+            _ => ProviderError::Disconnected,
+        }
+    }
+
     fn begin_list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Directory> {
         match self.open_data(b"MLSD", Some(path.as_bytes()), 0, step)? {
             OpenData::Open(wire) => Ok(Directory::new(wire, true)),
@@ -614,7 +626,15 @@ impl Directory {
         let Some(input) = &mut self.input else {
             return Ok(None);
         };
-        while let Some(line) = input.line(MAX_LINE, step)? {
+        loop {
+            let line = match input.line(MAX_LINE, step) {
+                Err(ProviderError::Disconnected) => {
+                    drop(self.input.take());
+                    return Err(control.closed_data_error(step));
+                }
+                other => other?,
+            };
+            let Some(line) = line else { break };
             self.bytes += line.len();
             if self.bytes > LIST_LIMIT {
                 return Err(ProviderError::Unsupported);
@@ -861,31 +881,12 @@ impl Session for FtpsSession {
                 OpenData::Refused(550 | 553) => return Err(ProviderError::Unsupported),
                 other => other.wire()?,
             };
-            let mut buffer = [0u8; 32 * 1024];
-            let mut bytes = 0u64;
-            loop {
-                step.check()?;
-                let n = match source.read(&mut buffer) {
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return Err(ProviderError::Io),
-                    Ok(n) => n,
-                };
-                if n == 0 {
-                    break;
-                }
-                let chunk = buffer.get(..n).ok_or(ProviderError::Io)?;
-                data.write(chunk, step, &mut false)?;
-                bytes = bytes
-                    .checked_add(n as u64)
-                    .ok_or(ProviderError::Integrity)?;
-            }
-            data.finish_write(step)?;
-            // An upload expects no plaintext from the peer. Wait for it
-            // to close its side, then release the data socket before 226.
-            if data.read(&mut buffer, step)? != 0 {
-                return Err(ProviderError::Protocol);
-            }
+            let written = send_upload(&mut data, source, step);
             drop(data);
+            let bytes = match written {
+                Err(ProviderError::Disconnected) => return Err(control.closed_data_error(step)),
+                other => other?,
+            };
             control.complete_transfer(step)?;
             let temporary = match control.file_metadata(path, step) {
                 Err(
@@ -913,6 +914,33 @@ impl Session for FtpsSession {
             }
         })
     }
+}
+
+fn send_upload(data: &mut Wire, source: &mut (dyn Read + Send), step: &Step<'_>) -> Result<u64> {
+    let mut buffer = [0u8; 32 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        step.check()?;
+        let n = match source.read(&mut buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ProviderError::Io),
+            Ok(n) => n,
+        };
+        if n == 0 {
+            break;
+        }
+        let chunk = buffer.get(..n).ok_or(ProviderError::Io)?;
+        data.write(chunk, step, &mut false)?;
+        bytes = bytes
+            .checked_add(n as u64)
+            .ok_or(ProviderError::Integrity)?;
+    }
+    data.finish_write(step)?;
+    // Wait for the peer to close before releasing the data socket and reading 226.
+    if data.read(&mut buffer, step)? != 0 {
+        return Err(ProviderError::Protocol);
+    }
+    Ok(bytes)
 }
 
 struct FtpsListing {
