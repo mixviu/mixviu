@@ -6,6 +6,37 @@ use serde_json::json;
 
 pub(crate) const LIMIT: usize = 6;
 
+// Bound the raw arrays before cloning, deserialising or resolving them.
+fn validate_lists(args: &Value) -> std::result::Result<(), Refusal> {
+    for field in ["to", "add", "remove"] {
+        let Some(values) = args[field].as_array() else {
+            continue;
+        };
+        let removing = field == "remove";
+        if values.len() > if removing { LIMIT } else { LIMIT - 1 } {
+            return Err(Refusal::Full);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for value in values {
+            let s = value.as_str().ok_or(Refusal::InvalidGroup)?;
+            let key = if removing {
+                Uuid::parse_str(s)
+                    .map_err(|_| Refusal::InvalidGroup)?
+                    .to_string()
+            } else {
+                if s.len() > 254 {
+                    return Err(Refusal::InvalidGroup);
+                }
+                s.to_ascii_lowercase()
+            };
+            if !seen.insert(key) {
+                return Err(Refusal::InvalidGroup);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct Home {
     db: Arc<Mutex<Connection>>,
@@ -86,6 +117,14 @@ impl List {
     fn active(&self) -> impl Iterator<Item = &Seat> {
         self.seats.iter().filter(|s| s.left.is_none())
     }
+
+    fn require_active(&self, key: &str) -> Result<()> {
+        match self.seats.iter().find(|s| s.key == key) {
+            Some(s) if s.left.is_none() => Ok(()),
+            Some(_) => Err(Refusal::Left.into()),
+            None => Err(Refusal::Recipient.into()),
+        }
+    }
 }
 
 fn removed(db: &Connection, key: &str) -> Result<bool> {
@@ -106,24 +145,47 @@ fn resolve(db: &Connection, addresses: &[String]) -> Result<Vec<Person>> {
         .collect()
 }
 
-// Called on a blocking thread. Resolve each domain once for the entire set.
-fn check_set(runtime: &::props::Runtime, db: &Connection, people: &[Person]) -> Result<()> {
+#[derive(Default)]
+struct Policy(std::collections::HashMap<String, String>);
+
+impl Policy {
+    fn load(&mut self, home: &Home, address: &str) -> Result<()> {
+        let d = domain(address);
+        if !self.0.contains_key(d) {
+            #[cfg(test)]
+            if home
+                .store
+                .groups
+                .fail_policy
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(anyhow!("policy unavailable"));
+            }
+            let answer = tokio::runtime::Handle::current().block_on(group(&home.domains, d))?;
+            #[cfg(test)]
+            home.store.groups.checkpoint("policy", 0);
+            self.0.insert(d.to_owned(), answer);
+        }
+        Ok(())
+    }
+
+    fn get(&self, address: &str) -> Result<&str> {
+        self.0
+            .get(domain(address))
+            .map(String::as_str)
+            .ok_or_else(|| Refusal::Recipient.into())
+    }
+}
+
+fn check_set(policy: &Policy, db: &Connection, people: &[Person]) -> Result<()> {
     if people.len() > LIMIT {
         return Err(Refusal::Full.into());
     }
     let mut members = Vec::new();
-    let mut groups = std::collections::HashMap::new();
     for p in people {
         let m = member(db, "chat_key", &p.key)?
             .filter(|m| m.address == p.email)
             .ok_or(Refusal::Recipient)?;
-        let d = domain(&p.email);
-        if !groups.contains_key(d) {
-            groups.insert(
-                d,
-                tokio::runtime::Handle::current().block_on(group(runtime, d))?,
-            );
-        }
         members.push(m);
     }
     for (i, a) in members.iter().enumerate() {
@@ -133,8 +195,8 @@ fn check_set(runtime: &::props::Runtime, db: &Connection, people: &[Person]) -> 
                     a,
                     &b.address,
                     Some(b),
-                    &groups[domain(&a.address)],
-                    &groups[domain(&b.address)],
+                    policy.get(&a.address)?,
+                    policy.get(&b.address)?,
                 )?
             {
                 return Err(Refusal::Recipient.into());
@@ -149,6 +211,16 @@ struct Audience {
     people: Vec<Person>,
 }
 
+fn changed_accounts(db: &Connection, sender: i32, people: &[Person]) -> Result<Vec<i32>> {
+    let mut accounts = vec![sender];
+    for p in people {
+        if let Some(m) = member(db, "chat_key", &p.key)? {
+            accounts.push(m.account);
+        }
+    }
+    Ok(accounts)
+}
+
 // The sole writer of the home list. A preview also retires removed keys,
 // but never applies a user's change. A replay returns its exact audience.
 impl Home {
@@ -158,22 +230,93 @@ impl Home {
             .map_err(|_| anyhow!("account DB lock poisoned"))
     }
 
+    // The sender lane serialises replay. A committed audience needs no
+    // fresh policy answer, even after a crash or a later list change.
+    fn committed(&self, id: &str, actor: &Person, line: &str) -> Result<Option<Audience>> {
+        let row = self
+            .conn()?
+            .query_row(
+                "SELECT revision,recipients FROM chat_group_changes
+                 WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
+                params![id, actor.key, line],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        row.map(|(revision, people)| {
+            Ok(Audience {
+                revision,
+                people: serde_json::from_str(&people)?,
+            })
+        })
+        .transpose()
+    }
+
+    // The line survives permanent deletion. Its item still exists in Trash.
+    fn has_item(&self, account: i32, id: &str, seq: i64) -> mds::Result<bool> {
+        self.store.read_chat(account, |db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_chat_lines l JOIN item b ON b.id=l.item_id
+                 WHERE l.chat_id=?1 AND l.seq=?2)",
+                params![id, seq],
+                |r| r.get(0),
+            )
+            .map_err(sql)
+        })
+    }
+
     fn audience(
         &self,
         id: &str,
         actor: &Person,
         line: &str,
         change: Option<&Change>,
-        apply: bool,
+        apply: Option<i64>,
     ) -> Result<Audience> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if apply && let Some((revision,people))=tx.query_row(
-            "SELECT revision,recipients FROM chat_group_changes WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
-            params![id,actor.key,line], |r|Ok((r.get(0)?,r.get::<_,String>(1)?))).optional()? {
-            return Ok(Audience{revision,people:serde_json::from_str(&people)?})
-        }
         let start = matches!(change, Some(Change::Start(_)));
+        let mut policy = Policy::default();
+        policy.load(self, &actor.email)?;
+        if let Some(Change::Start(add) | Change::Add(add)) = change {
+            for p in add {
+                policy.load(self, &p.email)?;
+            }
+        }
+        let (gate, mut conn) = loop {
+            // A concurrent add can introduce another domain while props is
+            // answering. Retry discovery without holding either lock.
+            let adding = matches!(change, Some(Change::Add(_)));
+            let snapshot = if adding {
+                List::read(&*self.conn()?, id)?
+            } else {
+                None
+            };
+            if let Some(list) = &snapshot {
+                for seat in list.active() {
+                    policy.load(self, &seat.address)?;
+                }
+            }
+            let gate = apply.map(|_| {
+                self.store
+                    .groups
+                    .membership(id)
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+            let conn = self.conn()?;
+            if adding {
+                let revision: Option<i64> = conn
+                    .query_row(
+                        "SELECT revision FROM chat_groups WHERE chat_id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if revision != snapshot.map(|list| list.revision) {
+                    continue;
+                }
+            }
+            break (gate, conn);
+        };
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut list = match (List::read(&tx, id)?, start) {
             (None, true) => List {
                 revision: 0,
@@ -182,13 +325,13 @@ impl Home {
             (Some(list), false) => list,
             _ => return Err(Refusal::Recipient.into()),
         };
-        if !start && !list.active().any(|s| s.key == actor.key) {
-            return Err(if list.seats.iter().any(|s| s.key == actor.key) {
-                Refusal::Left
-            } else {
-                Refusal::Recipient
-            }
-            .into());
+        if !start {
+            list.require_active(&actor.key)?;
+        }
+        if let Some(Change::Add(add)) = change
+            && list.active().any(|s| add.iter().any(|p| p.key == s.key))
+        {
+            return Err(Refusal::InvalidGroup.into());
         }
         let before = list.revision;
         let mut people = Vec::new();
@@ -229,12 +372,10 @@ impl Home {
         match change {
             Some(Change::Start(add) | Change::Add(add)) => {
                 people.extend_from_slice(add);
-                check_set(&self.domains, &tx, &people)?;
+                check_set(&policy, &tx, &people)?;
             }
             other => {
-                if !tokio::runtime::Handle::current()
-                    .block_on(may_send(&self.domains, &sender.address))?
-                {
+                if policy.get(&sender.address)?.is_empty() {
                     return Err(Refusal::Recipient.into());
                 }
                 if let Some(Change::Remove(out)) = other {
@@ -253,7 +394,9 @@ impl Home {
             return Err(Refusal::Recipient.into());
         }
         let mut revision = list.revision;
-        if apply && let Some(event) = change {
+        if apply.is_some()
+            && let Some(event) = change
+        {
             revision += 1;
             tx.execute("INSERT INTO chat_groups VALUES(?1,?2) ON CONFLICT(chat_id) DO UPDATE SET revision=excluded.revision",params![id,revision])?;
             tx.execute(
@@ -282,17 +425,21 @@ impl Home {
             }
         }
         let changed = revision != before;
-        let mut notify = Vec::new();
-        if changed {
-            notify.push(sender.account);
-            for p in &people {
-                if let Some(m) = member(&tx, "chat_key", &p.key)? {
-                    notify.push(m.account)
-                }
-            }
+        let notify = if changed {
+            changed_accounts(&tx, sender.account, &people)?
+        } else {
+            Vec::new()
+        };
+        // Policy may have waited while the sender deleted the item.
+        // Returning here rolls back the list under the membership gate.
+        if let Some(seq) = apply
+            && !self.has_item(sender.account, id, seq)?
+        {
+            return Err(Refusal::DeletedChange.into());
         }
         tx.commit()?;
         drop(conn);
+        drop(gate);
         for account in notify {
             self.store.group_changed(account, id);
         }
@@ -333,11 +480,15 @@ impl Change {
     }
 }
 
+// Taking somebody out is done once it is on the list, even with nobody
+// left to tell.
 fn progress(db: &Connection, id: &str, seq: i64) -> mds::Result<()> {
     db.execute("UPDATE mail_chat_lines SET state=CASE
         WHEN EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND state='waiting') THEN 'waiting'
         WHEN (SELECT copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2)>
              (SELECT count(*) FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2) THEN 'delivered'
+        WHEN EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NOT NULL
+             AND json_type(event,'$.remove')='array') THEN 'delivered'
         ELSE 'failed' END WHERE chat_id=?1 AND seq=?2",params![id,seq]).map_err(sql)?;
     db.execute(
         "INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,kind) VALUES(?1,?2,3)",
@@ -348,20 +499,25 @@ fn progress(db: &Connection, id: &str, seq: i64) -> mds::Result<()> {
 }
 
 fn enqueue(db: &Connection, id: &str, seq: i64, to: &Audience) -> mds::Result<()> {
-    db.execute(
-        "UPDATE mail_chat_line_info SET revision=?3,copies=?4 WHERE chat_id=?1 AND seq=?2",
-        params![id, seq, to.revision, to.people.len() as i64],
-    )
-    .map_err(sql)?;
+    let mut seen = std::collections::HashSet::new();
     for person in &to.people {
+        if !seen.insert(&person.key) {
+            continue;
+        }
         db.execute(
             "INSERT INTO mail_chat_copies SELECT ?1,?2,?3,
             CASE WHEN count(*)>=500 THEN 'dropped' ELSE 'waiting' END FROM mail_chat_copies
-            WHERE chat_id=?1 AND member_key=?3 AND state='waiting'",
+            WHERE chat_id=?1 AND member_key=?3 AND state='waiting'
+            ON CONFLICT(chat_id,member_key,seq) DO NOTHING",
             params![id, seq, person.key],
         )
         .map_err(sql)?;
     }
+    db.execute(
+        "UPDATE mail_chat_line_info SET revision=?3,copies=?4 WHERE chat_id=?1 AND seq=?2",
+        params![id, seq, to.revision, seen.len() as i64],
+    )
+    .map_err(sql)?;
     progress(db, id, seq)
 }
 
@@ -415,13 +571,28 @@ impl Home {
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
         for (seq, sender, line, event) in pending {
+            #[cfg(test)]
+            self.store.groups.checkpoint("pending", account);
             let actor = serde_json::from_str(&sender)?;
-            let change = serde_json::from_str(&event)?;
-            let result = self.audience(id, &actor, &line, Some(&change), true);
-            let outcome = match result {
-                Ok(to) => Ok(to),
-                Err(e) if e.is::<Refusal>() => Err(e.to_string()),
-                Err(e) => return Err(e),
+            let outcome = if let Some(to) = self.committed(id, &actor, &line)? {
+                let notify = changed_accounts(&*self.conn()?, account, &to.people)?;
+                for recipient in notify {
+                    self.store.group_changed(recipient, id);
+                }
+                // Even a deleted line keeps its revision. Missing items
+                // drop at delivery, after the receipt check.
+                Ok(to)
+            } else if self.has_item(account, id, seq)? {
+                #[cfg(test)]
+                self.store.groups.checkpoint("before_audience", account);
+                let change = serde_json::from_str(&event)?;
+                match self.audience(id, &actor, &line, Some(&change), Some(seq)) {
+                    Ok(to) => Ok(to),
+                    Err(e) if e.is::<Refusal>() => Err(e.to_string()),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                Err(Refusal::DeletedChange.to_string())
             };
             checkpoint("list");
             self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
@@ -456,20 +627,29 @@ pub(super) fn discard(
             .query_map(params![id,line],|r|r.get::<_,String>(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         Ok(Some(keys))
     })? else{return Ok(Err(PatchError::NotFound))};
+    if keys.is_empty() {
+        return store.patch_chat(account, id, patch, None, Some(&[]));
+    }
+    let receipt = {
+        let db = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
+        public_id(&sender.key, line)
+    };
     let mut received = Vec::new();
     for key in keys {
-        let (peer, receipt) = {
+        let peer = {
             let db = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
-            let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
             let Some(peer) = member(&db, "chat_key", &key)? else {
-                if removed(&db, &key)? {
-                    continue;
+                if !removed(&db, &key)? {
+                    tracing::warn!("unknown group recipient key, check accounts database");
                 }
-                return Err(anyhow!("unknown group key"));
+                continue;
             };
-            (peer, public_id(&sender.key, line))
+            peer
         };
         if store.read_chat(peer.account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
             params![id,receipt],|r|r.get::<_,bool>(0)).map_err(sql))?{received.push(key)}

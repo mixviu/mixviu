@@ -69,7 +69,7 @@ struct Start {
     files: Value,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Member {
     account: i32,
     address: String,

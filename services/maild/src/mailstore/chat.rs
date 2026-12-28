@@ -311,6 +311,7 @@ pub(crate) enum Refusal {
     Full,
     DifferentRequest,
     InvalidGroup,
+    DeletedChange,
 }
 
 impl std::fmt::Display for Refusal {
@@ -331,6 +332,7 @@ impl std::fmt::Display for Refusal {
             Self::Left => "You have left this group. Start a linked chat instead.",
             Self::Full => "Six people at most. Start a new group or a linked chat with parentId.",
             Self::DifferentRequest => "This lineId was used for a different request.",
+            Self::DeletedChange => "The line was deleted before the change was made.",
             Self::InvalidGroup => {
                 "Supply a group or one change. Use parentId to add and remove together."
             }
@@ -533,6 +535,8 @@ impl SqliteMailStore {
                         let pair = row.map_err(sql)?;
                         if account_id_to_setid(pair.0) == set {
                             pending.push(pair)
+                        } else {
+                            tracing::warn!("skipping group chat with a mismatched account");
                         }
                     }
                     Ok(())

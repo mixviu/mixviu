@@ -30,6 +30,11 @@ impl Fixture {
             create_account(&self.db, F),
         ]
     }
+    fn carol(&self) -> i32 {
+        let db = self.db.conn.lock().unwrap();
+        db.query_row("SELECT id FROM accounts WHERE email=?1", [C], |r| r.get(0))
+            .unwrap()
+    }
     async fn group_row(&self, a: i32, id: &Value) -> Value {
         self.chat_call(a, "Chat/get", json!({"ids":[id]}))
             .await
@@ -204,6 +209,28 @@ async fn outsider_and_colliding_ids() {
 
 #[tokio::test]
 async fn last_seat_and_mutual_removal() {
+    async fn won(f: &Fixture, account: i32, response: &Value) -> bool {
+        let sent = &response["created"]["line"];
+        if sent.is_null() {
+            assert!(response["notCreated"]["line"].is_object(), "{response}");
+            return false;
+        }
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let history = f.history(account, &sent["chatId"]).await;
+                let line = history.iter().find(|l| l["seq"] == sent["seq"]).unwrap();
+                match line["state"].as_str() {
+                    Some("delivered") => return true,
+                    Some("failed") => return false,
+                    Some("waiting") => tokio::time::sleep(Duration::from_millis(10)).await,
+                    _ => panic!("{line}"),
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     let f = Fixture::new().await;
     f.six();
     create_account(&f.db, G);
@@ -213,15 +240,16 @@ async fn last_seat_and_mutual_removal() {
         race(f.alice, change(&id, "add", &json!(F))),
         race(f.bob, change(&id, "add", &json!(G)))
     );
-    let won = |v: &Value| v["created"]["line"]["state"] == "delivered";
-    assert_ne!(won(&x), won(&y), "{x} {y}");
+    let (left, right) = tokio::join!(won(&f, f.alice, &x), won(&f, f.bob, &y));
+    assert_ne!(left, right, "{x} {y}");
     let a = f.member_id(&id, ALICE).await;
     let b = f.member_id(&id, BOB).await;
     let (x, y) = tokio::join!(
         race(f.alice, change(&id, "remove", &b)),
         race(f.bob, change(&id, "remove", &a))
     );
-    assert_ne!(won(&x), won(&y), "{x} {y}");
+    let (left, right) = tokio::join!(won(&f, f.alice, &x), won(&f, f.bob, &y));
+    assert_ne!(left, right, "{x} {y}");
     assert_eq!(
         f.group_row(3, &id).await["members"]
             .as_array()
@@ -488,6 +516,9 @@ async fn trash_delete_discard_and_progress() {
     assert_eq!(trash["state"], "waiting");
 }
 
+mod fixes;
+mod recovery;
+mod retries;
 mod timing;
 mod views;
 

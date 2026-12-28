@@ -110,6 +110,9 @@ async fn group_timings() {
             (values[99] + values[100]) / 2.0,
             values[189]
         );
+        if kind == "last of five" {
+            assert!(values[189] < 200.0, "delivery p95 was {} ms", values[189]);
+        }
     }
 
     {

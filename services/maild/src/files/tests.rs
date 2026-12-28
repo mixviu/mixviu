@@ -84,6 +84,7 @@ pub(crate) struct State {
     pub lose: Option<&'static str>,
     /// Leave this command waiting in blobd, without an answer.
     pub delay: Option<&'static str>,
+    pub block_pin: Option<String>,
     pub share: u64,
     pub total: u64,
     pub lane: String,
@@ -105,6 +106,7 @@ impl Stand {
                 calls_left: None,
                 lose: None,
                 delay: None,
+                block_pin: None,
                 share: 1 << 40,
                 total: 1 << 40,
                 lane: String::new(),
@@ -263,7 +265,15 @@ impl Stand {
 impl Blobd for Stand {
     fn call<'a>(&'a self, command: &'a str, args: Value, _wait: Duration) -> Answer<'a> {
         Box::pin(async move {
-            if command == "blob.put" {
+            let blocked = command == "blob.pin"
+                && self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .block_pin
+                    .take_if(|owner| args["owner"] == owner.as_str())
+                    .is_some();
+            if command == "blob.put" || blocked {
                 drop(self.gate.lock().await);
             }
             self.answer(command, &args)

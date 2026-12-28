@@ -31,6 +31,9 @@ pub(in crate::jmap::chat) async fn create(
     if !explicit && !value["id"].is_string() && !value["to"].is_string() {
         return None;
     }
+    if explicit && let Err(reason) = validate_lists(value) {
+        return Some(Err(refused(reason.into())));
+    }
     let home = Home {
         db: db.conn.clone(),
         store: store.clone(),
@@ -154,6 +157,9 @@ impl Home {
     }
 
     fn file(&self, account: i32, args: Args, hash: &str, files: &[ChatFile]) -> Result<String> {
+        // The lane has ruled out a replay. Refused attempts keep their slot.
+        let reserved = datetime::Utc::now().timestamp_millis();
+        let slot = reserve(&self.db, account, reserved)?;
         let line = args.line_id.to_string();
         let mut parent = args.parent_id.map(|p| p.to_string());
         let mut topic = args.topic.clone().unwrap_or_default();
@@ -182,8 +188,15 @@ impl Home {
                 topic = pair.topic;
                 let db = self.conn()?;
                 let peer = member(&db, "chat_key", pair.peer_key)?.ok_or(Refusal::Recipient)?;
+                let added = resolve(&db, &add)?;
+                if added
+                    .iter()
+                    .any(|p| p.key == actor.key || p.key == peer.key)
+                {
+                    return Err(Refusal::InvalidGroup.into());
+                }
                 let mut people = vec![Person::from(&peer)];
-                people.extend(resolve(&db, &add)?);
+                people.extend(added);
                 Some(Change::Start(people))
             } else {
                 id = existing;
@@ -199,12 +212,17 @@ impl Home {
                         .map_err(sql)
                     })?
                     .ok_or(Refusal::Recipient)?;
-                self.complete(account, &id)?;
+                // Earlier lines go on their way even if this one is refused.
+                for key in self.routes_in_lane(account, &id)? {
+                    self.signal((account, id.clone(), key), None);
+                }
                 let db = self.conn()?;
-                match (args.add, args.remove) {
-                    (Some(add), _) if !add.is_empty() => Some(Change::Add(resolve(&db, &add)?)),
-                    (_, Some(out)) if !out.is_empty() => {
-                        let list = List::read(&db, &id)?.ok_or(Refusal::Recipient)?;
+                if changing {
+                    let list = List::read(&db, &id)?.ok_or(Refusal::Recipient)?;
+                    list.require_active(&actor.key)?;
+                    if let Some(add) = args.add.filter(|v| !v.is_empty()) {
+                        Some(Change::Add(resolve(&db, &add)?))
+                    } else if let Some(out) = args.remove.filter(|v| !v.is_empty()) {
                         let mut people = vec![];
                         for target in out {
                             let s = list
@@ -218,9 +236,11 @@ impl Home {
                             });
                         }
                         Some(Change::Remove(people))
+                    } else {
+                        return Err(Refusal::InvalidGroup.into());
                     }
-                    (None, None) => None,
-                    _ => return Err(Refusal::InvalidGroup.into()),
+                } else {
+                    None
                 }
             }
         } else {
@@ -248,7 +268,7 @@ impl Home {
         if args.text.is_empty() && files.is_empty() && !changing {
             return Err(Refusal::InvalidGroup.into());
         }
-        let to = self.audience(&id, &actor, &line, change.as_ref(), false)?;
+        let to = self.audience(&id, &actor, &line, change.as_ref(), None)?;
         let last=self.store.read_chat(account,|db|db.query_row(
             "SELECT json_extract(i.sender,'$.key') FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
              WHERE i.chat_id=?1 AND NOT l.mine ORDER BY i.seq DESC LIMIT 1",[&id],|r|r.get::<_,String>(0)).optional().map_err(sql))?;
@@ -272,7 +292,6 @@ impl Home {
         let parsed = parse(&raw)?;
         let now = datetime::Utc::now().timestamp_millis();
         checkpoint("checked");
-        let slot = reserve(&self.db, account, now)?;
         let filed = (|| -> Result<()> {
             let mut message = import(self.store.put_blob(&raw)?, &parsed, now);
             message.flags = Flags(Flags::SEEN);
@@ -295,8 +314,10 @@ impl Home {
             Ok(())
         })();
         if let Err(e) = filed {
-            self.conn()?
-                .execute("DELETE FROM mail_chat_rate WHERE rowid=?1", [slot])?;
+            self.conn()?.execute(
+                "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
+                params![slot, account, reserved],
+            )?;
             return Err(e);
         }
         checkpoint("filed");

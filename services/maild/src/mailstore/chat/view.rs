@@ -421,10 +421,11 @@ impl SqliteMailStore {
                 ).optional().map_err(sql)?;
                 let Some((item,state,at,visible)) = row else { return Ok(Err(PatchError::CannotDiscard)) };
                 if let Some(received)=group {
-                    let (seq,changed,ready,copies)=tx.tx().query_row(
+                    let Some((seq,changed,ready,copies))=tx.tx().query_row(
                         "SELECT seq,event IS NOT NULL AND revision IS NOT NULL,revision IS NOT NULL OR reason IS NOT NULL,copies
                         FROM mail_chat_line_info WHERE chat_id=?1 AND sent_id=?2 AND request IS NOT NULL",
-                        params![id,line_id.to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<i64>>(3)?))).map_err(sql)?;
+                        params![id,line_id.to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<i64>>(3)?)))
+                        .optional().map_err(sql)? else { return Ok(Err(PatchError::CannotDiscard)) };
                     if !ready{return Ok(Err(PatchError::CannotDiscard))}
                     for key in received {
                         tx.tx().execute("DELETE FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3",
@@ -436,7 +437,7 @@ impl SqliteMailStore {
                     tx.tx().execute("UPDATE mail_chat_copies SET state='dropped' WHERE chat_id=?1 AND seq=?2 AND state='waiting'",
                         params![id,seq]).map_err(sql)?;
                     tx.tx().execute("UPDATE mail_chat_lines SET state=?3 WHERE chat_id=?1 AND seq=?2",
-                        params![id,seq,if delivered{"delivered"}else{"failed"}]).map_err(sql)?;
+                        params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
                     if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;

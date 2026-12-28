@@ -81,6 +81,7 @@ pub(in crate::jmap::chat) async fn lookup(
     account: i32,
     args: Value,
 ) -> Result<Value> {
+    validate_lists(&args).map_err(|r| methods::error("invalidArguments", &r.to_string()))?;
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let home = Home {
         db: db.conn.clone(),
@@ -88,32 +89,36 @@ pub(in crate::jmap::chat) async fn lookup(
         domains: domains.clone(),
     };
     let result=tokio::task::spawn_blocking(move||{
+        home.reserve_lookup(account)?;
         let to:Vec<String>=serde_json::from_value(args["to"].clone()).map_err(|_|methods::error("invalidArguments","Supply addresses."))?;
         if args.get("lineId").is_some()||args.get("topic").is_some(){
             let line=args["lineId"].as_str().and_then(|s|s.parse::<Uuid>().ok()).ok_or_else(||methods::error("invalidArguments","Supply a UUID lineId."))?;
+            let mut addresses = to.iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>();
+            addresses.sort_unstable();
             let _lane=home.store.groups.lane(account);
             let chat=home.store.read_chat(account,|db|db.query_row(
                 "SELECT i.chat_id FROM mail_chat_line_info i JOIN mail_chats c USING(chat_id)
                  WHERE i.request IS NOT NULL AND i.sent_id=?1 AND c.topic=?2 AND json_type(event,'$.start')='array'
-                   AND (SELECT json_group_array(lower(value->>'email')) FROM json_each(event,'$.start'))=?3",
-                 params![line.to_string(),args["topic"].as_str().unwrap_or_default(),json!(to).to_string().to_ascii_lowercase()],
+                   AND (SELECT json_group_array(address) FROM
+                       (SELECT lower(value->>'email') AS address FROM json_each(i.event,'$.start')
+                        ORDER BY address))=?3",
+                 params![line.to_string(),args["topic"].as_str().unwrap_or_default(),json!(addresses).to_string()],
                  |r|r.get::<_,String>(0)).optional().map_err(sql))?;
             return Ok(json!({"chatId":chat}))
         }
-        let mut conn=home.conn()?;
-        let db=conn.transaction()?;
-        let now=datetime::Utc::now().timestamp_millis();
-        db.execute("DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",params![account,now-60000])?;
-        if db.query_row("SELECT count(*) FROM mail_chat_lookup_rate WHERE account_id=?1",[account],|r|r.get::<_,i64>(0))?>=30{
-            return Err(methods::error("rateLimit","Chat lookup is limited to 30 requests a minute."))
-        }
-        db.execute("INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES(?1,?2)",params![account,now])?;
-        db.commit()?;
         let check=(||->Result<()>{
-            if to.is_empty()||to.len()>=LIMIT{return Err(Refusal::Recipient.into())}
-            let mut people=resolve(&conn,&to)?;
-            people.push(Person::from(&member(&conn,"id",account)?.ok_or(Refusal::Recipient)?));
-            check_set(&home.domains,&conn,&people)
+            if to.is_empty(){return Err(Refusal::Recipient.into())}
+            let people = {
+                let conn = home.conn()?;
+                let mut people = resolve(&conn, &to)?;
+                people.push(Person::from(&member(&conn, "id", account)?.ok_or(Refusal::Recipient)?));
+                people
+            };
+            let mut policy = Policy::default();
+            for p in &people {
+                policy.load(&home, &p.email)?;
+            }
+            check_set(&policy, &*home.conn()?, &people)
         })();
         match check {
             Ok(())=>Ok(json!({"available":true,"chatId":null})),
@@ -125,4 +130,33 @@ pub(in crate::jmap::chat) async fn lookup(
         tokio::time::sleep_until(deadline).await
     }
     Ok(result)
+}
+
+impl Home {
+    fn reserve_lookup(&self, account: i32) -> Result<()> {
+        let mut conn = self.conn()?;
+        let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = datetime::Utc::now().timestamp_millis();
+        db.execute(
+            "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
+            params![account, now - 60000],
+        )?;
+        let used: i64 = db.query_row(
+            "SELECT count(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )?;
+        if used >= 30 {
+            return Err(methods::error(
+                "rateLimit",
+                "Chat lookup is limited to 30 requests a minute.",
+            ));
+        }
+        db.execute(
+            "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES(?1,?2)",
+            params![account, now],
+        )?;
+        db.commit()?;
+        Ok(())
+    }
 }
