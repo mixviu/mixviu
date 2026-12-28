@@ -63,8 +63,8 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  -- These four each keep a plain units/sysusers.conf.
-  $services = ["maild","monitord","noded","webd"]
+  -- Include services with plain sysusers snippets and the secret tmpfiles rule.
+  $services = ["maild","monitord","noded","secret","webd"]
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
@@ -119,7 +119,7 @@ try
     -- Each service keeps its own rules in the flat units directory, under
     -- these names in both archives.
     $shipped = $unpacked .. "/share/mixviu/units/"
-    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
+    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","secret.tmpfiles.conf":"secret/units/secret.tmpfiles.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
     for $name in keys($rules)
       if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file("services/" .. $rules[$name]) then
         raise("TEST",$profile .. " archive does not carry services/" .. $rules[$name] .. " as " .. $name)

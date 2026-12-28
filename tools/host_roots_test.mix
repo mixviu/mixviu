@@ -143,6 +143,37 @@ end
 $dir = "/tmp/host-roots-test-" .. to_string(pid())
 mkdir($dir)
 try
+  $secret_unit = $renderer.external(read_file("services/secret/units/secret@.service"), $roots, "unit")
+  $secret_rule = $renderer.external(read_file("services/secret/units/secret.tmpfiles.conf"), $roots, "unit")
+  if not contains($secret_unit, "\nUser=mix\n") or not contains($secret_unit, $roots.etc .. "/secret-key\n") then
+    raise("HOST_ROOT_TEST", "secret must run as mix with the rendered key directory")
+  end
+  $pre = re_find($secret_unit, '(?m)^ExecStartPre=-\+/usr/bin/systemd-tmpfiles --create --inline "([^"]+)"$')
+  if len($pre) != 1 or not contains(lines($secret_rule), $pre[0].groups[0]) then
+    raise("HOST_ROOT_TEST", "secret unit must apply the same rule as the packaged tmpfiles template")
+  end
+  mkdir($dir .. $roots.etc, {parents: true})
+  mkdir($dir .. "/etc")
+  $mix_uid = if uid() == 0 then 1234 else uid() end
+  $mix_gid = if uid() == 0 then 1234 else gid() end
+  write_file($dir .. "/etc/passwd", "mix:x:" .. to_string($mix_uid) .. ":" .. to_string($mix_gid) .. ":fixture:/:/bin/false\n")
+  write_file($dir .. "/etc/group", "mix:x:" .. to_string($mix_gid) .. ":\n")
+  $create = ["systemd-tmpfiles", "--root=" .. $dir, "--create", "--inline", $pre[0].groups[0]]
+  $key_path = $dir .. $roots.etc .. "/secret-key"
+  run_argv_must($create)
+  $key_dir = stat($key_path)
+  if not $key_dir.is_dir or $key_dir.perm != 0o700 or $key_dir.uid != $mix_uid or $key_dir.gid != $mix_gid then
+    raise("HOST_ROOT_TEST", "secret tmpfiles did not create a private mix-owned key directory")
+  end
+  remove_dir($key_path)
+  mkdir($key_path)
+  chmod($key_path, 0o750)
+  $before = stat($key_path)
+  run_argv_must($create)
+  $after = stat($key_path)
+  if $after.perm != $before.perm or $after.uid != $before.uid or $after.gid != $before.gid then
+    raise("HOST_ROOT_TEST", "secret tmpfiles changed an existing key directory")
+  end
   for $name in $release.members() write_file($dir .. "/" .. $name, $name) end
   $sums = $release.checksums($dir)
   write_file($dir .. "/SHA256SUMS", $sums)

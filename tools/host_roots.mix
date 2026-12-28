@@ -43,6 +43,7 @@ fn quickstart_host_text($text)
       '    -- The private subfolders below stay 0700.' .. "\n" ..
       '    {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
       '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},' .. "\n" ..
+      '    {path:"/etc/mix/secret-key",mode:0o700,create_only:true},' .. "\n" ..
       '    -- apps/ (history) and editd/ hold session data; private now that the root is 0755.' .. "\n" ..
       '    {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},',
     '  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"],["lib","/opt/mix/lib"]]',
