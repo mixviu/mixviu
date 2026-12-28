@@ -52,7 +52,8 @@ end
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
 --   never /tmp), write the registry's runtime defaults as DIR/env.mx (no
---   layout.mx), and print DIR. The caller removes DIR.
+--   layout.mx), and print DIR. The caller removes DIR. The engines must carry
+--   their commit.
 --   stage-smoke (in all, after test): stage into target/stage-smoke, check a
 --   staged binary resolves an installed default, and remove the stage.
 --   capture [--shard I/N] [--engines DIR] (not in all): the same capture
@@ -1118,7 +1119,9 @@ end
 
 -- Optional staging only: {prefix, commit}. Callers choose when to use this
 -- install and remove the directory when done.
-fn stage_install($dir)
+-- $smoke: no staged engine is run, only the paths test, so a mix that carries
+-- the null id (all zeros) will do. Otherwise a stale one could not be told apart.
+fn stage_install($dir, $smoke = false)
   $prefix = stage_dir($dir)
   if is_dir($prefix) and len(ls($prefix)) > 0 then
     if not is_file($prefix .. "/.mix-stage") then
@@ -1148,11 +1151,17 @@ fn stage_install($dir)
     exit(1)
   end
   $head = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
-  if $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
-    print("::error::stage-install: target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head .. ": rebuild it")
+  $unstamped = $commit == repeat("0", 40)
+  if $unstamped and not $smoke then
+    print("::error::stage-install: target/debug/mix carries no commit (all zeros)")
     exit(1)
   end
-  if $commit != $head then
+  if $unstamped then
+    eprint("stage-smoke: unstamped debug build, env.mx names the null id")
+  elif $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
+    print("::error::stage-install: target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head .. ": rebuild it")
+    exit(1)
+  elif $commit != $head then
     eprint("stage-install: warning: the tree is dirty and target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head)
   end
   $env_mx = require("env_mx.mix")
@@ -1173,7 +1182,7 @@ fn stage_smoke($bin = nil)
     $harnesses.cargo_executable(["cargo", "test", "--locked", "--no-run", "-p", "paths", "--lib"], "paths", 1800)
   end
   try
-    $s = if $bin == nil then stage_install($dir) else stage_prebuilt_install($bin, $dir) end
+    $s = if $bin == nil then stage_install($dir, true) else stage_prebuilt_install($bin, $dir) end
     run_argv_must(["cp", "--", $exe, $s.prefix .. "/bin/paths-smoke"])
     $test = "env_tests::staged_install_resolves_installed_defaults"
     $r = run_argv([$s.prefix .. "/bin/paths-smoke", "--exact", $test], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $s.commit}, timeout: 300})
