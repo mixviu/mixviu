@@ -118,10 +118,17 @@ async fn discard_before_during_and_after() -> Result<()> {
     paused?;
     assert_eq!(result?["state"], "waiting");
     assert_eq!(a.discard(&id, &line).await?, "mayHaveArrived");
-    b.mail.stop();
+    b.start("peer-before-file").await?;
     let lost = start(B, "answer lost");
-    a.send("a", &lost).await?;
-    sleep(Duration::from_millis(2200)).await;
+    let (result, paused) = tokio::join!(a.send("a", &lost), b.paused("peer-before-file"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    b.mail.stop();
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.nodes().await?["reasons"]["away"] != 1 {
+        anyhow::ensure!(Instant::now() < until, "lost call was not marked away");
+        sleep(Duration::from_millis(30)).await;
+    }
     let queued = start(B, "never sent");
     a.send("a", &queued).await?;
     assert_eq!(a.discard(&id, &queued).await?, "discarded");

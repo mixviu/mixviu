@@ -446,18 +446,18 @@ async fn receiver_keeps_the_first_unread_notification() -> Result<()> {
 #[ignore = "two loopback brokers"]
 async fn away_timer_probes_before_queued_lines() -> Result<()> {
     let (a, mut b, _root) = pair().await?;
-    fs::write(a.root.join("trace-calls"), "")?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    fs::write(a.root.join("trace-calls"), "")?;
     b.mail.stop();
     b.broker.stop();
     a.send("a", &say(&id, "waiting")).await?;
     until(async || Ok(a.nodes().await?["awaySince"].is_number())).await?;
     let path = a.root.join("calls");
-    until(async || Ok(fs::read_to_string(&path)?.lines().count() >= 3)).await?;
+    until(async || Ok(fs::read_to_string(&path)?.lines().count() >= 2)).await?;
     let log = fs::read_to_string(&path)?;
     assert_eq!(
-        log.lines().take(3).collect::<Vec<_>>(),
-        vec![LINE, LINE, "maild.peer.hello"]
+        log.lines().take(2).collect::<Vec<_>>(),
+        vec![LINE, "maild.peer.hello"]
     );
     Ok(())
 }
