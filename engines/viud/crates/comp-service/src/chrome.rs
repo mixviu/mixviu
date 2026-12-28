@@ -1332,6 +1332,28 @@ mod tests {
         assert!(has_bar("example-app"), "the bar stayed away for good");
     }
     #[tokio::test]
+    async fn notice_field_target_that_returns_during_an_owed_read_is_read_again() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        // Its last window closes, and noded is not asked.
+        targets(BTreeSet::new());
+        desk.settle().await;
+        desk.assert_calls(1, 1).await;
+        // A read is owed when its next window opens: the form may have
+        // changed in between, so the registration read before is no proof.
+        let paused = desk.broker.pause();
+        desk.hints
+            .send(hint(json!({"gap":true}), false))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+        targets(BTreeSet::from(["example-app".into()]));
+        drop(paused);
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+    }
+    #[tokio::test]
     async fn notice_field_new_target_after_a_gap_reads_the_registry() {
         let _guard = IDLE_LOCK.lock().await;
         let mut desk = Desk::start().await;
