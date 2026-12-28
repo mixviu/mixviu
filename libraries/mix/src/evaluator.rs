@@ -6468,7 +6468,14 @@ impl Evaluator {
                             };
                             self.dispatch_worker_event(event, terminal).await?;
                         }
-                        DrainArrival::Native(event) => self.dispatch_event(event?).await?,
+                        DrainArrival::Native(event) => {
+                            // The last terminal can finish while a native
+                            // event is ready. Retirement drops that event.
+                            if !workers.is_live() {
+                                break;
+                            }
+                            self.dispatch_event(event?).await?;
+                        }
                     }
                 }
                 Ok::<_, MixError>(())
@@ -20625,6 +20632,60 @@ end
                     "native event waited behind {} progress records",
                     progress_after_request.get()
                 );
+            })
+            .await;
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn drain_ends_with_the_last_terminal_despite_a_ready_native_event() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut eval = super::Evaluator::new();
+                eval.globals.borrow_mut().native_events.workers = Some(Default::default());
+                let registrar = eval.worker_registrar().unwrap();
+                let worker = registrar.register().unwrap();
+                assert!(worker.finish(serde_json::json!({})));
+                let queue = eval.globals.borrow().native_events.queue.clone();
+                eval.register(
+                    "proof_child_exit",
+                    super::sync_ext(move |_| {
+                        queue.child(serde_json::json!({"pid": 1}));
+                        Ok(Value::Nil)
+                    }),
+                );
+                eval.execute_script_source(
+                    r#"
+$terminal_done = false
+$late_native = false
+on worker.terminal async
+  global $terminal_done
+  sleep(0.001)
+  proof_child_exit()
+  $terminal_done = true
+end
+on proc.exited
+  global $late_native
+  $late_native = true
+end
+"#,
+                )
+                .await
+                .unwrap();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    eval.drain_native_workers(),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    eval.get_global("terminal_done"),
+                    Some(Value::Bool(true))
+                ));
+                assert!(matches!(
+                    eval.get_global("late_native"),
+                    Some(Value::Bool(false))
+                ));
             })
             .await;
     }

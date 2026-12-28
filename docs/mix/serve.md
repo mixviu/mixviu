@@ -687,7 +687,7 @@ bad edit can do is a logged revert. Things to know:
   crash+restart.
 - **Incoming Bus events wait through candidate preparation and retirement.**
   The old generation can still reply to requests it admitted before
-  preparation. The replacement starts admitting requests after the swap.
+  preparation, but a handler that sleeps takes no new ones. The replacement starts admitting requests after the swap.
   A candidate's top-level `sleep()` can still dispatch native events. Keep
   its initialisation passive and put work that depends on a Bus handler or
   subscription delivery in `on lifecycle.commit` or a later handler.
@@ -764,9 +764,9 @@ send statecache QUIT       -- replies rc:0, then the citizen deregisters and exi
 A native extension in the `mixd` service runtime can obtain the evaluator's
 `worker_registrar()` and reserve a worker before launching native work.
 Each generation has up to 128 workers, including terminal records still
-being delivered. Each sender reserves two slots. New progress replaces
-unread progress, and completion has its own slot even when progress is
-full. Sending never waits for Mix to make space. A worker that drops its
+being delivered. Each worker has one place for progress and one for its
+terminal record. New progress replaces unread progress, and completion has
+its own place even when progress is full. Sending never waits for Mix to make space. A worker that drops its
 sender before calling `finish` delivers a terminal with
 `data.code = "WORKER_ABANDONED"`.
 
