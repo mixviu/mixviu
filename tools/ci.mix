@@ -168,13 +168,27 @@ fn stage_clippy()
   run_step(["cargo", "clippy", "--locked", "-p", "mix", "--all-targets"])
 end
 
-fn stage_remote_fixtures()
+fn stage_remote_fixtures($mix)
+  $started = monotonic()
+  ensure_mix($mix)
+  $tree_mix = recipe_path($mix)
+  run_step([$tree_mix, "--version"])
   $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
   try
-    run_step([$recipe_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 60)
+    $ssh_proof = run_step([$tree_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 60)
   finally
     run_argv_must(["rm", "-rf", "--", $dir])
   end
+  if $ssh_proof.ok then
+    run_step(["cargo", "build", "--locked", "-p", "remote-ftps-fixture"], {}, nil, 600)
+    $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
+    try
+      run_step([$tree_mix, "tools/ci/remote_ftps.mix", $dir], {}, nil, 100)
+    finally
+      run_argv_must(["rm", "-rf", "--", $dir])
+    end
+  end
+  print("remote-fixtures elapsed seconds: " .. (monotonic() - $started))
 end
 
 fn mix_test_env($abs)
@@ -1321,7 +1335,7 @@ elif $stage == "env" then
 elif $stage == "env-registry" then
   stage_env_registry()
 elif $stage == "remote-fixtures" then
-  stage_remote_fixtures()
+  stage_remote_fixtures($mix)
 elif $stage == "mix-lint" then
   stage_mix_lint($mix, true)
 elif $stage == "mix-lint-baseline" then

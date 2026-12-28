@@ -54,10 +54,10 @@ fn start_server($name, $port, $key)
 end
 
 fn stop_server($pid)
+  global $children
   if not kill($pid, 15) then raise("FIXTURE", "could not stop sshd") end
   for $i = 1 to 100
     if not process_alive($pid) then
-      global $children
       $children = filter($children, fn($child) = $child != $pid)
       return
     end
@@ -97,7 +97,7 @@ fn prepare_challenge($site, $key)
   }))
 end
 
-fn client($site, $options = [], $enrol = false, $tty = false)
+fn client($site, $options = [], $enrol = false, $tty = false, $shell = $mix_bin)
   $auth = if $enrol then concat(["-oStrictHostKeyChecking=ask"], $auth_off) else ["-oStrictHostKeyChecking=yes"] end
   $argv = concat([$ssh, "-vv", "-nT", "-F", $dir .. "/ssh.conf"], $managed, $auth, $options, [$site, "/usr/bin/true"])
   if $tty then
@@ -111,7 +111,7 @@ fn client($site, $options = [], $enrol = false, $tty = false)
     chmod($wrapper, 0o700)
     $argv = ["script", "-qefc", $wrapper, "/dev/null"]
   end
-  return run_argv($argv, {env: $env, clear_env: true, stderr: "stdout", timeout: 8})
+  return run_argv($argv, {env: merge($env, {SHELL: $shell}), clear_env: true, stderr: "stdout", timeout: 8})
 end
 
 fn report_case($name, $ok, $result)
@@ -151,7 +151,7 @@ try
   $port = fresh_port()
   $jump = fresh_port()
   $server = start_server("target", $port, "host-a")
-  $jump_server = start_server("jump-server", $jump, "jump")
+  start_server("jump-server", $jump, "jump")
   write_file($dir .. "/ssh.conf", config_host("target.example", $port)
     .. config_host("jump.example", $jump)
     .. "Host *\n User " .. $user .. "\n IdentityFile " .. $dir .. "/user"
@@ -173,6 +173,11 @@ try
   $server = start_server("working-target", $port, "host-a")
   $working = client("target.example")
   report_case("strict working session", $working.ok, $working)
+  write_file($dir .. "/batch", "pwd\nquit\n")
+  $subsystem = run_argv(["sftp", "-q", "-F", $dir .. "/ssh.conf", "-b", $dir .. "/batch",
+    "-oStrictHostKeyChecking=yes", "-oControlPath=none", "target.example"],
+    {env: $env, clear_env: true, timeout: 8})
+  report_case("SFTP subsystem", $subsystem.ok and contains($subsystem.stdout, "Remote working directory:"), $subsystem)
 
   $master_options = ["-F", $dir .. "/ssh.conf", "-S", $dir .. "/master"]
   $master_pid = spawn(concat([$ssh, "-MN"], $master_options, ["target.example"]),
@@ -196,6 +201,8 @@ try
   write_file($dir .. "/known_hosts", known_line($port, "host-b") .. "\n" .. known_line($jump, "jump") .. "\n")
   $route = client("target.example", ["-J", "jump.example"])
   report_case("trusted jump host", $route.ok and contains($route.stdout, "stdio-forward"), $route)
+  $route = client("target.example", ["-J", "jump.example"], false, false, "/bin/sh")
+  report_case("trusted jump host with /bin/sh", $route.ok and contains($route.stdout, "stdio-forward"), $route)
   write_file($dir .. "/known_hosts", known_line($port, "host-b") .. "\n")
   refusal("untrusted jump host", "target.example", "Host key verification failed", ["-J", "jump.example"])
 
