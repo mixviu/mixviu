@@ -1,0 +1,100 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("core.mix")
+$actions=require("actions.mix")
+$s=$c.initial("example");$s.values={"appearance.mode":"light"};$s.theme_effective={mode:"dark"}
+$s.catalog=viu_settings("describe").keys
+$s=$actions.choose_theme($s,{mode:"dark"})
+if $actions.theme_view($s).effective.mode!="dark" then raise("MODE","explicit mode wins") end
+$s=$actions.choose_theme($s,{mode:nil})
+if $actions.theme_view($s).effective.mode!="light" then raise("MODE","return to session must not report the previous override") end
+$s=$actions.choose_theme($s,{mode:"auto"})
+if $s.ui.theme_mode!=nil then raise("MODE","Window automatic mode follows the resolved session") end
+$s.values={"appearance.mode":"auto","state.appearance.daylight":true}
+if $actions.theme_view($s).effective.mode!="light" then raise("MODE","daylight resolves automatic mode") end
+$s.values["state.appearance.mode_override"]="dark"
+if $actions.theme_view($s).effective.mode!="dark" then raise("MODE","automatic session override wins over daylight") end
+$s.values={};$s.theme_effective={mode:"light"}
+if $actions.theme_view($s).effective.mode!="light" then raise("MODE","native mode is authoritative before the settings snapshot arrives") end
+
+$look=require("look.mix")
+$session=require("../../libraries/viu/mix/session.mix")
+$pages=require("pages.mix")
+fn mode_frame($s,$mode)
+  $model=$c.framed($s)
+  $rows=$model.browser.initial.sections[0].rows
+  $row=filter($rows,fn($r)=$r.id=="mode")[0]
+  if $row.value!=$mode or $session.session_appearance($model.theme_values,"prefs").mode!=$mode then
+    raise("MODE","The same model must select "..$mode.." and install its palette")
+  end
+  return $model.theme_refresh_key
+end
+$s=$pages.open_page($s,"appearance",nil)
+$s.values={"appearance.mode":"dark"};$s.look.catalog=$s.catalog
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"1",values:$s.values})
+$dark=mode_frame($s,"dark")
+$s.look=$look.edit($s.look,{mode:"light"})
+$preview=$s
+$s.look=$look.prepare($s.look,$s.binding,false)
+$pending=$s
+if $s.values["appearance.mode"]!="dark" then raise("MODE","Test must leave the settings readback behind the preview") end
+$light=mode_frame($s,"light")
+if deep_eq($dark,$light) then raise("MODE","The new model must invalidate the old palette") end
+$s.look=$look.finished($s.look,0,{})
+mode_frame($s,"light")
+$s.values={"appearance.mode":"light"}
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"2",values:$s.values})
+$light=mode_frame($s,"light")
+-- The generic settings write path projects the queued value into both too.
+$s.queue_changes={"appearance.mode":"dark"}
+if deep_eq($light,mode_frame($s,"dark")) then raise("MODE","A queued mode must invalidate the old palette") end
+$preview.queue_changes={"appearance.mode":"dark"}
+mode_frame($preview,"dark")
+$preview.inflight_changes=$preview.queue_changes
+$preview.queue_changes={"appearance.mode":"light"}
+mode_frame($preview,"light")
+$preview.queue_changes={}
+mode_frame($preview,"dark")
+for $failure in [{rc:10,answer:{status:"invalid",message:"refused"}},
+                 {rc:10,answer:{status:"conflict"}},
+                 {rc:20,answer:{message:"timeout"}}]
+  $failed=$pending
+  $failed.look=$look.finished($failed.look,$failure.rc,$failure.answer)
+  mode_frame($failed,"dark")
+  if $failure.rc==20 then
+    $failed.look=$look.prepare($failed.look,$failed.binding,false)
+    if $failed.look.job.command!="settings.status" then raise("MODE","Timeout must still recover the receipt") end
+    $failed.look=$look.finished($failed.look,0,{status:"unknown_operation"})
+    mode_frame($failed,"dark")
+    $failed.look=$look.observe($failed.look,{incarnation:"inc",revision:"1",values:$failed.values})
+    if $failed.look.sent!=nil then raise("MODE","Unconfirmed write must clear the sent mode") end
+    mode_frame($failed,"dark")
+  elif $failed.look.sent!=nil then raise("MODE","Refused write must clear the sent mode") end
+end
+$s.queue_changes={}
+$s.values["appearance.mode"]="dark"
+mode_frame($s,"dark")
+$unloaded=$c.initial("example")
+$unloaded.values["appearance.mode"]="dark"
+if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
+print("prefs appearance: mode selection and palette inputs share every model update")
+
+-- The host installs a changed look only when the refresh key changes.
+$plain=$s
+$plain.look.current=nil
+$before=$c.framed($plain).theme_refresh_key
+for $input in [["tune.chrome.text","#808080"],["tune.style.row_height",30],
+               ["appearance.roundness","square"],["appearance.ink_tint",0.5],["appearance.border_tint",0.5],
+               ["appearance.icon_stroke",2],["appearance.accent","#ff0000"],["appearance.font_weight",500],
+               ["window.menu_style","bar"],["menu.narrow_form","sheet"],["accessibility.text_scale",1.5],
+               ["state.appearance.daylight",true],["apps.prefs.scheme","ocean"]]
+  $changed=$plain
+  $changed.values[$input[0]]=$input[1]
+  $after=$c.framed($changed)
+  if not deep_eq($after.theme_values[$input[0]],$input[1]) then raise("LOOK",$input[0].." must reach the installed values") end
+  if deep_eq($before,$after.theme_refresh_key) then raise("LOOK",$input[0].." must install the new look") end
+end
+$other=$plain
+$other.values["wallpaper.fit"]="fit"
+if not deep_eq($before,$c.framed($other).theme_refresh_key) then raise("LOOK","A wallpaper change must not reinstall the look") end
+print("prefs appearance: every look setting renews the installed look")

@@ -19,6 +19,12 @@ It includes compatibility aliases such as literal space, arrow
 symbols, browser key codes and numpad spellings. Numpad aliases do not identify
 a separate physical key. Digits use `0` or `Digit0`, not `Num0`.
 
+Exactly `alt` with the space key is refused with `COMPOSITOR_KEY`: Alt+Space
+opens the window menu, which belongs to the compositor. The `hint` names the
+call that opens it, `comp.window.menu {id, generation}`. In a fullscreen window
+the chord is the app's, so there the verb sends it; so it does on a host that
+reports no window state.
+
 Shift is explicit: for a terminal control chord use, for example,
 `{"key":"2","modifiers":["ctrl","shift"]}` for Ctrl+@,
 `6` with those modifiers for Ctrl+^, and `Minus` for Ctrl+_. Characters
@@ -49,7 +55,7 @@ Each node has the following fields (nullable fields are present even when null):
 | --- | --- |
 | `id` | Decimal unsigned 64-bit string, unique within this window tree |
 | `role` | Case-sensitive MixViu role string from the vocabulary below |
-| `label` | String or null; a plain Label's value supplies its label when needed |
+| `label` | String or null; a plain Label's value supplies its label when needed, and any other node without one takes the text of the label that names it, such as the caption beside a field |
 | `value` | String or null |
 | `placeholder` | String or null |
 | `rect` | `[x0,y0,x1,y1]` numbers or null, window-local logical points, x right/y down |

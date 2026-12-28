@@ -202,7 +202,8 @@ fn section<R>(
             header.x_range(),
             card_top..=card_top + crate::chrome::Chrome::of(ui.ctx()).style.panel_drag_band as f32,
         );
-        let handle = ui.interact(band, id.with("handle"), Sense::click_and_drag());
+        // For the pointer only: no key works it, so Tab must not stop here.
+        let handle = ui.interact(band, id.with("handle"), Sense::CLICK | Sense::DRAG);
         if handle.double_clicked() {
             state.collapsed = !state.collapsed;
         }
@@ -473,6 +474,67 @@ pub fn header_of(ctx: &egui::Context) -> f32 {
 mod tests {
     use super::*;
     use egui::Rangef;
+
+    /// The band and the scroll bars have no name, no ring and no keys. A focus
+    /// on one of them is a focus the person cannot see or use.
+    #[test]
+    fn tab_stops_only_on_controls_with_a_name() {
+        let ctx = egui::Context::default();
+        crate::install(
+            &ctx,
+            &crate::Theme::for_context(design::DesignContext::default()),
+        );
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 320.0));
+        let bars = Id::new("document");
+        // `scrollbars` makes its ids from a `usize`; an `i32` gives other ids.
+        let tracks = [bars.with(0_usize), bars.with(1_usize)];
+        let (mut handle, mut button) = (Id::NULL, Id::NULL);
+        let mut draw = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let shown = group(ui, "layers", &["Layers", "Paths"], |ui, _| {
+                    ui.button("Add").id
+                });
+                (handle, button) = (shown.handle.id, shown.inner.unwrap());
+                let view = Rect::from_min_size(pos2(0.0, 160.0), vec2(480.0, 160.0));
+                crate::canvas::scrollbars(
+                    ui,
+                    bars,
+                    view,
+                    vec2(2000.0, 2000.0),
+                    &mut egui::Vec2::ZERO,
+                );
+            });
+            output.textures_delta.clear();
+            (ctx.memory(|memory| memory.focused()), handle, button)
+        };
+        draw(vec![]);
+        for track in tracks {
+            assert!(ctx.read_response(track).is_some(), "no such scroll bar");
+        }
+        let (mut stops, mut reached) = (0, false);
+        for _ in 0..8 {
+            draw(vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            // Past the last control the focus settles one frame later.
+            let (focused, handle, button) = draw(vec![]);
+            stops += usize::from(focused.is_some());
+            reached |= focused == Some(button);
+            for pointer_only in [handle, tracks[0], tracks[1]] {
+                assert_ne!(focused, Some(pointer_only), "after {stops} stops");
+            }
+        }
+        assert!(reached && stops >= 6, "Tab went nowhere: {stops} stops");
+    }
 
     #[test]
     fn a_move_lands_before_the_named_group() {

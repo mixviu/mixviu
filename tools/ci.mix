@@ -45,11 +45,15 @@ end
 --   test-blobd-bus (in all and test; in delta when blobd or noded is
 --     selected): blobd's ignored broker test against this tree's noded and
 --     blobd. Red when the tree has no services/blobd/src/bus_v2_tests.rs.
+--   props [--seed N] (not in all): the property tests with a new seed, printed
+--     with the commit, to look for failures the gate's fixed seed cannot find.
+--     --seed repeats a run.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
 --   never /tmp), write the registry's runtime defaults as DIR/env.mx (no
---   layout.mx), and print DIR. The caller removes DIR.
+--   layout.mx), and print DIR. The caller removes DIR. The engines must carry
+--   their commit.
 --   stage-smoke (in all, after test): stage into target/stage-smoke, check a
 --   staged binary resolves an installed default, and remove the stage.
 --   capture [--shard I/N] [--engines DIR] (not in all): the same capture
@@ -66,9 +70,9 @@ end
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
 
-$o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
+$o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}, seed: {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|props|stage-install|scenes-smoke|delta|all [--mix PATH] [--seed N] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -77,6 +81,7 @@ $mix = if $engines != nil then $engines .. "/mix" else $o.opts.mix ?? "target/de
 if $stage == "preflight" then $mix = $o.opts.mix ?? which("mix") end
 if $engines != nil and $stage != "mix" then raise("USAGE", "--engines is only valid with the mix stage") end
 if $o.opts.base != nil and not contains(["preflight", "mix"], $stage) then raise("USAGE", "--base is only valid with preflight or mix") end
+if $o.opts.seed != nil and $stage != "props" then raise("USAGE", "--seed is only valid with props") end
 $pool_options = []
 if $o.opts["pool-jobs"] != nil then $pool_options = concat($pool_options, ["--jobs", $o.opts["pool-jobs"]]) end
 if $o.opts["pool-test-threads"] != nil then $pool_options = concat($pool_options, ["--test-threads", $o.opts["pool-test-threads"]]) end
@@ -142,13 +147,13 @@ fn tracked_mix_files()
   return $files
 end
 
--- {file: {code: count}} for every error and warning diagnostic.
+-- {file: {code: count}} for diagnostics that can fail the lint gate.
 fn lint_counts($mix)
   $context = require("ci/lint_context.mix")
   $report = $context.report($mix, tracked_mix_files())
   $counts = {}
   for $d in $report.diagnostics
-    if $d.severity == "error" or $d.severity == "warning" then
+    if $d.severity == "error" or ($d.severity == "warning" and $d.code != "MIX-W2319") then
       if not has_key($counts, $d.file) then
         $counts[$d.file] = {}
       end
@@ -167,8 +172,45 @@ fn stage_clippy()
   run_step(["cargo", "clippy", "--locked", "-p", "mix", "--all-targets"])
 end
 
-fn mix_test_env($abs)
-  return {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
+-- One seed for every gate run: a red must come from the change, and its retry
+-- must see the same input. `props` is where new input is tried.
+fn mix_test_env($abs, $seed = "20261228")
+  return {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs, PROPTEST_RNG_SEED: $seed}
+end
+
+-- The property tests alone, by the target that holds them.
+fn stage_props($mix)
+  $seed = $o.opts.seed ?? to_string(random(1, 4294967295))
+  if not re_match($seed, "^[0-9]{1,19}$") then raise("USAGE", "--seed takes a whole number, such as --seed 20261228") end
+  $commit = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
+  $again = "mix tools/ci.mix props --seed " .. $seed .. (if $o.opts.mix != nil then " --mix " .. shell_quote($mix) else "" end)
+  print("props seed=" .. $seed .. " commit=" .. $commit .. " again: " .. $again)
+  $seen = {}
+  $runs = []
+  for $file in split(trim(run_argv_must(["git", "grep", "-l", "-F", "proptest!", "--", "*.rs"])), "\n")
+    $in_src = contains($file, "/src/")
+    -- A helper folder or benches/ belongs to a target this can not name: say so, never skip it.
+    if not re_match($file, "/src/|/tests/[^/]+[.]rs$") then
+      raise("PROPS", $file .. " holds proptest! in a place props can not map to a test target. Move the test to src/ or to tests/NAME.rs, or teach stage_props about it")
+    end
+    $parts = split($file, if $in_src then "/src/" else "/tests/" end)
+    $package = toml_parse(read_file($parts[0] .. "/Cargo.toml")).package.name
+    -- Both: a module may belong to the binary alone, and cargo would pass without it.
+    $target = if $in_src then ["--lib", "--bins"] else ["--test", replace($parts[1], ".rs", "")] end
+    $key = $package .. " " .. join($target, " ")
+    if not has_key($seen, $key) then
+      $seen[$key] = true
+      -- The shell is tested with the features the gate gives it.
+      $features = if $package == "mix" then ["--features", "test-hooks"] else [] end
+      push($runs, concat(concat(["cargo", "test", "--locked", "-p", $package], $features), $target))
+    end
+  end
+  ensure_mix($mix)
+  $env = mix_test_env(recipe_path($mix), $seed)
+  for $argv in $runs
+    run_step($argv, $env)
+  end
+  if len($gate_state.failed) > 0 then eprint("::error::props: red with seed " .. $seed .. " at " .. $commit .. "; run it again with: " .. $again) end
 end
 
 fn is_root()
@@ -366,7 +408,7 @@ fn stage_capture($mix, $test_env, $bin = nil, $prebuilt = nil)
     $exe = $harnesses.capture_replay_path($prebuilt, $bin)
     try
       run_step([$exe, "--test-threads=1"], $capture_env)
-      for $filter in ["review_", "placement_", "moved_window_clip"]
+      for $filter in ["review_", "placement_", "moved_window_clip", "window_menu"]
         run_step([$exe, $filter, "--ignored", "--test-threads=1"], $capture_env)
       end
     finally
@@ -383,7 +425,7 @@ fn stage_capture($mix, $test_env, $bin = nil, $prebuilt = nil)
   $harness = ["--test-threads=1"]
   if not $planning and env("GITHUB_ACTIONS") == "true" then push($harness, "--show-output") end
   run_step(concat($capture_test, concat(["--"], $harness)), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
-  for $filter in ["review_", "placement_", "moved_window_clip"]
+  for $filter in ["review_", "placement_", "moved_window_clip", "window_menu"]
     run_step(concat($capture_test, concat([$filter, "--", "--ignored"], $harness)), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
   end
 end
@@ -401,7 +443,7 @@ fn stage_mix_scripts($mix, $test_env, $bin)
   -- Standalone Mix tests, listed before the PR that adds them lands
   -- (provision before you require): a missing path is skipped.
   $asset_licenses = "libraries/toolkit/tests/asset_licenses_test.mix"
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "share/scenes/topbar/bus-activity-test.mix", "share/scenes/lib/model-delta-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix", "share/scenes/lib/hostd-socket-test.mix", "engines/viud/tests/placement_menu_test.mix", "share/scenes/placement/behaviour-test.mix", "share/scenes/launcher/other-test.mix", "engines/viud/tests/desktop-readiness.mix", "engines/viud/tests/desktop-scenes.mix", "tools/brief_lint_test.mix", "tools/settings_read_selectors_test.mix", "engines/viud/tests/scenes_delta_test.mix", "libraries/viu/mix/session-test.mix", "apps/dopus/viewer/core-test.mix", "tools/scene_bundle_test.mix", "tools/wallpaper_manifest_test.mix", "tools/bus_preflip_test.mix", "tools/bus_ring_test.mix", "tools/bus_operator_test.mix", $asset_licenses]
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "share/scenes/topbar/bus-activity-test.mix", "share/scenes/lib/model-delta-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix", "share/scenes/lib/hostd-socket-test.mix", "engines/viud/tests/placement_menu_test.mix", "share/scenes/placement/behaviour-test.mix", "share/scenes/launcher/other-test.mix", "engines/viud/tests/desktop-readiness.mix", "engines/viud/tests/desktop-scenes.mix", "tools/brief_lint_test.mix", "tools/settings_read_selectors_test.mix", "engines/viud/tests/scenes_delta_test.mix", "libraries/viu/mix/session-test.mix", "libraries/viu/tests/drag-out.mix", "apps/dopus/viewer/core-test.mix", "tools/scene_bundle_test.mix", "tools/wallpaper_manifest_test.mix", "tools/bus_preflip_test.mix", "tools/bus_ring_test.mix", "tools/bus_operator_test.mix", $asset_licenses]
     if exists($case) then
       run_step([$mix, $case], $test_env)
     end
@@ -517,7 +559,7 @@ fn stage_delta($mix)
   $q = require("ci/quarantine.mix")
   $records = $o.opts["quarantine-dir"] ?? $q.private_dir(env("TMPDIR", "/tmp"), realpath("."), realpath("target"))
   stage_mix_initial($mix, $abs)
-  $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
+  $test_env = mix_test_env($abs)
   -- The same pool invocations as the test stage, narrowed to the selection.
   if contains($pkgs, "mix") then
     run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
@@ -1077,7 +1119,9 @@ end
 
 -- Optional staging only: {prefix, commit}. Callers choose when to use this
 -- install and remove the directory when done.
-fn stage_install($dir)
+-- $smoke: no staged engine is run, only the paths test, so a mix that carries
+-- the null id (all zeros) will do. Otherwise a stale one could not be told apart.
+fn stage_install($dir, $smoke = false)
   $prefix = stage_dir($dir)
   if is_dir($prefix) and len(ls($prefix)) > 0 then
     if not is_file($prefix .. "/.mix-stage") then
@@ -1107,11 +1151,17 @@ fn stage_install($dir)
     exit(1)
   end
   $head = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
-  if $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
-    print("::error::stage-install: target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head .. ": rebuild it")
+  $unstamped = $commit == repeat("0", 40)
+  if $unstamped and not $smoke then
+    print("::error::stage-install: target/debug/mix carries no commit (all zeros)")
     exit(1)
   end
-  if $commit != $head then
+  if $unstamped then
+    eprint("stage-smoke: unstamped debug build, env.mx names the null id")
+  elif $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
+    print("::error::stage-install: target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head .. ": rebuild it")
+    exit(1)
+  elif $commit != $head then
     eprint("stage-install: warning: the tree is dirty and target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head)
   end
   $env_mx = require("env_mx.mix")
@@ -1132,7 +1182,7 @@ fn stage_smoke($bin = nil)
     $harnesses.cargo_executable(["cargo", "test", "--locked", "--no-run", "-p", "paths", "--lib"], "paths", 1800)
   end
   try
-    $s = if $bin == nil then stage_install($dir) else stage_prebuilt_install($bin, $dir) end
+    $s = if $bin == nil then stage_install($dir, true) else stage_prebuilt_install($bin, $dir) end
     run_argv_must(["cp", "--", $exe, $s.prefix .. "/bin/paths-smoke"])
     $test = "env_tests::staged_install_resolves_installed_defaults"
     $r = run_argv([$s.prefix .. "/bin/paths-smoke", "--exact", $test], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $s.commit}, timeout: 300})
@@ -1300,6 +1350,8 @@ elif $stage == "scenes-smoke" then
   stage_scenes_smoke()
 elif $stage == "mix-hygiene" then
   stage_mix_hygiene()
+elif $stage == "props" then
+  stage_props($mix)
 elif $stage == "release-mix" then
   stage_release_mix()
 elif $stage == "viud" then

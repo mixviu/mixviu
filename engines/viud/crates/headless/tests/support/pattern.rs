@@ -97,7 +97,9 @@ pub struct State {
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_mods: u32,
     pub keyboard_focus: Option<WlSurface>,
+    pub keyboard_group: u32,
     pub activated: bool,
     /// Every toplevel configure as `(width, height, maximized)`.
     pub configures: Vec<(i32, i32, bool)>,
@@ -515,6 +517,31 @@ impl Pattern {
         self.surface.commit();
         self.conn.flush().unwrap();
     }
+    pub fn inset_geometry(&mut self) {
+        self.geometry_width(180);
+    }
+
+    /// A 200 x 160 buffer whose window starts 10 in and is `width` wide.
+    pub fn geometry_width(&mut self, width: i32) {
+        self.buffer = buffer(&self.shm, &self.queue.handle(), 200, 160, |_, _| 0xff336699);
+        self.xdg.set_window_geometry(10, 10, width, 140);
+        self.commit(true);
+        self.roundtrip();
+    }
+
+    pub fn disconnect(self) {
+        let socket = self.conn.backend().poll_fd().try_clone_to_owned().unwrap();
+        UnixStream::from(socket)
+            .shutdown(std::net::Shutdown::Both)
+            .unwrap();
+    }
+
+    pub fn destroy_toplevel(&mut self) {
+        self._top.destroy();
+        self.xdg.destroy();
+        self.roundtrip();
+    }
+
     pub fn destroy_window(&mut self) {
         self._top.destroy();
         self.xdg.destroy();
@@ -1528,6 +1555,14 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keyboard_focus = Some(surface);
             }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                group,
+                ..
+            } => {
+                state.keyboard_mods = mods_depressed;
+                state.keyboard_group = group;
+            }
             _ => {}
         }
     }
