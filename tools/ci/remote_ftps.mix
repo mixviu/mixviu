@@ -85,7 +85,8 @@ fn real_daemon()
   $hash = trim(run_argv_must(["openssl", "passwd", "-6", "-stdin"], {stdin: $password .. "\n"}))
   write_file($dir .. "/passwd", join(["fixture", $hash, $id, $gid, "Fixture", $dir .. "/data", "/bin/false"], ":") .. "\n")
   chmod($dir .. "/passwd", 0o600)
-  run_argv_must(["openssl", "rand", "-out", $dir .. "/data/resume", "262144"])
+  $total = 262144
+  run_argv_must(["openssl", "rand", "-out", $dir .. "/data/resume", to_string($total)])
   $config = $dir .. "/proftpd.conf"
   $log = $dir .. "/proftpd.log"
   $system_log = $dir .. "/proftpd.system.log"
@@ -117,13 +118,29 @@ fn real_daemon()
       "--resolve", "fixture.example:" .. $port .. ":127.0.0.1",
       "--user", "fixture:" .. $password, "--output", $output,
       "ftp://fixture.example:" .. $port .. "/resume"]
-    $cut = run_argv(concat($curl, ["--limit-rate", "4k", "--max-time", "4"]), {timeout: 7})
-    if $cut.exit_code != 28 or not is_file($output) then
-      raise("PROFTPD_FIXTURE", "expected a partial download: " .. $cut.stderr)
+    $rate = 4096
+    $cut_log = $dir .. "/cut.log"
+    $cut = $process.spawn_fixture(concat($curl, ["--limit-rate", to_string($rate), "--no-buffer"]), $cut_log)
+    $received = false
+    try
+      $deadline = monotonic() + 20
+      while monotonic() < $deadline and process_alive($cut)
+        if partial_size($output) >= $rate then
+          $received = true
+          break
+        end
+        sleep(0.05)
+      end
+    finally
+      $process.stop($cut)
     end
-    $size = to_number(trim(run_argv_must(["stat", "-c", "%s", $output])))
-    if $size <= 0 or $size >= 262144 then raise("PROFTPD_FIXTURE", "expected a nonempty partial file") end
-    run_argv_must(concat($curl, ["--continue-at", "-"]), {timeout: 5})
+    $size = partial_size($output)
+    if not $received or $size < $rate or $size >= $total then
+      raise("PROFTPD_FIXTURE", "expected a partial download before cutting it: " .. $process.log_text($cut_log))
+    end
+    $resume_seconds = 10 + ceil(($total - $size) / $rate)
+    run_argv_must(concat($curl, ["--continue-at", "-", "--max-time", to_string($resume_seconds)]),
+      {timeout: $resume_seconds + 2})
     run_argv_must(["cmp", "--", $output, $dir .. "/data/resume"])
     print("ProFTPD reconnect: pass (" .. trim(run_argv_must([$daemon, "-v"])) .. ")")
   catch $error
@@ -134,6 +151,10 @@ fn real_daemon()
   finally
     if $child != nil then $process.stop($child) end
   end
+end
+
+fn partial_size($path)
+  return if is_file($path) then to_number(trim(run_argv_must(["stat", "-c", "%s", $path], {timeout: 2}))) else 0 end
 end
 
 certificates()

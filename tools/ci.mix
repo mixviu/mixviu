@@ -168,6 +168,24 @@ fn stage_clippy()
   run_step(["cargo", "clippy", "--locked", "-p", "mix", "--all-targets"])
 end
 
+fn run_remote_fixture($supervisor, $tree_mix, $script, $deadline)
+  $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
+  $receipt = $dir .. "/cleanup.receipt"
+  $proof = nil
+  try
+    $proof = run_step([$supervisor, "--cleanup-receipt", $receipt, to_string($deadline),
+      $tree_mix, $script, $dir], {}, nil, $deadline + 10)
+  finally
+    if is_file($receipt) and read_file($receipt) == "clean\n" then
+      run_argv_must(["rm", "-rf", "--", $dir])
+    else
+      print("Remote fixture cleanup unverified. Kept workspace " .. $dir)
+      if $proof != nil and $proof.ok then raise("FIXTURE", "supervisor did not publish a cleanup receipt") end
+    end
+  end
+  return $proof
+end
+
 fn stage_remote_fixtures($mix)
   $started = monotonic()
   ensure_mix($mix)
@@ -177,19 +195,9 @@ fn stage_remote_fixtures($mix)
   $supervisor = recipe_path("target/debug/remote-fixture-supervise")
   $supervisor_proof = run_step([$tree_mix, "tools/ci/remote_supervisor_test.mix", $supervisor], {}, nil, 10)
   if not $supervisor_proof.ok then return end
-  $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
-  try
-    $ssh_proof = run_step([$supervisor, "120", $tree_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 130)
-  finally
-    run_argv_must(["rm", "-rf", "--", $dir])
-  end
+  $ssh_proof = run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ssh.mix", 120)
   if $ssh_proof.ok then
-    $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
-    try
-      run_step([$supervisor, "100", $tree_mix, "tools/ci/remote_ftps.mix", $dir], {}, nil, 110)
-    finally
-      run_argv_must(["rm", "-rf", "--", $dir])
-    end
+    run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ftps.mix", 100)
   end
   print("remote-fixtures elapsed seconds: " .. (monotonic() - $started))
 end

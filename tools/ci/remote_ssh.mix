@@ -148,6 +148,25 @@ fn refusal($name, $site, $diagnostic, $options = [])
     and len(prompt_records()) == 0, $result)
 end
 
+fn check_master($options, $timeout = 2)
+  return run_argv(concat([$ssh], $options, ["-O", "check", "target.example"]),
+    {env: $env, clear_env: true, timeout: $timeout})
+end
+
+fn wait_master($pid, $options)
+  $deadline = monotonic() + 15
+  while monotonic() < $deadline
+    if not process_alive($pid) then
+      raise("FIXTURE", "control master exited before readiness: " .. read_file($dir .. "/master.log"))
+    end
+    $remaining = $deadline - monotonic()
+    if $remaining <= 0 then break end
+    if check_master($options, min(2, $remaining)).ok and process_alive($pid) and monotonic() <= $deadline then return end
+    sleep(0.1)
+  end
+  raise("FIXTURE", "control master did not become ready within 15 seconds: " .. read_file($dir .. "/master.log"))
+end
+
 fn helper_refused($result)
   return $result.exit_code == 1 and $result.stdout == "" and read_file($dir .. "/known_hosts") == ""
 end
@@ -229,16 +248,14 @@ try
   $master_pid = $process.spawn_fixture(concat([$ssh, "-MN"], $master_options, ["target.example"]),
     $dir .. "/master.log", $env)
   push($children, $master_pid)
-  for $i = 1 to 100
-    if exists($dir .. "/master") then break end
-    sleep(0.02)
-  end
+  wait_master($master_pid, $master_options)
+  print("SSH ControlMaster readiness: pass")
   -- The master's established server session outlives its listening sshd.
   -- The supervisor adopts that session and reaps it after the master closes.
   stop_server($server)
   $server = start_server("later-target", "host-b", $port).pid
   refusal("key changed later", "target.example", "REMOTE HOST IDENTIFICATION HAS CHANGED")
-  $master = run_argv(concat([$ssh], $master_options, ["-O", "check", "target.example"]), {env: $env, clear_env: true})
+  $master = check_master($master_options)
   if not $master.ok then raise("FIXTURE", "control master is not live: " .. $master.stderr) end
   write_file($dir .. "/ssh.conf", "Host target.example\n ControlPath " .. $dir .. "/master\n ControlMaster auto\n"
     .. read_file($dir .. "/ssh.conf"))
