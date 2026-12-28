@@ -33,7 +33,8 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 - `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
   its whole class (`process`, `fs-write`, `network`, `bus`, `db`, `jmap`), so
   a call the test didn't fake raises `PROVIDE_UNFAKED` and never runs for
-  real. Test files only: `PROVIDE_TEST_ONLY` elsewhere, and MIX-E1590 to
+  real, and fails the block even if the code under test catches it. Test files
+  only: `PROVIDE_TEST_ONLY` elsewhere, and MIX-E1590 to
   MIX-E1592 in lint. `provide` is now a reserved word. See `mix man provide`.
 
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,

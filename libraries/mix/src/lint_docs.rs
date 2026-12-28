@@ -237,7 +237,7 @@ pub const LINT_DOCS: &[LintDoc] = &[
     LintDoc {
         code: "MIX-E1591",
         summary: "bad name or value in a provide map",
-        detail: "Each key must be a builtin that reaches outside the script, or one of time, uuid, random, random_password, sleep, send, emit, sh and export. Each value must be a function or the string `\"real\"`. `exit` and `panic` always stay real, and a module is required before the block. The run time raises PROVIDE_NAME. See `mix man provide`.",
+        detail: "Each key must be a builtin that reaches outside the script, or one of time, now_iso, monotonic, uuid, random, random_password, sleep, send, emit, sh and export. Each value must be a function or the string `\"real\"`; the name of a declared `fn` is only a string, so assign a lambda. `provide` itself takes a map, not another value. `exit` and `panic` always stay real, and a module is required before the block. The run time raises PROVIDE_NAME. See `mix man provide`.",
     },
     LintDoc {
         code: "MIX-E1592",

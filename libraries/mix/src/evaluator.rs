@@ -16835,12 +16835,23 @@ impl Evaluator {
             let stack = Rc::clone(self.ctx.provides.get_or_insert_with(Default::default));
             let restore = stack.open(layer);
             let result = self.execute_block(body).await;
+            let refusal = stack.take_refusal();
             drop(restore);
             if stack.is_empty() {
                 self.ctx.provides = None;
             }
-            result
+            crate::provide::settle(result, refusal)
         })
+    }
+
+    /// An error that says the test missed something. The code under test may
+    /// catch it, so the open block keeps it too and raises it when it ends.
+    fn provide_refusal(&self, code: &str, msg: String) -> MixError {
+        let error = self.coded_err(code, msg);
+        if let Some(stack) = &self.ctx.provides {
+            stack.note_refusal(&error);
+        }
+        error
     }
 
     /// Tests only: `--serve`, a host policy and a file that is not a test
@@ -16853,7 +16864,13 @@ impl Evaluator {
             "provide is for tests, and can't run under a capability policy (see: mix man provide)"
                 .to_string()
         } else {
-            let file = self.ctx.current_file.as_deref();
+            // A handler has no current file, so it is judged by the entry
+            // script. Neither one: `mix -c`, stdin or the prompt.
+            let file = self
+                .ctx
+                .current_file
+                .as_deref()
+                .or(globals.entry_script.as_deref());
             if crate::provide::is_test_file(file, globals.start_dir.as_deref()) {
                 return Ok(());
             }
@@ -16866,14 +16883,9 @@ impl Evaluator {
     fn provide_layer(&self, fakes: &Value) -> MixResult<crate::provide::Layer> {
         use crate::provide::{Entry, EntryFault, EntryShape};
         let Value::Map(fakes) = fakes else {
-            return Err(self.coded_err(
-                "PROVIDE_NAME",
-                format!(
-                    "provide: expected a map of builtin names to fakes, got {} \
-                     (see: mix man provide)",
-                    fakes.type_name()
-                ),
-            ));
+            return Err(
+                self.coded_err("PROVIDE_NAME", crate::provide::not_a_map(fakes.type_name()))
+            );
         };
         let mut entries = IndexMap::new();
         for (name, value) in fakes.iter() {
@@ -16883,6 +16895,7 @@ impl Evaluator {
                     (EntryShape::Fake(min, max), Entry::Fake(Rc::clone(func)))
                 }
                 Value::String(s) if s == "real" => (EntryShape::Real, Entry::Real),
+                Value::String(s) => (EntryShape::Text(s), Entry::Real),
                 other => (EntryShape::Other(other.type_name()), Entry::Real),
             };
             crate::provide::check_entry(name, &shape, self.is_extension(name)).map_err(
@@ -16893,7 +16906,7 @@ impl Evaluator {
             )?;
             entries.insert(name.clone(), entry);
         }
-        Ok(crate::provide::Layer(entries))
+        Ok(crate::provide::Layer::new(entries))
     }
 
     /// A name only the host's extension table answers for.
@@ -16917,7 +16930,7 @@ impl Evaluator {
             let (depth, func) = match stack.decide(name, name, Some(args), self.is_extension(name))
             {
                 Verdict::Real => return Ok(None),
-                Verdict::Refused(msg) => return Err(self.coded_err("PROVIDE_UNFAKED", msg)),
+                Verdict::Refused(msg) => return Err(self.provide_refusal("PROVIDE_UNFAKED", msg)),
                 Verdict::Fake(depth, func) => (depth, func),
             };
             // The real builtin would have checked these itself; the fake
@@ -16929,7 +16942,7 @@ impl Evaluator {
             }
             let (_, most) = crate::scope::param_arity(&func.params);
             if let Some(msg) = crate::provide::too_many_for_fake(name, args.len(), most) {
-                return Err(self.coded_err("PROVIDE_ARITY", msg));
+                return Err(self.provide_refusal("PROVIDE_ARITY", msg));
             }
             let _running = stack.enter_fake(depth, name);
             self.call_function(&func, args).await.map(Some)
@@ -16953,7 +16966,7 @@ impl Evaluator {
                  fake (see: mix man provide)"
             ),
         };
-        Err(self.coded_err("PROVIDE_UNFAKED", msg))
+        Err(self.provide_refusal("PROVIDE_UNFAKED", msg))
     }
 
     /// Work that must not start, or load, while fakes are in place: what it
@@ -16967,7 +16980,7 @@ impl Evaluator {
         {
             return Ok(());
         }
-        Err(self.coded_err(
+        Err(self.provide_refusal(
             "PROVIDE_UNFAKED",
             format!(
                 "{what}: not inside a provide block; {instead} before the provide block \
@@ -18731,7 +18744,7 @@ impl Evaluator {
         if self.globals.borrow().included_files.contains(&key) {
             return Ok(Value::Nil);
         }
-        self.refuse_inside_provide("include", "include the file")?;
+        self.refuse_inside_provide(&format!("include \"{path}\""), "include the file")?;
         // The key is marked inside exec_file_in_scope ONLY once read+parse
         // succeed and just before the body runs — so a failed include is
         // retryable (not silently no-op'd), while a cyclic include (A→B→A)
@@ -18926,7 +18939,7 @@ impl Evaluator {
         if let Some(v) = cached {
             return Ok(v);
         }
-        self.refuse_inside_provide("require", "require it")?;
+        self.refuse_inside_provide(&format!("require(\"{path}\")"), "require it")?;
         if self.ctx.require_stack.iter().any(|k| k == &key) {
             return Err(self.runtime_err(format!(
                 "require: circular module dependency: {} -> {}",

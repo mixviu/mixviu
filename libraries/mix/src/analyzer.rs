@@ -3426,7 +3426,7 @@ fn status_write_read(name: &str) -> StatusFlow {
 }
 
 /// True for a bare identifier, which needs no parsing to resolve.
-fn is_plain_name(text: &str) -> bool {
+pub(crate) fn is_plain_name(text: &str) -> bool {
     let mut chars = text.chars();
     matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || c == '_')
@@ -4830,7 +4830,27 @@ fn walk_global_frames(stmts: &[Stmt], frame: usize, visit: &mut dyn FnMut(FrameN
 /// runs (`crate::provide`), for the parts written out in the source. A map or
 /// a fake held in a variable is left to the run time.
 fn check_provide(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig, a: &mut Analysis) {
-    use crate::provide::{EntryFault, EntryShape, check_entry, is_test_file, not_a_test};
+    use crate::provide::{
+        EntryFault, EntryShape, check_entry, is_test_file, not_a_map, not_a_test,
+    };
+
+    /// The type of a value written out in the source.
+    fn literal_type(expr: &Expr) -> Option<&'static str> {
+        Some(match expr {
+            Expr::StringLiteral(_)
+            | Expr::EscapedQuoteStringLiteral(_)
+            | Expr::InterpolatedString(_)
+            | Expr::Heredoc(_) => "string",
+            Expr::NumberLiteral(_) => "number",
+            Expr::BoolLiteral(_) => "bool",
+            Expr::NilLiteral => "nil",
+            Expr::MapLiteral(_) => "map",
+            Expr::ListLiteral(_) => "list",
+            Expr::FunctionLiteral { .. } => "function",
+            _ => return None,
+        })
+    }
+
     walk_every_stmt(stmts, &mut |stmt| {
         let StmtKind::Provide { fakes, .. } = &stmt.kind else {
             return;
@@ -4847,6 +4867,9 @@ fn check_provide(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig, a: &mu
             );
         }
         let Expr::MapLiteral(entries) = fakes else {
+            if let Some(kind) = literal_type(fakes) {
+                report("MIX-E1591", not_a_map(kind));
+            }
             return;
         };
         for (name, value) in entries {
@@ -4856,13 +4879,8 @@ fn check_provide(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig, a: &mu
                     EntryShape::Fake(min, max)
                 }
                 Expr::StringLiteral(s) if s == "real" => EntryShape::Real,
-                Expr::StringLiteral(_) => EntryShape::Other("string"),
-                Expr::NumberLiteral(_) => EntryShape::Other("number"),
-                Expr::BoolLiteral(_) => EntryShape::Other("bool"),
-                Expr::NilLiteral => EntryShape::Other("nil"),
-                Expr::MapLiteral(_) => EntryShape::Other("map"),
-                Expr::ListLiteral(_) => EntryShape::Other("list"),
-                _ => EntryShape::Unknown,
+                Expr::StringLiteral(s) => EntryShape::Text(s),
+                other => literal_type(other).map_or(EntryShape::Unknown, EntryShape::Other),
             };
             let extension = MIX_SHELL_EXTENSIONS.contains(&name.as_str())
                 || cfg.extensions.iter().any(|ext| ext == name);
