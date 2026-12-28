@@ -245,18 +245,18 @@ impl View {
     /// One run of inline text as one selectable label, its links live; the
     /// label's rect, unless the run is empty.
     fn inline(&mut self, ui: &mut Ui, inline: &Inline, base: &Base) -> Option<Rect> {
-        self.inline_after(ui, inline, base, 0.0)
+        self.inline_after(ui, inline, base, &[])
     }
 
-    /// `inline`, with `lead` points of empty space before the first line.
+    /// `inline`, with empty space of `leads` points before each line.
     fn inline_after(
         &mut self,
         ui: &mut Ui,
         inline: &Inline,
         base: &Base,
-        lead: f32,
+        leads: &[f32],
     ) -> Option<Rect> {
-        let (galley, links) = self.layout(ui, inline, base, lead)?;
+        let (galley, links) = self.layout(ui, inline, base, leads)?;
         let response = ui.add(Label::new(galley.clone()).selectable(true));
         let rect = response.rect;
         self.follow(ui, response, &galley, &links);
@@ -269,7 +269,7 @@ impl View {
         ui: &Ui,
         inline: &'a Inline,
         base: &Base,
-        lead: f32,
+        leads: &[f32],
     ) -> Option<(Arc<Galley>, Vec<(Range<usize>, &'a Link)>)> {
         if inline.is_empty() {
             return None;
@@ -281,6 +281,8 @@ impl View {
             f32::INFINITY
         };
         let mut links: Vec<(Range<usize>, &Link)> = Vec::new();
+        let mut line_leads = leads.iter().copied();
+        let mut line_starts = true;
         let mut chars = 0;
         for span in &inline.spans {
             let marks = span.marks;
@@ -327,8 +329,15 @@ impl View {
                 links.push((chars..chars + count, link));
             }
             chars += count;
-            let space = if job.sections.is_empty() { lead } else { 0.0 };
-            job.append(&text, space, format);
+            if leads.is_empty() {
+                job.append(&text, 0.0, format);
+                continue;
+            }
+            for piece in text.split_inclusive('\n') {
+                let lead = if line_starts { line_leads.next() } else { None };
+                job.append(piece, lead.unwrap_or(0.0), format.clone());
+                line_starts = piece.ends_with('\n');
+            }
         }
         Some((ui.painter().layout_job(job), links))
     }
@@ -554,11 +563,12 @@ impl View {
                     Align::Center => 0.5,
                     Align::Right => 1.0,
                 };
-                let head = head.get(column).map(|cell| self.width(ui, cell, &header));
+                let head = head.get(column).map(|cell| self.lines(ui, cell, &header));
                 let rows = rows.iter().filter_map(|row| row.get(column));
                 let widest = rows
-                    .map(|cell| self.width(ui, cell, &base))
+                    .map(|cell| self.lines(ui, cell, &base))
                     .chain(head)
+                    .flatten()
                     .fold(0.0, f32::max);
                 (share, widest)
             })
@@ -630,13 +640,15 @@ impl View {
             });
     }
 
-    fn width(&self, ui: &Ui, cell: &Inline, base: &Base) -> f32 {
-        self.layout(ui, cell, base, 0.0)
-            .map_or(0.0, |(galley, _)| galley.size().x)
+    /// The width of each line of a table cell.
+    fn lines(&self, ui: &Ui, cell: &Inline, base: &Base) -> Vec<f32> {
+        self.layout(ui, cell, base, &[])
+            .map(|(galley, _)| galley.rows.iter().map(|row| row.size.x).collect())
+            .unwrap_or_default()
     }
 
     /// One table cell; an empty one still takes its column. `column` is the
-    /// share of the spare room that goes before the text, and the width.
+    /// share of the spare room that goes before each line, and the width.
     fn cell(
         &mut self,
         ui: &mut Ui,
@@ -644,13 +656,15 @@ impl View {
         base: &Base,
         column: Option<&(f32, f32)>,
     ) -> Rect {
-        let lead = match column {
-            Some(&(share, widest)) if share > 0.0 => {
-                (share * (widest - self.width(ui, cell, base))).max(0.0)
-            }
-            _ => 0.0,
+        let leads: Vec<f32> = match column {
+            Some(&(share, widest)) if share > 0.0 => self
+                .lines(ui, cell, base)
+                .into_iter()
+                .map(|width| (share * (widest - width)).max(0.0))
+                .collect(),
+            _ => Vec::new(),
         };
-        match self.inline_after(ui, cell, base, lead) {
+        match self.inline_after(ui, cell, base, &leads) {
             Some(rect) => rect,
             None => ui.label("").rect,
         }
@@ -839,14 +853,18 @@ let x = 1;
 
     /// Where the glyphs of the text `text` start and end.
     fn drawn(h: &Harness<'_, Seen>, text: &str) -> (f32, f32) {
+        drawn_line(h, text, 0)
+    }
+
+    fn drawn_line(h: &Harness<'_, Seen>, text: &str, line: usize) -> (f32, f32) {
         h.output()
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
                 Shape::Text(shape) if shape.galley.text() == text => {
-                    let row = shape.galley.rows.first()?;
+                    let row = shape.galley.rows.get(line)?;
                     let left = shape.pos.x + row.pos.x;
-                    let last = row.glyphs.last()?;
+                    let last = row.glyphs.iter().rfind(|glyph| glyph.chr != '\n')?;
                     Some((
                         left + row.glyphs.first()?.pos.x,
                         left + last.pos.x + last.advance_width,
@@ -878,11 +896,24 @@ let x = 1;
     }
 
     #[test]
+    fn each_line_of_a_table_cell_follows_its_column() {
+        let h = harness(Document::parse(
+            "| Amount |\n|--:|\n| 7<br>1234567 |\n| 7654321<br>[8](https://mixviu.ai/) |",
+        ));
+        let right = drawn_line(&h, "7\n1234567", 1).1;
+        for (text, line) in [("7\n1234567", 0), ("7654321\n8", 0), ("7654321\n8", 1)] {
+            let end = drawn_line(&h, text, line).1;
+            assert!((end - right).abs() <= 1.5, "{text:?} line {line}: {end} {right}");
+        }
+    }
+
+    #[test]
     fn a_link_in_a_right_aligned_cell_is_where_it_is_drawn() {
         let mut h = harness(Document::parse(
             "| A much wider heading |\n|--:|\n| [docs](https://mixviu.ai/) |",
         ));
         let (left, right) = drawn(&h, "docs");
+        assert!((right - drawn(&h, "A much wider heading").1).abs() <= 1.5);
         let rect = h.get_by_label("docs").rect();
         click_at(&mut h, egui::pos2(left - 10.0, rect.center().y));
         assert_eq!(h.state().clicked, None);
