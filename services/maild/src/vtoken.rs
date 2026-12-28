@@ -438,7 +438,7 @@ impl VtokenStore {
         Ok(VtokenOutcome::NotAVtoken)
     }
 
-    /// Whether any token was given out at the domain of `addr`.
+    /// Whether any token was given out at the domain of `addr`, disabled ones included.
     pub async fn has_tokens_at(&self, addr: &str) -> Result<bool> {
         let Some(domain) = addr.rsplit_once('@').and_then(|(_, d)| canonical_domain(d)) else {
             return Ok(false);
@@ -742,7 +742,9 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
             active                INTEGER NOT NULL DEFAULT 1,
             created_at            INTEGER NOT NULL DEFAULT 0,
             updated_at            INTEGER NOT NULL DEFAULT 0
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+
+         CREATE INDEX IF NOT EXISTS vtoken_opaque_domain ON vtoken_opaque (domain);",
     )
     .context("vtoken schema init")?;
 
