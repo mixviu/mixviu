@@ -131,6 +131,11 @@ for $i=0 to len($catalogue)-1 $catalogue[$i].status=$was[$i] end
 $apps=$registry
 $state.unchecked=["photocraft","vectorcraft"]
 check(releases_op("update","photocraft").ok and deep_eq($state.unchecked,["vectorcraft"]),"an app that was just updated is not a missed one")
+$state.unchecked=["photocraft","vectorcraft"]
+$calls.release_rc=21
+check(not releases_op("update","photocraft").ok and deep_eq($state.unchecked,["photocraft","vectorcraft"]),"an app whose update failed is still a missed one")
+$calls.release_rc=0
+$state.errors={}
 $state.result=""
 $state.unchecked=["photocraft"]
 check(model().status=="Could not check 1 of 2 apps for updates","one missed app is counted")

@@ -258,7 +258,7 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   end
   $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
   $state.errors[$app] = $code == 0 ? nil : $state.result
-  -- What was just installed or updated is the latest release.
+  -- An app just installed or updated has its latest release, and a removed one has nothing to check.
   if $code == 0 then $state.unchecked = filter($state.unchecked, fn($a) = $a != $app) end
   schedule()
   if $code == 0 and $launch != nil then
