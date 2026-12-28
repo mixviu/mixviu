@@ -1115,6 +1115,8 @@ mod tests {
         /// Once no further call has come in, exactly these calls: the
         /// observer's rows trail the worker's own replies.
         async fn assert_calls(&self, reads: usize, lists: usize) {
+            self.noded.wait("noded.props.get", reads).await;
+            self.noded.wait("noded.list", lists).await;
             self.noded.assert_idle(QUIET).await;
             assert_eq!(
                 self.noded.count("noded.props.get"),
