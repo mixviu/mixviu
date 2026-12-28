@@ -36,13 +36,13 @@ end
     )
 }
 
-fn display(conn: &Connection) -> RawDisplayHandle {
+pub(super) fn display(conn: &Connection) -> RawDisplayHandle {
     RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
         NonNull::new(conn.backend().display_ptr().cast()).unwrap(),
     ))
 }
 
-fn window(surface:&WlSurface)->RawWindowHandle{
+pub(super) fn window(surface:&WlSurface)->RawWindowHandle{
     RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::new(surface.id().as_ptr().cast()).unwrap()))
 }
 
@@ -55,6 +55,7 @@ fn attach(
     wayland_client::EventQueue<Window>,
     mpsc::Receiver<()>,
     Option<(WlSurface,toolkit::file_drag::SurfaceGuard)>,
+    toolkit::file_drag::SurfaceGuard,
 ) {
     let (globals, mut queue) = registry_queue_init::<Window>(conn).unwrap();
     let qh = queue.handle();
@@ -72,18 +73,9 @@ fn attach(
     queue.roundtrip(&mut Window::default()).unwrap();
     let (tx, rx) = mpsc::channel();
     // SAFETY: both workers are shut down before their windows.
-    if mode!="child-hidden" {app.host.connect_file_drag(&app.ctx, || unsafe {
-        toolkit::file_drag::Source::new(
-            display(conn),
-            RawWindowHandle::Wayland(WaylandWindowHandle::new(
-                NonNull::new(surface.id().as_ptr().cast()).unwrap(),
-            )),
-            Arc::new(move || {
-                let _ = tx.send(());
-            }),
-        )
-    });}
-    (surface, queue, rx,child)
+    let guard=unsafe{toolkit::file_drag::register_surface(&app.ctx,egui::ViewportId::ROOT,window(&surface),display(conn)).unwrap()};
+    if mode!="child-hidden" {app.host.connect_file_drag(&app.ctx, || toolkit::file_drag::Source::for_viewport(&app.ctx,egui::ViewportId::ROOT,Arc::new(move||{let _=tx.send(());}))); }
+    (surface, queue, rx,child,guard)
 }
 
 fn provider(ctx:&egui::Context,id:egui::ViewportId,mode:&str)->crate::app_host::ProviderWindow {
@@ -157,8 +149,8 @@ fn relay(mode: &str) {
     let mut peer = Peer(child);
     origin = Connection::from_socket(client).unwrap();
     dest = Connection::from_socket(listener.accept().unwrap().0).unwrap();
-    let (first, mut a, awake,_) = attach(&mut app, &origin, "source");
-    let (second, mut b, dropped,mut child) = attach(&mut target, &dest, mode);
+    let (first, mut a, awake,_,origin_guard) = attach(&mut app, &origin, "source");
+    let (second, mut b, dropped,mut child,dest_guard) = attach(&mut target, &dest, mode);
     let id=egui::ViewportId::from_hash_of(("receiver","compose"));
     let mut viewer=matches!(mode,"child-hidden"|"child-refuse").then(||provider(&target.ctx,id,mode));
     if let Some(viewer)=&mut viewer {
@@ -271,6 +263,10 @@ fn relay(mode: &str) {
     drop(clipboard);
     app.host.file_drag = None;
     target.host.file_drag = None;
+    drop(viewer);
+    drop(child);
+    drop(dest_guard);
+    drop(origin_guard);
     second.destroy();
     first.destroy();
     origin.flush().unwrap();

@@ -1232,13 +1232,14 @@ struct DragRows {
 }
 
 pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp(Id::unique("viu.drag_paths")))
+    let id=Id::unique(("viu.drag_paths",ctx.viewport_id()));
+    ctx.data(|data| data.get_temp(id))
         .unwrap_or(false)
 }
 
-pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source) {
+pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source,generation:u64) {
     if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        source.hand_off(ui.ctx(), &rows.paths, || {
+        source.hand_off(ui.ctx(),generation, &rows.paths, || {
             crate::drag_label::icon(ui, &rows.paths)
         });
     }
@@ -1460,7 +1461,8 @@ pub(crate) fn draw(
                 });
             });
             if !offers_files(ui.ctx()) && rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
-                ui.ctx().data_mut(|data| data.insert_temp(Id::unique("viu.drag_paths"),true));
+                let id=Id::unique(("viu.drag_paths",ui.ctx().viewport_id()));
+                ui.ctx().data_mut(|data| data.insert_temp(id,true));
             }
             for index in range {
                 let row=&rows[index];

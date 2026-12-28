@@ -78,19 +78,8 @@ fn dopus_drag_to_another_wayland_client() {
     surface.commit();
     let (tx, rx) = mpsc::channel();
     // SAFETY: the source is dropped before surface and window.
-    app.host.file_drag = unsafe {
-        toolkit::file_drag::Source::new(
-            RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
-                NonNull::new(window.backend().display_ptr().cast()).unwrap(),
-            )),
-            RawWindowHandle::Wayland(WaylandWindowHandle::new(
-                NonNull::new(surface.id().as_ptr().cast()).unwrap(),
-            )),
-            Arc::new(move || {
-                let _ = tx.send(());
-            }),
-        )
-    };
+    let guard=unsafe{toolkit::file_drag::register_surface(&app.ctx,egui::ViewportId::ROOT,relay::window(&surface),relay::display(&window)).unwrap()};
+    app.host.file_drag=toolkit::file_drag::Source::for_viewport(&app.ctx,egui::ViewportId::ROOT,Arc::new(move||{let _=tx.send(());}));
     let mut state = Window::default();
     while !state.0 {
         queue.blocking_dispatch(&mut state).unwrap();
@@ -137,6 +126,7 @@ fn dopus_drag_to_another_wayland_client() {
     app.settle();
     assert_eq!(app.host.model["info"], "Dropped 1 item(s)");
     app.host.file_drag = None;
+    drop(guard);
     surface.destroy();
     window.flush().unwrap();
     assert!(peer.wait().unwrap().success());

@@ -1,18 +1,46 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Weak lookup only. The painter's guard owns the native surface registration.
 use super::*;
-use std::sync::{Mutex,Weak};
+use std::sync::Mutex;
 use egui::{Context,ViewportId,Id};
 
 struct Surface {
     id:u32,
     display:usize,
     conn:Connection,
+    token:Arc<()>,
+    engine:Option<Arc<Engine>>,
 }
 
-pub struct SurfaceGuard(Arc<Surface>);
+type Registry=Arc<Mutex<HashMap<ViewportId,Surface>>>;
+pub struct SurfaceGuard {
+    registry:Registry,
+    viewport:ViewportId,
+    token:Arc<()>,
+}
 
-fn key(viewport:ViewportId)->Id { Id::unique(("toolkit.file-surface",viewport)) }
+fn registry(ctx:&Context)->Registry {
+    ctx.data_mut(|d|d.get_temp_mut_or_default::<Registry>(Id::unique("toolkit.file-surfaces")).clone())
+}
+
+impl Drop for SurfaceGuard {
+    fn drop(&mut self){
+        let mut surfaces=self.registry.lock().unwrap();
+        let old=surfaces.remove_entry(&self.viewport).and_then(|(id,s)|{
+            if Arc::ptr_eq(&s.token,&self.token){Some(s)}else{surfaces.insert(id,s);None}
+        });
+        drop(surfaces);
+        drop(old);
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        if let Some(engine)=self.engine.take(){
+            engine.detach(self.id,None);
+        }
+    }
+}
 
 /// # Safety
 /// Drop the guard before the native window or display can be destroyed.
@@ -20,9 +48,50 @@ pub unsafe fn register_surface(ctx:&Context,viewport:ViewportId,window:RawWindow
     let (RawDisplayHandle::Wayland(display),RawWindowHandle::Wayland(window))=(display,window) else{return None};
     let id=unsafe{wayland_client::backend::ObjectId::from_ptr(WlSurface::interface(),window.surface.as_ptr().cast()).ok()?};
     let backend=unsafe{wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())};
-    let surface=Arc::new(Surface{id:id.protocol_id(),display:display.display.as_ptr() as usize,conn:Connection::from_backend(backend)});
-    ctx.data_mut(|d|d.insert_temp(key(viewport),Arc::downgrade(&surface)));
+    let token=Arc::new(());
+    let surface=Surface{id:id.protocol_id(),display:display.display.as_ptr() as usize,conn:Connection::from_backend(backend),token:token.clone(),engine:None};
+    let registry=registry(ctx);
+    let old=registry.lock().unwrap().insert(viewport,surface);
+    drop(old);
     ctx.request_repaint_of(viewport);
     if viewport!=ViewportId::ROOT {ctx.request_repaint_of(ViewportId::ROOT);}
-    Some(SurfaceGuard(surface))
+    Some(SurfaceGuard{registry,viewport,token})
+}
+
+impl Source {
+    /// Subscribe only once a native surface and an interested app both exist.
+    pub fn for_viewport(ctx:&Context, viewport:ViewportId,wake:Arc<dyn Fn()+Send+Sync>)->Option<Self>{
+        let registry=registry(ctx);
+        let mut surfaces=registry.lock().unwrap();
+        let surface=surfaces.get(&viewport)?;
+        let id=surface.id;
+        let engine=surfaces.values().filter(|s|s.display==surface.display).find_map(|s|s.engine.clone())
+            .or_else(|| Engine::spawn(surface.conn.clone()).map(Arc::new))?;
+        surfaces.get_mut(&viewport)?.engine=Some(engine.clone());
+        let (answers,rx)=mpsc::channel();
+        let (drops,incoming)=mpsc::sync_channel(8);
+        let route=Arc::new(Route{surface:id,answers,drops,wake,receiver:AtomicU64::new(0),alive:AtomicBool::new(true)});
+        engine.detach(id,None);
+        engine.routes.lock().unwrap().insert(id,route.clone());
+        Some(Self{route,rx,drops:incoming,engine:Arc::downgrade(&engine)})
+    }
+
+    pub fn live(&self)->bool {self.route.alive.load(Ordering::Acquire)}
+}
+
+impl Engine {
+    fn detach(&self,id:u32,owner:Option<&Arc<Route>>){
+        let mut routes=self.routes.lock().unwrap();
+        if routes.get(&id).is_some_and(|route|owner.is_none_or(|r|Arc::ptr_eq(r,route)))
+            && let Some(route)=routes.remove(&id) {
+            route.alive.store(false,Ordering::Release);
+            let _=self.tx.send(Command::Close(route));
+        }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self){
+        if let Some(engine)=self.engine.upgrade(){engine.detach(self.route.surface,Some(&self.route));}
+    }
 }

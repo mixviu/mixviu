@@ -27,6 +27,7 @@ fn paths(bytes: &[u8]) -> Option<Vec<String>> {
         }
         // location checks authority, escapes, NUL and the 4096-byte path limit.
         let decoded = files::chooser::location(&serde_json::Value::String(line.into())).ok()?;
+        if decoded.iter().any(u8::is_ascii_control){return None}
         paths.push(String::from_utf8(decoded).ok()?);
     }
     (!paths.is_empty()).then_some(paths)
@@ -67,6 +68,7 @@ impl Dispatch<WlDataOffer, Offer> for Worker {
 }
 
 struct Transfer {
+    route:Arc<Route>,
     offer: WlDataOffer,
     reader: RegistrationToken,
     timer: RegistrationToken,
@@ -74,19 +76,30 @@ struct Transfer {
 
 #[derive(Default)]
 pub(super) struct Target {
-    hover: Option<(WlDataOffer, u64)>,
+    hover: Option<(WlDataOffer, Arc<Route>,u64)>,
     reading: Option<Transfer>,
 }
 
 impl Target {
     fn leave(&mut self) {
-        if let Some((offer, _)) = self.hover.take() {
+        if let Some((offer, _,_)) = self.hover.take() {
             offer.destroy()
+        }
+    }
+
+    pub(super) fn detach(&mut self,route:&Arc<Route>,handle:&LoopHandle<'static,Worker>){
+        if self.hover.as_ref().is_some_and(|(_,r,_)|Arc::ptr_eq(r,route)){self.leave();}
+        if self.reading.as_ref().is_some_and(|t|Arc::ptr_eq(&t.route,route)){
+            self.cancel(handle);
         }
     }
 
     pub(super) fn close(&mut self, handle: &LoopHandle<'static, Worker>) {
         self.leave();
+        self.cancel(handle);
+    }
+
+    fn cancel(&mut self,handle:&LoopHandle<'static,Worker>){
         if let Some(t) = self.reading.take() {
             handle.remove(t.timer);
             handle.remove(t.reader);
@@ -124,14 +137,12 @@ impl Dispatch<WlDataDevice, u32> for Worker {
                     target.leave()
                 }
                 let Some(offer) = offer else { return };
-                let generation = state.receiver.load(Ordering::Acquire);
-                if surface.id().protocol_id() != state.origin {
-                    offer.destroy();
-                    return;
-                }
+                let route=state.routes.lock().unwrap().get(&surface.id().protocol_id()).cloned();
                 if let Some(target) = target
-                    && generation != 0
-                    && !state.current.contains_key(id)
+                    && let Some(route)=route
+                    && let generation=route.receiver.load(Ordering::Acquire)
+                    && generation!=0
+                    && !state.current.get(id).is_some_and(|d|Arc::ptr_eq(&d.route,&route))
                     && target.reading.is_none()
                     && let Some(data) = offer.data::<Offer>()
                     && data.uri.load(Ordering::Relaxed)
@@ -139,7 +150,7 @@ impl Dispatch<WlDataDevice, u32> for Worker {
                 {
                     offer.accept(serial, Some(URI.into()));
                     offer.set_actions(DndAction::Copy, DndAction::Copy);
-                    target.hover = Some((offer, generation));
+                    target.hover = Some((offer, route,generation));
                 } else {
                     offer.accept(serial, None);
                     offer.destroy();
@@ -152,14 +163,14 @@ impl Dispatch<WlDataDevice, u32> for Worker {
             }
             Event::Drop => {
                 let Some(target) = target else { return };
-                let Some((offer, generation)) = target.hover.take() else {
+                let Some((offer, route,generation)) = target.hover.take() else {
                     return;
                 };
-                if state.receiver.load(Ordering::Acquire) == generation
+                if route.alive.load(Ordering::Acquire) && route.receiver.load(Ordering::Acquire) == generation
                     && offer
                         .data::<Offer>()
                         .is_some_and(|data| data.chosen.load(Ordering::Relaxed))
-                    && let Some(transfer) = receive(&state.handle, *id, &offer, generation)
+                    && let Some(transfer) = receive(&state.handle, *id, &offer,route, generation)
                 {
                     target.reading = Some(transfer);
                 } else {
@@ -176,6 +187,7 @@ fn receive(
     handle: &LoopHandle<'static, Worker>,
     id: u32,
     offer: &WlDataOffer,
+    route:Arc<Route>,
     generation: u64,
 ) -> Option<Transfer> {
     let (read, write) = io::pipe().ok()?;
@@ -214,11 +226,11 @@ fn receive(
                 {
                     state.handle.remove(t.timer);
                     if let Some(paths) = paths
-                        && state.receiver.load(Ordering::Acquire) == generation
-                        && state.drops.try_send((generation, paths)).is_ok()
+                        && t.route.alive.load(Ordering::Acquire) && t.route.receiver.load(Ordering::Acquire) == generation
+                        && t.route.drops.try_send((generation, paths)).is_ok()
                     {
                         t.offer.finish();
-                        (state.wake)();
+                        (t.route.wake)();
                     }
                     t.offer.destroy();
                 }
@@ -245,6 +257,7 @@ fn receive(
     };
     offer.receive(URI.into(), write.as_fd());
     Some(Transfer {
+        route,
         offer: offer.clone(),
         reader,
         timer,

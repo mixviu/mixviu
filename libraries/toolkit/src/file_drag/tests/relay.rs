@@ -29,6 +29,7 @@ impl Relay {
     ) {
         match request {
             offer::Request::Accept { serial, mime_type } => {
+                if serial==44{assert!(mime_type.is_none());return}
                 assert_eq!(serial, 45);
                 assert!(self.accepted.is_none());
                 self.accepted = Some(mime_type.is_some());

@@ -139,12 +139,16 @@ use `viu.files.dropped`.
 
 ### Dropping files into a window
 
-Register `on viu.files.dropped` to accept a copy on the main Wayland window.
-The event carries `$event.args.paths`, a list of absolute local paths.
+Register `on viu.files.dropped` to accept a copy on a main or child Wayland
+window. Only the window under the pointer receives the drop. For a scene's
+`native_windows` child, `$event.args.window` is its key. A child running its
+own app, such as Viewer, receives the event directly in that app.
+`$event.args.paths` lists absolute local paths in order, including repeats.
 Treat them as untrusted input. The host reads only the `text/uri-list`
 offer, with limits of two seconds, 4 MiB, 1,024 entries and 4,096 bytes per
-decoded path. It rejects the whole list if any URI is invalid, remote or
-cannot be decoded to UTF-8. Plain text and drags returning to their source
+decoded path. It rejects the whole list if any URI is invalid or remote,
+or a decoded path contains ASCII controls or invalid UTF-8.
+Plain text and drags returning to their source
 window are refused.
 
 A `property-grid` takes fields with string `label` and `value` keys. Values

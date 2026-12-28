@@ -324,20 +324,24 @@ fn exercise(case: Case) {
 
     let (wake, awake) = mpsc::channel();
     // SAFETY: window and surface outlive the joined worker.
-    let source = surface.as_ref().map(|(surface, window)| unsafe {
-        Source::new(
-            RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(
-                NonNull::new(window.backend().display_ptr().cast()).unwrap(),
-            )),
+    let context=egui::Context::default();
+    let guard = surface.as_ref().map(|(surface, window)| unsafe {
+        register_surface(&context,egui::ViewportId::ROOT,
             RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(
                 NonNull::new(surface.id().as_ptr().cast()).unwrap(),
             )),
+            RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(
+                NonNull::new(window.backend().display_ptr().cast()).unwrap(),
+            )),
+        ).unwrap()
+    });
+    let source=guard.as_ref().map(|_|Source::for_viewport(&context,egui::ViewportId::ROOT,
             Arc::new(move || {
                 let _ = wake.send(());
             }),
         )
         .unwrap()
-    });
+    );
     wait(|s| s.pointers.len() == 2);
     {
         let s = state.lock().unwrap();
@@ -395,7 +399,7 @@ fn exercise(case: Case) {
         ctx.run_ui(input, |ui| {
             if ui.input(|i| i.pointer.primary_down()) {
                 egui::DragAndDrop::set_payload(ui.ctx(), paths.clone());
-                source.hand_off(ui.ctx(), &paths, || None);
+                source.hand_off(ui.ctx(),7, &paths, || None);
             }
         })
         .drop_without_applying_deltas();
@@ -509,12 +513,14 @@ fn exercise(case: Case) {
         assert_eq!(
             source.outcomes().collect::<Vec<_>>(),
             [Outcome {
+                generation:7,
                 paths,
                 dropped: matches!(case, Case::Drop)
             }]
         );
     }
     drop(source);
+    drop(guard);
     wait(|s| s.destroyed);
     if dopus {
         wait(|s| s.closed);

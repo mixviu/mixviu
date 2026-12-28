@@ -8,7 +8,7 @@ mod surfaces;
 pub use surfaces::{SurfaceGuard,register_surface};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
-    calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
+    calloop::{RegistrationToken, EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
     calloop_wayland_source::WaylandSource,
 };
 use std::sync::atomic::AtomicU64;
@@ -55,56 +55,52 @@ pub struct Icon {
 
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
+    pub generation:u64,
     pub paths: Vec<String>,
     pub dropped: bool,
 }
 
 struct Request {
+    route:Arc<Route>,
+    generation:u64,
     press: egui::Pos2,
     bounds: egui::Rect,
     paths: Vec<String>,
     icon: Option<Icon>,
 }
 
-pub struct Source {
-    receiver: Arc<AtomicU64>,
-    drops: mpsc::Receiver<(u64, Vec<String>)>,
-    ready: Arc<AtomicBool>,
-    tx: channel::Sender<Option<Request>>,
-    rx: mpsc::Receiver<Outcome>,
-    thread: Option<std::thread::JoinHandle<()>>,
+struct Route {
+    surface:u32,
+    alive:AtomicBool,
+    receiver:AtomicU64,
+    drops:mpsc::SyncSender<(u64,Vec<String>)>,
+    answers:mpsc::Sender<Outcome>,
+    wake:Arc<dyn Fn()+Send+Sync>,
 }
 
-impl Source {
-    /// # Safety
-    /// The window and its display must live until this source is dropped.
-    pub unsafe fn new(
-        display: RawDisplayHandle,
-        window: RawWindowHandle,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Self> {
-        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
-            (display, window)
-        else {
-            return None;
-        };
-        // SAFETY: borrowed from the live window. Drop joins before teardown.
-        let surface = unsafe {
-            wayland_client::backend::ObjectId::from_ptr(
-                WlSurface::interface(),
-                window.surface.as_ptr().cast(),
-            )
-            .ok()?
-        };
-        let backend = unsafe {
-            wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
-        };
-        let conn = Connection::from_backend(backend);
+type Routes=Arc<std::sync::Mutex<HashMap<u32,Arc<Route>>>>;
+
+pub struct Source {
+    route:Arc<Route>,
+    engine:std::sync::Weak<Engine>,
+    drops:mpsc::Receiver<(u64,Vec<String>)>,
+    rx:mpsc::Receiver<Outcome>,
+}
+
+enum Command {Start(Request),Close(Arc<Route>),Exit}
+
+struct Engine {
+    routes:Routes,
+    ready:Arc<AtomicBool>,
+    tx:channel::Sender<Command>,
+    thread:Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    fn spawn(conn:Connection)->Option<Self>{
         let (tx, requests) = channel::channel();
-        let (answers, rx) = mpsc::channel();
-        let (drops, incoming) = mpsc::sync_channel(8);
-        let receiver = Arc::new(AtomicU64::new(0));
-        let target = receiver.clone();
+        let routes=Routes::default();
+        let receivers=routes.clone();
         let ready = Arc::new(AtomicBool::new(false));
         let available = ready.clone();
         let thread = std::thread::Builder::new()
@@ -121,15 +117,11 @@ impl Source {
                     handle: handle.clone(),
                     conn: conn.clone(),
                     qh,
-                    origin: surface.protocol_id(),
+                    routes:receivers,
                     seats: HashMap::new(),
                     manager: None,
                     compositor: None,
                     shm: None,
-                    answers,
-                    drops,
-                    receiver: target,
-                    wake,
                     current: HashMap::new(),
                     ready: available,
                     exit: false,
@@ -142,11 +134,12 @@ impl Source {
                 }
                 if handle
                     .insert_source(requests, |event, _, state| match event {
-                        channel::Event::Msg(Some(request)) => {
+                        channel::Event::Msg(Command::Start(request)) => {
                             // Drain any pointer events already read by the window's
                             // queue before matching this request to an implicit grab.
                             state.conn.display().sync(&state.qh, request);
                         }
+                        channel::Event::Msg(Command::Close(route))=>state.close(&route),
                         _ => state.exit = true,
                     })
                     .is_err()
@@ -164,25 +157,22 @@ impl Source {
                 let _ = worker.conn.flush();
             })
             .ok()?;
-        Some(Self {
-            receiver,
-            drops: incoming,
-            ready,
-            tx,
-            rx,
-            thread: Some(thread),
-        })
+        Some(Self {routes,ready,tx,thread:Some(thread)})
     }
+}
 
+impl Source {
     /// Call after drawing the source. Inside the viewport the normal row
     /// drag, including any same-window drop targets, remains untouched.
     pub fn hand_off(
         &self,
         ctx: &egui::Context,
+        generation:u64,
         paths: &[String],
         icon: impl FnOnce() -> Option<Icon>,
     ) {
-        if !self.ready.load(Ordering::Acquire) || ctx.input(|i| i.any_touches()) {
+        let Some(engine)=self.engine.upgrade() else{return};
+        if !self.live() || !engine.ready.load(Ordering::Acquire) || ctx.input(|i| i.any_touches()) {
             return;
         }
         let Some((press, pos)) = ctx.input(|i| {
@@ -198,12 +188,13 @@ impl Source {
         }
         let zoom = ctx.zoom_factor();
         let request = Request {
+            route:self.route.clone(),generation,
             press: press * zoom,
             bounds: bounds * zoom,
             paths: paths.to_vec(),
             icon: icon(),
         };
-        if self.tx.send(Some(request)).is_ok() {
+        if engine.tx.send(Command::Start(request)).is_ok() {
             // A Wayland leave clears hover but need not deliver button-up.
             // Retire the local grab now, without clicking a row on return.
             egui::DragAndDrop::clear_payload(ctx);
@@ -219,19 +210,20 @@ impl Source {
 
     /// Zero disables reception. An old app's drops must not cross a reload.
     pub fn set_receiver(&self, generation: u64) {
-        self.receiver.store(generation, Ordering::Release);
+        self.route.receiver.store(generation, Ordering::Release);
     }
 
     pub fn dropped_files(&self, generation: u64) -> Option<Vec<String>> {
+        if !self.live(){return None}
         self.drops
             .try_iter()
             .find_map(|(owner, paths)| (owner == generation).then_some(paths))
     }
 }
 
-impl Drop for Source {
+impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.tx.send(None);
+        let _ = self.tx.send(Command::Exit);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -266,6 +258,9 @@ impl Seat {
 }
 
 struct Drag {
+    route:Arc<Route>,
+    generation:u64,
+    writers:[Option<RegistrationToken>;4],
     plain: Option<Arc<[u8]>>,
     source: WlDataSource,
     icon: Option<WlSurface>,
@@ -275,45 +270,51 @@ struct Drag {
 }
 
 struct Worker {
-    drops: mpsc::SyncSender<(u64, Vec<String>)>,
-    receiver: Arc<AtomicU64>,
+    routes:Routes,
     handle: LoopHandle<'static, Self>,
     conn: Connection,
     qh: QueueHandle<Self>,
-    origin: u32,
     seats: HashMap<u32, Seat>,
     manager: Option<WlDataDeviceManager>,
     compositor: Option<WlCompositor>,
     shm: Option<WlShm>,
-    answers: mpsc::Sender<Outcome>,
-    wake: Arc<dyn Fn() + Send + Sync>,
     current: HashMap<u32, Drag>,
     ready: Arc<AtomicBool>,
     exit: bool,
 }
 
-impl Worker {
-    fn answer(&self, paths: Vec<String>, dropped: bool) {
-        let _ = self.answers.send(Outcome { paths, dropped });
+impl Route {
+    fn answer(&self,generation:u64,paths:Vec<String>,dropped:bool) {
+        let _=self.answers.send(Outcome{generation,paths,dropped});
         (self.wake)();
+    }
+}
+
+impl Worker {
+    fn close(&mut self,route:&Arc<Route>){
+        for seat in self.seats.values_mut(){seat.target.detach(route,&self.handle);}
+        let seats=self.current.iter().filter_map(|(&seat,d)|Arc::ptr_eq(&d.route,route).then_some(seat)).collect::<Vec<_>>();
+        for seat in seats {self.finish(seat,false);}
     }
 
     fn finish(&mut self, seat: u32, dropped: bool) {
         if let Some(drag) = self.current.remove(&seat) {
+            for token in drag.writers.into_iter().flatten(){self.handle.remove(token);}
             drag.source.destroy();
             if let Some(icon) = drag.icon {
                 icon.destroy()
             }
-            self.answer(drag.paths, dropped);
+            drag.route.answer(drag.generation,drag.paths,dropped);
         }
     }
 
     fn start(&mut self, request: &Request) -> Option<()> {
+        if !request.route.alive.load(Ordering::Acquire){return None}
         let manager = self.manager.as_ref()?;
         let mut matches = self.seats.iter().filter_map(|(&id, seat)| {
             let (serial, press) = seat.press?;
             let surface = seat.surface.as_ref()?;
-            (surface.id().protocol_id() == self.origin
+            (surface.id().protocol_id() == request.route.surface
                 && press.distance(request.press) < 1.0
                 && !request.bounds.contains(seat.pos))
             .then_some((id, serial, seat, surface))
@@ -364,6 +365,7 @@ impl Worker {
         self.current.insert(
             id,
             Drag {
+                route:request.route.clone(),generation:request.generation,writers:[None;4],
                 plain: plain.map(Arc::from),
                 source,
                 icon,
@@ -404,18 +406,20 @@ impl Worker {
         Some((compositor.create_surface(&self.qh, ()), buffer))
     }
 
-    fn send(&self, file: File, bytes: Arc<[u8]>) {
+    fn send(&mut self,id:u32, file: File, bytes: Arc<[u8]>) {
+        let Some(drag)=self.current.get_mut(&id) else{return};
+        let Some(slot)=drag.writers.iter().position(Option::is_none) else{return};
         // SAFETY: only the write end supplied for this transfer is changed.
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
             return;
         }
         let mut offset = 0;
-        let _ = self.handle.insert_source(
+        drag.writers[slot] = self.handle.insert_source(
             Generic::new(file, Interest::WRITE, Mode::Level),
-            move |_, file, _| {
+            move |_, file, state| {
                 let mut writer: &File = file;
                 match writer.write(&bytes[offset..]) {
-                    Ok(0) => return Ok(PostAction::Remove),
+                    Ok(0) => offset=bytes.len(),
                     Ok(n) => offset += n,
                     Err(e)
                         if matches!(
@@ -425,15 +429,16 @@ impl Worker {
                     {
                         return Ok(PostAction::Continue);
                     }
-                    Err(_) => return Ok(PostAction::Remove),
+                    Err(_) => offset=bytes.len(),
                 }
                 Ok(if offset == bytes.len() {
+                    if let Some(drag)=state.current.get_mut(&id){drag.writers[slot]=None;}
                     PostAction::Remove
                 } else {
                     PostAction::Continue
                 })
             },
-        );
+        ).ok();
     }
 }
 
@@ -447,7 +452,7 @@ impl Dispatch<WlCallback, Request> for Worker {
         _: &QueueHandle<Self>,
     ) {
         if state.start(request).is_none() {
-            state.answer(request.paths.clone(), false);
+            request.route.answer(request.generation,request.paths.clone(), false);
         }
     }
 }
@@ -657,7 +662,7 @@ impl Dispatch<WlDataSource, u32> for Worker {
                     }
                     _ => return,
                 };
-                state.send(File::from(fd), bytes);
+                state.send(*id,File::from(fd), bytes);
             }
             wl_data_source::Event::Cancelled => state.finish(*id, false),
             wl_data_source::Event::DndDropPerformed => drag.performed = true,
