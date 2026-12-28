@@ -451,18 +451,23 @@ fn rename_file(
         Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
         Err(_) => return RenameOutcome::Refused,
     }
-    let node = files.remove(from).unwrap();
-    files.insert(to.clone(), node);
-    let children: Vec<_> = files
+    let children: Result<Vec<_>> = files
         .keys()
         .filter(|path| path.as_bytes().starts_with(&prefix))
-        .cloned()
+        .map(|old| {
+            let mut moved = to.as_bytes().to_vec();
+            moved.extend_from_slice(&old.as_bytes()[from.as_bytes().len()..]);
+            Ok((old.clone(), BytePath::new(moved)?))
+        })
         .collect();
-    for old in children {
-        let mut moved = to.as_bytes().to_vec();
-        moved.extend_from_slice(&old.as_bytes()[from.as_bytes().len()..]);
+    let Ok(children) = children else {
+        return RenameOutcome::Refused;
+    };
+    let node = files.remove(from).unwrap();
+    files.insert(to.clone(), node);
+    for (old, moved) in children {
         let node = files.remove(&old).unwrap();
-        files.insert(BytePath::new(moved).expect("moved fixture path"), node);
+        files.insert(moved, node);
     }
     RenameOutcome::Renamed
 }
@@ -536,9 +541,6 @@ impl Session for FakeSession {
         step: &Step<'_>,
     ) -> Result<RenameOutcome> {
         step.check()?;
-        if mode == RenameMode::Plain {
-            return Ok(RenameOutcome::Unsupported);
-        }
         let reply = rename_file(&mut self.files.lock().unwrap(), from, to, mode);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => reply,
