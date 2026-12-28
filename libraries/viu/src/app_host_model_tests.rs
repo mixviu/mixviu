@@ -140,9 +140,10 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     hidden.drop_without_applying_deltas();
     next_open(covered).reply.send((0, json!({}))).unwrap();
     wait(
-        &mut || !check_notice(frame(vec![], false, &[]), REFUSAL),
-        "the refusal stayed after a link opened",
+        &mut || links::last(&ctx) == Some((2, "")),
+        "the opened link did not clear the refusal",
     );
+    assert!(!check_notice(frame(vec![], false, &[]), REFUSAL));
 
     // Use a different URI so a delayed duplicate of the click or a request
     // from either intervening frame fails the next request's assertion.

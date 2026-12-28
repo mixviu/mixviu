@@ -38,17 +38,28 @@ fn notice_id() -> egui::Id {
 }
 
 pub(super) fn notice(ctx: &egui::Context) -> &'static str {
+    notice_at(ctx, Instant::now())
+}
+
+fn notice_at(ctx: &egui::Context, now: Instant) -> &'static str {
     let shown: Option<Notice> = ctx.data(|data| data.get_temp(notice_id()));
     let Some(shown) = shown else {
         return "";
     };
-    let Some(left) = NOTICE.checked_sub(shown.since.elapsed()) else {
+    let Some(left) = NOTICE.checked_sub(now.saturating_duration_since(shown.since)) else {
         return "";
     };
     if !shown.message.is_empty() {
         ctx.request_repaint_after(left);
     }
     shown.message
+}
+
+/// The newest finished request and its message, however old.
+#[cfg(test)]
+pub(super) fn last(ctx: &egui::Context) -> Option<(u64, &'static str)> {
+    let shown: Option<Notice> = ctx.data(|data| data.get_temp(notice_id()));
+    shown.map(|shown| (shown.request, shown.message))
 }
 
 /// Replies can arrive out of order. A late one must not replace the notice
@@ -157,18 +168,12 @@ mod tests {
     #[test]
     fn a_notice_goes_away_by_itself() {
         let ctx = egui::Context::default();
-        let show = |since| {
-            let shown = Notice {
-                request: 1,
-                message: "shown",
-                since,
-            };
-            ctx.data_mut(|data| data.insert_temp(notice_id(), shown));
-            notice(&ctx)
-        };
-        let now = Instant::now();
-        assert_eq!(show(now), "shown");
-        assert_eq!(show(now.checked_sub(NOTICE).unwrap()), "");
+        let before = Instant::now();
+        show_notice(&ctx, 1, "shown");
+        let after = Instant::now();
+        assert_eq!(notice_at(&ctx, before + NOTICE), "shown");
+        let past = Duration::from_millis(1);
+        assert_eq!(notice_at(&ctx, after + NOTICE + past), "");
     }
 
     #[test]
