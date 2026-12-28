@@ -335,7 +335,14 @@ fn detached_thread_start_saves_lossless() {
     // A capture that can't be moved stays where it is, and nothing is copied.
     let nowhere = root.join("missing/output");
     let builder = std::thread::Builder::new().stack_size(1 << 60);
-    start_detached(target.clone(), nowhere.clone(), codec, false, String::new(), builder);
+    start_detached(
+        target.clone(),
+        nowhere.clone(),
+        codec,
+        false,
+        String::new(),
+        builder,
+    );
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
     assert!(!nowhere.exists());
     std::fs::remove_dir_all(root).unwrap();
