@@ -1017,7 +1017,6 @@ impl CompState {
     }
 
     fn clear_placement(&mut self, id: SurfaceId) {
-        self.deferred_titlebars.remove(&id);
         if let Some((_, window)) = self.placements.remove(&id) {
             decor::window::set_constrained(&window, false);
             protocols::window::shell::set_tiled(&window, false);

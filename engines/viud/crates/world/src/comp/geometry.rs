@@ -1018,11 +1018,14 @@ fn refresh_floating_titles(
         let Some(record) = comp.registry.get(id) else {
             continue;
         };
-        if !record.mapped()
-            || !record.role().managed_toplevel()
-            || comp.placement(id).constrained()
-            || fullscreen_owns(window)
-        {
+        if !record.mapped() || !record.role().managed_toplevel() {
+            continue;
+        }
+        if comp.placement(id).constrained() || fullscreen_owns(window) {
+            // It may float again before it returns: keep what it waits for.
+            if let Some(waiting) = comp.deferred_titlebars.get(&id).filter(|_| blocked(id)) {
+                deferred.insert(id, waiting.clone());
+            }
             continue;
         }
         let Some(area) = slot::rect(space, window) else {

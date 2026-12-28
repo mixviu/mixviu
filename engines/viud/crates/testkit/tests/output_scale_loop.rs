@@ -392,6 +392,28 @@ fn docked_bar_leaves_minimised_floats_in_place_until_they_return() {
 }
 
 #[test]
+fn docked_bar_still_waits_for_a_float_that_was_fullscreen_while_minimised() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    let registry = &mut desk.lp.inner.comp.registry;
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let id = registry.id_for_handle(&handle).unwrap();
+    registry.set_minimized(id, true).unwrap();
+    desk.reserve("top", 40);
+    window.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (500, 4).into(),
+        restore_size: (340, 200).into(),
+    }));
+    desk.reserve("top", 44);
+    window.set_fullscreen(None);
+    let registry = &mut desk.lp.inner.comp.registry;
+    registry.set_minimized(id, false).unwrap();
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (500, 44));
+}
+
+#[test]
 fn monitor_loss_carries_floats_and_clamps_only_unreachable_axes() {
     let mut desk = Desk::new(200, Transform::Normal);
     let right = desk.add_right();
