@@ -322,6 +322,8 @@ pub struct Recording {
     finalise_outcome: Arc<FinaliseOutcome>,
     stop_discard: Option<bool>,
     finaliser: Option<std::thread::JoinHandle<()>>,
+    #[cfg(feature = "test-support")]
+    pub finaliser_builder: Option<std::thread::Builder>,
 }
 
 impl Recording {
@@ -421,6 +423,8 @@ impl Recording {
             finalise_outcome: Default::default(),
             stop_discard: None,
             finaliser: None,
+            #[cfg(feature = "test-support")]
+            finaliser_builder: None,
         })
     }
 
@@ -523,7 +527,11 @@ impl Recording {
         self.finishing = Some(rx);
         self.finishing_since = Some(std::time::Instant::now());
         let outcome = self.finalise_outcome.clone();
-        self.finaliser = Some(std::thread::spawn(move || {
+        let (handoff, receive) = channel::<VideoEncoder>();
+        let finalise = move || {
+            let Ok(encoder) = receive.recv() else {
+                return;
+            };
             let result = match failure {
                 Some(error) => encoder.finish_failed(error),
                 None => encoder.finish_result(),
@@ -537,7 +545,27 @@ impl Recording {
                 |published| files.publish_tracked(published),
             );
             let _ = tx.send(reply);
-        }));
+        };
+        let builder = std::thread::Builder::new();
+        #[cfg(feature = "test-support")]
+        let builder = self.finaliser_builder.take().unwrap_or(builder);
+        match builder.name("viud-finalise".into()).spawn(finalise) {
+            Ok(join) => {
+                self.finaliser = Some(join);
+                let _ = handoff.send(encoder);
+            }
+            Err(e) => {
+                // Drop closes the writer without waiting on disk. The disconnected
+                // reply lets poll report the recovery paths even for a discard.
+                let message = format!(
+                    "busy: cannot start recording finaliser ({e}), keep the files at recovery_path"
+                );
+                self.error = Some(match self.error.take() {
+                    Some(previous) => format!("{previous}. {message}"),
+                    None => message,
+                });
+            }
+        }
         true
     }
 
