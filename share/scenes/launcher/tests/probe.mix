@@ -11,8 +11,9 @@ fn probe_source($root)
   $s = read_file($root .. "/share/scenes/launcher/behaviour.mix")
   $body = "$state = " .. before(after($s, "$state = "), "\non refresh async")
   $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
+  $body = replace($body, "  send $REL releases.check body=json_encode($payload) timeout=600", "  $sent = release_call($REL, \"releases.check\", $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
-  for $h in ["pick", "details", "filter", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands"]
+  for $h in ["pick", "details", "filter", "primary", "update", "update_all", "launcher.update_all", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands"]
     $body = $body .. handler($s, $h)
   end
   $body = replace($body, "reply(", "record_reply(")
@@ -62,6 +63,11 @@ end
 fn release_call($target,$command,$payload)
   $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$payload}])
   ui_releases_progress({args:{app:$payload.app ?? $payload.apps[0],phase:"extracting"}})
+  if $command=="releases.check" then return {rc:$calls.release_rc,body:$catalogue} end
+  if $command=="releases.update" and $calls.release_rc==0 then
+    $app=$payload.apps[0]
+    return {rc:0,body:[$app==($calls.fail_app ?? "") ? {app:$app,action:"failed",error:"fixture checksum mismatch"} : {app:$app,action:"installed"}]}
+  end
   return {rc:$calls.release_rc,body:{message:"fixture failure"}}
 end
 $r = {call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
