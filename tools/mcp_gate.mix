@@ -80,7 +80,8 @@ $prefix = realpath(trim(run_argv_must(["mktemp", "-d", "target/mcp-ci-XXXXXXXX"]
 try
   mkdir($prefix .. "/bin")
   checked(["ln", "-s", realpath("target/debug/mix"), $prefix .. "/bin/mix"])
-  $defaults = {schema: 1, commit: trim(run_argv_must(["git", "rev-parse", "HEAD"]))}
+  -- The commit the debug engines carry: all zeros unless MIX_BUILD_STAMP=1.
+  $defaults = {schema: 1, commit: json_parse(run_argv_must(["target/debug/mix", "--version", "--json"], {clear_env: true})).git_sha_full}
   for $v in load_data("etc/env.conf.mix").vars
     if has_key($v, "default") then $defaults[$v.name] = $v.default end
   end
