@@ -20,6 +20,8 @@ check and reports `broker_unit_binding: false`, even inside a system unit.
 
 The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
+Fresh desk installs create `<Etc>/secret-key` as `mix:mix` with mode `0700`; the packaged tmpfiles template provides the same rule.
+
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
 
 An unlocked store can enable, change or disable passphrase protection through the Rust library. Each change replaces the master key, salt and nonces and encrypts the collection again. A passphrase change does not protect copies made before it. There is no recovery key. Losing the passphrase loses access to that copy. The protected prompt is pending. There is no passphrase input through the Bus or Mix.

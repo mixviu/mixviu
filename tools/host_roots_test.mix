@@ -137,6 +137,21 @@ end
 $dir = "/tmp/host-roots-test-" .. to_string(pid())
 mkdir($dir)
 try
+  $secret_unit = $renderer.external(read_file("services/secret/units/secret@.service"), $roots, "unit")
+  $secret_rule = $renderer.external(read_file("services/secret/units/secret.tmpfiles.conf"), $roots, "unit")
+  if not contains($secret_unit, "\nUser=mix\n") or not contains($secret_unit, $roots.etc .. "/secret-key\n") then
+    raise("HOST_ROOT_TEST", "secret must run as mix with the rendered key directory")
+  end
+  mkdir($dir .. $roots.etc, {parents: true})
+  mkdir($dir .. "/etc/tmpfiles.d", {parents: true})
+  write_file($dir .. "/etc/passwd", "mix:x:" .. to_string(uid()) .. ":" .. to_string(gid()) .. ":fixture:/:/bin/false\n")
+  write_file($dir .. "/etc/group", "mix:x:" .. to_string(gid()) .. ":\n")
+  write_file($dir .. "/etc/tmpfiles.d/secret.conf", $secret_rule)
+  run_argv_must(["systemd-tmpfiles", "--root=" .. $dir, "--create"])
+  $key_dir = stat($dir .. $roots.etc .. "/secret-key")
+  if not $key_dir.is_dir or $key_dir.perm != 0o700 or $key_dir.uid != uid() or $key_dir.gid != gid() then
+    raise("HOST_ROOT_TEST", "secret tmpfiles did not create a private mix-owned key directory")
+  end
   for $name in $release.members() write_file($dir .. "/" .. $name, $name) end
   $sums = $release.checksums($dir)
   write_file($dir .. "/SHA256SUMS", $sums)

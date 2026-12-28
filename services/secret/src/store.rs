@@ -50,6 +50,9 @@ impl Store {
         self.image = bytes
             .and_then(|bytes| bytes.map(Image::parse).transpose())
             .inspect_err(|e| self.fault = Some(*e))?;
+        if self.image.is_none() {
+            self.disk.check_key_parent().inspect_err(|e| self.fault = Some(*e))?;
+        }
         if self.mode() == Mode::KeyFile {
             self.open_key()?;
         }
@@ -63,7 +66,7 @@ impl Store {
             if self.fault.is_none() {
                 self.disk
                     .login_present()
-                    .and_then(|present| if present { Err(Error::Changed) } else { Ok(()) })
+                    .and_then(|present| if present { Err(Error::Changed) } else { self.disk.check_key_parent() })
                     .inspect_err(|e| self.fault = Some(*e))?;
             }
         }

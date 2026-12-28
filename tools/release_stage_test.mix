@@ -113,7 +113,7 @@ try
     -- Each service keeps its own rules in the flat units directory, under
     -- these names in both archives.
     $shipped = $unpacked .. "/share/mixviu/units/"
-    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
+    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","secret.tmpfiles.conf":"secret/units/secret.tmpfiles.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
     for $name in keys($rules)
       if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file("services/" .. $rules[$name]) then
         raise("TEST",$profile .. " archive does not carry services/" .. $rules[$name] .. " as " .. $name)

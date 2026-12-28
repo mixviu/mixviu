@@ -651,6 +651,102 @@ async fn real_clients_and_interface_contract() {
     }
 }
 
+#[tokio::test]
+async fn sixty_get_all_calls_from_one_client_leave_room_for_another() {
+    let Some(mut f) = Fixture::new() else { return };
+    f.start_store();
+    f.start_face();
+    let client = f.connect().await;
+    let other = f.connect().await;
+    wait_name(&client, true).await;
+    let secrets = SecretService::connect_with_existing(EncryptionType::Dh, client.clone())
+        .await
+        .unwrap();
+    let login = secrets.get_default_collection().await.unwrap();
+    let mut items = Vec::new();
+    for n in 0..60 {
+        let label = format!("synthetic item {n}");
+        let attrs = HashMap::from([("fixture", label.as_str())]);
+        let item = login.create_item(&label, attrs, VALUE, false, TYPE).await.unwrap();
+        items.push((item.item_path.clone(), label));
+    }
+    let read = |connection: Connection, (path, label): (OwnedObjectPath, String)| async move {
+        let props = proxy(&connection, path.as_str(), PROPERTIES).await;
+        let mut values: Dictionary = props.call("GetAll", &(ITEM,)).await.unwrap();
+        assert_eq!(String::try_from(values.remove("Label").unwrap()).unwrap(), label);
+        let attrs = HashMap::<String, String>::try_from(values.remove("Attributes").unwrap()).unwrap();
+        assert_eq!(attrs, HashMap::from([("fixture".to_owned(), label)]));
+        assert!(!bool::try_from(values.remove("Locked").unwrap()).unwrap());
+        for field in ["Created", "Modified"] {
+            assert!(u64::try_from(values.remove(field).unwrap()).unwrap() > 0);
+        }
+    };
+    let sample = items[0].clone();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(
+            futures_util::future::join_all(items.into_iter().map(|item| read(client.clone(), item))),
+            read(other, sample),
+        );
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn first_save_requires_a_provisioned_key_folder_when_etc_is_read_only() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    // Root can write through 0555. Run the complete private fixture as an
+    // unprivileged user when the test runner itself is root.
+    // SAFETY: geteuid takes no arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("secret-service-test");
+        std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new(executable)
+            .uid(65534).gid(65534)
+            .args(["--exact", "first_save_requires_a_provisioned_key_folder_when_etc_is_read_only", "--nocapture"])
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let Some(mut f) = Fixture::new() else { return };
+    let etc = f.dir.path().join("etc");
+    let key_dir = etc.join("secret-key");
+    let mode = |bits| std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o555);
+    f.start_store();
+    let native = f.native().await;
+    let call = |command, body: Json| {
+        let native = &native;
+        async move { native.call_with_headers_raw("secret", command, &Default::default(), &body.to_string()).await.unwrap() }
+    };
+    wait(async || native.call("secret", "secret.props.get", json!({})).await.is_ok()).await;
+    let body = json!({"label":"fixture","attributes":{},"secret":"eA==","content_type":TYPE,"replace":false});
+    let (props, search, create) = tokio::join!(
+        native.call("secret", "secret.props.get", json!({})),
+        call("secret.search", json!({"attributes":{}})),
+        call("secret.item.create", body.clone()),
+    );
+    mode(0o755);
+    assert_eq!(props.unwrap()["state"], "unsafe_permissions");
+    for (rc, json, _) in [search, create] {
+        assert_ne!(rc, 0);
+        let response: Json = serde_json::from_str(&json).unwrap();
+        assert_eq!(response["error"], "unsafe_permissions");
+        assert!(response["hint"].as_str().unwrap().contains("permissions"));
+    }
+    assert!(!key_dir.exists());
+    std::fs::DirBuilder::new().create(&key_dir).unwrap();
+    std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    mode(0o555);
+    let unlocked = native.call("secret", "secret.unlock", json!({})).await;
+    let created = native.call("secret", "secret.item.create", body).await;
+    mode(0o755);
+    unlocked.unwrap();
+    assert!(created.unwrap()["id"].is_string());
+    assert!(key_dir.join("login.key").is_file());
+    assert_eq!(native.call("secret", "secret.search", json!({"attributes":{}})).await.unwrap()["unlocked"].as_array().unwrap().len(), 1);
+}
+
 async fn unlock_prompt(conn: &Connection) -> OwnedObjectPath {
     let service = proxy(conn, ROOT, SERVICE).await;
     let (unlocked, prompt): (Paths, OwnedObjectPath) =
