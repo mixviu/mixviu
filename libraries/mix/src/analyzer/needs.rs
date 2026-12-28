@@ -1703,10 +1703,13 @@ impl<'a> Graph<'a> {
 /// call each other all keep theirs.
 fn reported(units: &[Unit], resolved: &[Resolved]) -> Vec<bool> {
     let calls = |id: usize| {
-        resolved[id].edges.iter().filter_map(move |edge| match edge.to {
-            Node::Here(to) if to != id => Some(to),
-            _ => None,
-        })
+        resolved[id]
+            .edges
+            .iter()
+            .filter_map(move |edge| match edge.to {
+                Node::Here(to) if to != id => Some(to),
+                _ => None,
+            })
     };
     let mut has_caller = vec![false; units.len()];
     for to in (0..units.len()).flat_map(calls) {

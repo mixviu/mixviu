@@ -450,7 +450,11 @@ fn only_a_single_literal_require_is_followed() {
     ] {
         let found = pick(&needs_at(&dir, src), "fn f");
         // The one that loads the module itself also runs its top level.
-        let want = if why == "no variable" { "fs-read ?" } else { "?" };
+        let want = if why == "no variable" {
+            "fs-read ?"
+        } else {
+            "?"
+        };
         assert_eq!(found, want, "{why}");
     }
 }
@@ -777,17 +781,28 @@ fn a_require_runs_the_module() {
             ("broken.mix", "fn go(\n"),
         ],
     );
-    let load =
-        |name: &str| pick(&needs_at(&dir, &format!("fn f() = require(\"{name}\")\n")), "fn f");
+    let load = |name: &str| {
+        pick(
+            &needs_at(&dir, &format!("fn f() = require(\"{name}\")\n")),
+            "fn f",
+        )
+    };
     assert_eq!(load("init.mix"), "fs-write");
     assert_eq!(load("outer.mix"), "fs-write");
     assert_eq!(load("value.mix"), "env", "its exports are computed");
-    assert_eq!(load("pure.mix"), "", "the read of require itself is left out");
+    assert_eq!(
+        load("pure.mix"),
+        "",
+        "the read of require itself is left out"
+    );
     assert_eq!(load("broken.mix"), "?");
     assert_eq!(load("gone.mix"), "?");
     let found = needs_at(&dir, "$i = require(\"init.mix\")\nfn f() = $i.go()\n");
     assert_eq!(pick(&found, "fn f"), "", "it is loaded already");
-    let top = found.iter().find(|n| n.kind == NeedsKind::TopLevel).unwrap();
+    let top = found
+        .iter()
+        .find(|n| n.kind == NeedsKind::TopLevel)
+        .unwrap();
     let path = top.classes[0].path.join(" > ");
     assert!(path.starts_with("require (1) > write_file ("), "{path}");
     assert!(path.ends_with("init.mix:1)"), "{path}");
@@ -872,7 +887,11 @@ fn a_long_chain_shows_a_short_path() {
     assert_eq!(whole.len(), 8);
     assert!(!whole.contains(&"...".to_string()), "{whole:?}");
     assert!(row("f991").classes[0].path.contains(&"...".to_string()));
-    let steps: usize = found.iter().flat_map(|n| &n.classes).map(|c| c.path.len()).sum();
+    let steps: usize = found
+        .iter()
+        .flat_map(|n| &n.classes)
+        .map(|c| c.path.len())
+        .sum();
     assert!(steps <= 8 * LONG, "{steps}");
 }
 
@@ -917,10 +936,7 @@ fn a_sourced_file_may_rebind_or_redefine_anything() {
 fn a_module_is_read_again_for_other_host_functions() {
     let dir = tree(
         "hosts",
-        &[(
-            "m.mix",
-            "fn host_draw() = 1\nfn start() = host_draw()\n",
-        )],
+        &[("m.mix", "fn host_draw() = 1\nfn start() = host_draw()\n")],
     );
     let src = "$m = require(\"m.mix\")\nfn f() = $m.start()\n";
     let file = dir.join("main.mix");
