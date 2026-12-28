@@ -171,6 +171,7 @@ for $reason in ["reload", "watch", "icon_theme"]
   check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
 end
 check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {gap: "true"}}, $apps), {reads: 1, icons: 0}), "a gap before a hidden entry may hide a new icon theme")
+check(deep_eq(seen({args: {}, headers: {}}, fn($event) = ui_bus_connected($event)), {reads: 1, icons: 0}), "nobody announced here what changed while the Bus was away")
 for $name, $handler in {releases: fn($event) = ui_releases_changed($event), progress: fn($event) = ui_releases_progress($event)}
   check(seen({args: {}, headers: {gap: "true"}}, $handler).icons == 0, "a gap on " .. $name .. " may hide a new icon theme")
   check(seen({args: {}, headers: {}}, $handler).icons == 1, $name .. " alone changes no icon")

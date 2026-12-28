@@ -599,6 +599,8 @@ on bus.connected
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   $state.open = $r.popup_snapshot($ctx) ?? $state.open
+  -- What changed while the Bus was away was never announced here.
+  drop_icons()
   schedule()
 end
 subscribe($APPS .. ".changed")
@@ -610,4 +612,8 @@ subscribe($REL .. ".changed")
 subscribe($REL .. ".progress")
 $ready = $r.ready($ctx)
 $state.ready = $ready.ok
-if $state.ready then schedule() end
+-- The panel can be open already when this starts again.
+if $state.ready then
+  $state.open = $r.popup_snapshot($ctx) ?? $state.open
+  schedule()
+end
