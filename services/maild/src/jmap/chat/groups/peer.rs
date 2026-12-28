@@ -79,6 +79,7 @@ pub(crate) fn reason(db: &Connection, id: &str, seq: i64, row: &mut Value) -> md
 pub(crate) struct Peers {
     // Serialise admission of new identities through the filing commit.
     people: Mutex<()>,
+    slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, (i64, u16)>>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,

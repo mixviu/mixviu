@@ -16,6 +16,19 @@ pub(super) struct Clock {
 }
 
 impl Home {
+    pub(in crate::jmap::chat::groups) async fn peer_slot(&self, node: &str) -> tokio::sync::OwnedSemaphorePermit {
+        let semaphore = {
+            let mut slots = self.store.groups.peers.slots.lock().unwrap();
+            slots.retain(|_, sem| sem.strong_count() > 0);
+            let slot = slots.entry(node.into()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
+                *slot = Arc::downgrade(&semaphore);
+                semaphore
+            })
+        };
+        semaphore.acquire_owned().await.expect("peer semaphore stays open")
+    }
 
     pub(in crate::jmap::chat::groups) fn repeat(&self, account: i32, id: &str) {
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
@@ -72,8 +85,12 @@ impl Home {
     pub(super) fn hello(&self, node: &str) {
         let home = self.clone();
         let node = node.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let _ = home.call_peer(&node, "maild.peer.hello", json!({}));
+        tokio::spawn(async move {
+            let permit = home.peer_slot(&node).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _ = home.call_peer(&node, "maild.peer.hello", json!({}));
+            }).await;
         });
     }
 
@@ -101,7 +118,9 @@ impl Home {
                 ()=cancel.notified()=>{},
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
             }
+            let permit = home.peer_slot(&node).await;
             let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
+            drop(permit);
             let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
                 let Some(clock) = clocks.get_mut(&node) else {

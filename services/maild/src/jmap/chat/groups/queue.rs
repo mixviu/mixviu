@@ -421,7 +421,13 @@ impl Home {
                 callers.extend(done);
             }
             let (home, key) = (self.clone(), route.clone());
+            let permit = if let Some((_, domain)) = route.2.split_once('@') {
+                Some(home.peer_slot(domain.split('.').next().unwrap_or_default()).await)
+            } else {
+                None
+            };
             let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 let waiting = home.drain(&key);
                 #[cfg(test)]
                 home.store.groups.checkpoint("drained", key.0);

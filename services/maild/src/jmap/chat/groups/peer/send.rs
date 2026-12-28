@@ -93,6 +93,7 @@ impl Home {
         body["v"] = json!(1);
         body["kind"] = json!("pair");
         tokio::time::timeout(Duration::from_secs(2), async {
+            let _permit = if command == "maild.peer.person" { Some(self.peer_slot(node).await) } else { None };
             let local = session.identity().await.ok_or("away")?;
             if !local.enforce || local.node == node {
                 return Err("notAllowed");
