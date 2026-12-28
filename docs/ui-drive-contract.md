@@ -19,6 +19,12 @@ It includes compatibility aliases such as literal space, arrow
 symbols, browser key codes and numpad spellings. Numpad aliases do not identify
 a separate physical key. Digits use `0` or `Digit0`, not `Num0`.
 
+Exactly `alt` with the space key is refused with `COMPOSITOR_KEY`: Alt+Space
+opens the window menu, which belongs to the compositor. The `hint` names the
+call that opens it, `comp.window.menu {id, generation}`. In a fullscreen window
+the chord is the app's, so there the verb sends it; so it does on a host that
+reports no window state.
+
 Shift is explicit: for a terminal control chord use, for example,
 `{"key":"2","modifiers":["ctrl","shift"]}` for Ctrl+@,
 `6` with those modifiers for Ctrl+^, and `Minus` for Ctrl+_. Characters
