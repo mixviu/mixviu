@@ -7,7 +7,7 @@ use crate::widgets::{Intent, Widget};
 use egui::{Context, Id, Key, Rect, Response, Ui};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use toolkit::dialog::{Choice, Dialog, Role, fill_scrolled};
+use toolkit::dialog::{Choice, Dialog, Role, fill_scrolled, page_keys};
 
 #[derive(Clone)]
 struct Draft {
@@ -716,6 +716,7 @@ pub(crate) fn draw(
                                             row_choices(ui, row);
                                         }
                                         fill_scrolled(ui, viewport, list_width, fill_width);
+                                        page_keys(ui, viewport);
                                     });
                             }
                             "inline" => {
@@ -753,6 +754,7 @@ pub(crate) fn draw(
                                                 }
                                             });
                                         fill_scrolled(ui, viewport, list_width, fill_width);
+                                        page_keys(ui, viewport);
                                     });
                             }
                         }
@@ -766,7 +768,7 @@ pub(crate) fn draw(
                         // A field above the list stays in view while the list scrolls.
                         scroll(ui, draft.dialog.with("choices"), fresh)
                             .max_height(ui.available_height())
-                            .show(ui, |ui| {
+                            .show_viewport(ui, |ui, viewport| {
                                 for (index, item) in choices.iter().enumerate() {
                                     let response = item.show(ui, ui.available_width());
                                     focus.control(
@@ -790,11 +792,13 @@ pub(crate) fn draw(
                                         ));
                                     }
                                 }
+                                page_keys(ui, viewport);
                             });
                     } else {
                         footer.clone_from_slice(&choices);
                     }
                     fill_scrolled(ui, viewport, available_width, body_width);
+                    page_keys(ui, viewport);
                 });
         });
     for (index, rect) in &shown.buttons {
