@@ -1244,7 +1244,7 @@ mod tests {
         );
         assert_eq!(crate::decorations::times_shown(&ctx), 0);
         // Shown again without the opt-in: an app that rests needs a pass.
-        for _ in 0..2 {
+        for _ in 0..12 {
             ctx.run_ui(egui::RawInput::default(), |_| {})
                 .drop_without_applying_deltas();
         }
