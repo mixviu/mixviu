@@ -36,7 +36,7 @@ async fn remoted_host_probe() {
     wait_service(&c, &dir, HARD).await;
 
     let start = Instant::now();
-    assert_eq!(request(&c, "lab.start", json!({}))["id"], 0);
+    assert_eq!(request(&c, "lab.start", json!({})).await["id"].as_u64(), Some(0));
     println!("start_ms={:.3}", start.elapsed().as_secs_f64() * 1000.0);
     until(&c, 0, |row| row["tick"].as_u64().is_some_and(|t| t > 0)).await;
     let ping = Instant::now();
@@ -51,15 +51,16 @@ async fn remoted_host_probe() {
     println!("normal={done}");
 
     for (id, action, terminal) in [(1, "cancel", "cancelled"), (2, "crash", "died")] {
-        assert_eq!(request(&c, "lab.start", json!({}))["id"], id);
+        assert_eq!(request(&c, "lab.start", json!({})).await["id"].as_u64(), Some(id as u64));
         until(&c, id, |row| row["seen"].as_u64().is_some_and(|n| n > 0)).await;
         let start = Instant::now();
-        assert_eq!(request(&c, "lab.control", json!({"action": action, "id": id}))["sent"], true);
+        let reply = request(&c, "lab.control", json!({"action": action, "id": id})).await;
+        assert_eq!(reply["sent"], true);
         let row = until(&c, id, |row| row["terminal"]["outcome"] == terminal).await;
         println!("{action}_observed_ms={:.3} row={row}", start.elapsed().as_secs_f64() * 1000.0);
     }
 
-    assert_eq!(request(&c, "lab.start", json!({}))["id"], 3);
+    assert_eq!(request(&c, "lab.start", json!({})).await["id"].as_u64(), Some(3));
     until(&c, 3, |row| row["tick"].as_u64().is_some_and(|t| t > 0)).await;
     let stop = Instant::now();
     citizen.sigterm();
