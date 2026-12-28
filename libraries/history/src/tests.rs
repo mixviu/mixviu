@@ -108,10 +108,12 @@ fn old_cursor_starts_at_oldest_kept_row_and_reports_pruning() {
 #[test]
 fn vanished_segment_does_not_interrupt_pruning() {
     let (_temp, mut history) = fixture();
+    operation(&mut history, "expired");
+    let old = history.segment.clone();
+    history.day.clear();
     operation(&mut history, "retained");
-    let old = history.dir.join("0000.jsonl");
     let gone = history.dir.join("0001.jsonl");
-    private(&old, true)
+    private(&old, false)
         .unwrap()
         .set_modified(UNIX_EPOCH)
         .unwrap();
@@ -119,8 +121,8 @@ fn vanished_segment_does_not_interrupt_pruning() {
     let files = history.files().unwrap();
     fs::remove_file(gone).unwrap();
     let (paths, dropped) = history.prune_plan(files, SystemTime::now()).unwrap();
-    assert!(paths.is_empty());
-    assert_eq!(dropped, 0);
+    assert_eq!(paths, [old.clone()]);
+    assert_eq!(dropped, 2);
     assert!(old.exists());
 }
 

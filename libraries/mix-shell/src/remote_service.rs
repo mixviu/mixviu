@@ -36,6 +36,30 @@ const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(120);
 
 type Result<T> = std::result::Result<T, ErrorCode>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct FixtureControls {
+    hold_session_result: AtomicBool,
+    disconnect_next: AtomicBool,
+    omit_acceptability: AtomicBool,
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct FixtureCredentials {
+    forgotten: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+#[cfg(test)]
+impl CredentialSource for FixtureCredentials {
+    fn password(&self, handle: &CredentialHandle, step: &Step<'_>) -> remote::Result<remote::Secret> {
+        if self.forgotten.lock().unwrap().contains(&handle.0) {
+            return Err(ProviderError::SecretUnavailable);
+        }
+        remote::fake::FakeCredentialSource::default().password(handle, step)
+    }
+}
 struct SessionSlot {
     closed: AtomicBool,
     browse: Mutex<Browse>,
@@ -61,7 +85,7 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     let registry = Registry::default();
     #[cfg(test)]
     let (registry, credentials) = {
-        use remote::fake::{FakeCredentialSource, FakeProvider};
+        use remote::fake::{FakePeer, FakeProvider, FakeSsh};
         let mut registry = registry;
         let provider = FakeProvider::new("r1");
         if std::env::var_os("REMOTED_PROOF_NEW_PEER").is_some() {
@@ -72,15 +96,27 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         registry
             .register(Box::new(provider))
             .expect("fixture scheme");
-        (registry, Box::<FakeCredentialSource>::default())
+        let ssh = FakeProvider::new("r2");
+        let mut peer = FakeSsh::default();
+        let mut wrong_key = peer.host_key.clone();
+        wrong_key.fingerprint_sha256 = [4; 32];
+        peer.known_hosts = Some(remote::KnownHostsRef {
+            options: peer.options.clone(),
+            accepted_key: wrong_key,
+        });
+        ssh.set_peer(FakePeer::Sftp(peer));
+        registry.register(Box::new(ssh)).expect("fixture scheme");
+        (registry, FixtureCredentials::default())
     };
     #[cfg(not(test))]
-    let credentials = Box::new(Unavailable);
+    let credentials = Unavailable;
     let providers = registry.providers().map(|provider| json!({
         "scheme": provider.scheme, "label": provider.label, "default_port": provider.default_port,
         "credential_kinds": provider.credential_kinds, "host_suggestions": [],
     })).collect::<Vec<_>>();
-    let native = Arc::new(Native::new(registry, credentials));
+    #[cfg(test)]
+    let fixture_credentials = credentials.clone();
+    let native = Arc::new(Native::new(registry, Box::new(credentials)));
     let reaper = Arc::clone(&native);
     evaluator.register(
         "remote_reap",
@@ -102,7 +138,24 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
             }),
         );
     }
-    evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(cfg!(test)))));
+    #[cfg(test)]
+    {
+        let forgotten = Arc::clone(&fixture_credentials.forgotten);
+        evaluator.register(
+            "remote_forget",
+            sync_ext(move |args| {
+                let [Value::String(site)] = args.as_slice() else {
+                    return Err(MixError::structured("ARGUMENT", "Expected a site ID."));
+                };
+                forgotten.lock().unwrap().insert(site.clone());
+                Ok(Value::Bool(true))
+            }),
+        );
+        #[cfg(target_os = "linux")]
+        bus_test::install_fixture(evaluator, Arc::clone(&native), registrar.clone(), fixture_credentials);
+    }
+    #[cfg(not(test))]
+    evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(false))));
     evaluator.register(
         "remote_event_stream",
         sync_ext(|_| {
@@ -162,6 +215,10 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
                     };
                     let session = record["result"]["session_id"].as_str().map(str::to_owned);
                     let challenge = record["result"]["challenge_id"].as_str().map(str::to_owned);
+                    #[cfg(test)]
+                    while session.is_some() && native.fixture.hold_session_result.load(Relaxed) && step.check().is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                     if !sender.finish(record) {
                         if let Some(id) = session {
                             native.drop_session(&id);
@@ -337,6 +394,8 @@ struct Native {
     // All sessions together share the 16 snapshot slots.
     snapshots: Arc<std::sync::atomic::AtomicUsize>,
     cleanup: Cleanup,
+    #[cfg(test)]
+    fixture: FixtureControls,
 }
 
 struct Browse {
@@ -425,6 +484,8 @@ impl Native {
             pending: Mutex::default(),
             snapshots: Arc::default(),
             cleanup: Cleanup::new(),
+            #[cfg(test)]
+            fixture: FixtureControls::default(),
         }
     }
 
@@ -579,6 +640,8 @@ impl Native {
         };
         let mut browse = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
         let expired = Self::expired_listing(&browse);
+        #[cfg(test)]
+        let expired = expired || self.fixture.disconnect_next.swap(false, Relaxed);
         let result = if expired || slot.closed.load(Relaxed) {
             Err(ProviderError::Disconnected.into())
         } else {
@@ -688,7 +751,13 @@ impl Native {
                         details["names_match_host"] = json!(certificate.names_match_host);
                         details["signature_ok"] = json!(certificate.signature_ok);
                         details["dates_ok"] = json!(certificate.dates_ok);
-                        details["acceptable"] = json!(certificate.acceptable());
+                        #[cfg(test)]
+                        let omit = self.fixture.omit_acceptability.load(Relaxed);
+                        #[cfg(not(test))]
+                        let omit = false;
+                        if !omit {
+                            details["acceptable"] = json!(certificate.acceptable());
+                        }
                         (
                             details,
                             persisted_pin(&certificate),

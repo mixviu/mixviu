@@ -90,9 +90,6 @@ impl History {
             self.scan_tail()?;
             self.guard = Some(guard);
         }
-        if self.day.is_empty() && self.dropped != 0 {
-            self.scan_tail()?;
-        }
         Ok(())
     }
 
@@ -304,7 +301,7 @@ impl History {
             io::Seek::seek(&mut file, io::SeekFrom::End(0))?;
             file
         };
-        let result = (|| {
+        let result: io::Result<()> = (|| {
             #[cfg(test)]
             if first && self.fail_first_write {
                 return Err(io::Error::from_raw_os_error(libc::ENOSPC));
