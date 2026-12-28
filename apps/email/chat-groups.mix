@@ -176,7 +176,7 @@ fn change_text($line,$members)
   return if $change.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
 end
 fn delivery($line,$members,$fallback)
-  if $line.reason!=nil then return "The change wasn’t made" end
+  if type($line.reason)=="string" then return "The change wasn’t made" end
   $c=$line.copies
   if $line.event!=nil and ($c ?? {}).of==0 then return "Nobody else is here" end
   if $c==nil or $c.of==0 then return $fallback end

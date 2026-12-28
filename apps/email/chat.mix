@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $groups=require("chat-groups.mix")
+$reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
 
 fn new($files_enabled=false)
@@ -128,9 +129,9 @@ fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
   if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
-  -- maild owns each group's delivery queue. Once filed, the line and its
-  -- copies live in the document. Only unacknowledged writes need Retry.
-  if $line.state=="delivered" or $p.group==true then
+  -- maild owns the delivery queue of a group and of another machine. Once
+  -- filed, the line lives in the document. Only unacknowledged writes need Retry.
+  if $line.state=="delivered" or $p.group==true or $shape.kept($line) then
     $p.pending=nil
     $p.mutation=nil
   else
@@ -204,7 +205,10 @@ fn blocked($p,$enabled,$text)
   if $p.sendable==false then return "This account can’t send chats." end
   if $p.left then return $groups.left_note($p) end
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
-  if not $p.available then return "You can’t reach this person by chat." end
+  if not $p.available then
+    $why=$reasons.note($p.lines ?? [])
+    return if $why!="" then $why else $reasons.unreachable(nil) end
+  end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
   if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
@@ -403,7 +407,7 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil and $row.kind!="group" and $pending.lineId!=$row.stuck.lineId then
+    if $row.stuck!=nil and $row.kind!="group" and not $shape.kept($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
     if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
@@ -438,9 +442,9 @@ fn sent($p,$body)
   $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
     $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
   $shape.need($p.id==nil or $p.id==$body.chatId)
-  -- A reason means the change wasn’t made. Without one, a failed line only
+  -- Words mean the change wasn’t made. Without them, a failed line only
   -- means there was nobody to tell, as when the last person leaves.
-  $made=$body.reason==nil
+  $made=type($body.reason)!="string"
   $leaving=$p.pending.leaving==true and $made
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
@@ -453,7 +457,7 @@ fn sent($p,$body)
     $shape.group_fields($line,true)
   end
   -- maild’s receipt doesn’t say who came or went, but the request does.
-  if not $made then $line.reason=$body.reason end
+  if $body.reason!=nil then $line.reason=$body.reason end
   if $change and $line.event==nil and $made then
     $line=merge($line,{from:$p.self,event:$p.pending.change})
   end
@@ -466,13 +470,15 @@ fn sent($p,$body)
   return $p
 end
 fn discarded($p,$body)
-  $shape.need($body.id==$p.id and ($body.discard=="discarded" or $body.discard=="delivered"))
+  $shape.need($body.id==$p.id and contains(["discarded","delivered","mayHaveArrived"],$body.discard))
   $p=meta($p,$shape.row($body,true))
   $line=$p.pending
-  if $body.discard=="delivered" then
-    $p.note="The line had arrived."
+  if $body.discard!="discarded" then
+    $late=$body.discard=="mayHaveArrived"
+    $p.note=if $late then "The line may have arrived." else "The line had arrived." end
     if $line.seq!=nil then
-      $line.state="delivered"
+      $line.state=if $late then "failed" else "delivered" end
+      $line.reason=if $late then {code:"mayHaveArrived"} else nil end
       $p=exact($p,$line.seq,$line)
     elif $p.detached then
       $p=newest($p)
@@ -633,7 +639,8 @@ fn form_step($s,$e,$effects)
           $s=carry($s,$form.refused)
         end
       elif not $r.available then
-        $s.form.note="You can’t reach this person by chat."
+        $s.form.note=$reasons.unreachable($r.reason)
+        $s.form.unreachable=true
       elif trim($form.topic)=="" and $r.chatId!=nil then
         $s=open_pane($s,{account:$form.account,chatId:$r.chatId})
         $draft_key=json_encode([$form.account,lower(trim($form.to)),""])
@@ -788,7 +795,7 @@ fn interact($p,$e,$enabled,$now)
   elif $e.kind=="submit" then
     $p=submit($p,$enabled,$e,$now)
   elif $e.kind=="retry" and ready($p.pending) and ($p.available or $p.pending.membership==true) and $p.mutation==nil then
-    $p.pending=merge($p.pending,{state:"waiting",expired:false,at_ms:$now,deadline:nil,local_only:false})
+    $p.pending=merge($p.pending,{state:"waiting",reason:nil,expired:false,at_ms:$now,deadline:nil,local_only:false})
     $p.mutation="send"
     $p.note=""
   elif $e.kind=="discard" and ready($p.pending) and $p.mutation==nil then
