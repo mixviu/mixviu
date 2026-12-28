@@ -460,6 +460,11 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
             }
         })
         .response;
+    // A measured dock edge draws its content twice and drops the first pass's
+    // events, so the requester would close there with its answer lost.
+    if ui.is_sizing_pass() {
+        return response;
+    }
     let form = Id::unique((id, "chooser", &v["identity"]));
     let choosers = choosers(ui.ctx(), ui.ctx().viewport_id());
     let mut choosers = choosers.lock().unwrap();
@@ -468,14 +473,15 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
             tracing::warn!(%message, "file requester refused");
             emit(events, "cancel", Value::Null);
         }
-        let pending = choosers.get_mut(&form).expect("asked above");
-        if let Some(outcome) = pending.handle.as_mut().and_then(|c| c.poll(ui.ctx())) {
+        if let Some(pending) = choosers.forms.get_mut(&form)
+            && let Some(outcome) = pending.handle.as_mut().and_then(|c| c.poll(ui.ctx()))
+        {
             pending.handle = None;
             let (action, value) = chooser_answer(pending.asked[1] == "save", outcome);
             emit(events, action, value);
         }
     } else {
-        choosers.remove(&form);
+        choosers.forms.remove(&form);
     }
     response
 }
@@ -489,7 +495,21 @@ pub(crate) struct PendingChooser {
     /// those frames must not ask for a second requester.
     handle: Option<toolkit::choose::Handle>,
 }
-type Choosers = Arc<Mutex<std::collections::HashMap<Id, PendingChooser>>>;
+/// The file requests of one window's forms.
+#[derive(Default)]
+pub(crate) struct FormChoosers {
+    /// A closed window can still draw a last frame from its old model, which
+    /// must not ask again: nobody would be left to close that requester.
+    closed: bool,
+    forms: std::collections::HashMap<Id, PendingChooser>,
+}
+#[cfg(test)]
+impl FormChoosers {
+    pub(crate) fn pending(&self) -> usize {
+        self.forms.len()
+    }
+}
+type Choosers = Arc<Mutex<FormChoosers>>;
 
 fn choosers_id(viewport: egui::ViewportId) -> Id {
     Id::unique(("header form choosers", viewport))
@@ -502,28 +522,28 @@ pub(crate) fn choosers(ctx: &egui::Context, viewport: egui::ViewportId) -> Choos
             .clone()
     })
 }
-/// Cancel a closed window's requests: its forms are no longer drawn, so
-/// nothing else would drop them and their requesters would stay open.
-pub(crate) fn cancel_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
-    let ended = ctx.data_mut(|d| {
-        let ended = d.get_temp::<Choosers>(choosers_id(viewport));
-        d.remove::<Choosers>(choosers_id(viewport));
-        ended
-    });
-    drop(ended);
+/// End a closed window's requests: its forms are no longer drawn, so nothing
+/// else would drop them and their requesters would stay open.
+pub(crate) fn close_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
+    let choosers = choosers(ctx, viewport);
+    let mut choosers = choosers.lock().unwrap();
+    choosers.closed = true;
+    choosers.forms.clear();
+}
+/// Let a window ask again: a reopened one has the viewport of the one before.
+pub(crate) fn open_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
+    choosers(ctx, viewport).lock().unwrap().closed = false;
 }
 /// Ask for this opening unless it has been asked already. A new instance or
 /// mode replaces the form's earlier request, and dropping that one cancels it.
 /// Returns the reason when the request is refused.
-pub(crate) fn ask(
-    choosers: &mut std::collections::HashMap<Id, PendingChooser>,
-    form: Id,
-    v: &Value,
-) -> Option<String> {
+pub(crate) fn ask(choosers: &mut FormChoosers, form: Id, v: &Value) -> Option<String> {
     let asked = json!([v["chooser"]["instance"], v["chooser"]["mode"]]);
-    if choosers
-        .get(&form)
-        .is_some_and(|pending| pending.asked == asked)
+    if choosers.closed
+        || choosers
+            .forms
+            .get(&form)
+            .is_some_and(|pending| pending.asked == asked)
     {
         return None;
     }
@@ -531,7 +551,9 @@ pub(crate) fn ask(
         Ok(request) => (Some(toolkit::choose::choose(request)), None),
         Err(error) => (None, Some(error.message)),
     };
-    choosers.insert(form, PendingChooser { asked, handle });
+    choosers
+        .forms
+        .insert(form, PendingChooser { asked, handle });
     refused
 }
 

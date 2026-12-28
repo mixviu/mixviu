@@ -125,7 +125,7 @@ impl Windows {
             }
             let mut child = child.lock().unwrap();
             ctx.send_viewport_cmd_to(child.viewport, egui::ViewportCommand::Close);
-            crate::header_controls::cancel_choosers(ctx, child.viewport);
+            crate::header_controls::close_choosers(ctx, child.viewport);
             toolkit::drive::unregister_viewport(ctx, ViewportId::ROOT, key, child.viewport);
             if child.persist {
                 toolkit::saved::secondary::finish(ctx, app, key);
@@ -171,11 +171,13 @@ impl Windows {
                     .join("viu-captures")
                     .join(key);
                 let wake = ctx.clone();
+                let viewport = ViewportId::from_hash_of((app, key));
+                crate::header_controls::open_choosers(ctx, viewport);
                 self.children.insert(
                     key.into(),
                     Arc::new(Mutex::new(Child {
                         key: key.into(),
-                        viewport: ViewportId::from_hash_of((app, key)),
+                        viewport,
                         title: descriptor["title"].as_str().unwrap().into(),
                         source,
                         model,
@@ -616,14 +618,23 @@ mod tests {
         let open = json!([{"key":"new","title":"New","size":[400,300],"scene":source,"model":framed_model()}]);
         sync(open.clone());
         let child = ViewportId::from_hash_of(("child-test", "new"));
-        let requests = |viewport| Arc::downgrade(&crate::header_controls::choosers(&ctx, viewport));
-        let closing = requests(child);
-        let staying = requests(ViewportId::ROOT);
-        sync(open);
-        assert!(closing.upgrade().is_some(), "an open window keeps them");
+        let form = json!({"attach_label":"Attach","chooser":{"open":true,"instance":1,"title":"Attach","directory":"/tmp"}});
+        let id = egui::Id::unique("form");
+        let asks = || {
+            let choosers = crate::header_controls::choosers(&ctx, child);
+            let mut choosers = choosers.lock().unwrap();
+            assert_eq!(
+                crate::header_controls::ask(&mut choosers, id, &form),
+                None
+            );
+            choosers.pending()
+        };
+        assert_eq!(asks(), 1);
+        sync(open.clone());
+        assert_eq!(asks(), 1);
         sync(json!([]));
-        // Nothing else holds the requests, so ending them drops each handle.
-        assert!(closing.upgrade().is_none());
-        assert!(staying.upgrade().is_some(), "other windows keep theirs");
+        assert_eq!(asks(), 0, "a closed window asked again");
+        sync(open);
+        assert_eq!(asks(), 1, "a reopened window cannot ask");
     }
 }

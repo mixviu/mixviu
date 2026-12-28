@@ -57,30 +57,54 @@ fn answers_become_form_intents() {
 
 #[test]
 fn an_opening_is_asked_once_and_a_new_one_replaces_it() {
-    let mut choosers = Default::default();
+    let mut choosers = FormChoosers::default();
     let id = Id::unique("form");
     let opening = |mode: &str, instance: u32| json!({"open":true,"mode":mode,"instance":instance,"title":"Mail","directory":"/tmp"});
     let open = form(opening("open", 1));
     assert_eq!(ask(&mut choosers, id, &open), None);
-    assert!(choosers[&id].handle.is_some());
+    assert!(choosers.forms[&id].handle.is_some());
 
     // Answered, while the owner has yet to set `open` false.
-    choosers.get_mut(&id).unwrap().handle = None;
+    choosers.forms.get_mut(&id).unwrap().handle = None;
     assert_eq!(ask(&mut choosers, id, &open), None);
-    assert!(choosers[&id].handle.is_none(), "asked a second time");
+    assert!(choosers.forms[&id].handle.is_none(), "asked a second time");
 
     // Save As before Open is answered: one request remains, and its answer is
     // read as a save. The same holds when only the mode or instance differs.
     for next in [opening("save", 2), opening("open", 2), opening("open", 3)] {
-        choosers.get_mut(&id).unwrap().handle = None;
+        choosers.forms.get_mut(&id).unwrap().handle = None;
         assert_eq!(ask(&mut choosers, id, &form(next.clone())), None);
-        assert_eq!(choosers.len(), 1);
-        assert!(choosers[&id].handle.is_some(), "not asked for {next}");
-        assert_eq!(choosers[&id].asked, json!([next["instance"], next["mode"]]));
+        assert_eq!(choosers.forms.len(), 1);
+        assert!(choosers.forms[&id].handle.is_some(), "not asked for {next}");
+        assert_eq!(choosers.forms[&id].asked, json!([next["instance"], next["mode"]]));
     }
 
     // A refused request is reported once, not on every frame.
     let refused = form(json!({"open":true,"instance":4,"title":7,"directory":"/tmp"}));
     assert!(ask(&mut choosers, id, &refused).is_some());
     assert_eq!(ask(&mut choosers, id, &refused), None);
+}
+
+#[test]
+fn a_closed_window_cannot_ask_again_until_it_is_reopened() {
+    let ctx = egui::Context::default();
+    let window = egui::ViewportId::from_hash_of("compose");
+    let id = Id::unique("form");
+    let open = form(json!({"open":true,"instance":1,"title":"Attach","directory":"/tmp"}));
+    let ask_from = |viewport| {
+        let choosers = choosers(&ctx, viewport);
+        let mut choosers = choosers.lock().unwrap();
+        assert_eq!(ask(&mut choosers, id, &open), None);
+        choosers.forms.len()
+    };
+    assert_eq!(ask_from(window), 1);
+    assert_eq!(ask_from(egui::ViewportId::ROOT), 1);
+    close_choosers(&ctx, window);
+    assert!(choosers(&ctx, window).lock().unwrap().forms.is_empty());
+    // The last frame still says `open`.
+    assert_eq!(ask_from(window), 0);
+    let root = choosers(&ctx, egui::ViewportId::ROOT);
+    assert_eq!(root.lock().unwrap().forms.len(), 1, "another window's");
+    open_choosers(&ctx, window);
+    assert_eq!(ask_from(window), 1);
 }
