@@ -25,6 +25,7 @@ use crate::{
     props::domains,
 };
 
+mod groups;
 mod methods;
 pub(super) use methods::{call, mixed_query};
 
@@ -66,6 +67,7 @@ struct Start {
     files: Value,
 }
 
+#[derive(Clone)]
 struct Member {
     account: i32,
     address: String,

@@ -13,6 +13,24 @@ pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
+const GROUP_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail_chat_links (
+    chat_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_chat_line_info (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, sender TEXT NOT NULL,
+    sent_id TEXT NOT NULL, revision INTEGER, event TEXT, request TEXT,
+    reason TEXT, copies INTEGER, PRIMARY KEY(chat_id,seq)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_group_request
+    ON mail_chat_line_info(sent_id) WHERE request IS NOT NULL;
+CREATE TABLE IF NOT EXISTS mail_chat_copies (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
+    state TEXT NOT NULL, PRIMARY KEY(chat_id,member_key,seq)
+);
+CREATE INDEX IF NOT EXISTS mail_group_waiting
+    ON mail_chat_copies(chat_id,member_key,seq) WHERE state='waiting';";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
     chat_id TEXT PRIMARY KEY,
@@ -51,7 +69,8 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
 );";
 
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
-    db.execute_batch(SCHEMA).map_err(sql)
+    db.execute_batch(SCHEMA).map_err(sql)?;
+    db.execute_batch(GROUP_SCHEMA).map_err(sql)
 }
 
 #[cfg(test)]
@@ -288,6 +307,10 @@ pub(crate) enum Refusal {
     OverQuota,
     Rate,
     AmbiguousLine,
+    Left,
+    Full,
+    DifferentRequest,
+    InvalidGroup,
 }
 
 impl std::fmt::Display for Refusal {
@@ -305,6 +328,10 @@ impl std::fmt::Display for Refusal {
             Self::TooLarge => "Chat line is too large. Write an email instead.",
             Self::OverQuota => "Account mail quota exceeded.",
             Self::Rate => "Chat is limited to 60 lines a minute.",
+            Self::Left => "You have left this group. Start a linked chat instead.",
+            Self::Full => "Six people at most. Start a new group or a linked chat with parentId.",
+            Self::DifferentRequest => "This lineId was used for a different request.",
+            Self::InvalidGroup => "Supply a group or one change. Use parentId to add and remove together.",
             Self::AmbiguousLine => "Use the chat id to retry this lineId.",
         })
     }
@@ -476,7 +503,11 @@ impl SqliteMailStore {
             if !has_schema(db)? {
                 return Ok(Some(true));
             }
-            if !has_start_date(db)? {
+            if !has_start_date(db)? || !db.query_row(
+                "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies')",
+                [], |r| r.get::<_,bool>(0),
+            ).map_err(sql)? {
                 return Ok(None);
             }
             db.query_row(
@@ -491,6 +522,7 @@ impl SqliteMailStore {
             return Ok(());
         }
         self.mds.with_set_tx(set, |tx| {
+            tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
             if !has_start_date(tx.tx())? {
                 tx.tx()
                     .execute(

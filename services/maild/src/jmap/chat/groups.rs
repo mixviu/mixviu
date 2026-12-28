@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use serde::Serialize;
+use serde_json::json;
+
+const LIMIT: usize = 6;
+
+#[derive(Clone)]
+struct Home {
+    db: Arc<Mutex<Connection>>,
+    store: Arc<SqliteMailStore>,
+    domains: ::props::Runtime,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Person {
+    key: String,
+    email: String,
+    name: Option<String>,
+}
+
+impl From<&Member> for Person {
+    fn from(m: &Member) -> Self {
+        Self { key:m.key.clone(), email:m.address.clone(), name:m.name.clone() }
+    }
+}
+
+fn public_id(chat:&str,key:&str)->String {
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("{chat}:{key}").as_bytes()).to_string()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all="lowercase")]
+enum Change {
+    Start(Vec<Person>),
+    Add(Vec<Person>),
+    Remove(Vec<Person>),
+}
+
+struct Seat {
+    key:String,
+    address:String,
+    joined:i64,
+    left:Option<i64>,
+}
+
+struct List {
+    revision:i64,
+    seats:Vec<Seat>,
+}
+
+impl List {
+    fn read(db:&Connection,id:&str)->Result<Option<Self>> {
+        let Some(revision)=db.query_row("SELECT revision FROM chat_groups WHERE chat_id=?1",[id],|r| r.get(0)).optional()? else {return Ok(None)};
+        let seats=db.prepare_cached("SELECT member_key,address,joined,left_at FROM chat_group_members
+            WHERE chat_id=?1 ORDER BY joined,rowid")?.query_map([id],|r|Ok(Seat{
+                key:r.get(0)?,address:r.get(1)?,joined:r.get(2)?,left:r.get(3)?
+            }))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(Self{revision,seats}))
+    }
+
+    fn active(&self)->impl Iterator<Item=&Seat> {
+        self.seats.iter().filter(|s|s.left.is_none())
+    }
+}
+
+fn removed(db:&Connection,key:&str)->Result<bool>{
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1)",[key],|r|r.get(0))?)
+}
+
+fn resolve(db:&Connection,addresses:&[String])->Result<Vec<Person>> {
+    addresses.iter().map(|address|{
+        let m=member(db,"email",address.to_ascii_lowercase())?.ok_or(Refusal::Recipient)?;
+        Ok(Person::from(&m))
+    }).collect()
+}
+
+// Called on a blocking thread. Resolve each domain once for the entire set.
+fn check_set(runtime:&::props::Runtime,db:&Connection,people:&[Person])->Result<()> {
+    if people.len()>LIMIT {return Err(Refusal::Full.into())}
+    let mut members=Vec::new();
+    let mut groups=std::collections::HashMap::new();
+    for p in people {
+        let m=member(db,"chat_key",&p.key)?.filter(|m|m.address==p.email).ok_or(Refusal::Recipient)?;
+        let d=domain(&p.email);
+        if !groups.contains_key(d) {
+            groups.insert(d,tokio::runtime::Handle::current().block_on(group(runtime,d))?);
+        }
+        members.push(m);
+    }
+    for (i,a) in members.iter().enumerate() {
+        for (j,b) in members.iter().enumerate() {
+            if i!=j && !admitted_for_groups(a,&b.address,Some(b),&groups[domain(&a.address)],&groups[domain(&b.address)])? {
+                return Err(Refusal::Recipient.into())
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Audience {
+    revision:i64,
+    people:Vec<Person>,
+}
+
+// The sole writer of the home list. A preview also retires removed keys,
+// but never applies a user's change. A replay returns its exact audience.
+impl Home {
+    fn conn(&self)->Result<std::sync::MutexGuard<'_,Connection>>{
+        self.db.lock().map_err(|_|anyhow!("account DB lock poisoned"))
+    }
+
+    fn audience(&self,id:&str,actor:&Person,line:&str,change:Option<&Change>,apply:bool)->Result<Audience>{
+        let mut conn=self.conn()?;
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if apply && let Some((revision,people))=tx.query_row(
+            "SELECT revision,recipients FROM chat_group_changes WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
+            params![id,actor.key,line], |r|Ok((r.get(0)?,r.get::<_,String>(1)?))).optional()? {
+            return Ok(Audience{revision,people:serde_json::from_str(&people)?})
+        }
+        let start=matches!(change,Some(Change::Start(_)));
+        let mut list=match (List::read(&tx,id)?,start) {
+            (None,true)=>List{revision:0,seats:vec![]},
+            (Some(list),false)=>list,
+            _=>return Err(Refusal::Recipient.into())
+        };
+        if !start && !list.active().any(|s|s.key==actor.key) {
+            return Err(if list.seats.iter().any(|s|s.key==actor.key){Refusal::Left}else{Refusal::Recipient}.into())
+        }
+        let mut people=Vec::new();
+        for s in &mut list.seats {
+            if s.left.is_some(){continue}
+            if removed(&tx,&s.key)? {
+                list.revision+=1;
+                s.left=Some(list.revision);
+                tx.execute("UPDATE chat_group_members SET left_at=?3 WHERE chat_id=?1 AND member_key=?2",params![id,s.key,list.revision])?;
+                tx.execute("INSERT INTO chat_group_changes(chat_id,revision,actor,line_id) VALUES(?1,?2,'',?3)",params![id,list.revision,s.key])?;
+                tx.execute("UPDATE chat_groups SET revision=?2 WHERE chat_id=?1",params![id,list.revision])?;
+            }else{
+                people.push(Person{key:s.key.clone(),email:s.address.clone(),name:None});
+            }
+        }
+        let sender=member(&tx,"chat_key",&actor.key)?.filter(|m|!m.locked).ok_or(Refusal::Recipient)?;
+        if start {people.push(Person::from(&sender))}
+        match change {
+            Some(Change::Start(add)|Change::Add(add))=>{
+                people.extend_from_slice(add);
+                check_set(&self.domains,&tx,&people)?;
+            }
+            other=>{
+                if !tokio::runtime::Handle::current().block_on(may_send(&self.domains,&sender.address))? {return Err(Refusal::Recipient.into())}
+                if let Some(Change::Remove(out))=other {
+                    for (i,p) in out.iter().enumerate() {
+                        if !people.iter().any(|m|m.key==p.key)||out[..i].iter().any(|m|m.key==p.key){return Err(Refusal::Recipient.into())}
+                    }
+                }
+            }
+        }
+        people.retain(|p|p.key!=actor.key);
+        if people.is_empty() && change.is_none(){return Err(Refusal::Recipient.into())}
+        let mut revision=list.revision;
+        if apply && let Some(event)=change {
+            revision+=1;
+            tx.execute("INSERT INTO chat_groups VALUES(?1,?2) ON CONFLICT(chat_id) DO UPDATE SET revision=excluded.revision",params![id,revision])?;
+            tx.execute("INSERT INTO chat_group_changes VALUES(?1,?2,?3,?4,?5)",params![id,revision,actor.key,line,serde_json::to_string(&people)?])?;
+            match event {
+                Change::Start(add)|Change::Add(add)=>{
+                    for p in Some(actor).filter(|_|start).into_iter().chain(add) {
+                        tx.execute("INSERT INTO chat_group_members VALUES(?1,?2,?3,?4,NULL)
+                            ON CONFLICT(chat_id,member_key) DO UPDATE SET joined=excluded.joined,left_at=NULL,address=excluded.address",
+                            params![id,p.key,p.email,revision])?;
+                    }
+                }
+                Change::Remove(out)=>for p in out {
+                    tx.execute("UPDATE chat_group_members SET left_at=?3 WHERE chat_id=?1 AND member_key=?2",params![id,p.key,revision])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Audience{revision,people})
+    }
+}
