@@ -155,6 +155,15 @@ $state.open = true
 check(deep_eq(seen(notice($base, concat($base, ["calc"])), $props), {reads: 1, icons: 1}), "an open panel looks each time and keeps its icons")
 $state.open = false
 check(deep_eq(seen({args: {gap: true}, headers: {gap: "true"}}, $props), {reads: 1, icons: 0}), "a gap may hide any of them")
+$snapshot = $r.popup_snapshot
+$r.popup_snapshot = fn($c) = true
+seen({args: {gap: true}, headers: {gap: "true"}}, $props)
+check($state.open, "a gap may hide that the panel opened")
+$r.popup_snapshot = fn($c) = nil
+seen({args: {gap: true}, headers: {gap: "true"}}, $props)
+check($state.open, "no answer leaves it as it was")
+$r.popup_snapshot = $snapshot
+$state.open = false
 check(deep_eq(seen({args: {path: "apps.running"}, headers: {}}, $props), {reads: 1, icons: 1}), "a program started: the list, not the icons")
 check(deep_eq(seen({args: {path: "clients.count"}, headers: {}}, $props), {reads: 0, icons: 1}), "not about services")
 check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {}}, $apps), {reads: 1, icons: 1}), "a hidden entry changes no icon")
