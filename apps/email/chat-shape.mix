@@ -52,7 +52,7 @@ fn group_fields($line,$group=nil)
     $event=$line.event
     need(type($event)=="map" and (($event.add!=nil)!=($event.remove!=nil)))
     $people=$event.add ?? $event.remove
-    need(type($people)=="list" and len($people)>0 and len($people)<=6 and all($people,fn($m)=person_ok($m)))
+    need(type($people)=="list" and len($people)>0 and len($people)<=6 and all($people,fn($m)=person_ok($m) and id_ok($m.id)))
   end
   $c=$line.copies
   if not $line.mine then need($c==nil);return end

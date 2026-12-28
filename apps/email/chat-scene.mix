@@ -184,6 +184,7 @@ fn model($state)
   $has_form=$state.form!=nil
   $f=$state.form ?? {}
   $has_people=$state.groups==true and $p.meta!=nil
+  if $p.left then $has_people=false end
   $people=$has_people and $p.people==true
   $enabled=$state.files_enabled
   $address=$p.to ?? ""
@@ -205,9 +206,11 @@ fn model($state)
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
   $reason=if not $has_pane or $p.available or not $p.loaded then "" else "You can’t reach this person by chat." end
+  if $p.group and $p.loaded and not $p.available then $reason=$why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
-  $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
+  if $p.left then $reason=$groups.left_note($p) end
+  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
   if $people then
     $notice=$p.people_note ?? ""
     $rows=people_rows($p)
@@ -222,6 +225,7 @@ fn model($state)
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
+  if $p.left then $email=false end
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
@@ -234,7 +238,7 @@ fn model($state)
     member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
     member_add:button("chat-member-add","Add somebody"),
     writing:not $people,
-    pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people,drop_enabled:$enabled and not $people and $has_pane and not $has_form,
+    pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
     route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
     lines:control("chat-lines","block-list",if $people then "People" else "Chat lines" end,$rows,$scroll),
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
@@ -293,6 +297,7 @@ fn intent($state,$input,$line_id=nil)
   if $p==nil or $input.context!=pane_context($state) then return nil end
   if $state.groups and $p.meta!=nil then
     if $id=="chat-parent" and $action=="activate" and $p.parent!=nil then return {kind:"parent",id:$p.parent.id} end
+    if $p.left and contains(["chat-people","chat-member-add","chat-member"],$id) then return nil end
     if $id=="chat-people" and $action=="activate" then return {kind:"people"} end
     if $p.people and not contains(["chat-retry","chat-discard"],$id) then
       if $id=="chat-member" and $action=="set" and type($value)=="string" then return {kind:"member_input",text:$value} end

@@ -103,6 +103,16 @@ fn meta($p,$row)
   $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
+  if $p.group then
+    $p.self=filter($row.members,fn($m)=$m.me)[0] ?? $p.self
+    if $row.left then
+      $p=$groups.departed($p,$p.left_self==true)
+    else
+      $p.left=false
+      $p.left_self=false
+    end
+    $p.to=$groups.member_addresses($row)
+  end
   $p.to=$row.peer.email ?? $p.to
   $p.topic=$row.topic
   return $p
@@ -192,6 +202,8 @@ fn blocked($p,$enabled,$text)
   if byte_length($text)>65536 then return "This line is too long for chat." end
   if not $p.capable then return "Chat is unavailable." end
   if $p.sendable==false then return "This account can’t send chats." end
+  if $p.left then return $groups.left_note($p) end
+  if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then return "You can’t reach this person by chat." end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
@@ -425,6 +437,7 @@ fn sent($p,$body)
   $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
     $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
   $shape.need($p.id==nil or $p.id==$body.chatId)
+  $leaving=$p.pending.leaving==true and $body.state!="failed"
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
   $p.mutation=nil
@@ -439,6 +452,7 @@ fn sent($p,$body)
     elif $p.pending.target.add!=nil then $p.add_text="" end
   end
   $p=exact($p,$line.seq,$line)
+  if $leaving then $p=$groups.departed($p,true) end
   return $p
 end
 fn discarded($p,$body)
@@ -735,7 +749,7 @@ fn message($p,$id,$mine=nil)
   return filter($p.lines,fn($line)=$line.lineId==$id and ($mine==nil or $line.mine==$mine))[0]
 end
 fn interact($p,$e,$enabled,$now)
-  if $e.kind=="draft" and type($e.text)=="string" then
+  if $e.kind=="draft" and not $p.left and type($e.text)=="string" then
     $p.draft=$e.text
   elif $e.kind=="submit" then
     $p=submit($p,$enabled,$e,$now)
@@ -792,6 +806,9 @@ fn update_pane($s,$e,$now)
   if $slot!=nil then $slot=$s.redirects[$slot] ?? $slot end
   $kind=$e.kind
   if $kind=="answer" and $e.slot!=nil and ((($s.panes[$slot] ?? {}).running ?? {}).ticket!=$e.ticket or $e.ticket==nil) then
+    return {state:$s,effects:[]}
+  end
+  if ($s.panes[$slot ?? ""] ?? {}).left and contains(["add_files","add_file","pick_files","retry_file"],$kind) then
     return {state:$s,effects:[]}
   end
   if $kind=="open" then
@@ -935,6 +952,9 @@ fn update_pane($s,$e,$now)
   if $s.picking!=nil and $s.picking.slot!=$s.active then $s.picking=nil end
   if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
     $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
+  end
+  if ($s.form ?? {}).parentId!=nil and $slot!=nil and ($s.panes[$slot] ?? {}).left and $s.form.parentId==$s.panes[$slot].id then
+    $s.form=nil
   end
   $after=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
   if not deep_eq($before,$after) then push($effects,{kind:"publish"}) end

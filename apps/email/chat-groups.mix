@@ -55,8 +55,28 @@ end
 fn member($p,$id)
   return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
 end
+fn departed($p,$own)
+  $p.left=true
+  $p.left_self=$own
+  $p.available=false
+  $p.people=false
+  $p.question=nil
+  $p.mutation=nil
+  $p.pending=nil
+  $p.recoveries=[]
+  return $p
+end
+fn left_note($p)
+  for $line in reverse($p.lines)
+    $removed=($line.event ?? {}).remove ?? []
+    if any($removed,fn($m)=$m.id!=nil and $m.id==($p.self ?? {}).id) then
+      return if $line.mine then "You left this chat." else "You were taken out of this chat." end
+    end
+  end
+  return if $p.left_self then "You left this chat." else "You’re no longer in this chat." end
+end
 fn can_change($p)
-  return $p.group==true and $p.meta!=nil and not $p.meta.left and $p.capable and $p.sendable!=false and $p.pending==nil
+  return $p.group==true and $p.meta!=nil and not $p.left and not $p.meta.left and $p.capable and $p.sendable!=false and $p.pending==nil
 end
 -- The question retains the original person. Only that ID can be confirmed.
 fn change($p,$e,$now)
@@ -112,7 +132,7 @@ fn change_text($line,$members)
   end
   $names=[]
   for $target in $targets
-    $you=$target.me==true or (by_email($members,$target.email) ?? {}).me==true
+    $you=any($members,fn($m)=$m.me and (if $target.id!=nil then $target.id==$m.id else $target.email==$m.email end))
     push($names,if $you then "You" else person($target,$people) end)
   end
   $who=join($names,", ")
