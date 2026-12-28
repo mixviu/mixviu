@@ -19,10 +19,13 @@ const PROPS: &str = "secret.props.changed";
 const DONE: &str = "secret.prompt.done";
 const REGISTRATION: &str = "noded.props.changed";
 
-fn connect_options() -> anyhow::Result<(UnixConnectOptions, String)> {
+fn connect_options(unit: Option<BrokerUnit>) -> anyhow::Result<(UnixConnectOptions, String)> {
     use bus::client_helpers::{resolve_broker_account, resolve_noded_url, unix_connect_options};
     let mut options = unix_connect_options(resolve_broker_account()?)?;
     options.allow_unverified_tcp_fallback = false;
+    if let Some(unit) = unit {
+        options.require_broker_unit(unit);
+    }
     options.incoming_capacity = Some(64);
     Ok((options, resolve_noded_url()))
 }
@@ -83,6 +86,7 @@ async fn refresh(
     conn: &Connection,
     who: &str,
     status: &mut Status,
+    compare: bool,
 ) -> Result<()> {
     let (rc, reply) = face.broker("noded", "noded.list", "").await?;
     if rc != 0 {
@@ -95,11 +99,9 @@ async fn refresh(
         .and_then(|s| s["meta"]["noded.registration_id"].as_str())
         .map(str::to_owned);
     if registration != status.registration {
-        face.objects
-            .lock()
-            .await
-            .dismiss_where(face, conn, |_| true, false)
-            .await;
+        face.store_binding.store(false, Ordering::Release);
+        let _order = face.prompt_order.lock().await;
+        face.dismiss_where(conn, |_| true, false).await;
         status.snapshot = None;
         status.queried = None;
         status.registration = registration;
@@ -107,25 +109,27 @@ async fn refresh(
     if status.registration.is_none() {
         return Err(Error::unavailable());
     }
-    if status
+    if !compare && !*face.stalled.borrow() && status
         .queried
         .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
     {
         return Ok(());
     }
-    let props = face.store(who, "secret.props.get", json!({})).await?;
+    let props = face.store_direct(who, "secret.props.get", json!({}), true).await?;
     let state = props.0["state"].as_str().ok_or_else(Error::unavailable)?;
     let generation = props.0["generation"]
         .as_u64()
         .ok_or_else(Error::unavailable)?;
     let next = (state.to_owned(), generation);
-    if status.snapshot.as_ref() != Some(&next) {
+    if compare || status.snapshot.as_ref() != Some(&next) {
         if matches!(state, "absent" | "locked" | "unlocked") {
-            face.objects.lock().await.reconcile(face, conn, who).await?;
+            let previous = face.objects.lock().await.items.clone();
+            let (unlocked, locked) = face.search(who, json!({})).await?;
+            face.objects.lock().await.reconcile(face, conn, &previous, unlocked.into_iter().chain(locked).collect()).await?;
         }
         if face.owned.load(Ordering::Acquire) {
             collection_changed(conn).await?;
-            if status.snapshot.as_ref().is_none_or(|(old, _)| old != state) {
+            if status.snapshot.as_ref().is_none_or(|(old, last)| old != state || last.checked_add(1) != Some(generation)) {
                 let paths: Paths = face
                     .objects
                     .lock()
@@ -139,7 +143,7 @@ async fn refresh(
                         conn,
                         path.as_str(),
                         ITEM,
-                        &["Locked", "Label", "Created", "Modified"],
+                        &["Label", "Attributes", "Locked", "Created", "Modified"],
                     )
                     .await?;
                 }
@@ -193,6 +197,7 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
 }
 
 async fn prompt_done(face: &Arc<Face>, conn: &Connection, body: &Value) -> Result<()> {
+    let _order = face.prompt_order.lock().await;
     let id = body["prompt"]
         .as_str()
         .filter(|id| valid_id(id))
@@ -209,7 +214,9 @@ async fn prompt_done(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resul
             paths.push(item_path(&item));
         }
     }
-    objects.complete(conn, id, dismissed, paths).await
+    let pending = objects.prompts.remove(id).ok_or_else(Error::missing)?;
+    drop(objects);
+    objects::Objects::complete(conn, id, pending, dismissed, paths).await
 }
 
 async fn take_name(face: &Face, conn: &Connection, status: &mut Status) -> anyhow::Result<()> {
@@ -244,12 +251,19 @@ async fn take_name(face: &Face, conn: &Connection, status: &mut Status) -> anyho
     Ok(())
 }
 
-pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
+pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
+    let override_binding = unit.is_none();
     let address = crate::env::session_address()?;
-    let (options, url) = connect_options()?;
+    let (options, url) = connect_options(unit)?;
     let face = Arc::new(Face {
         bus: RwLock::default(),
         owned: AtomicBool::new(false),
+        require_store_binding: !override_binding,
+        store_binding: AtomicBool::new(false),
+        stalled: watch::channel(false).0,
+        recovered: AtomicU64::new(0),
+        recovery: Mutex::default(),
+        prompt_order: Mutex::default(),
         objects: Mutex::default(),
     });
     let mut term = signal(SignalKind::terminate())?;
@@ -310,13 +324,17 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
                     }
                     if name.starts_with(':') && args.new_owner().as_ref().is_none() {
                         let mut objects = face.objects.lock().await;
+                        objects.owner_left(name);
                         let sessions: Vec<_> = objects.sessions.iter().filter(|(_, s)| s.owner == name)
                             .map(|(path, _)| path.clone()).collect();
+                        for path in &sessions {
+                            objects.sessions.remove(path);
+                        }
+                        drop(objects);
                         for path in sessions {
-                            objects.sessions.remove(&path);
                             let _ = conn.object_server().remove::<SessionObject, _>(&path).await;
                         }
-                        objects.dismiss_where(&face, &conn, |p| p.owner == name, true).await;
+                        face.dismiss_where(&conn, |p| p.owner == name, true).await;
                     }
                 }
             }
@@ -326,7 +344,7 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
                     None => std::future::pending().await,
                 }
             } => {
-                face.objects.lock().await.dismiss_where(&face, &conn, |p| p.deadline <= Instant::now(), true).await;
+                face.dismiss_where(&conn, |p| p.deadline <= Instant::now(), true).await;
             }
             event = async {
                 match &link {
@@ -336,10 +354,12 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
             } => {
                 let Some(event) = event else {
                     *face.bus.write().await = None;
+                    face.store_binding.store(false, Ordering::Release);
                     if let Some(old) = link.take() {
                         old.client().close().await;
                     }
-                    face.objects.lock().await.dismiss_where(&face, &conn, |_| true, false).await;
+                    let _order = face.prompt_order.lock().await;
+                    face.dismiss_where(&conn, |_| true, false).await;
                     status.snapshot = None;
                     status.queried = None;
                     status.registration = None;
@@ -350,6 +370,8 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
                 let client = link.as_ref().expect("receive requires a connection").client();
                 match event.delivery() {
                     Delivery::Gap => {
+                        let _order = face.prompt_order.lock().await;
+                        face.dismiss_where(&conn, |_| true, true).await;
                         status.snapshot = None;
                         status.queried = None;
                         tick.reset_immediately();
@@ -367,14 +389,25 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
                         "name_conflict":status.conflict,
                         "allow_unbound_test_broker":override_binding,
                         "store_registered":status.registration.is_some(),
+                        "broker_unit_binding":!override_binding,
+                        "store_broker_unit_binding":face.store_binding.load(Ordering::Acquire),
+                        "store_timed_out":*face.stalled.borrow(),
                     });
                     let _ = tokio::time::timeout(TIMEOUT, client.respond(cmd, 0, &reply.to_string())).await;
                 } else if cmd.header("broker_origin") == Some("local") {
                     match (cmd.header("broker_service"), cmd.topic()) {
-                        (Some("noded"), Some(REGISTRATION)) => tick.reset_immediately(),
-                        (Some("secret"), Some(topic)) if topic == PROPS || cmd.header("gap") == Some("true") => {
+                        (_, Some(_)) if cmd.header("gap") == Some("true") => {
+                            let _order = face.prompt_order.lock().await;
+                            face.dismiss_where(&conn, |_| true, true).await;
+                            status.snapshot = None;
                             status.queried = None;
                             tick.reset_immediately();
+                        }
+                        (Some("noded"), Some(REGISTRATION)) => tick.reset_immediately(),
+                        (Some("secret"), Some(PROPS)) => {
+                            status.queried = None;
+                            let _ = refresh(&face, &conn, who, &mut status, true).await;
+                            if status.conflict { tick.reset_immediately(); }
                         }
                         (Some("secret"), Some(topic)) => {
                             if let Ok(body) = serde_json::from_str::<Value>(&cmd.body) {
@@ -400,7 +433,7 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
                     }
                 }
                 if link.is_some()
-                    && refresh(&face, &conn, who, &mut status).await.is_ok()
+                    && refresh(&face, &conn, who, &mut status, !face.owned.load(Ordering::Acquire)).await.is_ok()
                     && let Err(error) = take_name(&face, &conn, &mut status).await
                 {
                     break Err(error);
@@ -409,11 +442,8 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
         }
     };
     face.owned.store(false, Ordering::Release);
-    face.objects
-        .lock()
-        .await
-        .dismiss_where(&face, &conn, |_| true, true)
-        .await;
+    let _order = face.prompt_order.lock().await;
+    face.dismiss_where(&conn, |_| true, true).await;
     face.objects.lock().await.sessions.clear();
     if let Some(link) = face.bus.write().await.take() {
         link.client().close().await;

@@ -19,6 +19,9 @@ struct Cli {
 enum Command {
     /// Serve the login collection on the session bus.
     Secrets {
+        /// Require the broker for this system unit's instance.
+        #[arg(long, conflicts_with = "allow_unbound_test_broker", required_unless_present = "allow_unbound_test_broker")]
+        require_broker_unit: bool,
         /// Permit an unbound test broker on a private synthetic session.
         #[arg(long)]
         allow_unbound_test_broker: bool,
@@ -87,11 +90,12 @@ fn main() -> anyhow::Result<()> {
     buildinfo::exit_on_version!();
     let command = Cli::parse().command;
     if let Command::Secrets {
+        require_broker_unit,
         allow_unbound_test_broker,
     } = command
     {
         // Never install environment-selected dependency tracing in this process.
-        return portald::secret_service::run(allow_unbound_test_broker);
+        return portald::secret_service::run(require_broker_unit, allow_unbound_test_broker);
     }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

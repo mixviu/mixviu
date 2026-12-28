@@ -10,14 +10,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use bus::native_client::{NodedClient, VerifiedConnection};
+use bus::native_client::{BrokerUnit, NodedClient, VerifiedConnection};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock};
+use tokio::{sync::{Mutex, RwLock, watch}, time::Instant};
 use zbus::{Connection, message::Header, zvariant::OwnedObjectPath};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -35,12 +35,14 @@ type Result<T> = std::result::Result<T, Error>;
 type Paths = Vec<OwnedObjectPath>;
 type Attributes = HashMap<String, String>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Error {
     IsLocked(String),
     NoSuchObject(String),
     NoSession(String),
     PromptUnavailable(String),
+    Recoverable(String),
+    Timeout,
     // The standard D-Bus errors carry only fixed diagnostics.
     Dbus(zbus::fdo::Error),
 }
@@ -51,7 +53,7 @@ impl zbus::DBusError for Error {
             Self::IsLocked(_) => "org.freedesktop.Secret.Error.IsLocked",
             Self::NoSuchObject(_) => "org.freedesktop.Secret.Error.NoSuchObject",
             Self::NoSession(_) => "org.freedesktop.Secret.Error.NoSession",
-            Self::PromptUnavailable(_) => "org.freedesktop.DBus.Error.Failed",
+            Self::PromptUnavailable(_) | Self::Recoverable(_) | Self::Timeout => "org.freedesktop.DBus.Error.Failed",
             Self::Dbus(error) => return error.name(),
         };
         zbus::names::ErrorName::from_static_str_unchecked(name)
@@ -62,7 +64,9 @@ impl zbus::DBusError for Error {
             Self::IsLocked(hint)
             | Self::NoSuchObject(hint)
             | Self::NoSession(hint)
-            | Self::PromptUnavailable(hint) => Some(hint),
+            | Self::PromptUnavailable(hint)
+            | Self::Recoverable(hint) => Some(hint),
+            Self::Timeout => Some("The Secret Service call timed out."),
             Self::Dbus(error) => error.description(),
         }
     }
@@ -162,7 +166,23 @@ struct Face {
     // retains that socket even if a new one connects before it sends.
     bus: RwLock<Option<Arc<VerifiedConnection>>>,
     owned: AtomicBool,
+    require_store_binding: bool,
+    store_binding: AtomicBool,
+    stalled: watch::Sender<bool>,
+    recovered: AtomicU64,
+    recovery: Mutex<Option<(Instant, Error)>>,
+    // A completion can arrive before Unlock returns its prompt ID. Only
+    // prompt-producing Unlocks and prompt event settlement share this lock.
+    prompt_order: Mutex<()>,
     objects: Mutex<objects::Objects>,
+}
+
+async fn bounded<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(5), call).await.map_err(|_| Error::Timeout)?
+}
+
+fn recoverable(code: &Value) -> bool {
+    matches!(code.as_str(), Some("changed" | "io" | "key_missing" | "unsafe_permissions"))
 }
 
 impl Face {
@@ -177,12 +197,61 @@ impl Face {
     }
 
     async fn store(&self, who: &str, command: &str, body: Value) -> Result<Json> {
+        let sequence = self.recovered.load(Ordering::Acquire);
         let mut body = Json(body);
         body.0["on_behalf_of"] = json!({"sender": who});
         let bytes = Zeroizing::new(body.0.to_string());
         drop(body);
-        let (rc, reply) = self.broker("secret", command, &bytes).await?;
+        let reply = self.store_request(command, &bytes, false).await;
+        if matches!(reply, Err(Error::Recoverable(_)))
+            || command == "secret.props.get" && reply.as_ref().is_ok_and(|p| recoverable(&p.0["state"]))
+        {
+            self.recover(who, sequence).await?;
+            return self.store_request(command, &bytes, false).await;
+        }
+        reply
+    }
+
+    async fn store_direct(&self, who: &str, command: &str, body: Value, probe: bool) -> Result<Json> {
+        let mut body = Json(body);
+        body.0["on_behalf_of"] = json!({"sender": who});
+        let bytes = Zeroizing::new(body.0.to_string());
+        drop(body);
+        self.store_request(command, &bytes, probe).await
+    }
+
+    async fn store_request(&self, command: &str, bytes: &str, probe: bool) -> Result<Json> {
+        let mut stalled = self.stalled.subscribe();
+        if !probe && *stalled.borrow_and_update() {
+            return Err(Error::unavailable());
+        }
+        let props = command == "secret.props.get";
+        if !props && self.require_store_binding && !self.store_binding.load(Ordering::Acquire) {
+            return Err(Error::failed("The login collection has not verified its broker unit."));
+        }
+        let result = tokio::select! {
+            biased;
+            _ = stalled.changed(), if !probe => return Err(Error::unavailable()),
+            result = self.broker("secret", command, bytes) => result,
+        };
+        if matches!(result, Err(Error::Timeout)) {
+            self.stalled.send_if_modified(|stalled| {
+                let was_stalled = std::mem::replace(stalled, true);
+                !was_stalled
+            });
+        }
+        let (rc, reply) = result?;
         if rc == 0 {
+            if props {
+                let binding = reply.0["broker_unit_binding"].as_bool() == Some(true);
+                self.store_binding.store(binding, Ordering::Release);
+                if self.require_store_binding && !binding {
+                    return Err(Error::failed("The login collection has not verified its broker unit."));
+                }
+            }
+            if probe && props {
+                self.stalled.send_if_modified(|stalled| std::mem::replace(stalled, false));
+            }
             return Ok(reply);
         }
         let hint = reply.0["hint"]
@@ -192,8 +261,33 @@ impl Face {
             Some("locked") => Error::IsLocked(hint.into()),
             Some("not_found") => Error::missing(),
             Some("prompt_unavailable") => Error::PromptUnavailable(hint.into()),
+            _ if recoverable(&reply.0["error"]) => Error::Recoverable(hint.into()),
             _ => Error::failed(hint),
         })
+    }
+
+    async fn recover(&self, who: &str, sequence: u64) -> Result<()> {
+        // One recovery owns unlock and its optional cancellation. Other
+        // callers re-use that result without holding the object registry.
+        let mut recovery = self.recovery.lock().await;
+        if let Some((failed, error)) = recovery.as_ref()
+            && failed.elapsed() < Duration::from_secs(3)
+        {
+            return Err(error.clone());
+        }
+        if sequence != self.recovered.load(Ordering::Acquire) && recovery.is_none() {
+            return Ok(());
+        }
+        let result = async {
+            let reply = self.store_direct(who, "secret.unlock", json!({}), false).await?;
+            if let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id)) {
+                self.store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), false).await?;
+            }
+            Ok(())
+        }.await;
+        *recovery = result.as_ref().err().map(|error: &Error| (Instant::now(), error.clone()));
+        self.recovered.fetch_add(1, Ordering::Release);
+        result
     }
 
     async fn health(&self, who: &str) -> Result<Json> {
@@ -203,7 +297,7 @@ impl Face {
             _ => {
                 // Even key_missing can return a readable table. An empty value
                 // read obtains the store's own fault hint without reading an item.
-                self.store(who, "secret.item.get", json!({"ids":[]}))
+                self.store_direct(who, "secret.item.get", json!({"ids":[]}), false)
                     .await?;
                 Err(Error::unavailable())
             }
@@ -258,8 +352,14 @@ async fn rpc(
         client.call_with_headers_raw_within(service, command, headers, body, TIMEOUT),
     )
     .await
-    .map_err(|_| Error::unavailable())?;
-    let (rc, bytes, _) = result.map_err(|_| Error::unavailable())?;
+    .map_err(|_| Error::Timeout)?;
+    let (rc, bytes, _) = result.map_err(|error| {
+        if matches!(error.downcast_ref::<bus::ClientError>(), Some(bus::ClientError::Timeout { .. })) {
+            Error::Timeout
+        } else {
+            Error::unavailable()
+        }
+    })?;
     let bytes = Zeroizing::new(bytes);
     let value = serde_json::from_str(&bytes).map_err(|_| Error::unavailable())?;
     Ok((rc, Json(value)))
@@ -279,7 +379,9 @@ fn ids(value: &Value) -> Result<Vec<String>> {
         .collect()
 }
 
-pub fn run(allow_unbound_test_broker: bool) -> anyhow::Result<()> {
+pub fn run(require_broker_unit: bool, allow_unbound_test_broker: bool) -> anyhow::Result<()> {
+    use anyhow::Context;
+    anyhow::ensure!(require_broker_unit != allow_unbound_test_broker, "select exactly one broker binding mode");
     let limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -290,6 +392,13 @@ pub fn run(allow_unbound_test_broker: bool) -> anyhow::Result<()> {
             && libc::setrlimit(libc::RLIMIT_CORE, &limit) == 0
     };
     anyhow::ensure!(protected, "could not make portald secrets non-dumpable");
+    let unit = if require_broker_unit {
+        Some(BrokerUnit::for_current_instance()
+            .context("--require-broker-unit cannot read the caller's cgroup v2 membership")?
+            .context("--require-broker-unit needs an instanced system service in the caller's cgroup v2 path")?)
+    } else {
+        None
+    };
     if allow_unbound_test_broker {
         eprintln!("portald-secrets: unbound test broker override enabled");
     }
@@ -297,5 +406,5 @@ pub fn run(allow_unbound_test_broker: bool) -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(lifecycle::run(allow_unbound_test_broker))
+        .block_on(lifecycle::run(unit))
 }

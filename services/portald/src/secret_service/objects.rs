@@ -33,6 +33,7 @@ pub(super) struct Objects {
     pub sessions: HashMap<OwnedObjectPath, Session>,
     pub prompts: HashMap<String, Pending>,
     pub serial: u64,
+    owners: HashMap<String, std::sync::Weak<AtomicBool>>,
 }
 
 // D-Bus (oayays). Keep the D-Bus owned bytes wrapped until serialization ends.
@@ -96,6 +97,22 @@ impl Cipher {
 }
 
 impl Objects {
+    pub fn track_owner(&mut self, who: &str) -> Arc<AtomicBool> {
+        self.owners.retain(|_, owner| owner.strong_count() != 0);
+        if let Some(owner) = self.owners.get(who).and_then(std::sync::Weak::upgrade) {
+            return owner;
+        }
+        let alive = Arc::new(AtomicBool::new(true));
+        self.owners.insert(who.to_owned(), Arc::downgrade(&alive));
+        alive
+    }
+
+    pub fn owner_left(&mut self, who: &str) {
+        if let Some(owner) = self.owners.remove(who).and_then(|owner| owner.upgrade()) {
+            owner.store(false, Ordering::Release);
+        }
+    }
+
     pub fn cipher(&self, who: &str, session: &OwnedObjectPath) -> Result<&Cipher> {
         self.sessions
             .get(session)
@@ -137,11 +154,10 @@ impl Objects {
         &mut self,
         face: &Arc<Face>,
         conn: &Connection,
-        who: &str,
+        previous: &BTreeSet<String>,
+        next: BTreeSet<String>,
     ) -> Result<()> {
-        let (unlocked, locked) = face.search(who, json!({})).await?;
-        let next: BTreeSet<_> = unlocked.into_iter().chain(locked).collect();
-        let missing: Vec<_> = self.items.difference(&next).cloned().collect();
+        let missing: Vec<_> = previous.difference(&next).cloned().collect();
         for id in missing {
             self.remove_item(conn, &id).await?;
         }
@@ -180,15 +196,12 @@ impl Objects {
     }
 
     pub async fn complete(
-        &mut self,
         conn: &Connection,
         id: &str,
+        pending: Pending,
         dismissed: bool,
         unlocked: Paths,
     ) -> Result<()> {
-        let Some(pending) = self.prompts.remove(id) else {
-            return Ok(());
-        };
         let p = prompt_path(id);
         let destination = UniqueName::try_from(pending.owner).map_err(|_| Error::invalid())?;
         let signal = conn
@@ -207,32 +220,28 @@ impl Objects {
         signal.and(remove.map(|_| ())).map_err(internal)
     }
 
+}
+
+impl Face {
     pub async fn dismiss_where(
-        &mut self,
-        face: &Face,
+        &self,
         conn: &Connection,
         predicate: impl Fn(&Pending) -> bool,
         cancel_remote: bool,
     ) {
-        let matching: Vec<_> = self
-            .prompts
-            .iter()
-            .filter(|(_, pending)| predicate(pending))
-            .map(|(id, pending)| (id.clone(), pending.owner.clone()))
-            .collect();
-        for (id, _) in &matching {
-            let _ = self.complete(conn, id, true, Vec::new()).await;
-        }
-        if cancel_remote {
-            // Bounded by the store's prompt limit. Completion does not wait for
-            // the server, including on a wedged disk or a transport outage.
-            futures_util::future::join_all(matching.into_iter().map(|(id, owner)| async move {
-                let _ = face
-                    .store(&owner, "secret.prompt.cancel", json!({"prompt":id}))
-                    .await;
-            }))
-            .await;
-        }
+        let matching = {
+            let mut objects = self.objects.lock().await;
+            let ids: Vec<_> = objects.prompts.iter().filter(|(_, p)| predicate(p))
+                .map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| objects.prompts.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
+        };
+        futures_util::future::join_all(matching.into_iter().map(|(id, pending)| async move {
+            let owner = pending.owner.clone();
+            let _ = Objects::complete(conn, &id, pending, true, Vec::new()).await;
+            if cancel_remote {
+                let _ = self.store_direct(&owner, "secret.prompt.cancel", json!({"prompt":id}), true).await;
+            }
+        })).await;
     }
 }
 
