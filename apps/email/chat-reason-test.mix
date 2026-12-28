@@ -236,6 +236,38 @@ answer({chatId:"c",lines:[line(1)],lastSeq:1,more:false})
 $m=$scene.model($s)
 check("no details",[$m.notice.initial,$m.show_blocked,$m.show_email],["Couldn’t refresh the chat.",false,false])
 check("and nothing is sent",$chat.blocked(current(),false,"Next"),"The chat isn’t loaded yet.")
+-- The page alone can know why.
+fn page_only($line)
+  global $s
+  $s=$chat.new(false)
+  go({kind:"open",account:"a",chatId:"c"})
+  answer({error_code:"CHAT_TRANSPORT"},10)
+  answer({chatId:"c",lines:[line(1),$line],lastSeq:2,more:false})
+  return $scene.model($s)
+end
+$m=page_only(line(2,"waiting",why("notAllowed")))
+check("the page knows of a refusal",[$m.notice.initial,$m.show_email,$chat.blocked(current(),false,"Next")],[$sentence,true,$sentence])
+$m=page_only(line(2,"waiting",why("away")))
+check("the page knows who is away",[$m.notice.initial,$m.show_email],["beta is away. Try again later or write an email.",true])
+-- The details come after all, with another answer.
+page_only(line(2))
+check("still without them",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"chat"})
+answer({chatId:"c",meta:{list:[row(2)]},pages:[]})
+check("with them",[$scene.model($s).show_notice,current().available],[false,true])
+-- The page failed as well, so the details alone are not enough.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+answer({error_code:"CHAT_TRANSPORT"},10)
+go({kind:"event",account:"a",chatId:"c",seq:2,what:"chat"})
+answer({chatId:"c",meta:{list:[row(2)]},pages:[]})
+check("the page is still missing",$scene.model($s).notice.initial,"Couldn’t load the chat.")
+-- The way back to the newest lines fails: the old ones are still on the screen.
+open_chat([line(1),line(2)])
+$s.panes[$s.active].loaded=false
+$s.panes[$s.active].note="Couldn’t load the chat."
+check("old lines are there",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
 -- A new chat has no details either, but there the server has said that it can’t reach the person.
 $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})

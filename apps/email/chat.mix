@@ -93,6 +93,19 @@ fn merge_lines($old,$fresh)
   end
   return sort_by(values($rows),fn($line)=$line.seq)
 end
+fn not_loaded($p)=contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)
+-- What a request didn’t bring: the details, a page, or an older one. The note stays until all of it has come.
+fn missed($p,$what,$note)
+  if not not_loaded($p) then $p.missing=[] end
+  $p.missing=unique(concat($p.missing ?? [],[$what]))
+  $p.note=$note
+  return $p
+end
+fn came($p,$what)
+  $p.missing=filter($p.missing ?? [],fn($old)=not contains($what,$old))
+  if len($p.missing)==0 and not_loaded($p) then $p.note="" end
+  return $p
+end
 fn meta($p,$row)
   $p.gone=$row==nil
   if $p.gone then
@@ -105,6 +118,7 @@ fn meta($p,$row)
   $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
+  $p=came($p,["details"])
   if $p.group then
     $p.self=filter($row.members,fn($m)=$m.me)[0] ?? $p.self
     if $row.left then
@@ -249,12 +263,14 @@ fn blocked($p,$enabled,$text)
   if $p.sendable==false then return "This account can’t send chats." end
   if $p.left then return $groups.left_note($p) end
   if $p.gone==true then return "This chat is no longer available." end
-  -- Only the details say whether the person can be reached.
-  if not $p.available and $p.id!=nil and $p.meta==nil then return "The chat isn’t loaded yet." end
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then
     $why=$reasons.note($p)
-    return if $why!="" then $why else $reasons.unreachable($reasons.cause($p)) end
+    if $why!="" then return $why end
+    $cause=$reasons.cause($p)
+    -- Without a line that waits, only the details say whether the person can be reached.
+    if $cause==nil and $p.id!=nil and $p.meta==nil then return "The chat isn’t loaded yet." end
+    return $reasons.unreachable($cause)
   end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
@@ -562,7 +578,6 @@ fn succeeded($p,$r,$q)
   end
   return $p
 end
-fn not_loaded($p)=contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)
 fn refused($p,$q,$code)
   if $q.purpose=="send" then
     $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","LEFT","FULL"],$code)
@@ -584,12 +599,11 @@ fn refused($p,$q,$code)
     $p.note="Couldn’t discard the line. Try again."
   elif $q.purpose=="sync" then
     $p.scan=nil
-    $p.older_failed=false
-    $p.note="Couldn’t refresh the chat."
+    $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
-    -- Only an older page is asked for again by scrolling. News that got lost stays lost.
-    $p.older_failed=contains(["before","fill"],$q.purpose) and ($p.older_failed==true or not not_loaded($p))
-    $p.note="Couldn’t load the chat."
+    -- Scrolling asks for an older page again. News that got lost takes a whole new page.
+    $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
+    $p=missed($p,$what,"Couldn’t load the chat.")
   end
   if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
   if $code=="ROUTE" and not $p.group then $p.available=false end
@@ -616,8 +630,8 @@ fn answer($p,$e)
     if $q.op=="lines" then
       $p.refusals=0
       -- An older page says nothing about what failed before it.
-      $whole=contains(["tail","around","sync"],$q.purpose) and $p.scan==nil
-      if ($whole or $p.older_failed==true) and $p.meta!=nil and not_loaded($p) then $p.note="" end
+      if contains(["tail","around","sync"],$q.purpose) and $p.scan==nil then $p=came($p,if $p.meta!=nil then ["page","older","details"] else ["page","older"] end)
+      elif contains(["before","fill"],$q.purpose) then $p=came($p,["older"]) end
     end
     return $p
   catch $invalid
