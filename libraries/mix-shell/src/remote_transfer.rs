@@ -20,7 +20,7 @@ const STALL: Duration = Duration::from_secs(15);
 const OVERLAP: u64 = 64 * 1024;
 
 fn checkpoint_interval() -> u64 {
-    std::env::var("MIX_REMOTE_CHECKPOINT_BYTES")
+    paths::env::setting(paths::env::REMOTE_CHECKPOINT_BYTES)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|&bytes| bytes > 0)

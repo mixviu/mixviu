@@ -243,7 +243,7 @@ end
             .env_remove("REMOTED_PROOF_FAKE_ROOT")
             .env_remove("REMOTED_PROOF_PLAIN")
             .env_remove("REMOTED_PROOF_LOSE_RENAME")
-            .env_remove("MIX_REMOTE_CHECKPOINT_BYTES")
+            .env_remove(paths::env::REMOTE_CHECKPOINT_BYTES)
             .env_remove("REMOTED_PROOF_REAL_FTPS")
             .env_remove("REMOTED_PROOF_REAL_SFTP")
             .stdout(Stdio::null())
@@ -256,7 +256,7 @@ end
         }
         if let Some(fault) = self.fault {
             cmd.env("REMOTED_PROOF_FAULT", fault).env(
-                "MIX_REMOTE_CHECKPOINT_BYTES",
+                paths::env::REMOTE_CHECKPOINT_BYTES,
                 if self.real_sftp.is_some() {
                     "131072"
                 } else {
