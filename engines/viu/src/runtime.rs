@@ -4290,28 +4290,61 @@ mod idle_tests {
     async fn shell_reregistered_listed_resends_modes() {
         // The compositor registered again inside noded's cap: both lists
         // read alike and only the field says so.
-        recovery_hint("noded", REGISTRY, registry_notice(Some(json!(["comp"])), false), false, true)
-            .await;
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!(["comp"])), false),
+            false,
+            true,
+        )
+        .await;
     }
     #[tokio::test]
     async fn shell_reregistered_unrelated_sends_comp_nothing() {
         // Another service arrived; the compositor is present and unchanged.
-        recovery_hint("noded", REGISTRY, registry_notice(Some(json!([])), true), false, false)
-            .await;
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!([])), true),
+            false,
+            false,
+        )
+        .await;
     }
     #[tokio::test]
     async fn shell_reregistered_absent_resends_modes() {
         // An older noded: every notice reads the compositor again, as before.
-        recovery_hint("noded", REGISTRY, registry_notice(None, true), false, true).await;
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(None, true),
+            false,
+            true,
+        )
+        .await;
     }
     #[tokio::test]
     async fn shell_reregistered_gap_resends_modes() {
         // A gap resends in full, whatever the field says.
-        recovery_hint("noded", REGISTRY, registry_notice(Some(json!([])), true), true, true).await;
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!([])), true),
+            true,
+            true,
+        )
+        .await;
     }
     #[tokio::test]
     async fn shell_comp_props_gap_resends_modes() {
-        recovery_hint("comp", "comp.props.changed", json!({"gap":true}), false, true).await;
+        recovery_hint(
+            "comp",
+            "comp.props.changed",
+            json!({"gap":true}),
+            false,
+            true,
+        )
+        .await;
     }
 
     #[tokio::test]

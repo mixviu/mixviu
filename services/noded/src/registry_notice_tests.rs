@@ -154,8 +154,10 @@ impl Fixture {
     async fn set(&mut self, name: &str, id: &str) {
         let (tx, rx) = mpsc::channel(1);
         self._live.push(rx);
-        let mut info = bus::ServiceInfo::default();
-        info.name = name.into();
+        let mut info = bus::ServiceInfo {
+            name: name.into(),
+            ..Default::default()
+        };
         info.meta.insert(
             "noded.registration_id".into(),
             serde_json::Value::String(id.into()),
