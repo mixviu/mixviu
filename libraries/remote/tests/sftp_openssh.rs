@@ -1576,7 +1576,7 @@ fn exercise(root: &Path) {
             "jump-target.example.org",
             CredentialKind::KeyFile,
         ),
-        ProviderError::Disconnected,
+        ProviderError::TrustInvalid,
     );
     fs::write(&cfg, checked_route).unwrap();
 
