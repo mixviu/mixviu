@@ -46,7 +46,8 @@ impl UnitNames {
         let Some(instance) = self.required_instance(name) else {
             return false;
         };
-        let (Some(TransportIdentity::LocalUnix { peer_pid, .. }), Some(pidfd)) = (transport, pidfd) else {
+        let (Some(TransportIdentity::LocalUnix { peer_pid, .. }), Some(pidfd)) = (transport, pidfd)
+        else {
             return true;
         };
         bus::unit_peer::verify_peer_unit(*peer_pid, pidfd, name, instance).is_err()
@@ -140,7 +141,8 @@ mod tests {
         let mut name = [0; 6];
         stream.read_exact(&mut name).unwrap();
         assert_eq!(&name, b"secret");
-        let error = bus::unit_peer::verify_peer_unit(connector.id(), fd, "secret", "5").unwrap_err();
+        let error =
+            bus::unit_peer::verify_peer_unit(connector.id(), fd, "secret", "5").unwrap_err();
         assert_eq!(error.to_string(), "original Unix peer has exited");
         let names = UnitNames::for_test("5");
         assert!(!names.refuses("portald", peer.transport.as_ref(), Some(fd)));

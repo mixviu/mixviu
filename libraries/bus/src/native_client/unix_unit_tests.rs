@@ -40,7 +40,10 @@ async fn inherited_listener_reports_the_process_that_called_listen() {
                     .await
                     .unwrap()
                     .unwrap();
-                stream.write_all(&std::process::id().to_ne_bytes()).await.unwrap();
+                stream
+                    .write_all(&std::process::id().to_ne_bytes())
+                    .await
+                    .unwrap();
             }
             return;
         }
@@ -69,7 +72,11 @@ async fn inherited_listener_reports_the_process_that_called_listen() {
     let endpoint = dir.0.join("passed.sock");
     let (mut control, child) = UnixStream::pair().unwrap();
     control.set_read_timeout(Some(LIMIT)).unwrap();
-    let mut listener = helper.env(ROLE, &endpoint).stdin(OwnedFd::from(child)).spawn().unwrap();
+    let mut listener = helper
+        .env(ROLE, &endpoint)
+        .stdin(OwnedFd::from(child))
+        .spawn()
+        .unwrap();
     let read_pid = |stream: &mut UnixStream| {
         let mut bytes = [0; 4];
         stream.read_exact(&mut bytes).unwrap();
@@ -127,10 +134,22 @@ async fn broker_unit_refuses_before_handshake_and_on_supervised_retries() {
         .await
         .err()
         .unwrap();
-    assert!(matches!(error.endpoint_cause(), ConnectError::ServerUnit { .. }));
+    assert!(matches!(
+        error.endpoint_cause(),
+        ConnectError::ServerUnit { .. }
+    ));
     let check_no_bytes = async || {
-        let (mut stream, _) = tokio::time::timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
-        assert_eq!(tokio::time::timeout(LIMIT, stream.read(&mut [0])).await.unwrap().unwrap(), 0);
+        let (mut stream, _) = tokio::time::timeout(LIMIT, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(LIMIT, stream.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
     };
     check_no_bytes().await;
 
@@ -141,7 +160,7 @@ async fn broker_unit_refuses_before_handshake_and_on_supervised_retries() {
         .start();
     for _ in 0..2 {
         check_no_bytes().await;
-        assert_eq!(*client.subscribe_state().borrow(), ConnState::Disconnected);
+        assert_eq!(client.state(), ConnState::Connecting);
         assert_eq!(client.connection_generation(), 0);
     }
     drop(client);

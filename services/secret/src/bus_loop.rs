@@ -42,7 +42,9 @@ pub fn run() -> anyhow::Result<()> {
             options.allow_unverified_tcp_fallback = false;
             service.broker_unit_binding = options.require_broker_unit_for_current_instance()?;
             if !service.broker_unit_binding {
-                eprintln!("secret: broker unit check unavailable outside an instanced system service");
+                eprintln!(
+                    "secret: broker unit check unavailable outside an instanced system service"
+                );
             }
             let client = SupervisedClient::connect_options(
                 "secret",

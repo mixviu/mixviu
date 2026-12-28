@@ -171,7 +171,13 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         assert!(refusal.contains("forbidden"));
         service.terminate().await;
         let mut log = String::new();
-        service.0.stderr.take().unwrap().read_to_string(&mut log).unwrap();
+        service
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
         assert!(log.contains("broker unit check unavailable"), "{log}");
     }
 }

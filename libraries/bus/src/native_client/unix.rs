@@ -168,7 +168,10 @@ impl std::fmt::Display for ConnectError {
             Self::Io(error) => return write!(f, "Unix endpoint I/O failed: {error}"),
             Self::Protocol(error) => return write!(f, "broker connection setup failed: {error:#}"),
             Self::ServerUnit { instance, error } => {
-                return write!(f, "Unix listener must be in noded@{instance}.service: {error}");
+                return write!(
+                    f,
+                    "Unix listener must be in noded@{instance}.service: {error}"
+                );
             }
             _ => {}
         }

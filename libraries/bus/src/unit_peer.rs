@@ -16,7 +16,9 @@ pub fn current_instance(service: Option<&str>) -> io::Result<Option<String>> {
 
 fn instance<'a>(text: &'a str, service: Option<&str>) -> Option<&'a str> {
     let path = text.split('\n').find_map(|line| line.strip_prefix("0::"))?;
-    let (slice, unit) = path.strip_prefix("/system.slice/system-")?.split_once('/')?;
+    let (slice, unit) = path
+        .strip_prefix("/system.slice/system-")?
+        .split_once('/')?;
     let (name, instance) = unit.strip_suffix(".service")?.split_once('@')?;
     // Systemd escapes '-' again in the per-template slice. Compare the
     // entire path, including the template's slice, excluding child cgroups.
@@ -49,7 +51,9 @@ pub fn peer_pidfd(socket: &impl AsFd) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     if fd < 0 {
-        return Err(io::Error::other("SO_PEERPIDFD returned an invalid descriptor"));
+        return Err(io::Error::other(
+            "SO_PEERPIDFD returned an invalid descriptor",
+        ));
     }
     // SAFETY: successful SO_PEERPIDFD transfers a fresh descriptor to us.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -82,7 +86,10 @@ pub fn verify_peer_unit(
         _ => return Err(io::Error::other("original Unix peer has exited")),
     }
     if instance(&text?, Some(service)) != Some(required) {
-        return Err(io::Error::new(ErrorKind::PermissionDenied, "peer cgroup does not match"));
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "peer cgroup does not match",
+        ));
     }
     Ok(())
 }
@@ -95,8 +102,14 @@ mod tests {
     fn matches_only_exact_system_template_paths() {
         for (name, path) in [
             ("noded", "/system.slice/system-noded.slice/noded@5.service"),
-            ("secret", "/system.slice/system-secret.slice/secret@5.service"),
-            ("portald-secrets", r"/system.slice/system-portald\x2dsecrets.slice/portald-secrets@5.service"),
+            (
+                "secret",
+                "/system.slice/system-secret.slice/secret@5.service",
+            ),
+            (
+                "portald-secrets",
+                r"/system.slice/system-portald\x2dsecrets.slice/portald-secrets@5.service",
+            ),
         ] {
             let text = format!("1:cpu:/legacy\n0::{path}\n");
             assert_eq!(instance(&text, Some(name)), Some("5"));
