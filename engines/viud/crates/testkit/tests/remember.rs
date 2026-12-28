@@ -150,9 +150,8 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     // The place comes back as it was; the area it is measured against is the
     // new output's, so the record as a whole is not the old one.
     let place_of = |id| {
-        host.comp
-            .float_geometry(id)
-            .map(|saved| (saved.location, saved.size, saved.output))
+        let saved = host.comp.float_geometry(id)?;
+        Some((saved.location, saved.size, saved.output))
     };
     for (id, before) in [(left, left_float), (right, right_float)] {
         let after = place_of(id).unwrap();
@@ -161,10 +160,8 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
             (before.location, before.size, before.output.as_str())
         );
     }
-    assert_eq!(
-        host.comp.float_geometry(left).map(|saved| saved.usable),
-        Some(host.space.state.output_geometry(&host.output))
-    );
+    let bounds = host.space.state.output_geometry(&host.output);
+    assert_eq!(place_of(left).unwrap().usable, Some(bounds));
     geometry::refresh_usable(
         &mut host.comp,
         &mut host.space.state,

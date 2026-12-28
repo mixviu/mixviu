@@ -639,7 +639,8 @@ fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clea
     assert!(fullscreen(&mut desk, &window, true));
     desk.reserve("top", 40);
     assert!(scale_pinned(&mut desk, &[("left", 250)]));
-    assert_eq!(window.fullscreen().unwrap().restore_loc, (1536 - 340, 4).into());
+    let record = window.fullscreen().unwrap();
+    assert_eq!(record.restore_loc, (1536 - 340, 4).into());
     assert!(fullscreen(&mut desk, &window, false));
     assert_eq!(
         rect(&desk, &window),
@@ -656,7 +657,8 @@ fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clea
     assert_eq!(desk.at(&window), (3840, 0));
     desk.reserve("top", 40);
     desk.unplug(&right);
-    assert_eq!(window.fullscreen().unwrap().restore_loc, (200, 4).into());
+    let record = window.fullscreen().unwrap();
+    assert_eq!(record.restore_loc, (200, 4).into());
     assert!(fullscreen(&mut desk, &window, false));
     assert_eq!(
         rect(&desk, &window),

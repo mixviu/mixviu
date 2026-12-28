@@ -111,7 +111,9 @@ pub fn fullscreen_set_in_space(
         // over whatever a covered title bar still waits for.
         let usable = id.and_then(|id| {
             let (output, today) = crate::comp::geometry::target(comp, space, id, window)?;
-            Some(crate::comp::geometry::restore_bounds(comp, id, &output, today))
+            Some(crate::comp::geometry::restore_bounds(
+                comp, id, &output, today,
+            ))
         });
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: current_loc,
