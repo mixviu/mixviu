@@ -1979,6 +1979,9 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            if route.map_or(node, |(_, list, _)| list).ports.contains_key("on_click") {
+                                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes)));
+                            }
                             if hit.has_focus() && hit.enabled() {
                                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                                 let radius = num(node, "radius").unwrap_or(chrome.style.field_radius as f32);
@@ -3719,6 +3722,45 @@ mod scene_button_tests {
     }
 
     #[test]
+    fn a_clickable_row_is_a_button_named_by_its_text_or_its_tip() {
+        let mut view = SceneView::new(concat!(
+            "---\nscene: 1\nname: row-test\ncitizen: test\n---\n```mix\n{",
+            "root:{widget:\"column\",children:[\"seven\",\"nested\",\"tip\",\"plain\"]},",
+            "seven:{widget:\"row\",on_click:\"test.key\",children:[\"seven_t\"]},",
+            "seven_t:{widget:\"text\",text:\"7\"},",
+            "nested:{widget:\"row\",on_click:\"test.open\",children:[\"stack\"]},",
+            "stack:{widget:\"column\",children:[\"title\",\"gone\",\"when\"]},",
+            "title:{widget:\"text\",text:\"Backup\"},",
+            "gone:{widget:\"text\",text:\"Hidden\",hidden:true},",
+            "when:{widget:\"text\",text:\"\",spans:[{text:\"today\"}]},",
+            "tip:{widget:\"row\",height:20,width:20,on_click:\"test.sound\",tooltip:{title:\"Sound\"},children:[]},",
+            "plain:{widget:\"row\",on_hover:\"test.hover\",children:[\"plain_t\"]},",
+            "plain_t:{widget:\"text\",text:\"Only text\"}",
+            "}\n```\n"
+        ))
+        .unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut buttons = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                assert!(view.show(ui).is_empty());
+            });
+            let update = output.platform_output.accesskit_update.take().unwrap();
+            output.textures_delta.clear();
+            buttons = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .map(|(_, node)| node.label().unwrap_or("no name").to_owned())
+                .collect();
+        }
+        buttons.sort();
+        assert_eq!(buttons, ["7", "Backup today", "Sound"]);
+    }
+
+    #[test]
     fn disabled_scene_button_cannot_activate_through_widget_inline() {
         for enabled in [false, true] {
             let ctx = egui::Context::default();
@@ -4084,6 +4126,47 @@ fn column_children<'a>(
     children(node)
         .filter_map(|id| nodes.get(id).map(|child| (id, child)))
         .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
+}
+
+/// What a clickable row or column is called: the text drawn in it, else the
+/// title of its hover tip, as when it shows only an icon. A control inside it
+/// has a name of its own.
+fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>) -> String {
+    fn collect<'a>(
+        node: &'a Node,
+        nodes: &'a BTreeMap<String, Node>,
+        depth: usize,
+        words: &mut Vec<&'a str>,
+    ) {
+        for (_, child) in column_children(node, nodes) {
+            match child.family.as_str() {
+                "text" => match child.ports.get("spans").and_then(Value::as_array) {
+                    Some(spans) => words.extend(spans.iter().filter_map(|s| s["text"].as_str())),
+                    None => words.push(text(child, "text")),
+                },
+                "row" | "column" if depth < 16 && !child.ports.contains_key("on_click") => {
+                    collect(child, nodes, depth + 1, words);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut words = Vec::new();
+    collect(node, nodes, 0, &mut words);
+    let name = words
+        .iter()
+        .map(|word| word.trim())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !name.is_empty() {
+        return name;
+    }
+    ["tooltip", "tip"]
+        .iter()
+        .find_map(|port| node.ports.get(*port)?["title"].as_str())
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn grows(node: &Node) -> bool {
