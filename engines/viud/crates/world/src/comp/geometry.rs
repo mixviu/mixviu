@@ -584,7 +584,13 @@ fn transition(
         // buffer. Leave the geometry absent so drag-away uses the default.
         if size.w > 0 && size.h > 0 {
             // The record takes over whatever a covered title bar waits for.
-            let usable = restore_bounds(comp, id, &output, area);
+            // A place from the full-screen record keeps the area it was
+            // measured in.
+            let waiting = restore_bounds(comp, id, &output, area);
+            let usable = window
+                .fullscreen()
+                .and_then(|restore| restore.usable)
+                .unwrap_or(waiting);
             comp.save_float_geometry(
                 id,
                 FloatGeometry {
