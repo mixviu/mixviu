@@ -972,7 +972,8 @@ fn upload(
     if observe(Stamp::file(file)) != *source || local_stat(&handles.local) != *source {
         return Err(ProviderError::SourceChanged.into());
     }
-    if source["size"] != written.bytes.to_string() {
+    let expected = source["size"].as_str().and_then(|size| size.parse::<u64>().ok());
+    if expected != Some(written.bytes) {
         return Err(ProviderError::Integrity.into());
     }
     Ok(
