@@ -275,7 +275,7 @@ async fn fake_provider_bus_round_trip() {
     assert_eq!(event.command, "remote.op");
     let data: Value = serde_json::from_str(&event.body).unwrap();
     assert_eq!(data["site_id"], site["site_id"]);
-    assert!(data["result"].is_null());
+    assert!(!data.as_object().unwrap().contains_key("result"));
     assert!(!event.body.contains("files.example.org"));
 
     let open = execute(
@@ -287,6 +287,11 @@ async fn fake_provider_bus_round_trip() {
     )
     .await;
     assert_eq!(wait_op(client, &open, true).await["state"], "waiting");
+    assert_eq!(
+        call(other.client(), "challenge.get", json!({"op_id":open["op_id"]}))
+            .await.1["error_code"],
+        "FORBIDDEN"
+    );
     let question = execute(client, "challenge.get", json!({"op_id":open["op_id"]})).await;
     assert_eq!(question["details"]["identity_kind"], "certificate_pin");
     let approve =
@@ -301,6 +306,12 @@ async fn fake_provider_bus_round_trip() {
     assert_eq!(execute(client, "trust.answer", approve).await, answer);
     let ready = wait_op(client, &open, false).await;
     assert_eq!(ready["result"]["effective_caps"]["no_clobber_rename"], true);
+    assert_eq!(
+        call(client, "trust.answer", json!({
+            "request_id":req(),"challenge_id":question["challenge_id"],"decision":"accept"
+        })).await.1["error_code"],
+        "CHALLENGE_EXPIRED"
+    );
     let session = &ready["result"]["session_id"];
     let mkdir = execute(
         client,
@@ -317,8 +328,8 @@ async fn fake_provider_bus_round_trip() {
         "session_id":session,"location":location(&site,json!({"utf8":"/video"})),
         "cursor":null,"limit":1,"pane_generation":7
     });
-    let first = execute(client, "list", page.clone()).await;
     let start = Instant::now();
+    let first = execute(client, "list", page.clone()).await;
     let running = execute(other.client(), "op.get", json!({"op_id":first["op_id"]})).await;
     assert_eq!(running["state"], "running");
     assert!(start.elapsed() < Duration::from_millis(350));
@@ -389,7 +400,7 @@ async fn fake_provider_bus_round_trip() {
         true
     );
 
-    let history = raw(client, "remote.history", json!({})).await.unwrap();
+    let history = raw(client, "remote.history", json!({"limit": 1000})).await.unwrap();
     assert_eq!(history.0, 0, "{}", history.1);
     assert!(
         history.1["rows"]
@@ -421,6 +432,12 @@ async fn fake_provider_bus_round_trip() {
         execute(client, "sites.list", json!({"cursor":null,"limit":1})).await["sites"][0]["label"],
         "Fixture site"
     );
+    let interrupted = execute(
+        client,
+        "list",
+        json!({"session_id":session,"location":location(&site,json!({"utf8":"/video"})),
+            "cursor":null,"limit":10,"pane_generation":7}),
+    ).await;
     let disconnect = execute(
         client,
         "disconnect",
@@ -431,6 +448,7 @@ async fn fake_provider_bus_round_trip() {
         wait_op(client, &disconnect, false).await["result"]["disconnected"],
         true
     );
+    assert_eq!(wait_op(client, &interrupted, false).await["state"], "cancelled");
     fs::remove_file(root.join("history")).unwrap();
     fs::rename(root.join("saved-history"), root.join("history")).unwrap();
     assert_eq!(execute(client, "sites.edit", edit).await["rev"], 2);
@@ -472,7 +490,7 @@ async fn fake_provider_bus_round_trip() {
             "challenge_id":question["challenge_id"],"decision":"accepted","site_rev":3
         }})
     );
-    let replay = raw(client, "remote.history", json!({})).await.unwrap().1;
+    let replay = raw(client, "remote.history", json!({"limit": 1000})).await.unwrap().1;
     assert!(
         replay["rows"]
             .as_array()

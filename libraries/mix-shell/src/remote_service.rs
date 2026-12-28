@@ -899,4 +899,57 @@ mod tests {
         assert_eq!(credentials.0.reads.load(Relaxed), 0);
         assert!(native.sessions.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn measures_first_and_full_pages_of_ten_thousand_entries() {
+        let (native, _, _) = fixture();
+        dispatch(&native, json!({
+            "op": "connect", "challenge": "challenge", "session": "session",
+            "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                "port": 21, "user": "viewer", "kind": "password",
+                "profile_ref": null, "pin": null, "review": false}
+        })).unwrap();
+        dispatch(
+            &native,
+            json!({"op": "answer", "challenge": "challenge", "accept": true}),
+        )
+        .unwrap();
+        let step = Step {
+            deadline: Instant::now() + Duration::from_secs(10),
+            cancelled: &|| false,
+        };
+        native
+            .with_session("session", &step, |session, step| {
+                let root = BytePath::new(b"/sample".to_vec())?;
+                session.mkdir(&root, step)?;
+                for i in 0..10_000 {
+                    let path = BytePath::new(format!("/sample/entry-{i:05}").into_bytes())?;
+                    session.mkdir(&path, step)?;
+                }
+                Ok(Json::Null)
+            })
+            .unwrap();
+        let start = Instant::now();
+        let mut cursor = Json::Null;
+        let mut count = 0;
+        let mut first = Duration::ZERO;
+        for page in 0..50 {
+            let result = dispatch(
+                &native,
+                json!({
+                    "op": "list", "session": "session", "path": {"utf8": "/sample"},
+                    "cursor": cursor, "next": page.to_string(), "limit": 200, "pane_generation": 1,
+                }),
+            )
+            .unwrap();
+            if page == 0 {
+                first = start.elapsed();
+            }
+            count += result["entries"].as_array().unwrap().len();
+            cursor = result["next"].clone();
+        }
+        assert_eq!(count, 10_000);
+        assert!(cursor.is_null());
+        eprintln!("10,000 metadata entries: first page {first:?}, full listing {:?}", start.elapsed());
+    }
 }

@@ -91,6 +91,7 @@ fn change_site($state, $id, $params)
       for $session in keys($state.sessions)
         if $state.sessions[$session].site_id == $site.site_id then
           $state.sessions[$session].rev = $site.rev
+          $state.sessions[$session].result.site_rev = $site.rev
         end
       end
     end
@@ -234,7 +235,10 @@ fn answer($state, $id, $p, $connection)
   $result = {challenge_id: $p.challenge_id, decision: $decision}
   if $review then
     $state.questions = delete($state.questions, $p.challenge_id)
-    if $accept then $result = merge($result, {site_rev: $site.rev, requeued: 0}) end
+    if $accept then
+      $state = $s.retire_site($state, $site.site_id)
+      $result = merge($result, {site_rev: $site.rev, requeued: 0})
+    end
     $state = $s.finish($state, $connect, {session_id: nil, review: {
       challenge_id: $p.challenge_id, decision: if $accept then "accepted" else "declined" end,
       site_rev: $site.rev

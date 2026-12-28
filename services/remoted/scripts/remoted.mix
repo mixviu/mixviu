@@ -99,6 +99,9 @@ on remote.execute
     elif not $contract.matches_args($args.params, $row.schema, $row.schema["$" .. "defs"] ?? {}) then
       note_call($state, $row.id, "refused", "ARGUMENT")
       refusal("ARGUMENT", "Invalid action arguments.")
+    elif $row.id == "queue.add" and byte_length(json_encode($args.params.entries)) > 262144 then
+      note_call($state, $row.id, "refused", "ARGUMENT")
+      refusal("ARGUMENT", "The entries exceed the queue request budget.")
     elif starts_with($row.id, "queue.") or $row.id == "overwrite.answer" then
       note_call($state, $row.id, "refused", "UNSUPPORTED")
       refusal("UNSUPPORTED", $row.reason)
