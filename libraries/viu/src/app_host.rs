@@ -2333,7 +2333,12 @@ impl Host {
                     .expect("validated overlay");
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
-                    self.dispatch(command.into(), intent.encode(), input_headers.clone(), None);
+                    self.dispatch(
+                        command.into(),
+                        widget.encode_intent(&intent, &self.model),
+                        input_headers.clone(),
+                        None,
+                    );
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());

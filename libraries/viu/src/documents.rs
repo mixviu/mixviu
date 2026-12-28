@@ -818,6 +818,7 @@ impl Documents {
         selection: Option<[usize; 2]>,
         events: &mut Vec<crate::widgets::Intent>,
         focus: &mut Focus,
+        context_changed: bool,
     ) -> egui::Response {
         let Some(key) = value["document"].as_str() else {
             return ui.colored_label(egui::Color32::RED, "missing document handle");
@@ -829,6 +830,32 @@ impl Documents {
         let Some(doc) = documents.get_mut(key) else {
             return ui.colored_label(egui::Color32::RED, "unknown document handle");
         };
+        let origin_key = ui.make_persistent_id((&widget.id, "document-input-origin"));
+        if context_changed && !ui.is_sizing_pass() {
+            let end = doc.mirror.text().len();
+            doc.model.sel = Selection {
+                anchor: end,
+                head: end,
+            };
+            doc.model.preferred_cells = None;
+            doc.model.composition = None;
+            doc.model.scroll = editor_model::model::Scroll {
+                first_line: doc.mirror.text().line_count(),
+                ..Default::default()
+            };
+            ui.data_mut(|data| {
+                if widget.properties["context"].is_string() {
+                    let origin = format!("human:{}", ids.next_tagged("viu"));
+                    data.insert_temp(origin_key, origin);
+                } else {
+                    data.remove::<String>(origin_key);
+                }
+            });
+        }
+        let mut intent = Intent::ui(doc.identity);
+        if let Some(origin) = ui.data(|data| data.get_temp::<String>(origin_key)) {
+            intent.origin = origin.parse().expect("generated document origin");
+        }
         let before = doc.state(key);
         if let Some([start, end]) = selection {
             doc.model.sel = Selection {
@@ -878,7 +905,7 @@ impl Documents {
         for event in out.events {
             match event {
                 Event::Command(c) => {
-                    if let Err(e) = doc.command(c, &view, ids, Intent::ui(doc.identity)) {
+                    if let Err(e) = doc.command(c, &view, ids, intent.clone()) {
                         doc.notices.push(e);
                     }
                 }
@@ -890,7 +917,7 @@ impl Documents {
                     } else {
                         ServerOp::Redo { lane: LaneArg::Own }
                     };
-                    let (step, _) = doc.mirror.server_op(op, Intent::ui(doc.identity), ids);
+                    let (step, _) = doc.mirror.server_op(op, intent.clone(), ids);
                     doc.step(step);
                 }
                 Event::Layout(l) => doc.layout = l,
