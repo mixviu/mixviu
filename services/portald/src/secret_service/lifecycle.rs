@@ -95,7 +95,11 @@ impl Status {
 fn registry_changed(body: &str) -> bool {
     serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|body| body["path"].as_str().map(|path| path.starts_with("services.")))
+        .and_then(|body| {
+            body["path"]
+                .as_str()
+                .map(|path| path.starts_with("services."))
+        })
         .unwrap_or(true)
 }
 
@@ -220,11 +224,7 @@ async fn refresh(
     if status.registration.is_none() {
         return Err(Error::unavailable());
     }
-    if !compare
-        && !invalidate
-        && !*face.stalled.borrow()
-        && status.resting()
-    {
+    if !compare && !invalidate && !*face.stalled.borrow() && status.resting() {
         return Ok(status
             .snapshot
             .as_ref()
