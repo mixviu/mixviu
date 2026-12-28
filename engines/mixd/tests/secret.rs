@@ -136,7 +136,10 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         }
         let batch = json!({"ids":[id]});
         if expected == "unsafe_permissions" {
-            assert_eq!(login.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                login.metadata().unwrap().permissions().mode() & 0o777,
+                0o640
+            );
             fs::set_permissions(&login, fs::Permissions::from_mode(0o600)).unwrap();
             app.call("secret", "secret.unlock", batch.clone())
                 .await

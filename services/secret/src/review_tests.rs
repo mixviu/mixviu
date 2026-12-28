@@ -57,7 +57,11 @@ fn startup_faults_refuse_writes_and_unlock_reloads_both_files() {
         let before = snapshot();
         assert_eq!(call(&mut s, "secret.props.get", json!({}))["state"], state);
         for verb in ["secret.item.create", "secret.item.get", "secret.unlock"] {
-            let code = if state == "damaged" { "tampered" } else { state };
+            let code = if state == "damaged" {
+                "tampered"
+            } else {
+                state
+            };
             let (_, reply) = s.handle(&local("app"), verb, &body());
             assert_eq!(reply["error"], code);
             if state == "unsafe_permissions" {
@@ -186,7 +190,10 @@ async fn retirement_sync_failure_is_fatal_and_reports_commit() {
             check();
         }
         assert!(s.fatal() && s.open.is_none());
-        assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::DirectorySync));
+        assert_eq!(
+            s.unlock_passphrase(pass(1)).await,
+            Err(Error::DirectorySync)
+        );
         assert!(!dir.join("keys/login.key").exists());
         drop(s);
         let mut s = load(dir);
