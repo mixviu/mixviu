@@ -984,7 +984,9 @@ async fn a_policy_that_is_not_enforced_is_recorded_as_not_allowed() -> Result<()
             |r| r.get(0),
         )?)
     };
-    let said = until(async || Ok(a.nodes().await?["reason"] == "notAllowed")).await;
+    // The state is stored first, then its row.
+    let said =
+        until(async || Ok(a.nodes().await?["reason"] == "notAllowed" && noted()? > 0)).await;
     anyhow::ensure!(said.is_ok(), "maild.nodes says {}", a.nodes().await?);
     assert_eq!(a.nodes().await?["outgoing"], false);
     assert_eq!(noted()?, 1);
@@ -1001,12 +1003,17 @@ async fn a_call_cut_by_an_unreadable_setting_is_later_and_records_nothing() -> R
             .query_row("SELECT count(*) FROM chat_peer_history", [], |r| r.get(0))?)
     };
     let before = (a.nodes().await?, rows()?);
-    // The call waits before its second look at the setting.
+    // The call is noted, then waits before its second look at the setting.
     let fault = a.root.join("settings-unreadable");
     fs::write(a.root.join("delay-line"), "")?;
+    fs::write(a.root.join("trace-calls"), "")?;
     let line = say(&id, "cut by the setting");
     let (sent, set) = tokio::join!(a.send("a", &line), async {
-        sleep(Duration::from_millis(300)).await;
+        until(async || {
+            Ok(fs::read_to_string(a.root.join("calls"))
+                .is_ok_and(|calls| calls.contains("maild.peer.line")))
+        })
+        .await?;
         fs::write(&fault, "")?;
         rule(&a, "mesh").await?;
         Ok::<(), anyhow::Error>(())
