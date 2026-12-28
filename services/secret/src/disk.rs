@@ -134,9 +134,24 @@ fn opens_archive(mut file: impl Read, key: &Key) -> Result<bool> {
         return Ok(false);
     }
     let mut bytes = prefix.to_vec();
-    file.take((MAX + 1 - prefix.len()) as u64).read_to_end(&mut bytes)?;
+    file.take((MAX + 1 - prefix.len()) as u64)
+        .read_to_end(&mut bytes)?;
     Image::parse(bytes)?.unlock(key)?;
     Ok(true)
+}
+
+#[test]
+fn archive_collision_keeps_both_keys_and_allows_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = Disk::new(tmp.path().join("store"), tmp.path().join("keys")).unwrap();
+    let key = disk.initial_key().unwrap();
+    let path = disk.key_dir.join("login.key.lost-1");
+    fs::write(&path, [1; 32]).unwrap();
+    assert_eq!(disk.archive_key(&path), Err(Error::Busy));
+    assert!(fs::read(&path).unwrap() == [1; 32]);
+    assert!(disk.key_read().unwrap() == key);
+    disk.archive_key(&disk.spare_key_path().unwrap()).unwrap();
+    assert!(!disk.key().exists());
 }
 
 #[test]
@@ -274,7 +289,8 @@ impl Disk {
         // An interrupted reset may have missed the collection directory sync.
         sync_rename(&self.login())?;
         checkpoint();
-        archive(&self.key(), path, true)
+        // No rename has yet committed in this cleanup. A refused move is retryable.
+        archive(&self.key(), path, false)
     }
     fn spare_key_path(&self) -> Result<PathBuf> {
         let mut stamp = datetime::Utc::now().timestamp_millis();

@@ -77,7 +77,12 @@ fn unreadable_key_or_uncertain_archive_preserves_spare() {
         let original = fs::read(&key).unwrap();
         disk.key_remove().unwrap();
         assert!(!key.exists() && !disk.key_dir.join("login.key.lost-1").exists());
-        let spare = fs::read_dir(&disk.key_dir).unwrap().next().unwrap().unwrap().path();
+        let spare = fs::read_dir(&disk.key_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         assert!(fs::read(spare).unwrap() == original);
     }
 }
@@ -115,6 +120,9 @@ async fn archive_failure_preserves_commits_and_refuses_disable() {
     s.lock();
     disk::FAIL_SYNC_AT.with(|n| n.set(1));
     s.unlock_passphrase(pass(1)).await.unwrap();
+    assert!(s.items().unwrap().contains_key(&id));
+    disk::FAIL_REMOVE.with(|f| f.set(true));
+    assert_eq!(s.change_protection(None).await, Err(Error::Io));
     assert!(s.items().unwrap().contains_key(&id));
     disk::FAIL_SYNC_AT.with(|n| n.set(1));
     assert_eq!(s.change_protection(None).await, Err(Error::DirectorySync));

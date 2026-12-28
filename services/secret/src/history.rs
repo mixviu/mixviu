@@ -172,7 +172,10 @@ fn vanished_segment_does_not_interrupt_pruning() {
     let mut h = History::new(temp.path().join("history"));
     let old = h.dir.join("a.jsonl");
     let gone = h.dir.join("z.jsonl");
-    disk::private(&old, true).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    disk::private(&old, true)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     disk::private(&gone, true).unwrap();
     let files = h.files().unwrap();
     fs::remove_file(gone).unwrap();

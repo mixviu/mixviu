@@ -184,8 +184,20 @@ async fn damaged_archive_recovers_with_saved_key_and_undamaged_copy() {
     live.change_protection(Some(pass(1))).await.unwrap();
     drop(live);
     assert!(!key.exists());
-    let spare = fs::read_dir(dir.join("keys")).unwrap().next().unwrap().unwrap().path();
-    assert!(spare.file_name().unwrap().to_str().unwrap().starts_with("login.key.lost-"));
+    let spare = fs::read_dir(dir.join("keys"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(
+        spare
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("login.key.lost-")
+    );
     assert_ne!(spare, dir.join(format!("keys/login.key.lost-{stamp}")));
     assert!(fs::read(&spare).unwrap() == original);
     fs::write(&lost, backup).unwrap();

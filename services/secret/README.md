@@ -4,7 +4,7 @@ The optional user unit `secret@.service` runs `mixd run secret`. It is disabled 
 
 ## What is protected
 
-The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key causes `key_missing` and stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
+The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key causes `key_missing` and stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). Incorrect key directory permissions give `unsafe_permissions`. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
 
@@ -43,6 +43,16 @@ History under `<Var>/secret/history` retains operator metadata for up to 30 days
 
 ## Storage
 
-Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure after rename or an incomplete reset locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup. Turning the passphrase off removes any obsolete key before installing the fresh one.
+### Archived keys
+
+`<Etc>/secret-key/login.key.lost-*` files are recovery keys. Keep them private. Before removing an obsolete key, the service checks unpaired `login.mx.lost-*` files. It skips passphrase archives after reading the header. If the key opens an archive, the service saves it with that archive's timestamp. If several copies use the same key, only the first match gets a matching name.
+
+If a key or archive is unreadable, or a key-file archive has no verified match, the service keeps the key under a fresh timestamp. A different timestamp does not rule out a match. A saved key cannot open newer stores created by a protection change.
+
+**Delete a saved key only when every archive and backup that might need it has been discarded or you have verified another working copy of the key.** Losing the last copy can make recovery impossible.
+
+### Writes
+
+Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure during a store write or an incomplete reset locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup. Turning the passphrase off requires cleanup to succeed before installing the fresh key.
 
 Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before removing the key. Disabling it commits the new key first.
