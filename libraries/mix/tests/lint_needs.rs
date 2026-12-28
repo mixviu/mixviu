@@ -448,7 +448,11 @@ fn a_top_level_call_finds_the_function_before_the_variable() {
     // Run or `require()`d, a file calls its own variable from its top level
     // only when no function has the name.
     let sources = [
-        ("make.mix", "fn make() = fn() = env(\"HOME\")\n$make = make()\nmake()\n", ""),
+        (
+            "make.mix",
+            "fn make() = fn() = env(\"HOME\")\n$make = make()\nmake()\n",
+            "",
+        ),
         ("sum.mix", "$sum = fn($l) = env(\"HOME\")\nsum([1])\n", ""),
         ("only.mix", "$only = fn() = env(\"HOME\")\nonly()\n", "env"),
     ];
