@@ -382,9 +382,9 @@ fn open_local_file($request)
     -- Name the application that would do: a person reads this, not the hint.
     $message = "No usable default application is configured for " .. $mime .. "."
     if $usable != nil then
-      $message = $a.find_app($apps, $usable).name .. " can open this file, but no default application is set for " .. $wanted .. "."
+      $message = $a.find_app($apps, $usable).name .. " can open this, but no usable default application is set for " .. $wanted .. "."
     elif len($candidates) == 0 then
-      $message = "No installed application can open this file (" .. $mime .. ")."
+      $message = "No installed application can open this (" .. $mime .. ")."
     end
     $r = file_open_error("no_default", $message, "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
