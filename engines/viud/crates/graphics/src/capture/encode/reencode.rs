@@ -295,12 +295,19 @@ fn start_detached(
     };
     if let Err(e) = builder.name("viud-reencode".into()).spawn(encode) {
         let (temp, target) = fallback;
-        warn!(
-            "Cannot start re-encode ({e}), saving lossless to {}. If saving fails, recover {}",
-            target.display(),
-            temp.display()
-        );
-        save_fallback(&temp, &target);
+        // This is the compositor's thread: a move is instant, but a copy to another
+        // disk would stop the desk. So the capture stays where it is in that case.
+        match std::fs::rename(&temp, &target) {
+            Ok(()) => warn!(
+                "Cannot start re-encode ({e}), saved lossless to {}",
+                target.display()
+            ),
+            Err(not_moved) => warn!(
+                "Cannot start re-encode ({e}). The lossless capture is kept at {}, as it could not be moved to {} ({not_moved})",
+                temp.display(),
+                target.display()
+            ),
+        }
     }
 }
 
@@ -324,7 +331,13 @@ fn detached_thread_start_saves_lossless() {
     let builder = std::thread::Builder::new().stack_size(1 << 60);
     let codec = OptimizedCodec::H264;
     start_detached(temp, target.clone(), codec, false, String::new(), builder);
-    assert_eq!(std::fs::read(target).unwrap(), b"original");
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    // A capture that can't be moved stays where it is, and nothing is copied.
+    let nowhere = root.join("missing/output");
+    let builder = std::thread::Builder::new().stack_size(1 << 60);
+    start_detached(target.clone(), nowhere.clone(), codec, false, String::new(), builder);
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    assert!(!nowhere.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
