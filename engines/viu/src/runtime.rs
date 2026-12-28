@@ -4147,7 +4147,11 @@ mod idle_tests {
         comp_failure_backoff("comp.panel.mode").await;
     }
 
-    async fn recovery_hint(kind: &str) {
+    /// One `props.changed` delivery from `owner` on `topic` with `body`, to
+    /// a shell whose compositor is registered and in step. `gap` adds the
+    /// gap header. `resends` says whether the shell then reads the
+    /// compositor again.
+    async fn recovery_hint(owner: &str, topic: &str, body: Value, gap: bool, resends: bool) {
         let broker = test_broker::Broker::start();
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
@@ -4177,19 +4181,14 @@ mod idle_tests {
         comp.checkpoint("shell").await;
         let watches = comp.count("comp.props.watch");
         let reports = comp.count("comp.panel.mode");
-        let (owner, topic, body) = match kind {
-            "coalesced" => (
-                "noded",
-                "noded.props.changed",
-                json!({"path":"services.registered","old":["comp","shell"],"new":["comp","shell","late-app"]}),
-            ),
-            "alone" => (
-                "noded",
-                "noded.props.changed",
-                json!({"path":"services.registered","old":["comp","shell"],"new":["comp","shell"]}),
-            ),
-            _ => ("comp", "comp.props.changed", json!({"gap":true})),
-        };
+        let mut headers = BTreeMap::from([
+            ("topic".into(), topic.into()),
+            ("broker_service".into(), owner.into()),
+            ("broker_origin".into(), "local".into()),
+        ]);
+        if gap {
+            headers.insert("gap".into(), "true".into());
+        }
         // Deterministic broker delivery shapes: no dependence on the 100ms
         // registration cap or another process winning the reconnect race.
         inject
@@ -4200,33 +4199,59 @@ mod idle_tests {
                 id: None,
                 args: Value::Null,
                 body: body.to_string(),
-                headers: BTreeMap::from([
-                    ("topic".into(), topic.into()),
-                    ("broker_service".into(), owner.into()),
-                    ("broker_origin".into(), "local".into()),
-                ]),
+                headers,
             })
             .unwrap();
-        comp.wait("comp.props.watch", watches + 1).await;
-        comp.wait("comp.panel.mode", reports + 1).await;
+        let again = usize::from(resends);
+        if resends {
+            comp.wait("comp.props.watch", watches + 1).await;
+            comp.wait("comp.panel.mode", reports + 1).await;
+        }
         comp.assert_idle(Duration::from_millis(1200)).await;
-        assert_eq!(comp.count("comp.props.watch"), watches + 1);
-        assert_eq!(comp.count("comp.panel.mode"), reports + 1);
+        assert_eq!(comp.count("comp.props.watch"), watches + again);
+        assert_eq!(comp.count("comp.panel.mode"), reports + again);
         task.abort();
         bridge.abort();
         native_forward.abort();
     }
+    fn registry_notice(reregistered: Option<Value>, late: bool) -> Value {
+        let mut new = vec![json!("comp"), json!("shell")];
+        if late {
+            new.push(json!("late-app"));
+        }
+        let mut body = json!({"path":"services.registered","old":["comp","shell"],"new":new});
+        if let Some(reregistered) = reregistered {
+            body["reregistered"] = reregistered;
+        }
+        body
+    }
+    const REGISTRY: &str = "noded.props.changed";
     #[tokio::test]
-    async fn shell_coalesced_comp_registration_resends_modes() {
-        recovery_hint("coalesced").await;
+    async fn shell_reregistered_listed_resends_modes() {
+        // The compositor registered again inside noded's cap: both lists
+        // read alike and only the field says so.
+        recovery_hint("noded", REGISTRY, registry_notice(Some(json!(["comp"])), false), false, true)
+            .await;
     }
     #[tokio::test]
-    async fn shell_comp_reregistration_resends_modes() {
-        recovery_hint("alone").await;
+    async fn shell_reregistered_unrelated_sends_comp_nothing() {
+        // Another service arrived; the compositor is present and unchanged.
+        recovery_hint("noded", REGISTRY, registry_notice(Some(json!([])), true), false, false)
+            .await;
+    }
+    #[tokio::test]
+    async fn shell_reregistered_absent_resends_modes() {
+        // An older noded: every notice reads the compositor again, as before.
+        recovery_hint("noded", REGISTRY, registry_notice(None, true), false, true).await;
+    }
+    #[tokio::test]
+    async fn shell_reregistered_gap_resends_modes() {
+        // A gap resends in full, whatever the field says.
+        recovery_hint("noded", REGISTRY, registry_notice(Some(json!([])), true), true, true).await;
     }
     #[tokio::test]
     async fn shell_comp_props_gap_resends_modes() {
-        recovery_hint("gap").await;
+        recovery_hint("comp", "comp.props.changed", json!({"gap":true}), false, true).await;
     }
 
     #[tokio::test]
