@@ -226,9 +226,7 @@ impl Session {
                     continue;
                 }
             }
-            for node in previous.neighbours.difference(&rule.neighbours) {
-                self.home.online(node);
-            }
+            self.home.release_removed(&rule);
             // A node that came back while the setting could not be read was
             // turned away, so its timer still runs. Ask each one again.
             let asked = std::mem::take(&mut unreadable);
