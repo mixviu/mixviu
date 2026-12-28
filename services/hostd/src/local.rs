@@ -42,7 +42,7 @@ const LIFETIME: Duration = Duration::from_secs(600);
 /// hold no service slot. Past this many, only what a caller has already sent
 /// is read, and the connection closes straight away.
 const REFUSALS: usize = 8;
-/// How long a refused caller has to send its request and read the refusal.
+/// How long a refused caller's request is read for. The reply is already sent.
 const REFUSAL: Duration = Duration::from_millis(500);
 
 /// The listener systemd passed (`LISTEN_PID`/`LISTEN_FDS`, fd 3), else a
@@ -424,6 +424,22 @@ mod tests {
             assert!(end.is_none());
         }
         drop(callers);
+    }
+
+    /// Without a permit there is one read, and it takes a request of any size.
+    #[tokio::test]
+    async fn a_refusal_without_a_permit_reads_the_whole_request() {
+        use tokio::io::AsyncWriteExt;
+        let (mut caller, server) = UnixStream::pair().unwrap();
+        let mut request = vec![b'x'; REQUEST_LIMIT - 1];
+        request.push(0);
+        caller.write_all(&request).await.unwrap();
+        refuse(server, &Arc::new(Semaphore::new(0)));
+        let mut caller = BufReader::new(caller);
+        let reply = frame::read(&mut caller, REQUEST_LIMIT).await.unwrap();
+        assert_eq!(reply.unwrap()["rc"], 10);
+        let end = frame::read(&mut caller, REQUEST_LIMIT).await.unwrap();
+        assert!(end.is_none());
     }
 
     /// Refused callers that send nothing and never hang up don't hold up the
