@@ -12,6 +12,7 @@
 --         shell is every server's login shell).
 foreign: {
   allow: {
+    "zeroize": {reason: "1.9.2 Apache-2.0 OR MIT, pure Rust buffer erasure for secret", exit: "none needed: pure Rust"},
     "rustybuzz": {reason: "Pure-Rust OpenType shaping for SVG text via usvg", exit: "none needed: pure Rust"},
     "unicode-bidi-mirroring": {reason: "Pure-Rust Unicode mirroring data for rustybuzz", exit: "none needed: pure Rust"},
     "unicode-ccc": {reason: "Pure-Rust Unicode combining class data for rustybuzz", exit: "none needed: pure Rust"},

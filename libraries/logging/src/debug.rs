@@ -92,6 +92,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "graphics",
     "headless",
     "hostd",
+    "secret",
     "icons",
     "indexd",
     "inputd",

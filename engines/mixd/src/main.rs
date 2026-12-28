@@ -35,6 +35,8 @@ const PERSONALITIES: &[(&str, &str)] = &[
     ("blobd", blobd::COMPONENT_VERSION),
     #[cfg(feature = "hostd")]
     ("hostd", hostd::COMPONENT_VERSION),
+    #[cfg(feature = "secret")]
+    ("secret", secret::COMPONENT_VERSION),
     #[cfg(feature = "mixtrayd")]
     ("mixtrayd", mixtrayd::COMPONENT_VERSION),
     #[cfg(feature = "maild")]
@@ -157,6 +159,10 @@ fn route(args: &[OsString]) -> Route {
         .first()
         .map(|a| personality_name(a))
         .unwrap_or_default();
+    #[cfg(feature = "secret")]
+    if name == "mixd" && matches!(&args[1..], [run, svc] if run == "run" && svc == "secret") {
+        return Route::Personality("secret");
+    }
     if name == "mixd" && args.get(1).is_some_and(|a| a == "vfl") {
         return Route::Vfl;
     }
@@ -195,6 +201,8 @@ fn run_personality(name: &str) -> ExitCode {
         "blobd" => exit_of(blobd::main()),
         #[cfg(feature = "hostd")]
         "hostd" => exit_of(hostd::main()),
+        #[cfg(feature = "secret")]
+        "secret" => secret::main(),
         #[cfg(feature = "mixtrayd")]
         "mixtrayd" => exit_of(mixtrayd::main()),
         #[cfg(feature = "maild")]

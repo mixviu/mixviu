@@ -6494,6 +6494,7 @@ dependencies = [
  "monitord",
  "noded",
  "paths",
+ "secret",
  "serde_json",
  "settingsd",
  "webd",
@@ -9430,6 +9431,28 @@ dependencies = [
  "ui-surface",
  "uuid",
  "world",
+]
+
+[[package]]
+name = "secret"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bus",
+ "datetime",
+ "hex",
+ "libc",
+ "logging",
+ "paths",
+ "props",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-broker",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
