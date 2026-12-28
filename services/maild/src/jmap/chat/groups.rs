@@ -196,7 +196,11 @@ impl Home {
             if s.left.is_some() {
                 continue;
             }
-            if removed(&tx, &s.key)? {
+            // A requested removal is itself the change, even if that
+            // mailbox has gone. Other departed accounts leave automatically.
+            let explicit = matches!(change, Some(Change::Remove(out))
+                if out.iter().any(|p| p.key == s.key));
+            if !explicit && removed(&tx, &s.key)? {
                 list.revision += 1;
                 s.left = Some(list.revision);
                 tx.execute(

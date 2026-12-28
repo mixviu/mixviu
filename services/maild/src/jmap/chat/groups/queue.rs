@@ -83,13 +83,17 @@ impl Home {
         // already on a blocking thread which survives a client disconnect.
         match self.routes(account, &id) {
             Ok(keys) => {
-                let waits: Vec<_> = keys.into_iter()
+                let waits: Vec<_> = keys
+                    .into_iter()
                     .map(|key| self.start((account, id.clone(), key)))
                     .collect();
                 tokio::runtime::Handle::current().block_on(async {
                     let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                        for wait in waits { let _ = wait.await; }
-                    }).await;
+                        for wait in waits {
+                            let _ = wait.await;
+                        }
+                    })
+                    .await;
                 });
             }
             Err(error) => {
@@ -99,7 +103,8 @@ impl Home {
                     loop {
                         tokio::time::sleep(Duration::from_secs(delay)).await;
                         let (job, chat) = (home.clone(), id.clone());
-                        match tokio::task::spawn_blocking(move || job.routes(account, &chat)).await {
+                        match tokio::task::spawn_blocking(move || job.routes(account, &chat)).await
+                        {
                             Ok(Ok(keys)) => {
                                 for key in keys {
                                     drop(home.start((account, id.clone(), key)));
@@ -216,7 +221,10 @@ impl Home {
     fn drain(&self, route: &Route) -> Result<bool> {
         let (account, id, key) = route;
         loop {
-            let _delivery = self.store.groups.handover(*account)
+            let _delivery = self
+                .store
+                .groups
+                .handover(*account)
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(parcel) = self.oldest(route)? else {

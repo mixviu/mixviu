@@ -186,6 +186,7 @@ async fn group_timings() {
         let mut reads = tokio::task::JoinSet::new();
         for &account in &accounts[1..] {
             let (f, id) = (f.clone(), id.clone());
+            let expected = n.to_string();
             reads.spawn(async move {
                 loop {
                     let page = f
@@ -196,7 +197,7 @@ async fn group_timings() {
                         )
                         .await
                         .unwrap();
-                    if page["lines"][0]["text"] == n.to_string() {
+                    if page["lines"][0]["text"] == expected {
                         break;
                     }
                     assert!(start.elapsed() < Duration::from_secs(10));

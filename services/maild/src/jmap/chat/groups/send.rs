@@ -123,14 +123,34 @@ impl Home {
     }
 
     fn answer(&self, account: i32, id: &str, line: &str) -> Result<Value> {
-        self.store.read_chat(account,|db|db.query_row(
-            "SELECT l.item_id,l.seq,l.state,i.reason FROM mail_chat_lines l JOIN mail_chat_line_info i USING(chat_id,seq)
-             WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2",params![id,line],|r|{
-                let mut answer=json!({"id":r.get::<_,Option<String>>(0)?,"chatId":id,"seq":r.get::<_,i64>(1)?,
-                    "state":r.get::<_,String>(2)?,"lineId":line});
-                if let Some(reason)=r.get::<_,Option<String>>(3)?{answer["reason"]=json!(reason)}
-                Ok(answer)
-            }).optional().map_err(sql))?.ok_or_else(||anyhow!("missing group line"))
+        let members = addresses(&self.db, account, id)?.unwrap_or_default();
+        self.store
+            .read_chat(account, |db| {
+                let Some((item, seq, state)) = db
+                    .query_row(
+                        "SELECT item_id,seq,state FROM mail_chat_lines
+                         WHERE chat_id=?1 AND mine=1 AND line_id=?2",
+                        params![id, line],
+                        |r| {
+                            Ok((
+                                r.get::<_, Option<String>>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, LineState>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(sql)?
+                else {
+                    return Ok(None);
+                };
+                let mut answer = json!({
+                    "id":item,"chatId":id,"seq":seq,"state":state,"lineId":line
+                });
+                decorate(db, id, seq, &mut answer, &members)?;
+                Ok(Some(answer))
+            })?
+            .ok_or_else(|| anyhow!("missing group line"))
     }
 
     fn file(&self, account: i32, args: Args, hash: &str, files: &[ChatFile]) -> Result<String> {
@@ -225,10 +245,7 @@ impl Home {
             }
             Some(Change::Start(resolve(&*self.conn()?, &to)?))
         };
-        if args.text.is_empty()
-            && files.is_empty()
-            && !changing
-        {
+        if args.text.is_empty() && files.is_empty() && !changing {
             return Err(Refusal::InvalidGroup.into());
         }
         let to = self.audience(&id, &actor, &line, change.as_ref(), false)?;

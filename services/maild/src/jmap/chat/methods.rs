@@ -326,7 +326,9 @@ pub(super) fn apply_patch_locked(
     let mut receipt = None;
     if let Some(line_id) = patch.discard {
         let Some(chat) = store.chat(account, id)? else {
-            let _delivery = store.groups.handover(account)
+            let _delivery = store
+                .groups
+                .handover(account)
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             return groups::discard(db, store, account, id, patch, &line_id.to_string());

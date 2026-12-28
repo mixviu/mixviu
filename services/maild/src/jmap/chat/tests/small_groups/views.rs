@@ -200,3 +200,22 @@ async fn automatic_retry_without_a_send() {
     .unwrap();
     assert_eq!(f.history(f.bob, &id).await[1]["text"], "later");
 }
+
+#[tokio::test]
+async fn explicit_removal_of_a_deleted_mailbox() {
+    let f = Fixture::new().await;
+    let [a, b, _, _, _, _] = f.six();
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    let old = f.member_id(&id, BOB).await;
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE id=?1", [b])
+        .unwrap();
+    let replacement = create_account(&f.db, BOB);
+    let reply = f.send(a, change(&id, "remove", &old)).await;
+    assert_eq!(reply["event"]["remove"][0]["id"], old);
+    assert_eq!(reply["copies"]["missing"][0]["state"], "gone");
+    assert_eq!(reply["copies"]["delivered"], 1);
+    assert!(f.group_row(replacement, &id).await.is_null());
+}
