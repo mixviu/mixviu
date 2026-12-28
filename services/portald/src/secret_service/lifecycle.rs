@@ -425,6 +425,7 @@ pub(super) async fn serve(
                         compare = true;
                     }
                     if name.starts_with(':') && args.new_owner().as_ref().is_none() {
+                        face.call_sender_left(name);
                         let mut objects = face.objects.lock().await;
                         objects.owner_left(name);
                         let sessions: Vec<_> = objects.sessions.extract_if(|_, s| s.owner == name).map(|(p, _)| p).collect();

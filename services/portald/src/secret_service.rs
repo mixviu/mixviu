@@ -11,7 +11,7 @@ mod tests;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -20,7 +20,7 @@ use std::{
 use bus::native_client::{BrokerUnit, NodedClient, VerifiedConnection};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Mutex, Notify, RwLock, oneshot, watch},
+    sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore, oneshot, watch},
     time::Instant,
 };
 use zbus::{Connection, message::Header, zvariant::OwnedObjectPath};
@@ -38,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const READ_BUDGET: Duration = Duration::from_secs(5);
 const WRITE_BUDGET: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const CALLS_TOTAL: usize = 64;
+const CALLS_PER_SENDER: usize = 8;
 
 type Result<T> = std::result::Result<T, Error>;
 type Paths = Vec<OwnedObjectPath>;
@@ -187,36 +189,23 @@ struct Face {
     prompt_order: Mutex<()>,
     prompt_epoch: AtomicU64,
     objects: Mutex<objects::Objects>,
-    calls: std::sync::Mutex<Calls>,
-    calls_drained: Notify,
+    calls: Arc<Semaphore>,
+    call_senders: std::sync::Mutex<HashMap<String, Weak<CallSender>>>,
     background: std::sync::Mutex<tokio::task::JoinSet<()>>,
     stopping: watch::Sender<bool>,
     #[cfg(test)]
     hooks: std::sync::Mutex<HashMap<&'static str, tests::Hook>>,
 }
 
-#[derive(Default)]
-struct Calls {
-    total: usize,
-    senders: HashMap<String, usize>,
-    stopping: bool,
+struct CallSender {
+    slots: Arc<Semaphore>,
+    gone: watch::Sender<bool>,
 }
 
-struct CallSlot(Arc<Face>, String);
-
-impl Drop for CallSlot {
-    fn drop(&mut self) {
-        let mut calls = self.0.calls.lock().unwrap();
-        let sender = calls.senders.get_mut(&self.1).unwrap();
-        *sender -= 1;
-        if *sender == 0 {
-            calls.senders.remove(&self.1);
-        }
-        calls.total -= 1;
-        if calls.total == 0 {
-            self.0.calls_drained.notify_one();
-        }
-    }
+struct CallSlot {
+    _total: OwnedSemaphorePermit,
+    _local: OwnedSemaphorePermit,
+    _sender: Arc<CallSender>,
 }
 
 enum Undo {
@@ -233,7 +222,13 @@ async fn bounded<T: Send + 'static>(
     call: impl Future<Output = Result<T>> + Send + 'static,
     undo: impl FnOnce(&T) -> Undo + Send + 'static,
 ) -> Result<T> {
-    let slot = face.call_slot(&who)?;
+    let deadline = Instant::now() + budget;
+    let slot = tokio::time::timeout_at(deadline, face.call_slot(&who, &conn))
+        .await
+        .map_err(|_| Error::Timeout)??;
+    if Instant::now() >= deadline {
+        return Err(Error::Timeout);
+    }
     let (send, reply) = oneshot::channel();
     let (accept, accepted) = oneshot::channel();
     tokio::spawn(async move {
@@ -264,7 +259,7 @@ async fn bounded<T: Send + 'static>(
             }
         }
     });
-    let result = tokio::time::timeout(budget, reply)
+    let result = tokio::time::timeout_at(deadline, reply)
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::unavailable())?;
@@ -292,8 +287,8 @@ impl Face {
             prompt_order: Mutex::default(),
             prompt_epoch: AtomicU64::new(0),
             objects: Mutex::default(),
-            calls: std::sync::Mutex::default(),
-            calls_drained: Notify::new(),
+            calls: Arc::new(Semaphore::new(CALLS_TOTAL)),
+            call_senders: std::sync::Mutex::default(),
             background: std::sync::Mutex::default(),
             stopping: watch::channel(false).0,
             #[cfg(test)]
@@ -301,26 +296,64 @@ impl Face {
         }
     }
 
-    fn call_slot(self: &Arc<Self>, who: &str) -> Result<CallSlot> {
-        let mut calls = self.calls.lock().unwrap();
-        if calls.stopping || calls.total >= 64 || calls.senders.get(who).copied().unwrap_or(0) >= 8
-        {
-            return Err(Error::failed("The Secret Service call limit was reached."));
+    fn call_sender(&self, who: &str) -> Arc<CallSender> {
+        let mut senders = self.call_senders.lock().unwrap();
+        senders.retain(|_, sender| sender.strong_count() != 0);
+        if let Some(sender) = senders.get(who).and_then(Weak::upgrade) {
+            return sender;
         }
-        calls.total += 1;
-        *calls.senders.entry(who.to_owned()).or_default() += 1;
-        Ok(CallSlot(self.clone(), who.to_owned()))
+        let sender = Arc::new(CallSender {
+            slots: Arc::new(Semaphore::new(CALLS_PER_SENDER)),
+            gone: watch::channel(false).0,
+        });
+        senders.insert(who.to_owned(), Arc::downgrade(&sender));
+        sender
+    }
+
+    fn call_sender_left(&self, who: &str) {
+        if let Some(sender) = self.call_senders.lock().unwrap().remove(who).and_then(|weak| weak.upgrade()) {
+            sender.gone.send_replace(true);
+        }
+    }
+
+    async fn call_slot(&self, who: &str, conn: &Connection) -> Result<CallSlot> {
+        let mut stopping = self.stopping.subscribe();
+        if *stopping.borrow() {
+            return Err(Error::unavailable());
+        }
+        let sender = self.call_sender(who);
+        let local = sender.slots.clone().try_acquire_owned().ok();
+        let immediate = local.as_ref().and_then(|_| self.calls.clone().try_acquire_owned().ok());
+        let (local, total) = if let Some(total) = immediate {
+            (local.unwrap(), total)
+        } else {
+            let mut gone = sender.gone.subscribe();
+            let mut stalled = self.stalled.subscribe();
+            if *stalled.borrow_and_update() {
+                return Err(Error::Stalled);
+            }
+            tokio::select! {
+                biased;
+                _ = stopping.wait_for(|value| *value) => return Err(Error::unavailable()),
+                _ = gone.wait_for(|value| *value) => return Err(Error::unavailable()),
+                _ = stalled.changed() => return Err(Error::Stalled),
+                slots = async {
+                    // The departure may predate registration of this queue.
+                    self.ready(who, conn).await?;
+                    let local = match local {
+                        Some(local) => local,
+                        None => sender.slots.clone().acquire_owned().await.map_err(|_| Error::unavailable())?,
+                    };
+                    let total = self.calls.clone().acquire_owned().await.map_err(|_| Error::unavailable())?;
+                    Ok::<_, Error>((local, total))
+                } => slots?,
+            }
+        };
+        Ok(CallSlot { _total: total, _local: local, _sender: sender })
     }
 
     async fn drain_calls(&self) {
-        self.calls.lock().unwrap().stopping = true;
-        loop {
-            let drained = self.calls_drained.notified();
-            if self.calls.lock().unwrap().total == 0 {
-                return;
-            }
-            drained.await;
-        }
+        let _drained = self.calls.acquire_many(CALLS_TOTAL as u32).await;
     }
 
     #[cfg(test)]

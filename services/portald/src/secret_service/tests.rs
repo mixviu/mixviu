@@ -275,7 +275,7 @@ async fn no_reply<T>(call: JoinHandle<zbus::Result<T>>) {
 async fn drains(f: &Fixture) {
     timeout(Duration::from_secs(4), async {
         loop {
-            if f.face.calls.lock().unwrap().total == 0 {
+            if f.face.calls.available_permits() == CALLS_TOTAL {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -588,16 +588,61 @@ async fn slow_create_set_and_delete_survive_a_concurrent_read_timeout() {
 }
 
 #[tokio::test]
-async fn in_flight_limits_reject_without_waiting_and_release_on_drop() {
-    let face = Arc::new(Face::new(false));
-    let mut slots: Vec<_> = (0..8).map(|_| face.call_slot(":1.1").unwrap()).collect();
-    assert!(face.call_slot(":1.1").is_err());
-    slots.extend((2..=57).map(|i| face.call_slot(&format!(":1.{i}")).unwrap()));
-    assert!(face.call_slot(":1.58").is_err());
-    slots.pop();
-    assert!(face.call_slot(":1.58").is_ok());
-    drop(slots);
-    assert_eq!(face.calls.lock().unwrap().total, 0);
+async fn queued_calls_wait_for_capacity_and_wake_on_stall_departure_and_stop() {
+    let Some(f) = Fixture::new().await else { return };
+    let who = f.client.unique_name().unwrap().as_str();
+    let other = f.server.unique_name().unwrap().as_str();
+    let mut local = Vec::new();
+    for _ in 0..CALLS_PER_SENDER {
+        local.push(f.face.call_slot(who, &f.server).await.unwrap());
+    }
+    let expired = bounded(
+        f.face.clone(), f.server.clone(), who.to_owned(), Duration::from_millis(20),
+        async { Ok(()) }, |_| Undo::None,
+    ).await;
+    assert!(matches!(expired, Err(Error::Timeout)));
+    let mut queued = Box::pin(f.face.call_slot(who, &f.server));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    let mut all = Vec::new();
+    for i in CALLS_PER_SENDER..CALLS_TOTAL {
+        all.push(f.face.call_slot(&format!(":99.{i}"), &f.server).await.unwrap());
+    }
+    let mut waiting_global = Box::pin(f.face.call_slot(other, &f.server));
+    assert!(futures_util::poll!(&mut waiting_global).is_pending());
+    all.pop();
+    let advanced = timeout(TIMEOUT, waiting_global).await.unwrap().unwrap();
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    drop(advanced);
+    local.pop();
+    local.push(timeout(TIMEOUT, queued).await.unwrap().unwrap());
+
+    for interruption in ["stall", "departure", "stop"] {
+        let mut wait = Box::pin(f.face.call_slot(who, &f.server));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        match interruption {
+            "stall" => f.face.mark_stalled(),
+            "departure" => f.face.call_sender_left(who),
+            _ => { f.face.stopping.send_replace(true); }
+        }
+        let result = timeout(Duration::from_millis(300), wait).await.unwrap();
+        if interruption == "stall" {
+            assert!(matches!(result, Err(Error::Stalled)));
+            f.face.stalled.send_replace(false);
+        } else {
+            assert!(matches!(result, Err(Error::Dbus(_))));
+            if interruption == "departure" {
+                // The real connection has not left in this fixture. Refill the
+                // new sender queue to exercise shutdown separately.
+                local.clear();
+                for _ in 0..CALLS_PER_SENDER {
+                    local.push(f.face.call_slot(who, &f.server).await.unwrap());
+                }
+            }
+        }
+    }
+    drop(local);
+    drop(all);
+    assert_eq!(f.face.calls.available_permits(), CALLS_TOTAL);
 }
 
 #[tokio::test]
