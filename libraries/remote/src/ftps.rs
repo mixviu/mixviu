@@ -771,8 +771,13 @@ impl Session for FtpsSession {
                 550 => {
                     return match control.stat_entry(from, step) {
                         Err(ProviderError::NotFound) => Ok(RenameOutcome::NotFound),
-                        Err(ProviderError::Protocol) => Err(ProviderError::Protocol),
-                        _ => Ok(RenameOutcome::Refused),
+                        Ok(_)
+                        | Err(
+                            ProviderError::RemoteRefused
+                            | ProviderError::Permission
+                            | ProviderError::Unsupported,
+                        ) => Ok(RenameOutcome::Refused),
+                        Err(error) => Err(error),
                     };
                 }
                 code if unimplemented(code) => return Ok(RenameOutcome::Unsupported),

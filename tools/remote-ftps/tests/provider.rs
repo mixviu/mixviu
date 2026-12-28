@@ -943,6 +943,33 @@ fn exact_completion_rejects_250_short_size_and_missing_close_notify() {
 }
 
 #[test]
+fn cancel_while_a_refused_rename_is_explained_is_not_a_refusal() {
+    let fixture = Fixture::start(&[], None);
+    let mut session = fixture.session();
+    assert!(!fixture.events().contains("MLST"));
+    let cancelled = || fixture.events().contains("MLST");
+    let active_step = Step {
+        cancelled: &cancelled,
+        ..step()
+    };
+    assert_eq!(
+        session.rename(
+            &path(b"/missing"),
+            &path(b"/moved"),
+            RenameMode::Plain,
+            &active_step
+        ),
+        Err(ProviderError::Cancelled)
+    );
+    assert!(fixture.events().contains("RNFR"));
+    assert!(!fixture.events().contains("RNTO"));
+    assert_eq!(
+        session.stat(&path(b"/file"), &step()),
+        Err(ProviderError::Disconnected)
+    );
+}
+
+#[test]
 fn exact_mutations_and_lost_replies_are_never_replayed() {
     let fixture = Fixture::start(&[], None);
     fs::write(fixture.data("same*"), b"literal").unwrap();
