@@ -157,15 +157,20 @@ fn same_reason($p,$first)
   end
   return $p
 end
--- A page was read after the details. If it has the line they name, it knows better; if that line is older, they do.
+-- A page was read after the details, so it knows better about the line they name. If that one is older than the
+-- page, the first later one that waits has its reason.
 fn agree($p)
   $stuck=($p.meta ?? {}).stuck
   if $stuck==nil or not $shape.waits($stuck) then return $p end
   $line=filter($p.lines,fn($old)=$old.seq==$stuck.seq)[0]
-  if $line==nil then return if $stuck.seq<=$p.lower then same_reason($p,$stuck) else $p end end
-  if not $shape.waits($line) then return $p end
-  $p.meta.stuck.reason=$line.reason
-  return same_reason($p,$line)
+  if $line==nil then $line=filter($p.lines,fn($old)=$old.mine and $old.seq>$stuck.seq and $shape.waits($old))[0] end
+  if $line==nil then return $p end
+  if $shape.waits($line) then
+    $p.meta.stuck.reason=$line.reason
+  else
+    $p.meta.stuck=if $line.state=="delivered" then nil else merge($stuck,{state:$line.state,reason:$line.reason}) end
+  end
+  return $p
 end
 fn exact($p,$seq,$line)
   if $line!=nil then

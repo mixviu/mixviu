@@ -170,10 +170,10 @@ $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})
 answer({list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
-check("the page loads after the details",[$scene.model($s).show_notice,title("line-120")],[false,"You · Waiting: beta is away"])
+check("the page is read after the details",[$scene.model($s).show_notice,title("line-120")],[true,"You · Waiting: beta doesn’t accept chat from this desk"])
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
-answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("notAllowed")}})]}})
-check("the details are newer",[$scene.model($s).show_notice,title("line-120")],[true,"You · Waiting: beta doesn’t accept chat from this desk"])
+answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]}})
+check("the details are newer",[$scene.model($s).show_notice,title("line-120")],[false,"You · Waiting: beta is away"])
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
 answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-120",seq:120,state:"waiting",reason:why("update")}})]}})
 check("also about the named line itself",title("line-120"),"You · Waiting: beta needs an update first")
@@ -181,9 +181,25 @@ check("also about the named line itself",title("line-120"),"You · Waiting: beta
 $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})
 answer({list:[merge(row(3,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
-answer({chatId:"c",lines:[line(1),line(2,"waiting",why("update")),line(3,"waiting",why("away"))],lastSeq:3,more:false})
+answer({chatId:"c",lines:[line(1),line(2,"waiting",why("update")),line(3,"waiting",why("update"))],lastSeq:3,more:false})
 check("the page is newer",[$scene.model($s).notice.initial,title("line-2"),title("line-3")],
   ["beta needs an update first. Write an email.","You · Waiting: beta needs an update first","You · Waiting: beta needs an update first"])
+-- Also when the named line is older than the page: a later one waits for the same reason.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+$newer=$tail
+$newer[99]=line(120,"waiting",why("update"))
+answer({chatId:"c",lines:$newer,lastSeq:120,more:true})
+check("newer than an older line’s details",[$scene.model($s).notice.initial,title("line-120")],
+  ["beta needs an update first. Write an email.","You · Waiting: beta needs an update first"])
+-- And when the page says that the named line waits no more.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2,"failed",why("gone"))],lastSeq:2,more:false})
+check("it has failed since",[$scene.model($s).notice.initial,title("line-2")],
+  ["You can’t reach this person by chat.","You · Not sent: this person can’t be reached any more"])
 -- A Discard brings new details as well.
 open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting")])
 go({kind:"discard"})
@@ -218,8 +234,8 @@ check("or could not",$scene.model($s).notice.initial,"This chat is no longer ava
 $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})
 answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+$tail[99]=line(120,"waiting",why("away"))
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
-$s.panes[$s.active].lines=[]
 check("away, and not to be reached",$scene.model($s).notice.initial,"beta is away. Try again later or write an email.")
 $s.panes[$s.active].meta.stuck.reason=why("mailboxFull")
 check("full, and not to be reached",$scene.model($s).notice.initial,"Their mailbox is full. Try again later.")
