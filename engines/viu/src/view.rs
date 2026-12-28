@@ -732,12 +732,9 @@ impl SceneUi {
         paint::paint(self, ui, emit, readback);
     }
 
-    pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {
+    pub(crate) fn fit_layout(&self, ctx: &egui::Context, width: f32) -> SceneLayout {
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
         self.layout_at(ctx, bounds)
-            .nodes
-            .get("root")
-            .map_or(0.0, egui::Rect::height)
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
@@ -753,21 +750,13 @@ impl SceneUi {
         }
         let styles = self.text_styles();
         let scroll = toolkit::style::scroll_style(&self.theme().style());
-        let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
-            let font = paint::font(size, mono, bold);
-            ctx.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
-                    .size()
-            })
-        };
         let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
-            &measure,
+            flex::Measurer(ctx),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {
