@@ -39,17 +39,23 @@ fn reading($s)
 end
 -- The one-second clock. Nobody can see a hidden window, so it asks for nothing.
 -- When it is shown again it also asks for the last minute, which monitord keeps,
--- so the charts have no hole. `fresh` holds the snapshots that came since then.
+-- so the charts have no hole. `fresh` holds the snapshots that came since then;
+-- the charts take them when that minute has come. An answer still on its way when
+-- the window is hidden or shown belongs to the time before, whoever asked.
 fn tick($s,$hidden)
   if $hidden!=$s.hidden then
     $s.hidden=$hidden
-    if $hidden then
-      for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
-    else $s.history_seeded=false;$s.fresh=[] end
+    for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
+    if not $hidden then $s.history_seeded=false;$s.fresh=[] end
     if $s.connected and $s.error==nil then $s.status=reading($s) end
   end
   if $hidden or $s.paused then return $s end
   return poll($s)
+end
+-- Every way to pause or go on. Going on asks once, hidden or not.
+fn pause($s,$on)
+  $s.paused=$on;$s.status=reading($s)
+  return if $on then $s else poll($s) end
 end
 -- The minute has come, or will not come. Readings from before the rest go either
 -- way: beside newer ones they would look as if no time had passed.
@@ -81,8 +87,8 @@ fn received($s,$d)
   end
   if $kind=="snapshot" then
     if $s.snapshot!=nil and $s.snapshot.host!=$value.host then $s.rings={} end
-    $s.snapshot=$value;$s.rings=$history.record($s.rings,$value)
-    if $s.fresh!=nil then $s.fresh=push($s.fresh,$value) end
+    $s.snapshot=$value
+    if $s.fresh!=nil then $s.fresh=push($s.fresh,$value) else $s.rings=$history.record($s.rings,$value) end
     $s.error=nil;$s.status=reading($s)
   elif $kind=="processes" then
     if type($value.rows)!="list" then $s.error="invalid processes reply";return $s end

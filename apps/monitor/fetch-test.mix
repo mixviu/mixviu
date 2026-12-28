@@ -28,6 +28,9 @@ $lost=$rest;$lost.connected=false;$lost.status="Disconnected from the Bus"
 if $fetch.tick($lost,false).status!=$lost.status then raise("SHOWN","A lost Bus is still what the status says") end
 if len(keys($back.rings))!=0 then raise("SHOWN","Without the missed minute the charts begin again") end
 if asked($back,$fetch.tick($back,false))!=2 then raise("SHOWN","The history is asked for once") end
+$asked=$rest;$asked.inflight.history={ticket:9,id:"example"}
+$again=$fetch.tick($asked,false)
+if $again.inflight.history!=nil or asked($asked,$again)!=3 then raise("SHOWN","A history asked for while hidden ends too early to stand for the missed minute") end
 -- The same with a host that takes the requests: the snapshot overtakes the history.
 fn answer($s,$kind,$rc,$body)
   $s.inflight[$kind]={ticket:9,id:"example"}
@@ -36,6 +39,7 @@ end
 $busy=$v;$busy.cpu.busy=9
 $wait=$rest;$wait.hidden=false;$wait.fresh=[]
 $wait=answer($wait,"snapshot",0,$busy)
+if not deep_eq($wait.rings,$rest.rings) then raise("SHOWN","Before the minute has come, a new reading must not join the old ones") end
 $full=answer($wait,"history",0,{series:{"cpu.busy":[[1,7],[2,8]]}})
 if not deep_eq($full.rings["cpu.busy"],[7,8,9]) or $full.fresh!=nil then raise("SHOWN","The charts are the missed minute, then what came since") end
 if not deep_eq(answer($wait,"history",10,nil).rings["cpu.busy"],[9]) then raise("SHOWN","A failed history must not join old readings to new ones") end
@@ -43,6 +47,8 @@ if not deep_eq(answer($wait,"history",10,nil).rings["cpu.busy"],[9]) then raise(
 $held=$rest;$held.paused=true
 $held=$fetch.tick($held,false)
 if asked($rest,$held)!=0 or $held.hidden or $fetch.reading($held)!="Paused" then raise("PAUSED","A paused window that is shown stays paused") end
-$held.paused=false
-if $fetch.reading($held)!="Live" or asked($held,$fetch.poll($held))!=3 then raise("PAUSED","It asks for the missed minute when it goes on") end
+$on=$fetch.pause($held,false)
+if $on.paused or $on.status!="Live" or asked($held,$on)!=3 then raise("PAUSED","It asks for the missed minute when it goes on") end
+$off=$fetch.pause($seen,true)
+if not $off.paused or $off.status!="Paused" or asked($seen,$off)!=0 then raise("PAUSED","A pause says so and asks for nothing") end
 print("Monitor fetch tickets, rest while hidden and TCP ranking pass")

@@ -60,9 +60,9 @@ fn watch_monitor($s,$node)
 end
 publish_monitor($state)
 on viu.tick
-  $rested=$state.hidden
+  $before=$state.hidden
   $state=$fetch.tick($state,$event.args.hidden==true)
-  if not $state.paused and not ($rested and $state.hidden) then publish_monitor($state) end
+  if $state.hidden!=$before or not ($state.paused or $state.hidden) then publish_monitor($state) end
 end
 on monitor.ping
   reply(0,json_encode({schema:"monitor.v1",version:$ctx.version}))
@@ -113,7 +113,7 @@ on monitor.tree
 end
 on monitor.pause
   if type($event.args.on)!="bool" then raise("PAUSE","Boolean required") end
-  $state.paused=$event.args.on;$state.status=$fetch.reading($state);publish_monitor($state);reply(0,"{}")
+  $state=$fetch.pause($state,$event.args.on);publish_monitor($state);reply(0,"{}")
 end
 on monitor.select
   if busy_monitor($state) then return end
@@ -133,7 +133,7 @@ on monitor.intent
   elif $a.id=="performance" and $a.action=="choose" then $state.section=$a.value;$state=navigate_monitor($state)
   elif $a.id=="tree" then $out=execute_monitor($state,"view.tree","ui");$state=$out.state
   elif $a.id=="refresh" then $state=refresh_monitor($state)
-  elif $a.id=="pause" then $state.paused=$a.value
+  elif $a.id=="pause" then $state=$fetch.pause($state,$a.value)
   elif $a.id=="filter" then $state.filter=$a.value;$state=$fetch.requery($state)
   elif $a.id=="node" then
     $state.node_draft=$a.value
@@ -220,7 +220,7 @@ fn execute_monitor($s,$id,$origin)
     $s=$out.state
   elif $id=="file.refresh" then $s=$fetch.poll($s)
   elif $id=="file.quit" then $s.quitting=true;$s.window_close=true
-  elif $id=="view.pause" then $s.paused=not $s.paused;$s.status=$fetch.reading($s);if not $s.paused then $s=$fetch.poll($s) end
+  elif $id=="view.pause" then $s=$fetch.pause($s,not $s.paused)
   elif $id=="view.processes" then $s.tab="Processes";$s=navigate_monitor($s)
   elif $id=="view.performance" then $s.tab="Performance";$s=navigate_monitor($s)
   elif $id=="view.tree" then $s.tree=not $s.tree;$s=$fetch.requery($s)
