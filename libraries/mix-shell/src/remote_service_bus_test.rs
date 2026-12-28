@@ -65,7 +65,9 @@ pub(super) fn install_fixture(
                     json!({})
                 }
                 "watch_drop" => {
-                    let MixValue::List(args) = arg else { panic!("expected session and marker") };
+                    let MixValue::List(args) = arg else {
+                        panic!("expected session and marker")
+                    };
                     let [MixValue::String(id), MixValue::String(marker)] = args.as_slice() else {
                         panic!("expected session and marker");
                     };
@@ -858,6 +860,7 @@ async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
         let site = add_site(client, "r1", "password").await;
         let session = login(client, &site).await;
         let run = control(client, "run", Value::Null).await;
+        let started_marker = root.join(format!("{marker}.start"));
         let release = root.join(format!("{marker}.release"));
         let done = root.join(format!("{marker}.done"));
         control(client, "watch_drop", json!([session, marker])).await;
@@ -865,8 +868,16 @@ async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
             // Hold the destructor for part of the reload so the test can
             // distinguish waiting for completion from leaving it detached.
             let release = release.clone();
+            let started_marker = started_marker.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(700)).await;
+                tokio::time::timeout(WAIT, async {
+                    while !started_marker.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                tokio::time::sleep(Duration::from_millis(250)).await;
                 fs::write(release, "").unwrap();
             });
         }
@@ -876,7 +887,8 @@ async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
             loop {
                 if let Some((0, current)) =
                     raw(client, "remote.fixture", json!({"cmd":"run","arg":null})).await
-                    && current.is_string() && current != run
+                    && current.is_string()
+                    && current != run
                 {
                     break;
                 }
@@ -886,7 +898,7 @@ async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
         .await
         .expect("reload waited beyond the cleanup budget");
         assert_eq!(
-            fs::read_to_string(root.join(format!("{marker}.start"))).unwrap(),
+            fs::read_to_string(started_marker).unwrap(),
             "remote-cleanup"
         );
         assert_eq!(done.exists(), !slow);
@@ -897,7 +909,9 @@ async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
                 while !done.exists() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
         }
     }
 }
@@ -913,17 +927,35 @@ async fn refusal_is_recorded_as_soon_as_history_recovers() {
     fs::rename(root.join("history"), root.join("saved-history")).unwrap();
     fs::write(root.join("history"), "").unwrap();
     let params = json!({"cursor":null,"limit":1});
-    assert_eq!(call(client, "queue.list", params.clone()).await.1["error_code"], "UNSUPPORTED");
+    assert_eq!(
+        call(client, "queue.list", params.clone()).await.1["error_code"],
+        "UNSUPPORTED"
+    );
     fs::remove_file(root.join("history")).unwrap();
     fs::rename(root.join("saved-history"), root.join("history")).unwrap();
     for _ in 0..2 {
-        assert_eq!(call(client, "queue.list", params.clone()).await.1["error_code"], "UNSUPPORTED");
+        assert_eq!(
+            call(client, "queue.list", params.clone()).await.1["error_code"],
+            "UNSUPPORTED"
+        );
     }
-    let (rc, journal) = raw(client, "remote.history", json!({"limit":100})).await.unwrap();
+    let (rc, journal) = raw(client, "remote.history", json!({"limit":100}))
+        .await
+        .unwrap();
     assert_eq!(rc, 0, "{journal}");
     let rows = journal["rows"].as_array().unwrap();
-    assert_eq!(rows.iter().filter(|row| row["data"]["action"] == "queue.list" && row["data"]["code"] == "UNSUPPORTED").count(), 1);
-    assert!(rows.iter().any(|row| row["data"]["reason"] == "write_failure"));
+    assert_eq!(
+        rows.iter()
+            .filter(
+                |row| row["data"]["action"] == "queue.list" && row["data"]["code"] == "UNSUPPORTED"
+            )
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["data"]["reason"] == "write_failure")
+    );
 }
 
 #[tokio::test]
@@ -936,13 +968,23 @@ async fn a_profile_only_change_forgets_the_password_and_certificate_pin() {
     let session = login(client, &site).await;
     assert!(session.is_string());
     let params = json!({"cursor":null,"limit":20});
-    assert!(execute(client, "sites.list", params.clone()).await["sites"][0]["trust_ref"].is_string());
-    execute(client, "sites.edit", json!({
-        "request_id":req(),"site_id":site["site_id"],"if_rev":1,
-        "changes":{"auth":{"kind":"password","profile_ref":"example-profile"}},
-    })).await;
+    assert!(
+        execute(client, "sites.list", params.clone()).await["sites"][0]["trust_ref"].is_string()
+    );
+    execute(
+        client,
+        "sites.edit",
+        json!({
+            "request_id":req(),"site_id":site["site_id"],"if_rev":1,
+            "changes":{"auth":{"kind":"password","profile_ref":"example-profile"}},
+        }),
+    )
+    .await;
     wait_handles(client, 0).await;
-    assert_eq!(control(client, "has_password", site["site_id"].clone()).await["has_password"], false);
+    assert_eq!(
+        control(client, "has_password", site["site_id"].clone()).await["has_password"],
+        false
+    );
     assert!(execute(client, "sites.list", params).await["sites"][0]["trust_ref"].is_null());
     let ticket = connect(client, &site, 2).await;
     assert_eq!(question(client, &ticket).await["kind"], "trust");

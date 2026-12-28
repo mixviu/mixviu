@@ -228,7 +228,10 @@ fn covered_prune_retries_on_later_appends_without_a_second_gap() {
     let (_temp, mut history) = fixture();
     operation(&mut history, "expired");
     let old = history.segment.clone();
-    private(&old, false).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    private(&old, false)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
     history.day.clear();
     operation(&mut history, "anchor");
     history.day.clear();
@@ -239,7 +242,11 @@ fn covered_prune_retries_on_later_appends_without_a_second_gap() {
     operation(&mut history, "retry at rotation");
     let page = history.query(Query::default()).unwrap();
     assert_eq!(page.history, "ok");
-    let gaps: Vec<_> = page.rows.iter().filter(|row| row.data["reason"] == "prune").collect();
+    let gaps: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|row| row.data["reason"] == "prune")
+        .collect();
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0].data["dropped"], 2);
     assert!(old.exists());

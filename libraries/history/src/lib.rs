@@ -103,6 +103,9 @@ impl History {
     fn scan_tail(&mut self) -> io::Result<()> {
         let mut torn = false;
         for file in self.files()? {
+            if self.covered_prunes.contains(&file) {
+                continue;
+            }
             let (rows, damaged) = self.read(&file)?;
             if rows
                 .iter()

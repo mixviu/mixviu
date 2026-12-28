@@ -566,7 +566,11 @@ fn code(error: ProviderError) -> ErrorCode {
 }
 
 impl Native {
-    fn new(registry: Registry, credentials: Box<dyn CredentialSource>, limits: HandleLimits) -> Self {
+    fn new(
+        registry: Registry,
+        credentials: Box<dyn CredentialSource>,
+        limits: HandleLimits,
+    ) -> Self {
         Self {
             registry,
             credentials,
@@ -1077,7 +1081,11 @@ mod tests {
         registry.register(Box::new(provider)).unwrap();
         let credentials = Credentials::default();
         (
-            Native::new(registry, Box::new(credentials.clone()), HandleLimits::default()),
+            Native::new(
+                registry,
+                Box::new(credentials.clone()),
+                HandleLimits::default(),
+            ),
             logins,
             credentials,
         )
@@ -1114,14 +1122,19 @@ mod tests {
     #[test]
     fn queued_and_active_drops_hold_the_session_and_question_limits() {
         let (native, _, _) = fixture();
-        let pin = json!(CertificateRecord::from(&FakeProvider::certificate().identity));
+        let pin = json!(CertificateRecord::from(
+            &FakeProvider::certificate().identity
+        ));
         let connect = |index: usize, pin: &Json| {
-            dispatch(&native, json!({
-                "op": "connect", "challenge": format!("question-{index}"), "session": format!("session-{index}"),
-                "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
-                    "port": 21, "user": "viewer", "kind": "password",
-                    "profile_ref": null, "pin": pin, "review": false}
-            }))
+            dispatch(
+                &native,
+                json!({
+                    "op": "connect", "challenge": format!("question-{index}"), "session": format!("session-{index}"),
+                    "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                        "port": 21, "user": "viewer", "kind": "password",
+                        "profile_ref": null, "pin": pin, "review": false}
+                }),
+            )
         };
         for index in 0..HANDLE_LIMIT {
             connect(index, &pin).unwrap();
@@ -1129,11 +1142,16 @@ mod tests {
         }
         let (started, dropping) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        native.slot("session-0").unwrap().browse.lock().unwrap()._drop_probe =
-            Some(DropProbe(Some(Box::new(move || {
-                started.send(()).unwrap();
-                let _ = blocked.recv_timeout(Duration::from_secs(10));
-            }))));
+        native
+            .slot("session-0")
+            .unwrap()
+            .browse
+            .lock()
+            .unwrap()
+            ._drop_probe = Some(DropProbe(Some(Box::new(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv_timeout(Duration::from_secs(10));
+        }))));
         assert!(native.drop_session("session-0"));
         dropping.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(native.drop_session("session-1"));
@@ -1148,6 +1166,24 @@ mod tests {
         }
         connect(HANDLE_LIMIT, &pin).unwrap();
         connect(HANDLE_LIMIT, &Json::Null).unwrap();
+
+        let (retired, done) = mpsc::channel();
+        let cancelled = {
+            let mut pending = native.pending.lock().unwrap();
+            let question = pending.get_mut("question-1").unwrap();
+            question.continuation.as_mut().unwrap()._drop_probe =
+                Some(DropProbe(Some(Box::new(move || {
+                    retired
+                        .send(std::thread::current().name().unwrap().to_owned())
+                        .unwrap();
+                }))));
+            Arc::clone(&question.cancelled)
+        };
+        let slot = native.slot("session-2").unwrap();
+        drop(native);
+        assert!(slot.closed.load(Relaxed));
+        assert!(cancelled.load(Relaxed));
+        assert_eq!(done.try_recv().unwrap(), "remote-cleanup");
     }
 
     #[test]

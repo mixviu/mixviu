@@ -36,10 +36,10 @@ cannot prove a person answered. PR 6 adds that proof in the dialog.
 
 Disconnect and retirement remove native handles without reserving a worker.
 On reload or stop remoted drops sessions, listings and pending connections.
-Each generation counts handles awaiting destruction against its session
-and question limits. On retirement it waits up to five seconds for its
-cleanup thread. The thread continues any remaining work while the process
-is alive.
+The service counts handles awaiting destruction against its session and
+question limits across reloads. A retiring generation waits up to five
+seconds for its cleanup thread. The thread continues any remaining work
+while the process is alive.
 Each provider must prove that dropping closes its socket and kills and reaps
 its child within a bound, without waiting for the network.
 
