@@ -12,7 +12,7 @@ const MAX_REPLY: usize = 64 * 1024;
 
 pub(super) struct Reply {
     pub code: u16,
-    pub lines: Vec<Vec<u8>>,
+    pub lines: Vec<Zeroizing<Vec<u8>>>,
 }
 
 impl Reply {
@@ -27,14 +27,15 @@ impl Reply {
 #[derive(Default)]
 pub(super) struct ReplyParser {
     code: Option<u16>,
-    lines: Vec<Vec<u8>>,
+    lines: Vec<Zeroizing<Vec<u8>>>,
     bytes: usize,
 }
 
 impl ReplyParser {
     /// One RFC 959 reply. Only the opening code followed by a space
     /// terminates a multiline reply, regardless of its intervening text.
-    pub fn line(&mut self, line: Vec<u8>) -> Result<Option<Reply>> {
+    pub fn line(&mut self, line: impl Into<Zeroizing<Vec<u8>>>) -> Result<Option<Reply>> {
+        let mut line = line.into();
         self.bytes = self
             .bytes
             .checked_add(line.len())
@@ -42,8 +43,8 @@ impl ReplyParser {
         if line.len() > MAX_LINE || self.bytes > MAX_REPLY || !line.ends_with(b"\r\n") {
             return Err(ProviderError::Protocol);
         }
-        let mut line = line;
-        line.truncate(line.len() - 2);
+        let end = line.len() - 2;
+        line.truncate(end);
         if line.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')) {
             return Err(ProviderError::Protocol);
         }
@@ -322,6 +323,10 @@ pub(super) fn list(line: &[u8]) -> Result<Option<ListingEntry>> {
     };
     decimal::<u64>(columns[1])?;
     let mut name = rest.get(1..).ok_or(ProviderError::Protocol)?;
+    // Extra padding and a leading whitespace byte in the name are indistinguishable.
+    if name.first().is_some_and(u8::is_ascii_whitespace) {
+        return Err(ProviderError::Protocol);
+    }
     if matches!(name, b"." | b"..") {
         return Ok(None);
     }

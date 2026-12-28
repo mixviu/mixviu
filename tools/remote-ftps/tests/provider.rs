@@ -691,6 +691,18 @@ fn budget_and_refusal_cannot_prove_absence() {
 }
 
 #[test]
+fn padded_list_cannot_prove_an_existing_target_absent() {
+    let fixture = Fixture::start(&["--no-mlsd", "--pad-list"], None);
+    fs::write(fixture.data("target"), FILE).unwrap();
+    let mut session = fixture.session();
+    assert_eq!(
+        session.stat(&path(b"/target"), &step()),
+        Err(ProviderError::Protocol)
+    );
+    assert_eq!(fs::read(fixture.data("target")).unwrap(), FILE);
+}
+
+#[test]
 fn plain_list_cannot_prove_a_dot_name_absent() {
     let fixture = Fixture::start(&["--no-mlsd", "--hide-list-dot", "--status=RNFR:550"], None);
     fs::write(fixture.data(".hidden"), FILE).unwrap();

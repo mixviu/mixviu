@@ -32,6 +32,7 @@ const PASSWORD: &str = "fixture-password";
 #[derive(Default)]
 struct Faults {
     no_mlsd: bool,
+    pad_list: bool,
     clear_data: bool,
     cut_after: Option<u64>,
     stall: bool,
@@ -165,6 +166,9 @@ fn listing(path: &Path, name: &[u8], machine: bool, faults: &Faults) -> io::Resu
             .map_err(io::Error::other)?;
         format!("{kind}rw-r--r-- 1 fixture fixture {size} {date} ").into_bytes()
     };
+    if !machine && faults.pad_list {
+        line.push(b' ');
+    }
     line.extend_from_slice(name);
     if !machine && metadata.is_symlink() {
         line.extend_from_slice(b" -> ");
@@ -880,6 +884,7 @@ fn main() -> io::Result<()> {
     for option in args {
         match option.as_str() {
             "--no-mlsd" => faults.no_mlsd = true,
+            "--pad-list" => faults.pad_list = true,
             "--clear-data" => faults.clear_data = true,
             "--changed-certificate" => certificate = "changed",
             "--wrong-host-name" => certificate = "wrong",
