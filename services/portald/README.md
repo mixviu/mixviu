@@ -53,6 +53,11 @@ There is one collection, `login`, with the `default` alias. Collection
 `secret.item.info`. The store owns the items and lock state. A store fault or
 outage is reported as a D-Bus failure. See the [store contract](../secret/README.md).
 
+KWallet 6 uses this service when `kwalletrc` has `Enabled=false` in `[KSecretD]`,
+and its default wallet is then `Login`. KWallet refuses requests for other
+wallet names such as `kdewallet`. A MixViu desk does not start `kwalletd6`
+automatically.
+
 D-Bus Lock returns an empty list for a key-file collection. Passphrase
 collections forward Lock to the store. When a call encounters a recoverable
 storage fault, the face tries unlock once before repeating the call.

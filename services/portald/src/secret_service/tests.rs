@@ -963,38 +963,16 @@ async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner(
     let Some(f) = Fixture::with_loop(true).await else {
         return;
     };
-    let notify = SupervisedClient::connect_options("notify", &f._broker.url)
-        .verified_unix(f._broker.options())
-        .bounded_incoming_rpc(8)
-        .connect()
-        .await
-        .unwrap();
+    let notify = notice_service(&f).await;
     let mut deliveries = notify.deliveries_bounded().unwrap();
     let blocker = f.client.clone();
     blocker.request_name(NAME).await.unwrap();
-    let first = timeout(Duration::from_secs(6), deliveries.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let bus::BoundedDeliveryEvent::Command(first) = first else {
-        panic!("expected a notice")
-    };
-    let first = first.into_command();
-    assert_eq!(first.command, "notify.send");
+    let first = notice_request(&mut deliveries, "notify.send", 6).await;
     let start = Instant::now();
-    notify.respond(&first, 10, "{}").await.unwrap();
-    let retry = timeout(Duration::from_secs(66), deliveries.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    notify.respond(&first, 10, r#"{"id":999}"#).await.unwrap();
+    let retry = notice_request(&mut deliveries, "notify.send", 66).await;
     assert!(start.elapsed() >= Duration::from_secs(59));
-    let bus::BoundedDeliveryEvent::Command(retry) = retry else {
-        panic!("expected a retry")
-    };
-    notify
-        .respond(&retry.into_command(), 0, "{}")
-        .await
-        .unwrap();
+    notify.respond(&retry, 0, r#"{"id":11}"#).await.unwrap();
 
     let replacement = zbus::connection::Builder::address(f.address.as_str())
         .unwrap()
@@ -1003,21 +981,86 @@ async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner(
         .unwrap();
     blocker.release_name(NAME).await.unwrap();
     replacement.request_name(NAME).await.unwrap();
-    let next = timeout(Duration::from_secs(6), deliveries.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let bus::BoundedDeliveryEvent::Command(next) = next else {
-        panic!("expected the new owner notice")
-    };
-    notify.respond(&next.into_command(), 0, "{}").await.unwrap();
+    let close = notice_request(&mut deliveries, "notify.close", 6).await;
+    assert_eq!(serde_json::from_str::<Value>(&close.body).unwrap(), json!({"id":11}));
+    notify.respond(&close, 15, r#"{"error_code":"ALREADY_ANSWERED"}"#).await.unwrap();
+    let next = notice_request(&mut deliveries, "notify.send", 6).await;
+    notify.respond(&next, 0, r#"{"id":12}"#).await.unwrap();
     replacement.release_name(NAME).await.unwrap();
     blocker.request_name(NAME).await.unwrap();
+    let close = notice_request(&mut deliveries, "notify.close", 6).await;
+    assert_eq!(serde_json::from_str::<Value>(&close.body).unwrap(), json!({"id":12}));
+    notify.respond(&close, 0, "{}").await.unwrap();
     assert!(
         timeout(Duration::from_secs(4), deliveries.recv())
             .await
             .is_err()
     );
+}
+
+async fn notice_service(f: &Fixture) -> SupervisedClient {
+    SupervisedClient::connect_options("notify", &f._broker.url)
+        .verified_unix(f._broker.options())
+        .bounded_incoming_rpc(8)
+        .connect()
+        .await
+        .unwrap()
+}
+
+async fn notice_request(deliveries: &mut bus::BoundedDeliveryReceiver, command: &str, secs: u64) -> IncomingCommand {
+    let delivery = timeout(Duration::from_secs(secs), deliveries.recv()).await.unwrap().unwrap();
+    let bus::BoundedDeliveryEvent::Command(delivery) = delivery else { panic!("expected {command}") };
+    let delivery = delivery.into_command();
+    assert_eq!(delivery.command, command);
+    delivery
+}
+
+async fn withdraw_conflict_notice(during_send: bool) {
+    let Some(f) = Fixture::with_loop(true).await else { return };
+    let notify = notice_service(&f).await;
+    let mut deliveries = notify.deliveries_bounded().unwrap();
+    let blocker = f.client.clone();
+    blocker.request_name(NAME).await.unwrap();
+    let send = notice_request(&mut deliveries, "notify.send", 6).await;
+    if during_send {
+        blocker.close().await.unwrap();
+        // Check the face has processed the exit before returning the ID.
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if f.store.call("portald-secrets", "portald-secrets.status", json!({})).await
+                    .is_ok_and(|status| status["name_conflict"] == false)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        notify.respond(&send, 0, r#"{"id":17}"#).await.unwrap();
+    } else {
+        let (entered, release) = f.pause("conflict notice recorded");
+        notify.respond(&send, 0, r#"{"id":17}"#).await.unwrap();
+        reached(entered).await;
+        release.send(false).unwrap();
+        blocker.close().await.unwrap();
+    }
+    let close = notice_request(&mut deliveries, "notify.close", 6).await;
+    assert_eq!(serde_json::from_str::<Value>(&close.body).unwrap(), json!({"id":17}));
+    if during_send {
+        notify.respond(&close, 14, r#"{"error_code":"NOT_FOUND"}"#).await.unwrap();
+    } else {
+        notify.respond(&close, 0, "{}").await.unwrap();
+    }
+    assert!(timeout(Duration::from_millis(300), deliveries.recv()).await.is_err());
+}
+
+#[tokio::test]
+async fn conflict_notice_is_withdrawn_when_its_owner_leaves() {
+    withdraw_conflict_notice(false).await;
+}
+
+#[tokio::test]
+async fn conflict_notice_returned_after_its_owner_leaves_is_withdrawn() {
+    withdraw_conflict_notice(true).await;
 }
 
 #[tokio::test]

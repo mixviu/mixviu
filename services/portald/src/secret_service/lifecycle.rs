@@ -84,37 +84,74 @@ struct Status {
 #[derive(Default)]
 struct Conflicts {
     current: Option<String>,
+    epoch: u64,
     notices: HashMap<String, Notice>,
+    withdrawals: BTreeMap<u64, Option<Instant>>,
 }
 
 #[derive(Default)]
 struct Notice {
     attempted: Option<Instant>,
     delivered: bool,
+    id: Option<u64>,
+}
+
+enum NoticeRequest {
+    Send { owner: String, epoch: u64 },
+    Close(u64),
+}
+
+enum NoticeReply {
+    Sent { owner: String, epoch: u64, id: u64 },
+    Closed(u64),
 }
 
 impl Conflicts {
-    fn due(&mut self, now: Instant) -> Option<String> {
+    fn observe(&mut self, owner: Option<&str>) {
+        if self.current.as_deref() == owner {
+            return;
+        }
+        if let Some(old) = &self.current
+            && let Some(id) = self.notices.get_mut(old).and_then(|notice| notice.id.take())
+        {
+            self.withdrawals.entry(id).or_default();
+        }
+        self.current = owner.map(str::to_owned);
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    fn due(&mut self, now: Instant) -> Option<NoticeRequest> {
+        let ready = |attempted: Option<Instant>| {
+            attempted.is_none_or(|then| now - then >= Duration::from_secs(60))
+        };
+        for (&id, attempted) in &mut self.withdrawals {
+            if ready(*attempted) {
+                *attempted = Some(now);
+                return Some(NoticeRequest::Close(id));
+            }
+        }
         let owner = self.current.as_ref()?;
         let notice = self.notices.entry(owner.clone()).or_default();
-        if notice.delivered
-            || notice
-                .attempted
-                .is_some_and(|then| now - then < Duration::from_secs(60))
-        {
+        if notice.delivered || !ready(notice.attempted) {
             return None;
         }
         if notice.attempted.is_none() {
             eprintln!("portald-secrets: another service owns {NAME}");
         }
         notice.attempted = Some(now);
-        Some(owner.clone())
+        Some(NoticeRequest::Send { owner: owner.clone(), epoch: self.epoch })
     }
 
-    fn delivered(&mut self, owner: &str) {
+    fn delivered(&mut self, owner: &str, epoch: u64, id: u64) {
         if let Some(notice) = self.notices.get_mut(owner) {
             notice.delivered = true;
+            if self.epoch == epoch {
+                notice.id = Some(id);
+                return;
+            }
         }
+        // The conflict may have ended while notify.send was in flight.
+        self.withdrawals.entry(id).or_default();
     }
 }
 
@@ -329,7 +366,7 @@ async fn dismiss(
     }
 }
 
-async fn take_name(face: &Face, conn: &Connection) -> anyhow::Result<()> {
+async fn take_name(face: &Face, conn: &Connection, conflicts: &mut Conflicts) -> anyhow::Result<()> {
     if face.owned.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -339,6 +376,7 @@ async fn take_name(face: &Face, conn: &Connection) -> anyhow::Result<()> {
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             face.owned.store(true, Ordering::Release);
+            conflicts.observe(None);
         }
         Ok(RequestNameReply::Exists) | Err(zbus::Error::NameTaken) => {}
         _ => anyhow::bail!("could not request the Secret Service name"),
@@ -346,18 +384,39 @@ async fn take_name(face: &Face, conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn notify_conflict(face: &Face) -> bool {
+async fn notify_conflict(face: &Face) -> Option<u64> {
     let note = json!({
         "summary":"Another application owns the password service",
         "body":"Passwords supplied to the desktop password service go to that application.",
         "source":"portald-secrets",
         "urgency":"critical",
     });
-    matches!(
-        face.broker("notify", "notify.send", &note.to_string())
-            .await,
-        Ok((0, _))
-    )
+    let (0, reply) = face.broker("notify", "notify.send", &note.to_string()).await.ok()? else {
+        return None;
+    };
+    reply.0["id"].as_u64().filter(|id| *id != 0)
+}
+
+async fn close_conflict(face: &Face, id: u64) -> bool {
+    let Ok((rc, reply)) = face.broker("notify", "notify.close", &json!({"id":id}).to_string()).await else {
+        return false;
+    };
+    matches!((rc, reply.0["error_code"].as_str()), (0, _) | (14, Some("NOT_FOUND")) | (15, Some("ALREADY_ANSWERED" | "EXPIRED")))
+}
+
+#[test]
+fn a_failed_withdrawal_retries_after_a_minute() {
+    let mut state = Conflicts::default();
+    let now = Instant::now();
+    state.observe(Some(":1.2"));
+    let Some(NoticeRequest::Send { owner, epoch }) = state.due(now) else {
+        panic!("expected a send");
+    };
+    state.delivered(&owner, epoch, 7);
+    state.observe(None);
+    assert!(matches!(state.due(now), Some(NoticeRequest::Close(7))));
+    assert!(state.due(now + Duration::from_secs(59)).is_none());
+    assert!(matches!(state.due(now + Duration::from_secs(60)), Some(NoticeRequest::Close(7))));
 }
 
 pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
@@ -423,11 +482,15 @@ pub(super) async fn serve(
         face.checkpoint("event dispatch").await;
         if link.is_some()
             && notices.is_empty()
-            && !face.owned.load(Ordering::Acquire)
-            && let Some(owner) = conflicts.due(Instant::now())
+            && let Some(request) = conflicts.due(Instant::now())
         {
             let face = face.clone();
-            notices.spawn(async move { (notify_conflict(&face).await, owner) });
+            notices.spawn(async move {
+                match request {
+                    NoticeRequest::Send { owner, epoch } => notify_conflict(&face).await.map(|id| NoticeReply::Sent { owner, epoch, id }),
+                    NoticeRequest::Close(id) => close_conflict(&face, id).await.then_some(NoticeReply::Closed(id)),
+                }
+            });
         }
         if query && checks.is_empty() {
             query = false;
@@ -482,7 +545,7 @@ pub(super) async fn serve(
                     let name = args.name().as_str();
                     if name == NAME {
                         let new_owner = args.new_owner().as_ref().map(|name| name.as_str());
-                        conflicts.current = new_owner.filter(|name| *name != who).map(str::to_owned);
+                        conflicts.observe(new_owner.filter(|name| *name != who && !face.owned.load(Ordering::Acquire)));
                         owner_known = true;
                         if new_owner.is_none() {
                             query = true;
@@ -490,6 +553,9 @@ pub(super) async fn serve(
                         }
                     }
                     if name.starts_with(':') && args.new_owner().as_ref().is_none() {
+                        if conflicts.current.as_deref() == Some(name) {
+                            conflicts.observe(None);
+                        }
                         conflicts.notices.remove(name);
                         face.call_sender_left(name);
                         let mut objects = face.objects.lock().await;
@@ -514,7 +580,7 @@ pub(super) async fn serve(
                 if !owner_known {
                     match tokio::time::timeout(TIMEOUT, dbus.get_name_owner(NAME.try_into().expect("valid bus name"))).await {
                         Ok(Ok(owner)) => {
-                            conflicts.current = (owner.as_str() != who).then(|| owner.to_string());
+                            conflicts.observe((owner.as_str() != who).then(|| owner.as_str()));
                             owner_known = true;
                         }
                         Ok(Err(zbus::fdo::Error::NameHasNoOwner(_))) => owner_known = true,
@@ -523,8 +589,14 @@ pub(super) async fn serve(
                 }
             },
             done = notices.join_next(), if !notices.is_empty() => {
-                if let Some(Ok((true, owner))) = done {
-                    conflicts.delivered(&owner);
+                match done {
+                    Some(Ok(Some(NoticeReply::Sent { owner, epoch, id }))) => {
+                        conflicts.delivered(&owner, epoch, id);
+                        #[cfg(test)]
+                        face.checkpoint("conflict notice recorded").await;
+                    }
+                    Some(Ok(Some(NoticeReply::Closed(id)))) => { conflicts.withdrawals.remove(&id); }
+                    _ => {}
                 }
             },
             checked = checks.join_next(), if !checks.is_empty() => match checked.expect("active check").unwrap_or_else(|error| Err(error.into())) {
@@ -544,7 +616,7 @@ pub(super) async fn serve(
                             let can_take = !compare && (readable || conflicts.current.is_none());
                             compare |= checked_paths && !readable;
                             invalidate |= checked_properties && !readable;
-                            if can_take && let Err(error) = take_name(&face, &conn).await {
+                            if can_take && let Err(error) = take_name(&face, &conn, &mut conflicts).await {
                                 break Err(error);
                             }
                         }
