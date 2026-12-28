@@ -1023,7 +1023,7 @@ fn refresh_floating_titles(
         }
         if comp.placement(id).constrained() || fullscreen_owns(window) {
             // It may float again before it returns: keep what it waits for.
-            if let Some(waiting) = comp.deferred_titlebars.get(&id).filter(|_| blocked(id)) {
+            if let Some(waiting) = comp.deferred_titlebars.get(&id) {
                 deferred.insert(id, waiting.clone());
             }
             continue;

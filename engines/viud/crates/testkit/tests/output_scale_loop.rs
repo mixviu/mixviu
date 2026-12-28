@@ -393,6 +393,12 @@ fn docked_bar_leaves_minimised_floats_in_place_until_they_return() {
 
 #[test]
 fn docked_bar_still_waits_for_a_float_that_was_fullscreen_while_minimised() {
+    for returns_fullscreen in [false, true] {
+        fullscreen_while_minimised(returns_fullscreen);
+    }
+}
+
+fn fullscreen_while_minimised(returns_fullscreen: bool) {
     let mut desk = Desk::new(100, Transform::Normal);
     let window = desk.window((500, 4), (340, 200));
     desk.pinned();
@@ -406,10 +412,17 @@ fn docked_bar_still_waits_for_a_float_that_was_fullscreen_while_minimised() {
         restore_size: (340, 200).into(),
     }));
     desk.reserve("top", 44);
-    window.set_fullscreen(None);
+    if !returns_fullscreen {
+        window.set_fullscreen(None);
+    }
     let registry = &mut desk.lp.inner.comp.registry;
     registry.set_minimized(id, false).unwrap();
     policy_host::control::refresh_usable(&mut desk.lp);
+    if returns_fullscreen {
+        assert_eq!(desk.at(&window), (500, 4));
+        window.set_fullscreen(None);
+        policy_host::control::refresh_usable(&mut desk.lp);
+    }
     assert_eq!(desk.at(&window), (500, 44));
 }
 
