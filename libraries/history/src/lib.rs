@@ -117,17 +117,18 @@ impl History {
         let mut reader = BufReader::new(private(path, false)?.take(SEGMENT + 1));
         let mut line = Vec::new();
         let mut rows = Vec::new();
+        let mut torn = false;
         loop {
             line.clear();
             if reader.read_until(b'\n', &mut line)? == 0 {
-                return Ok((rows, false));
+                return Ok((rows, torn));
             }
             if !line.ends_with(b"\n") {
                 return Ok((rows, true));
             }
             match serde_json::from_slice::<Row>(&line) {
                 Ok(row) if row.source == self.source => rows.push(row),
-                _ => return Ok((rows, true)),
+                _ => torn = true,
             }
         }
     }

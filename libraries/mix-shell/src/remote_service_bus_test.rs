@@ -288,8 +288,13 @@ async fn fake_provider_bus_round_trip() {
     .await;
     assert_eq!(wait_op(client, &open, true).await["state"], "waiting");
     assert_eq!(
-        call(other.client(), "challenge.get", json!({"op_id":open["op_id"]}))
-            .await.1["error_code"],
+        call(
+            other.client(),
+            "challenge.get",
+            json!({"op_id":open["op_id"]})
+        )
+        .await
+        .1["error_code"],
         "FORBIDDEN"
     );
     let question = execute(client, "challenge.get", json!({"op_id":open["op_id"]})).await;
@@ -307,9 +312,15 @@ async fn fake_provider_bus_round_trip() {
     let ready = wait_op(client, &open, false).await;
     assert_eq!(ready["result"]["effective_caps"]["no_clobber_rename"], true);
     assert_eq!(
-        call(client, "trust.answer", json!({
-            "request_id":req(),"challenge_id":question["challenge_id"],"decision":"accept"
-        })).await.1["error_code"],
+        call(
+            client,
+            "trust.answer",
+            json!({
+                "request_id":req(),"challenge_id":question["challenge_id"],"decision":"accept"
+            })
+        )
+        .await
+        .1["error_code"],
         "CHALLENGE_EXPIRED"
     );
     let session = &ready["result"]["session_id"];
@@ -400,7 +411,9 @@ async fn fake_provider_bus_round_trip() {
         true
     );
 
-    let history = raw(client, "remote.history", json!({"limit": 1000})).await.unwrap();
+    let history = raw(client, "remote.history", json!({"limit": 1000}))
+        .await
+        .unwrap();
     assert_eq!(history.0, 0, "{}", history.1);
     assert!(
         history.1["rows"]
@@ -437,7 +450,8 @@ async fn fake_provider_bus_round_trip() {
         "list",
         json!({"session_id":session,"location":location(&site,json!({"utf8":"/video"})),
             "cursor":null,"limit":10,"pane_generation":7}),
-    ).await;
+    )
+    .await;
     let disconnect = execute(
         client,
         "disconnect",
@@ -448,7 +462,10 @@ async fn fake_provider_bus_round_trip() {
         wait_op(client, &disconnect, false).await["result"]["disconnected"],
         true
     );
-    assert_eq!(wait_op(client, &interrupted, false).await["state"], "cancelled");
+    assert_eq!(
+        wait_op(client, &interrupted, false).await["state"],
+        "cancelled"
+    );
     fs::remove_file(root.join("history")).unwrap();
     fs::rename(root.join("saved-history"), root.join("history")).unwrap();
     assert_eq!(execute(client, "sites.edit", edit).await["rev"], 2);
@@ -490,7 +507,10 @@ async fn fake_provider_bus_round_trip() {
             "challenge_id":question["challenge_id"],"decision":"accepted","site_rev":3
         }})
     );
-    let replay = raw(client, "remote.history", json!({"limit": 1000})).await.unwrap().1;
+    let replay = raw(client, "remote.history", json!({"limit": 1000}))
+        .await
+        .unwrap()
+        .1;
     assert!(
         replay["rows"]
             .as_array()

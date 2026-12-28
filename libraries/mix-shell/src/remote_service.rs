@@ -769,7 +769,11 @@ mod tests {
         let logins = Arc::clone(&provider.login_attempts);
         registry.register(Box::new(provider)).unwrap();
         let credentials = Credentials::default();
-        (Native::new(registry, Box::new(credentials.clone())), logins, credentials)
+        (
+            Native::new(registry, Box::new(credentials.clone())),
+            logins,
+            credentials,
+        )
     }
 
     fn dispatch(native: &Native, request: Json) -> Result<Json> {
@@ -903,12 +907,16 @@ mod tests {
     #[test]
     fn measures_first_and_full_pages_of_ten_thousand_entries() {
         let (native, _, _) = fixture();
-        dispatch(&native, json!({
-            "op": "connect", "challenge": "challenge", "session": "session",
-            "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
-                "port": 21, "user": "viewer", "kind": "password",
-                "profile_ref": null, "pin": null, "review": false}
-        })).unwrap();
+        dispatch(
+            &native,
+            json!({
+                "op": "connect", "challenge": "challenge", "session": "session",
+                "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                    "port": 21, "user": "viewer", "kind": "password",
+                    "profile_ref": null, "pin": null, "review": false}
+            }),
+        )
+        .unwrap();
         dispatch(
             &native,
             json!({"op": "answer", "challenge": "challenge", "accept": true}),
@@ -950,6 +958,9 @@ mod tests {
         }
         assert_eq!(count, 10_000);
         assert!(cursor.is_null());
-        eprintln!("10,000 metadata entries: first page {first:?}, full listing {:?}", start.elapsed());
+        eprintln!(
+            "10,000 metadata entries: first page {first:?}, full listing {:?}",
+            start.elapsed()
+        );
     }
 }
