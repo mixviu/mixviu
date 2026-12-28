@@ -29,7 +29,8 @@ fn check_conf($c)
   end
   for each $address in keys($c.mailboxes)
     $m = $c.mailboxes[$address]
-    if not _address($address) or $address != lower($address) then _usage("mailbox " .. $address .. " must be an address in small letters") end
+    -- Only what a line can name (names()).
+    if not re_match($address, "^[a-z0-9]([a-z0-9._-]*[a-z0-9])?@[a-z0-9.-]*[a-z0-9]$") then _usage("mailbox " .. $address .. " must be an address in small letters, digits and . _ -") end
     if type($m) != "map" or type($m.url) != "string" or not starts_with($m.url, "https://") then _usage("mailbox " .. $address .. " needs an https url") end
     for each $k in ["password_file", "ca_file", "cwd"]
       if ($m[$k] != nil or $k == "password_file") and (type($m[$k]) != "string" or not starts_with($m[$k], "/")) then _usage("mailbox " .. $address .. " " .. $k .. " must be an absolute path") end

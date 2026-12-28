@@ -20,7 +20,7 @@ $DIR = env("MIX_AGENTMAIL_STATE", mix_path("var", "agentmail"))
 $KEPT = $DIR .. "/state.json"
 $KEEP_DAYS = 30
 -- lint: globals S
-$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, again: {}}
+$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}}
 
 if not is_dir($DIR) then mkdir($DIR, {parents: true}) end
 chmod($DIR, 0o700)
@@ -397,8 +397,12 @@ end
 fn take_over($address, $session)
   $new = $S.a[$address] == nil
   if not $new then $S.session = delete($S.session, $S.a[$address].session) end
-  -- What an earlier session did not finish is unread, and offered to this one.
-  $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes, day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: nil, told: {}}
+  -- What an earlier session did not finish is unread, and offered to this one. A
+  -- pause that was asked for stays until resume.
+  $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
+  $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes, day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused, told: {}}
+  -- Nothing is open yet, so there is nothing to compare with agentd.
+  $S.synced[$address] = true
   $S.session[$session] = $address
   if $new then open($address) end
   note("bound", $address, {session: $session})
@@ -449,7 +453,6 @@ on agentmail.starting async
   send agent agent.session.new body=$new timeout=20
   $ok = $rc == 0
   $why = text($result)
-  $drop = $b.old
   if $ok then
     $session = json_parse($why).session
     $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
@@ -458,15 +461,10 @@ on agentmail.starting async
       $got.session = $session
     else
       $why = text($result)
-      $drop = $session
+      $got.drop = $session
     end
   end
   $got.why = slice($why, 0, 300)
-  if ($got.session != nil or $drop != $b.old) and $drop != nil then
-    $close = json_encode({session: $drop})
-    send agent agent.session.close body=$close timeout=20
-    if $rc != 0 then eprint("agentmail: session " .. $drop .. " was not closed; it may have ended") end
-  end
   $S.out["start " .. $b.address] = $got
 end
 on agentmail.starting
@@ -476,11 +474,25 @@ on agentmail.starting
   $S.out = delete($S.out, "start " .. $address)
   $S.starting[$address] = false
   if $got.session != nil then
+    -- Closed only after that: the end of its waits is no news about the new one.
     take_over($address, $got.session)
+    $got.drop = body().old
   else
     eprint("agentmail: " .. $address .. ": no session: " .. $got.why)
     note("not started", $address)
   end
+  if $got.drop != nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
+end
+on agentmail.close async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $close = json_encode({session: body().session})
+  send agent agent.session.close body=$close timeout=20
+  if $rc != 0 then eprint("agentmail: session " .. body().session .. " was not closed; it may have ended") end
+end
+on agentmail.close
 end
 
 on agentmail.pause desc "{address?}: its lines wait; without an address, all"
@@ -563,13 +575,20 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   $goal = if $b.chat != nil then $b.chat elif type($b.to) == "list" then "to " .. lower(join(sort($b.to), " ")) else "to " .. lower(to_string($b.to)) end
   $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
-  if $was != nil and $was.who != $me.who and $S.synced[$me.address] != true then
-    -- Perhaps that turn is over and its event was missed. Not an answer: the tool
-    -- asks again, and by then agentd has said.
+  $other = $was != nil and $was.who != $me.who
+  if $other and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
+    -- An earlier try of this turn, or the turn before it, whose end isn't known here yet.
+    $S.sure[$me.address] = $b.line_id
+    $S.synced[$me.address] = false
+    $S.again[$me.address] = $S.checking[$me.address] == true
+    check($me.address)
+  end
+  if $other and $S.synced[$me.address] != true then
+    -- Not an answer: the tool asks again, and by then agentd has said.
     reply(10, json_encode({message: "one moment"}))
     return
   end
-  if $was != nil and $was.who != $me.who and ($was.warned != $me.who or $was.warned_line == $b.line_id) then
+  if $other and ($was.warned != $me.who or $was.warned_line == $b.line_id) then
     -- An earlier try of this turn has answered, then failed. The same line again is
     -- the tool asking twice because it had no reply: it gets the same one.
     $S.a[$me.address].sent[$turn].by[$goal].warned = $me.who

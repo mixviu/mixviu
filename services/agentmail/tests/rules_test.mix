@@ -33,6 +33,7 @@ refuses("no password file", boxes("a@example.test", {url: "https://mail.example.
 refuses("a password file that isn't absolute", boxes("a@example.test", merge($ONE, {password_file: "p"})))
 refuses("not an address", boxes("a", $ONE))
 refuses("a # in an address", boxes("a#b@example.test", $ONE))
+refuses("a + in a mailbox", boxes("a+b@example.test", $ONE))
 refuses("capitals", boxes("A@example.test", $ONE))
 refuses("an agent without a folder", boxes("a@example.test", merge($ONE, {agent: "x"})))
 refuses("no wakes", merge(boxes("a@example.test", $ONE), {wakes: 0}))
