@@ -92,6 +92,48 @@ fn only_the_exact_chord_is_the_window_menus() {
 }
 
 #[test]
+fn only_the_agent_stop_and_the_vt_switch_pass_a_window_menu() {
+    let ctrl_alt = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+    let ctrl_super = Modifiers {
+        ctrl: true,
+        logo: true,
+        ..Modifiers::default()
+    };
+    let bare = Modifiers::default();
+    for enabled in [true, false] {
+        let state = BindingState::for_profile(BindingProfile::KmsLive, enabled);
+        assert!(state.passes_window_menu(Some(keysym::ESCAPE), &ctrl_super));
+        assert!(state.passes_window_menu(Some(keysym::F1), &ctrl_alt));
+        assert!(!state.passes_window_menu(Some(keysym::ESCAPE), &bare));
+        assert!(!state.passes_window_menu(Some(keysym::F1), &bare));
+        assert!(!state.passes_window_menu(None, &ctrl_alt));
+        // Every other row of the table waits for the menu to close.
+        for row in &state.table.bindings {
+            let modifiers = Modifiers {
+                ctrl: row.modifiers.required.ctrl,
+                alt: row.modifiers.required.alt,
+                shift: row.modifiers.required.shift,
+                logo: row.modifiers.required.logo,
+                ..Modifiers::default()
+            };
+            assert_eq!(
+                state.passes_window_menu(Some(row.keysym), &modifiers),
+                matches!(
+                    row.action,
+                    BindingAction::StopAgent | BindingAction::SwitchVt(_)
+                ),
+                "{}",
+                row.action.name()
+            );
+        }
+    }
+}
+
+#[test]
 fn stop_agent_is_reserved_in_every_profile_and_swallows_its_release() {
     for profile in [
         BindingProfile::Nested,

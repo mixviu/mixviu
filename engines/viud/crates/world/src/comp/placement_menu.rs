@@ -141,6 +141,12 @@ pub(super) fn close(lp: &mut Loop) {
         return;
     };
     let Some(serial) = menu.keyboard else { return };
+    // A lock that began over the menu found no focus to remember: the menu
+    // had the keyboard. It gets the window that goes on with it afterwards.
+    if super::session_lock::entering(lp) {
+        let focus = return_focus(lp, &menu);
+        super::session_lock::keep_menu_focus(lp, focus);
+    }
     let Some(keyboard) = lp
         .state
         .seat
@@ -154,18 +160,21 @@ pub(super) fn close(lp: &mut Loop) {
     if super::session_lock::active(lp) || super::latch::blocks_window_focus(lp) {
         return;
     }
-    let target = menu
-        .focus
-        .filter(|surface| {
-            surface.is_alive()
-                && !lp.inner.comp.hidden_id(menu.id)
-                && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
-                    record.mapped() && record.generation() == menu.state.generation
-                })
-        })
-        .or_else(|| super::latch::fallback(lp));
+    let target = return_focus(lp, &menu).or_else(|| super::latch::fallback(lp));
     lp.state
         .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+}
+
+/// The surface that had the keyboard before the menu, if its window can still
+/// take it.
+fn return_focus(lp: &Loop, menu: &Target) -> Option<WlSurface> {
+    menu.focus.clone().filter(|surface| {
+        surface.is_alive()
+            && !lp.inner.comp.hidden_id(menu.id)
+            && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
+                record.mapped() && record.generation() == menu.state.generation
+            })
+    })
 }
 
 fn dismiss(comp: &mut CompState) {

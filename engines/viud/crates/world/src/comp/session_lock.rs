@@ -38,6 +38,8 @@ pub struct LockPolicy {
     seen: Phase,
     /// The keyboard focus at lock entry, restored at unlock.
     prior_focus: Option<WlSurface>,
+    /// The window of a menu that had the keyboard when the lock was accepted.
+    menu_focus: Option<WlSurface>,
 }
 
 thread_local! {
@@ -65,6 +67,12 @@ pub fn entering(lp: &Loop) -> bool {
     active(lp) && !lp.inner.comp.lock.seen.active()
 }
 
+/// A window menu closed because a lock is beginning. The lock was accepted while
+/// the menu had the keyboard, so [`enter`] finds no focus but this one.
+pub(super) fn keep_menu_focus(lp: &mut Loop, focus: Option<WlSurface>) {
+    lp.inner.comp.lock.menu_focus = focus;
+}
+
 /// One loop pass (viud's loop closure): transitions, the keyboard's place,
 /// the `locked` confirmation.
 pub fn service(lp: &mut Loop) {
@@ -82,6 +90,8 @@ pub fn service(lp: &mut Loop) {
         lp.inner.comp.settings_changed("", "session.lock");
     }
     if !now.active() {
+        // A lock given up before this pass entered it leaves nothing behind.
+        lp.inner.comp.lock.menu_focus = None;
         return;
     }
     keep_keyboard_on_lock(lp);
@@ -120,7 +130,11 @@ fn enter(lp: &mut Loop) {
     dispatcher::wayland::grab::interactive::cancel_shortcut(&mut lp.state, time);
     // The seats were released when the lock was accepted (the dispatcher kept
     // the keyboard's focus from then); release them again in case.
-    lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
+    // A window menu had the keyboard for its window; an earlier pass or a key
+    // may have closed it already.
+    super::placement_menu::close(lp);
+    let menu_focus = lp.inner.comp.lock.menu_focus.take();
+    lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered().or(menu_focus);
     lp.state.release_seats(time);
     // The lock tears down what the unlocked session had open.
     dismiss_popups(lp);
