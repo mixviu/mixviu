@@ -2,6 +2,7 @@
 $file = require("neighbour_file.mix")
 $commands = ["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"]
 $seconds = 30 * 86400
+$installed = "mix /opt/mix/lib/maild/neighbour.mix"
 
 fn require_ok($ok, $message)
   if not $ok then raise("NEIGHBOUR", $message) end
@@ -90,7 +91,7 @@ fn startup_check($allows, $loaded, $bin, $helper)
     end
     push($prepared, $candidate)
   end
-  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
+  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
     {clear_env:true, stdin:json_encode($prepared), timeout:7})
   require_ok($r.ok, "This noded doesn't know chat between machines yet or its private startup failed. Check the installed noded: " .. trim($r.stderr))
   $actual = map(json_parse(trim($r.stdout)), fn($g) = selector($g))
@@ -261,9 +262,9 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $account_fn, $chec
       end
       raise("ADD", $error)
     end
-    print("On " .. $node .. ": mix neighbour.mix add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
+    print("On " .. $node .. ": " .. $installed .. " add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
     print("maild.nodes " .. json_encode(filter($now, fn($n) = $n.node == $node)[0]))
-    if $written then print("Before going back to an older noded, run mix neighbour.mix remove " .. $node .. " or that noded will fail to start.") end
+    if $written then print("Before going back to an older noded, run " .. $installed .. " remove " .. $node .. " or that noded will fail to start.") end
   else
     if $mail_change then setting_put($row, $fields) end
     $checkpoint("remove.maild")

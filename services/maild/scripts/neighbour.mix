@@ -4,6 +4,7 @@ $usage = "Usage: mix neighbour.mix list
        mix neighbour.mix add NODE [--account ACCOUNT] [--transport tls|ws-d2] [--dry-run]
        mix neighbour.mix remove NODE [--dry-run]
 
+Installed command: mix /opt/mix/lib/maild/neighbour.mix
 Use the local noded operator socket and set MIX_NODE_CONFIG if noded uses a custom path.
 Add defaults to the local maild account and the single live link's transport.
 Before going back to an older noded, remove the neighbours you added or it may fail to start."

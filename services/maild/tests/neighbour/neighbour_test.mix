@@ -39,6 +39,10 @@ fn start_mail($n)
       "--ignored", "--exact", "jmap::chat::tests::nodes::server", "--nocapture"],
     {cwd:$env.MAILD_TEST_ROOT, env:$env, clear_env:true, stderr:{file:$n.base .. "/maild.log"}, die_with_parent:true})
   retry_bus($n, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  for $i = 1 to 100
+    if is_file($env.MAILD_TEST_ROOT .. "/ready") then break end
+    sleep(0.05)
+  end
   $n.http = read_json($env.MAILD_TEST_ROOT .. "/ready")
   return $n
 end
@@ -57,6 +61,12 @@ fn snapshot($n)
   $snap = json_parse(succeeds(tool($n, "snapshot")))
   $snap.file = read_file($n.env.MIX_NODE_CONFIG)
   return $snap
+end
+
+fn registration($n)
+  $services = json_parse(retry_bus($n, 'send noded noded.list timeout=0.3; if $rc != 0 then exit($rc) end; print(json_encode($reply))'))
+  $maild = filter($services, fn($s) = $s.name == "maild")[0]
+  return $maild.meta["noded.registration_id"]
 end
 
 fn stable_parts($snap)
@@ -117,6 +127,8 @@ try
   succeeds(tool($b, "set"))
   $initial = snapshot($a)
   $socket = stat($a.env.MIX_BUS_SOCKET).ino
+  $connection = registration($a)
+  $inventory = read_file($a.env.MIX_VAR .. "/noded/inventory.signed")
   $old = $root .. "/old-noded"
   write_file($old, '#!/opt/mix/bin/mix
 $config = load_data(env("MIX_NODE_CONFIG"))
@@ -131,6 +143,8 @@ exit(2)
   expect(not $legacy.ok and contains($legacy.stderr, "invalid standing allow"), $legacy.stderr)
   expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "An old broker refusal changed live state or config")
   expect(stat($a.env.MIX_BUS_SOCKET).ino == $socket, "The private probe touched the live socket")
+  expect($connection != nil and registration($a) == $connection, "The private probe disturbed maild's live connection")
+  expect(read_file($a.env.MIX_VAR .. "/noded/inventory.signed") == $inventory, "The private probe changed live inventory")
   print("Old broker stand-in refused the permanent entry. Live files, socket and allows stayed intact.")
   $slow = $root .. "/slow-noded"
   write_file($slow, '#!/opt/mix/bin/mix
@@ -187,7 +201,7 @@ sleep(30)
   succeeds(tool($b, "add"))
   print(succeeds(tool($a, "list")))
   $first = chat_line($a, {to:"b@beta.example.com"}, "first line")
-  $chat = ($first.created.line ?? {}).chatId
+  $chat = (($first.created ?? {}).line ?? {}).chatId
   expect($chat != nil, json_encode($first))
   delivered($b, $chat, 1)
   expect(snapshot($b).nodes[0].incoming == "timed", "First line did not use the timed allow")
@@ -200,7 +214,8 @@ sleep(30)
   expect(snapshot($b).nodes[0].incoming == "standing", "The restarted noded did not use its permanent allow")
   print(succeeds(tool($b, "remove")))
   $last = chat_line($a, {id:$chat}, "after removal")
-  expect(($last.created.line ?? {}).state != "delivered", json_encode($last))
+  $created = ($last.created ?? {}).line
+  expect(($created != nil and $created.state != "delivered") or ($last.notCreated ?? {}).line != nil, json_encode($last))
   delivered($b, $chat, 2)
   expect(len(snapshot($b).status.standing_allows) == 1, "Remove affected the loaded standing allow")
   print("Two real brokers and maild exchanged lines before and after noded restart, then refused the removed neighbour.")
