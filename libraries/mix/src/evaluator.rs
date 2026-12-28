@@ -59,6 +59,12 @@ impl Evaluator {
     ) -> BusFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             self.check_capability(name)?;
+            // Ahead of the argument checks, so a host with no Bus says so
+            // first. Only a `provide` block can answer without one.
+            let no_bus = "clipboard requires a local Bus connection";
+            if self.ctx.provides.is_none() && self.globals.borrow().bus_handler.is_none() {
+                return Err(self.runtime_err(no_bus));
+            }
             let mut params = IndexMap::new();
             let command = if name == "clip_get" {
                 if let Some(first) = eval_args.first() {
@@ -110,10 +116,8 @@ impl Evaluator {
                 match self.provided_send(name, "clipd", command, &args).await? {
                     Some(answer) => answer,
                     None => {
-                        let handler =
-                            { self.globals.borrow().bus_handler.clone() }.ok_or_else(|| {
-                                self.runtime_err("clipboard requires a local Bus connection")
-                            })?;
+                        let handler = { self.globals.borrow().bus_handler.clone() }
+                            .ok_or_else(|| self.runtime_err(no_bus))?;
                         let future = handler.send_with_reply("clipd", command, &args);
                         self.await_with_class_c_yield(future).await??
                     }
