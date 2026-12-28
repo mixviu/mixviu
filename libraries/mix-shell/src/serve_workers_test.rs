@@ -439,18 +439,20 @@ async fn sleeping_terminal_handler_takes_no_request_during_preparation() {
     let before = fixture.read("pings");
     fixture.call("RELOAD", json!({})).await.unwrap();
     fixture.until("trace", "preparing").await;
-    let request = fixture.call("proof.ping", json!({}));
-    tokio::pin!(request);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), &mut request)
-            .await
-            .is_err()
-    );
-    assert_eq!(fixture.read("pings"), before);
-    assert_eq!(fixture.read("terminal"), "");
-    std::fs::write(fixture.path("release-terminal"), "").unwrap();
-    std::fs::write(fixture.path("release-candidate"), "").unwrap();
-    assert_eq!(request.await.unwrap(), json!({"generation": "reloaded"}));
+    {
+        let request = fixture.call("proof.ping", json!({}));
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut request)
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.read("pings"), before);
+        assert_eq!(fixture.read("terminal"), "");
+        std::fs::write(fixture.path("release-terminal"), "").unwrap();
+        std::fs::write(fixture.path("release-candidate"), "").unwrap();
+        assert_eq!(request.await.unwrap(), json!({"generation": "reloaded"}));
+    }
     assert_eq!(fixture.read("pings"), before + "reloaded\n");
     assert_eq!(fixture.read("terminal"), "boot:early\n");
     let stop = fixture.signal(libc::SIGTERM);
