@@ -138,12 +138,17 @@ $later=monotonic()+600
 $state.check_due=$later
 ui_releases_changed({args:{op:"remove"}})
 check($state.check_due==$later,"a removal elsewhere asks for no check")
-ui_releases_changed({args:{op:"update"}})
-check($state.check_due==0 and check_wanted(),"an update elsewhere checks the missed apps again")
-$state.unchecked=[]
-$state.check_due=$later
-ui_releases_changed({args:{op:"update"}})
-check($state.check_due==$later,"with nothing missed, an update elsewhere asks for no check")
+for each $op in ["install","update","rollback","link"]
+  $state.check_due=$later
+  ui_releases_changed({args:{op:$op}})
+  check($state.check_due==0 and check_wanted(),"the missed apps are checked again after this elsewhere: " .. $op)
+end
+for each $list in [[],["gone"]]
+  $state.unchecked=$list
+  $state.check_due=$later
+  ui_releases_changed({args:{op:"update"}})
+  check($state.check_due==$later,"with no installed app missed, an update elsewhere asks for no check")
+end
 $state.unchecked=["photocraft"]
 $registry=filter($registry,fn($e)=$e.id!="ai.storyteller.photocraft")
 refresh()

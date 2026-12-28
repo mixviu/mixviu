@@ -523,7 +523,7 @@ end
 on releases.changed
   -- Somebody else may have settled what the last check missed, so ask again.
   -- A check announces nothing itself, so this can't go round.
-  if len($state.unchecked) > 0 and contains(["install", "update"], $r.event_args($event).op) then $state.check_due = 0 end
+  if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
   schedule()
 end
 on releases.progress
