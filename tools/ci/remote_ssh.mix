@@ -7,6 +7,7 @@ $sshd = which("sshd")
 if $sshd == nil and access("/usr/sbin/sshd", "x") then $sshd = "/usr/sbin/sshd" end
 if $sshd == nil then raise("FIXTURE", "sshd is required") end
 $ssh = which("ssh")
+if $ssh == nil then raise("FIXTURE", "ssh is required on PATH") end
 $user = trim(run_argv_must(["id", "-un"]))
 $children = []
 $env = {PATH: env("PATH"), HOME: $dir, SHELL: $mix_bin, LANG: "C",

@@ -53,7 +53,8 @@ end
 
 fn listen($argv, $stderr, $startup_log, $marker)
   $pid = spawn_fixture($argv, $stderr)
-  for $i = 1 to 125
+  $deadline = monotonic() + 15
+  while monotonic() < $deadline
     if not process_alive($pid) then break end
     if contains(log_text($startup_log), $marker) then return {pid: $pid} end
     sleep(0.04)

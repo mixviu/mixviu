@@ -34,7 +34,8 @@ fn exercise($case, $switches)
   try
     $child = $process.spawn_fixture(concat([$server, $dir, $ready], $switches), $log)
     $port = nil
-    for $i = 1 to 100
+    $deadline = monotonic() + 15
+    while monotonic() < $deadline
       if not process_alive($child) then break end
       $text = trim($process.log_text($ready))
       if re_match($text, "^[0-9]{1,5}$") then
@@ -138,7 +139,8 @@ fn real_daemon()
     if not $received or $size < $rate or $size >= $total then
       raise("PROFTPD_FIXTURE", "expected a partial download before cutting it: " .. $process.log_text($cut_log))
     end
-    $resume_seconds = 10 + ceil(($total - $size) / $rate)
+    -- The cut rate is a ceiling. Budget for half that throughput plus setup.
+    $resume_seconds = 30 + ceil(($total - $size) / ($rate / 2))
     run_argv_must(concat($curl, ["--continue-at", "-", "--max-time", to_string($resume_seconds)]),
       {timeout: $resume_seconds + 2})
     run_argv_must(["cmp", "--", $output, $dir .. "/data/resume"])

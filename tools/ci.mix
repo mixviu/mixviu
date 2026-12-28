@@ -199,7 +199,8 @@ fn stage_remote_fixtures($mix)
   if not $supervisor_proof.ok then return end
   $ssh_proof = run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ssh.mix", 120)
   if $ssh_proof.ok then
-    run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ftps.mix", 100)
+    -- Cover the fixture case waits and the optional ProFTPD bind, cut and resume.
+    run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ftps.mix", 480)
   end
   print("remote-fixtures elapsed seconds: " .. (monotonic() - $started))
 end

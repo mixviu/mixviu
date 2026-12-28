@@ -17,6 +17,7 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 const TERM_GRACE: Duration = Duration::from_millis(400);
 const SHUTDOWN: Duration = Duration::from_secs(2);
+const FINAL_REAP: Duration = Duration::from_secs(1);
 const TEST_LIFETIME: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -25,20 +26,24 @@ struct Cleanup {
     terminated: usize,
     killed: usize,
     escalated: usize,
+    final_killed: usize,
     shortest_grace: Option<Duration>,
 }
 
 fn drain_children() -> io::Result<Cleanup> {
     let deadline = Instant::now() + SHUTDOWN;
+    let reap_deadline = deadline + FINAL_REAP;
     let mut cleanup = Cleanup::default();
     let mut term_sent = HashMap::<Pid, Instant>::new();
     let mut escalated = HashSet::new();
+    let mut final_kills = HashSet::new();
     loop {
         match wait(WaitOptions::NOHANG) {
             Ok(Some((pid, status))) => {
                 cleanup.reaped += 1;
                 term_sent.remove(&pid);
                 let after_term = escalated.remove(&pid);
+                let final_kill = final_kills.remove(&pid);
                 let signal = status.terminating_signal();
                 if signal == Some(Signal::TERM.as_raw()) {
                     cleanup.terminated += 1;
@@ -46,6 +51,7 @@ fn drain_children() -> io::Result<Cleanup> {
                 if signal == Some(Signal::KILL.as_raw()) {
                     cleanup.killed += 1;
                     cleanup.escalated += usize::from(after_term);
+                    cleanup.final_killed += usize::from(final_kill);
                 }
                 continue;
             }
@@ -54,8 +60,10 @@ fn drain_children() -> io::Result<Cleanup> {
             Err(error) => return Err(error.into()),
             Ok(None) => {}
         }
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("fixture children survived SIGKILL"));
+        if Instant::now() >= reap_deadline {
+            return Err(io::Error::other(
+                "fixture children survived the final SIGKILL sweep",
+            ));
         }
         // Only our direct children can appear here. This single-threaded
         // process does not reap between reading the list and signalling, so
@@ -65,21 +73,33 @@ fn drain_children() -> io::Result<Cleanup> {
                 .ok_or_else(|| io::Error::other("invalid child PID"))?;
             // An orphan adopted after its parent is killed gets its own
             // grace period, inside the overall shutdown deadline.
-            let signal = match term_sent.get(&pid) {
-                None => Signal::TERM,
-                Some(sent) if sent.elapsed() >= TERM_GRACE && !escalated.contains(&pid) => {
-                    Signal::KILL
+            let final_sweep = Instant::now() >= deadline;
+            let signal = if final_sweep {
+                if final_kills.contains(&pid) {
+                    continue;
                 }
-                Some(_) => continue,
+                Signal::KILL
+            } else {
+                match term_sent.get(&pid) {
+                    None => Signal::TERM,
+                    Some(sent) if sent.elapsed() >= TERM_GRACE && !escalated.contains(&pid) => {
+                        Signal::KILL
+                    }
+                    Some(_) => continue,
+                }
             };
             match kill_process(pid, signal) {
+                Ok(()) if final_sweep => {
+                    final_kills.insert(pid);
+                }
                 Ok(()) if signal == Signal::TERM => {
                     term_sent.insert(pid, Instant::now());
                 }
                 Ok(()) => {
                     escalated.insert(pid);
                     let grace = term_sent[&pid].elapsed();
-                    cleanup.shortest_grace = Some(cleanup.shortest_grace.map_or(grace, |old| old.min(grace)));
+                    cleanup.shortest_grace =
+                        Some(cleanup.shortest_grace.map_or(grace, |old| old.min(grace)));
                 }
                 Err(Errno::SRCH) => {}
                 Err(error) => return Err(error.into()),
@@ -173,6 +193,7 @@ fn main() -> io::Result<ExitCode> {
     if let Some(grace) = cleanup.shortest_grace {
         println!("Supervisor shortest TERM grace: {} ms", grace.as_millis());
     }
+    println!("Supervisor final-sweep SIGKILLs: {}", cleanup.final_killed);
     println!(
         "Remote fixture cleanup: pass (no child processes remain, reaped {}, SIGTERM exits {}, SIGKILL required for {}, SIGKILL after SIGTERM {})",
         cleanup.reaped, cleanup.terminated, cleanup.killed, cleanup.escalated
