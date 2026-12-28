@@ -1979,9 +1979,14 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
-                            let acts: &Node = route.map_or(node, |(_, list, _)| list);
-                            if acts.ports.contains_key("on_click") {
-                                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes)));
+                            // In a list every click sends the command of the list, so
+                            // the whole row is one button.
+                            let button = match route {
+                                Some((_, list, _)) => list.ports.contains_key("on_click") && text(list, "row") == id,
+                                None => node.ports.contains_key("on_click"),
+                            };
+                            if button {
+                                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes, route.is_some())));
                             }
                             if hit.has_focus() && hit.enabled() {
                                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
@@ -3726,15 +3731,24 @@ mod scene_button_tests {
     fn a_clickable_row_is_a_button_named_by_its_text_or_its_tip() {
         let mut view = SceneView::new(concat!(
             "---\nscene: 1\nname: row-test\ncitizen: test\n---\n```mix\n{",
-            "root:{widget:\"column\",children:[\"seven\",\"nested\",\"tip\",\"plain\"]},",
+            "root:{widget:\"column\",children:[\"seven\",\"nested\",\"outer\",\"tip\",\"plain\",\"apps\"]},",
             "seven:{widget:\"row\",on_click:\"test.key\",children:[\"seven_t\"]},",
             "seven_t:{widget:\"text\",text:\"7\"},",
             "nested:{widget:\"row\",on_click:\"test.open\",children:[\"stack\"]},",
             "stack:{widget:\"column\",children:[\"title\",\"gone\",\"when\"]},",
             "title:{widget:\"text\",text:\"Backup\"},",
             "gone:{widget:\"text\",text:\"Hidden\",hidden:true},",
-            "when:{widget:\"text\",text:\"\",spans:[{text:\"today\"}]},",
-            "tip:{widget:\"row\",height:20,width:20,on_click:\"test.sound\",tooltip:{title:\"Sound\"},children:[]},",
+            "when:{widget:\"text\",text:\"\",spans:[{text:\"to\"},{text:\"day\"}]},",
+            "outer:{widget:\"row\",on_click:\"test.card\",children:[\"outer_t\",\"inner\"]},",
+            "outer_t:{widget:\"text\",text:\"Card\"},",
+            "inner:{widget:\"row\",on_click:\"test.close\",children:[\"inner_t\"]},",
+            "inner_t:{widget:\"text\",text:\"Close\"},",
+            "apps:{widget:\"list\",on_click:\"test.pick\",row:\"app\",row_height:24,rows:[{id:\"one\",cells:[\"Ced\"]},{id:\"two\",cells:[\"Term\"]}]},",
+            "app:{widget:\"row\",children:[\"app_t\",\"more\"]},",
+            "app_t:{widget:\"text\",text:\"{cells[0]}\"},",
+            "more:{widget:\"row\",on_click:\"test.more\",children:[\"more_t\"]},",
+            "more_t:{widget:\"text\",text:\"Details\"},",
+            "tip:{widget:\"row\",height:20,on_click:\"test.sound\",tooltip:{title:\" \"},tip:{title:\"Sound\"},children:[]},",
             "plain:{widget:\"row\",on_hover:\"test.hover\",children:[\"plain_t\"]},",
             "plain_t:{widget:\"text\",text:\"Only text\"}",
             "}\n```\n"
@@ -3758,7 +3772,18 @@ mod scene_button_tests {
                 .collect();
         }
         buttons.sort();
-        assert_eq!(buttons, ["7", "Backup today", "Sound"]);
+        assert_eq!(
+            buttons,
+            [
+                "7",
+                "Backup today",
+                "Card",
+                "Ced Details",
+                "Close",
+                "Sound",
+                "Term Details"
+            ]
+        );
     }
 
     #[test]
@@ -4130,34 +4155,38 @@ fn column_children<'a>(
 }
 
 /// What a clickable row or column is called: the text drawn in it, else the
-/// title of its hover tip, as when it shows only an icon. A control inside it
-/// has a name of its own.
-fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>) -> String {
-    fn collect<'a>(
-        node: &'a Node,
-        nodes: &'a BTreeMap<String, Node>,
+/// title of its hover tip, as when it shows only an icon. A row inside it with a
+/// click of its own is left out, except in a list, where the whole row is one
+/// button.
+fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
+    fn collect(
+        node: &Node,
+        nodes: &BTreeMap<String, Node>,
+        in_list: bool,
         depth: usize,
-        words: &mut Vec<&'a str>,
+        texts: &mut Vec<String>,
     ) {
         for (_, child) in column_children(node, nodes) {
             match child.family.as_str() {
-                "text" => match child.ports.get("spans").and_then(Value::as_array) {
-                    Some(spans) => words.extend(spans.iter().filter_map(|s| s["text"].as_str())),
-                    None => words.push(text(child, "text")),
-                },
-                "row" | "column" if depth < 16 && !child.ports.contains_key("on_click") => {
-                    collect(child, nodes, depth + 1, words);
+                "text" => texts.push(match child.ports.get("spans").and_then(Value::as_array) {
+                    Some(spans) => spans.iter().filter_map(|s| s["text"].as_str()).collect(),
+                    None => text(child, "text").to_owned(),
+                }),
+                "row" | "column"
+                    if depth < 16 && (in_list || !child.ports.contains_key("on_click")) =>
+                {
+                    collect(child, nodes, in_list, depth + 1, texts);
                 }
                 _ => {}
             }
         }
     }
-    let mut words = Vec::new();
-    collect(node, nodes, 0, &mut words);
-    let name = words
+    let mut texts = Vec::new();
+    collect(node, nodes, in_list, 0, &mut texts);
+    let name = texts
         .iter()
-        .map(|word| word.trim())
-        .filter(|word| !word.is_empty())
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     if !name.is_empty() {
@@ -4165,7 +4194,9 @@ fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>) -> String {
     }
     ["tooltip", "tip"]
         .iter()
-        .find_map(|port| node.ports.get(*port)?["title"].as_str())
+        .filter_map(|port| node.ports.get(*port)?["title"].as_str())
+        .map(str::trim)
+        .find(|title| !title.is_empty())
         .unwrap_or("")
         .to_owned()
 }
