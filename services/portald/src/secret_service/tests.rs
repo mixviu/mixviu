@@ -980,7 +980,7 @@ async fn probe_collision_retries_on_the_next_tick_without_another_mark() {
 }
 
 #[tokio::test]
-async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner() {
+async fn failed_conflict_notice_retries_and_a_returning_owner_is_notified_again() {
     let Some(f) = Fixture::with_loop(true).await else {
         return;
     };
@@ -993,7 +993,11 @@ async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner(
     notify.respond(&first, 10, r#"{"id":999}"#).await.unwrap();
     let retry = notice_request(&mut deliveries, "notify.send", 66).await;
     assert!(start.elapsed() >= Duration::from_secs(59));
+    let retry_at = Instant::now();
+    let (entered, release) = f.pause("conflict notice recorded");
     notify.respond(&retry, 0, r#"{"id":11}"#).await.unwrap();
+    reached(entered).await;
+    release.send(false).unwrap();
 
     let replacement = zbus::connection::Builder::address(f.address.as_str())
         .unwrap()
@@ -1026,6 +1030,9 @@ async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner(
             .await
             .is_err()
     );
+    let again = notice_request(&mut deliveries, "notify.send", 66).await;
+    assert!(retry_at.elapsed() >= Duration::from_secs(59));
+    notify.respond(&again, 0, r#"{"id":13}"#).await.unwrap();
 }
 
 async fn notice_service(f: &Fixture) -> SupervisedClient {
@@ -1054,6 +1061,23 @@ async fn notice_request(
     delivery
 }
 
+async fn wait_for_conflict(f: &Fixture, present: bool) {
+    timeout(Duration::from_secs(1), async {
+        loop {
+            if f.store
+                .call("portald-secrets", "portald-secrets.status", json!({}))
+                .await
+                .is_ok_and(|status| status["name_conflict"] == present)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 async fn withdraw_conflict_notice(during_send: bool) {
     let Some(f) = Fixture::with_loop(true).await else {
         return;
@@ -1066,20 +1090,7 @@ async fn withdraw_conflict_notice(during_send: bool) {
     if during_send {
         blocker.close().await.unwrap();
         // Check the face has processed the exit before returning the ID.
-        timeout(Duration::from_secs(1), async {
-            loop {
-                if f.store
-                    .call("portald-secrets", "portald-secrets.status", json!({}))
-                    .await
-                    .is_ok_and(|status| status["name_conflict"] == false)
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_conflict(&f, false).await;
         notify.respond(&send, 0, r#"{"id":17}"#).await.unwrap();
     } else {
         let (entered, release) = f.pause("conflict notice recorded");
@@ -1116,6 +1127,35 @@ async fn conflict_notice_is_withdrawn_when_its_owner_leaves() {
 #[tokio::test]
 async fn conflict_notice_returned_after_its_owner_leaves_is_withdrawn() {
     withdraw_conflict_notice(true).await;
+}
+
+#[tokio::test]
+async fn a_late_notice_is_withdrawn_and_the_returning_owner_is_notified_again() {
+    let Some(f) = Fixture::with_loop(true).await else {
+        return;
+    };
+    let notify = notice_service(&f).await;
+    let mut deliveries = notify.deliveries_bounded().unwrap();
+    let blocker = &f.client;
+    blocker.request_name(NAME).await.unwrap();
+    let send = notice_request(&mut deliveries, "notify.send", 6).await;
+    let sent_at = Instant::now();
+    blocker.release_name(NAME).await.unwrap();
+    wait_for_conflict(&f, false).await;
+    blocker.request_name(NAME).await.unwrap();
+    wait_for_conflict(&f, true).await;
+
+    notify.respond(&send, 0, r#"{"id":17}"#).await.unwrap();
+    let close = notice_request(&mut deliveries, "notify.close", 6).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&close.body).unwrap(),
+        json!({"id":17})
+    );
+    notify.respond(&close, 0, "{}").await.unwrap();
+
+    let again = notice_request(&mut deliveries, "notify.send", 66).await;
+    assert!(sent_at.elapsed() >= Duration::from_secs(59));
+    notify.respond(&again, 0, r#"{"id":18}"#).await.unwrap();
 }
 
 #[tokio::test]

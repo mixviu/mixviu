@@ -112,12 +112,12 @@ impl Conflicts {
             return;
         }
         if let Some(old) = &self.current
-            && let Some(id) = self
-                .notices
-                .get_mut(old)
-                .and_then(|notice| notice.id.take())
+            && let Some(notice) = self.notices.get_mut(old)
         {
-            self.withdrawals.entry(id).or_default();
+            notice.delivered = false;
+            if let Some(id) = notice.id.take() {
+                self.withdrawals.entry(id).or_default();
+            }
         }
         self.current = owner.map(str::to_owned);
         self.epoch = self.epoch.wrapping_add(1);
@@ -149,12 +149,12 @@ impl Conflicts {
     }
 
     fn delivered(&mut self, owner: &str, epoch: u64, id: u64) {
-        if let Some(notice) = self.notices.get_mut(owner) {
+        if self.epoch == epoch
+            && let Some(notice) = self.notices.get_mut(owner)
+        {
             notice.delivered = true;
-            if self.epoch == epoch {
-                notice.id = Some(id);
-                return;
-            }
+            notice.id = Some(id);
+            return;
         }
         // The conflict may have ended while notify.send was in flight.
         self.withdrawals.entry(id).or_default();
