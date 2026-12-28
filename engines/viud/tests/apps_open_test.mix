@@ -284,6 +284,13 @@ try
     file_open($file, "text/plain", "user")
     file_refusal({path: $file}, "PROGRAM_REFUSED")
   end
+  -- A FAT disk marks every file executable. A picture is still a picture.
+  chmod($tmp .. "/documents/photo.png", 0o755)
+  file_open($tmp .. "/documents/photo.png", "image/png", "user", nil, "mix.viewer")
+  file_refusal({path: $tmp .. "/documents/photo.png"}, "PROGRAM_REFUSED")
+  write_file($tmp .. "/unknown", "\u{1}\u{2}data")
+  chmod($tmp .. "/unknown", 0o755)
+  file_refusal({path: $tmp .. "/unknown", source: "user"}, "PROGRAM_REFUSED")
   $elf = read_file_bytes($mix, 128)
   check(bytes_starts_with($elf, "\u{7f}ELF"), "ELF fixture")
   for $name in ["fake.txt", "program.elf"]

@@ -54,7 +54,8 @@ script and executable MIME types and their descendants, and files
 starting with ELF or `#!` bytes, even when the name identifies another
 type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
-`text/plain` default. Binary programs are refused in both modes.
+`text/plain` default, and an execute bit alone doesn't stop a picture or
+other known document type. Binary programs are refused in both modes.
 
 Files and directories require an explicit `[Default Applications]` handler
 in `mimeapps.list`. Its Exec must contain exactly one standalone
