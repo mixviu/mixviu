@@ -16,10 +16,9 @@ preparing their source text on a hit.
 the renderer's font and line height, for adjacent source panes to align
 their first row without copying the heading style constants.
 
-Shells call `markdown::open_links(ctx, app_name)` after drawing to take
-egui's OpenUrl requests and hand allowed web and mail links to `xdg-open`
-as one argument. Other output commands stay in place. The app name labels
-errors and the thread that reaps the child (`<app_name>-xdg-open-reap`).
+The app host calls `markdown::open_links` on the frame's output commands.
+It takes the web and mail links for the desktop handler, reports dropped
+links by scheme and leaves other output commands in place.
 
 ## Choosing files
 
