@@ -1200,6 +1200,7 @@ mod tests {
             db_conn.clone(),
             overrides_rt.clone(),
             Arc::new(OnceLock::new()),
+            VtokenStore::for_tests(),
         )
         .unwrap();
         accounts_lock

@@ -816,7 +816,13 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", conn).expect("store"));
         let mut router = PropsRouter::new("maild");
         let accounts_rt = standin_accounts(&store, &mut router, accounts).await;
-        let aliases_rt = register(&mut router, &store, accounts_rt.clone()).expect("register");
+        let aliases_rt = register(
+            &mut router,
+            &store,
+            accounts_rt.clone(),
+            VtokenStore::for_tests(),
+        )
+        .expect("register");
         (aliases_rt, accounts_rt)
     }
 
