@@ -144,10 +144,10 @@ fn check_transports($allows)
   end
 end
 
-fn startup_check($allows, $bin, $helper, $unshare=system_tool("unshare"))
+fn startup_check($allows, $bin, $helper, $unshare=nil)
   check_transports($allows)
   $tools = {mount:system_tool("mount"), ln:system_tool("ln"), chroot:system_tool("chroot")}
-  $r = run_argv([$unshare, "-nmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
+  $r = run_argv([$unshare ?? system_tool("unshare"), "-nmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
     {clear_env:true, stdin:json_encode({tools:$tools, allow:$allows}), timeout:7})
   if not $r.ok then
     $why = if $r.exit_code == 41 then "This noded doesn't know chat between machines yet."
@@ -158,11 +158,11 @@ fn startup_check($allows, $bin, $helper, $unshare=system_tool("unshare"))
   require_ok(len(json_parse(trim($r.stdout))) == len($allows), "The private noded did not list every permanent allow")
 end
 
-fn for_chat($g) = $g.service == "maild" and any($g.commands ?? [], fn($c) = contains($commands, $c))
+fn for_chat($g) = $g.service == "maild" and all($commands, fn($c) = contains($g.commands ?? [], $c))
 
 fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
   $grants = concat($allows, $status.runtime_allows, $status.standing_allows)
-  $chat_grants = filter($grants, fn($g) = for_chat($g))
+  $chat_grants = filter($grants, fn($g) = $g.service == "maild" and any($g.commands ?? [], fn($c) = contains($commands, $c)))
   $names = sort(unique(concat(map($chat_grants, fn($g) = $g.node), $row.fields.neighbours ?? [], map($nodes, fn($n) = $n.node))))
   for $node in $names
     $permanent = any($allows, fn($g) = $g.node == $node and for_chat($g))
