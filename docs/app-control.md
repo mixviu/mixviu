@@ -55,11 +55,13 @@ starting with ELF or `#!` bytes, even when the name identifies another
 type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
 `text/plain` default, and an execute bit alone doesn't stop a picture or
-a PDF. Binary programs are refused in both modes.
+a PDF. Binary programs are refused in both modes, including a Windows
+program under another name (`MZ` bytes with control characters). JSON is
+treated as data, although the MIME database derives it from JavaScript.
 
 Files and directories require an explicit `[Default Applications]` handler
-in `mimeapps.list`. A kind of text without its own default, such as a log or
-CSV file, uses the default for `text/plain`. The handler's Exec must contain exactly one standalone
+in `mimeapps.list`. A kind of text without its own default, such as a log,
+CSV or SVG file, uses the default for `text/plain`. The handler's Exec must contain exactly one standalone
 `%f`, `%F`, `%u` or `%U` and pass the expanded argv checks below.
 `Terminal=true` entries are excluded. Success returns the START reply plus
 `mime`. A refusal includes `error_code`, `message` and `hint`. The

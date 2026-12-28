@@ -154,7 +154,7 @@ try
   fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
   fixture("data/applications/declared.desktop", "[Desktop Entry]\nType=Application\nName=Declared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\nMimeType=application/x-open-data;\n")
   fixture("data/applications/a-terminal.desktop", "[Desktop Entry]\nType=Application\nName=Terminal file handler\nTerminal=true\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %F\nMimeType=application/x-open-data;\n")
-  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:image/svg+xml:*.svg\n50:text/csv:*.csv\n50:application/json:*.json\n50:application/geo+json:*.geojson\n50:text/javascript:*.js\n50:application/x-open-data:*.unhandled\n")
+  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:image/svg+xml:*.svg\n50:text/csv:*.csv\n50:application/json:*.json\n50:application/geo+json:*.geojson\n50:application/json5:*.json5\n50:text/javascript:*.js\n50:application/x-open-data:*.unhandled\n")
   fixture("data/mime/subclasses", "image/svg+xml application/xml\napplication/xml text/plain\ntext/x-shellscript application/x-executable\ntext/csv text/plain\napplication/geo+json application/json\napplication/json application/json5\napplication/json5 text/javascript\ntext/javascript application/typescript\napplication/typescript application/x-executable\ntext/javascript text/plain\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
   fixture("config/mimeapps.list", "[Default Applications]\nx-scheme-handler/mailto=embedded.desktop;\n")
   $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIX")
@@ -291,6 +291,10 @@ try
   fixture("documents/drawing.svg", "<svg/>\n")
   chmod($tmp .. "/documents/drawing.svg", 0o755)
   file_open($tmp .. "/documents/drawing.svg", "image/svg+xml", "user", nil, "mix.viewer")
+  -- SVG is also text, so without its own default it opens as text.
+  fixture("data/applications/mixviu-mimeapps.list", join(filter(split($defaults_file, "\n"), fn($line) = not starts_with($line, "image/svg+xml=")), "\n"))
+  file_open($tmp .. "/documents/drawing.svg", "image/svg+xml", "user", nil, "mix.ced")
+  fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
   write_file($tmp .. "/unknown", "\u{1}\u{2}data")
   chmod($tmp .. "/unknown", 0o755)
   file_refusal({path: $tmp .. "/unknown", source: "user"}, "PROGRAM_REFUSED")
@@ -301,10 +305,12 @@ try
   -- JSON descends from JavaScript in the MIME database. It is data all the same.
   fixture("documents/data.json", "{}\n")
   fixture("documents/map.geojson", "{}\n")
+  fixture("documents/loose.json5", "{}\n")
   fixture("documents/page.js", "x()\n")
   for $source in [nil, "user"]
     file_open($tmp .. "/documents/data.json", "application/json", $source)
     file_open($tmp .. "/documents/map.geojson", "application/geo+json", $source)
+    file_open($tmp .. "/documents/loose.json5", "application/json5", $source)
   end
   file_refusal({path: $tmp .. "/documents/page.js"}, "PROGRAM_REFUSED")
   file_open($tmp .. "/documents/page.js", "text/plain", "user")
@@ -339,12 +345,12 @@ try
   fixture("config/mimeapps.list", "[Removed Associations]\napplication/x-open-data=declared.desktop;\n")
   check(file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT").mimeapps_line == "application/x-open-data=your-handler.desktop;", "a removed app is not suggested")
   fixture("config/mimeapps.list", "[Added Associations]\napplication/x-open-data=declared.desktop;\n")
-  file_refusal({path: $tmp .. "/unhandled.unhandled", source: "user"}, "NO_DEFAULT")
+  check(file_refusal({path: $tmp .. "/unhandled.unhandled", source: "user"}, "NO_DEFAULT").mimeapps_line == "application/x-open-data=declared.desktop;", "an added app is suggested")
   fixture("config/mimeapps.list", "[Default Applications]\napplication/x-open-data=a-terminal.desktop;\n")
   file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
   $file_rows = call("apps.history", {}).body.rows
   check(not any($file_rows, fn($r) = contains(["declared", "a-terminal"], $r.data.id)), "declarations and Terminal=true never launched")
-  check(not contains(json_encode($file_rows), $tmp) and not any(["/documents/", "unhandled.unhandled", "/alias", "fake.txt", "program.elf", "windows.", "/missing", "/fifo"], fn($part) = contains(read_file($tmp .. "/log"), $part)), "paths stay out of history and citizen journal")
+  check(not contains(json_encode($file_rows), $tmp) and not any(["/documents/", "unhandled.unhandled", "/alias", "/unknown", "fake.txt", "program.elf", "windows.", "/missing", "/fifo"], fn($part) = contains(read_file($tmp .. "/log"), $part)), "paths stay out of history and citizen journal")
   -- A WS URL alone does not force mesh: native auto-discovery prefers the
   -- configured Unix socket. Use a separate client with no discoverable socket.
   fixture("remote/node.conf.mix", json_encode({node: "example-remote", noded: {unix_socket: $tmp .. "/remote/absent.sock"}}))

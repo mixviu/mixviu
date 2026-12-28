@@ -786,7 +786,7 @@ fn open_file_type($path, $st, $user)
   -- FAT and network mounts set the execute bit on everything, so on its own
   -- it doesn't turn a picture or a PDF into a program. SVG is a kind of text too.
   $data = not contains(["application/octet-stream", "application/x-zerosize"], $type.mime) and (starts_with($type.mime, "image/") or not contains($types, "text/plain"))
-  if not $script and $data then return {mime: $type.mime, text: false} end
+  if not $script and $data then return {mime: $type.mime, text: contains($types, "text/plain")} end
   -- Coerce text by content, including a script with a misleading extension.
   return $control ? nil : {mime: "text/plain", text: true}
 end

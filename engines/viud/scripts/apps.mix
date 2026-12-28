@@ -356,7 +356,7 @@ fn open_local_file($request)
     if $request.source == "user" then
       return file_open_error("program_refused", "Opening a file never runs a program.", "Choose a document to open.")
     end
-    return file_open_error("program_refused", "Programs, scripts and desktop launchers cannot be opened in strict mode.", "Check the file before opening it yourself.")
+    return file_open_error("program_refused", "Programs, scripts, desktop launchers and files marked executable cannot be opened in strict mode.", "Some disks mark every file executable. Check the file before opening it yourself.")
   end
   $mime = $type.mime
   $id = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), true)
@@ -364,7 +364,7 @@ fn open_local_file($request)
   -- default of their own they use the explicit one for text/plain.
   if $id == nil and $type.text then $id = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), true) end
   if $id == nil then
-    $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types, $mime)), fn($entry) = $entry.id))
+    $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types ?? [], $mime)), fn($entry) = $entry.id))
     $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
     $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
     $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
