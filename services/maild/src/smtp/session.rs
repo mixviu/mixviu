@@ -836,6 +836,7 @@ where
                 let decision = decide_rcpt_to(
                     &session.state.domains_runtime,
                     &session.state.aliases_runtime,
+                    &session.state.vtoken_store,
                     &session.state.db.conn,
                     session.require_auth,
                     args,
@@ -843,13 +844,7 @@ where
                 .await;
                 match decision {
                     RcptDecision::Accept(addr) => {
-                        match super::inbound::may_be_token(
-                            &session.state,
-                            &addr,
-                            session.authenticated_account.is_some(),
-                        )
-                        .await
-                        {
+                        match super::inbound::may_be_token(&session.state, &addr).await {
                             Ok(true) => session.token_rcpts += 1,
                             Ok(false) => {}
                             Err(error) => {
@@ -1123,6 +1118,7 @@ enum RcptDecision {
 async fn decide_rcpt_to(
     domains_runtime: &Arc<Runtime>,
     aliases_runtime: &Arc<Runtime>,
+    vtoken_store: &crate::vtoken::VtokenStore,
     db_conn: &Arc<Mutex<Connection>>,
     require_auth: bool,
     to_arg: &str,
@@ -1150,10 +1146,6 @@ async fn decide_rcpt_to(
         None => return RcptDecision::PermanentReject("550 5.1.3 Bad recipient address"),
     };
 
-    // A token-shaped address is accepted whether or not it exists, so RCPT
-    // tells a stranger nothing about tokens.
-    let opaque_rcpt_ok = crate::vtoken::is_token_shaped(&addr);
-
     // Phase 3 cutover rule: empty namespace → legacy; read error →
     // transient (NOT silent fallback to legacy — the operator may
     // have intended substrate-authoritative semantics and the row
@@ -1177,13 +1169,25 @@ async fn decide_rcpt_to(
         Err(_) => return RcptDecision::TransientReject("451 4.3.0 Temporary system error"),
     };
 
+    // At a domain that has tokens, every token-shaped address is accepted, so the
+    // reply doesn't tell a stranger which ones exist: `deliver()` checks after DATA
+    // and drops an unknown one silently. At any other domain it is a mistyped name.
+    let accepted = if !resolved.is_empty() {
+        true
+    } else if crate::vtoken::is_token_shaped(&addr) {
+        match vtoken_store.has_tokens_at(&addr).await {
+            Ok(has_tokens) => has_tokens,
+            Err(_) => return RcptDecision::TransientReject("451 4.3.0 Temporary system error"),
+        }
+    } else {
+        false
+    };
+
     if namespace_empty {
-        return match !resolved.is_empty() {
-            true => RcptDecision::Accept(addr),
-            // opaque vtoken-shaped recipient → accept opaquely (anti-enumeration);
-            // validated/discarded after DATA. See the authoritative arm.
-            _ if opaque_rcpt_ok => RcptDecision::Accept(addr),
-            _ => RcptDecision::PermanentReject("550 5.1.1 User not found"),
+        return if accepted {
+            RcptDecision::Accept(addr)
+        } else {
+            RcptDecision::PermanentReject("550 5.1.1 User not found")
         };
     }
 
@@ -1222,17 +1226,11 @@ async fn decide_rcpt_to(
 
     match view.role.as_str() {
         "authoritative" => {
-            // Existence check on the alias-resolved address; Accept the
-            // original envelope address (resolved computed once above).
-            match !resolved.is_empty() {
-                true => RcptDecision::Accept(addr),
-                // An opaque vtoken-shaped recipient on a domain we host is
-                // accepted opaquely — no registry consult, so RCPT reveals
-                // nothing about token validity (the anti-enumeration property).
-                // `deliver()` (inbound.rs) validates after DATA and silently
-                // discards an invalid token.
-                _ if opaque_rcpt_ok => RcptDecision::Accept(addr),
-                _ => RcptDecision::PermanentReject("550 5.1.1 User not found"),
+            // Accept the original envelope address, not the alias-resolved one.
+            if accepted {
+                RcptDecision::Accept(addr)
+            } else {
+                RcptDecision::PermanentReject("550 5.1.1 User not found")
             }
         }
         other => {
@@ -1685,6 +1683,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<user@legacy.example>",
@@ -1701,6 +1700,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<nobody@legacy.example>",
@@ -1722,6 +1722,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
@@ -1739,6 +1740,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<nobody@example.com>",
@@ -1751,24 +1753,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rcpt_token_shape_accepted_without_an_account() {
-        // : an opaque-token-shaped recipient (single segment, no `-`, len 6/10
-        // over the Crockford alphabet) on an authoritative domain is accepted at
-        // RCPT, opaquely, and validated after DATA. No account of that local-part
-        // exists, so acceptance is purely the opaque-shape gate.
+    async fn rcpt_token_shape_accepted_only_at_a_domain_with_tokens() {
         let runtime = build_runtime();
         seed_domain(&runtime, "example.com", |_| {}).await;
+        seed_domain(&runtime, "example.net", |_| {}).await;
         let fx = make_db_fixture().await;
-        let db = &fx.db;
-        let outcome = decide_rcpt_to(
-            &runtime,
-            &build_aliases_runtime(),
-            &db.conn,
-            false,
-            "TO:<k4m9p2@example.com>",
-        )
-        .await;
-        assert_eq!(outcome, RcptDecision::Accept("k4m9p2@example.com".into()));
+        let tokens = crate::vtoken::VtokenStore::for_tests();
+        tokens
+            .mint_opaque(
+                "example.com",
+                "blog@example.com",
+                "alice@example.com",
+                "alice@example.com",
+                "local-auth",
+                "posts",
+                // A disabled token must not be told from an unknown name either.
+                false,
+                |_| async { Ok(false) },
+            )
+            .await
+            .unwrap();
+        // The second round has no domain rows, which is how older servers run.
+        for domains in [runtime, build_runtime()] {
+            for (addr, accepted) in [("k4m9p2@example.com", true), ("k4m9p2@example.net", false)] {
+                let outcome = decide_rcpt_to(
+                    &domains,
+                    &build_aliases_runtime(),
+                    &tokens,
+                    &fx.db.conn,
+                    false,
+                    &format!("TO:<{addr}>"),
+                )
+                .await;
+                let expected = if accepted {
+                    RcptDecision::Accept(addr.into())
+                } else {
+                    RcptDecision::PermanentReject("550 5.1.1 User not found")
+                };
+                assert_eq!(outcome, expected, "{addr}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1780,6 +1804,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<user@b.example>",
@@ -1807,6 +1832,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
@@ -1832,6 +1858,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<anyone@example.com>",
@@ -1854,6 +1881,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             true,
             "TO:<external@elsewhere.example>",
@@ -1874,6 +1902,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "garbage",
@@ -1894,6 +1923,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<noatsign>",
@@ -1922,6 +1952,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
@@ -1946,6 +1977,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
@@ -1978,6 +2010,7 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
