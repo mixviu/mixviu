@@ -216,7 +216,9 @@ impl Session {
             }
             if !rule.neighbours.is_empty() {
                 #[cfg(test)]
-                tokio::task::spawn_blocking(|| hold_once("watch-identity")).await.unwrap();
+                tokio::task::spawn_blocking(|| hold_once("watch-identity"))
+                    .await
+                    .unwrap();
                 self.identity().await;
                 // The setting may have changed while that was read, and been
                 // unreadable in between: a node that came back then was turned

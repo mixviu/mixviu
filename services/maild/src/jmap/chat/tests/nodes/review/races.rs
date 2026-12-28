@@ -14,7 +14,11 @@ async fn competing_first_lines_bind_one_address() -> Result<()> {
     let (mut a, b, _root) = pair().await?;
     let from = key(&a, A)?;
     let first = packet(&from, A, &key(&b, B)?);
-    let other = packet(&from, &format!("other{A}"), &key(&b, &format!("d@{}", domain(B)))?);
+    let other = packet(
+        &from,
+        &format!("other{A}"),
+        &key(&b, &format!("d@{}", domain(B)))?,
+    );
     let target = format!("maild.{}", a.other);
     a.mail.stop();
     let peer = a.connect("maild").await?;
@@ -41,7 +45,11 @@ async fn first_lookup_cannot_rebind_a_line_being_filed() -> Result<()> {
     let marker = held(&b, "filing").await?;
     let alias = format!("other{A}");
     let rename = |old: &str, new: &str| -> Result<()> {
-        assert_eq!(a.db().execute("UPDATE accounts SET email=?2 WHERE email=?1", [old, new])?, 1);
+        assert_eq!(
+            a.db()
+                .execute("UPDATE accounts SET email=?2 WHERE email=?1", [old, new])?,
+            1
+        );
         Ok(())
     };
     rename(A, &alias)?;
@@ -56,7 +64,10 @@ async fn first_lookup_cannot_rebind_a_line_being_filed() -> Result<()> {
 }
 
 fn quota(node: &Node, bytes: i64) -> Result<()> {
-    node.db().execute("UPDATE accounts SET quota=?1 WHERE email=?2", params![bytes, B])?;
+    node.db().execute(
+        "UPDATE accounts SET quota=?1 WHERE email=?2",
+        params![bytes, B],
+    )?;
     Ok(())
 }
 
