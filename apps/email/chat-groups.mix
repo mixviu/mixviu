@@ -48,6 +48,10 @@ fn person($m,$members)
   end
   return $name
 end
+fn member_addresses($row)
+  if $row.kind=="pair" then return $row.peer.email ?? "" end
+  return join(map(others($row.members),fn($m)=$m.email),", ")
+end
 fn member($p,$id)
   return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
 end

@@ -155,6 +155,12 @@ fn people_rows($p)
       choice("confirm_change",if $q.me then "Leave" else "Take out" end,{memberId:$q.id}),
       choice("cancel_change","Cancel",{})]})
   end
+  if $q==nil and $p.sendable!=false and $p.capable and not $p.meta.left then
+    push($rows,{id:"linked",kind:"choices",choices:[choice("linked",if $p.group then "Reply to fewer" else "Add somebody" end,{})]})
+  end
+  if not $p.group then
+    push($rows,{id:"peer",kind:"text",text:$groups.person($p.meta.peer,[])})
+  end
   for $m in $p.meta.members ?? []
     $who=if $m.me then "You" else $groups.person($m,$p.meta.members) end
     if not $m.available then $who=$who.." · Unavailable" end
@@ -171,7 +177,7 @@ fn model($state)
   $p=$state.panes[$state.active ?? ""] ?? {}
   $has_form=$state.form!=nil
   $f=$state.form ?? {}
-  $has_people=$state.groups==true and $p.meta!=nil and $p.group==true
+  $has_people=$state.groups==true and $p.meta!=nil
   $people=$has_people and $p.people==true
   $enabled=$state.files_enabled
   $address=$p.to ?? ""
@@ -278,13 +284,17 @@ fn intent($state,$input,$line_id=nil)
   end
   $p=$state.panes[$slot ?? ""]
   if $p==nil or $input.context!=pane_context($state) then return nil end
-  if $state.groups and $p.meta!=nil and $p.group then
+  if $state.groups and $p.meta!=nil then
     if $id=="chat-people" and $action=="activate" then return {kind:"people"} end
     if $p.people and not contains(["chat-retry","chat-discard"],$id) then
       if $id=="chat-member" and $action=="set" and type($value)=="string" then return {kind:"member_input",text:$value} end
       if $id=="chat-member-add" and $action=="activate" then return {kind:"member_add",lineId:$line_id} end
       if ($id=="chat-lines" and $action=="choose" and type($value)=="map" and type($value.value)=="map" and
-          contains(["ask","confirm_change","cancel_change"],$value.choice)) then
+          contains(["ask","confirm_change","cancel_change","linked"],$value.choice)) then
+        if $value.choice=="linked" then
+          if $p.sendable==false or not $p.capable or $p.meta.left then return nil end
+          return {kind:"new",account:$p.account,to:$groups.member_addresses($p.meta),topic:$p.topic,parentId:$p.id}
+        end
         return {kind:$value.choice,memberId:$value.value.memberId,lineId:$line_id}
       end
       return nil

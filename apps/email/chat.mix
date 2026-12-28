@@ -203,7 +203,10 @@ fn submit($p,$enabled,$e,$now)
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
   if trim($text)=="" and len($files)==0 then return $p end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
-  if $p.id==nil and $p.group then $target.to=$p.recipients end
+  if $p.id==nil and $p.group then
+    $target.to=$p.recipients
+    if $p.parentId!=nil then $target.parentId=$p.parentId end
+  end
   $p.pending={lineId:$e.lineId,mine:true,text:$text,files:$files,state:"waiting",target:$target,at_ms:$now}
   if $text==$p.draft then $p.draft="" end
   if $enabled then $p.files=[] end
@@ -514,7 +517,7 @@ fn form_step($s,$e,$effects)
   $form=$s.form
   if $e.kind=="new" then
     $s.serial=$s.serial+1
-    $s.form={account:$e.account,instance:$s.serial,to:"",topic:"",ticket:nil,note:""}
+    $s.form={account:$e.account,instance:$s.serial,to:$e.to ?? "",topic:$e.topic ?? "",ticket:nil,note:"",parentId:$e.parentId}
   elif $form!=nil then
     if $e.kind=="new_input" then
       $to=$e.to ?? $form.to
@@ -524,7 +527,7 @@ fn form_step($s,$e,$effects)
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
-      $choice=$groups.recipients($form.to,$s.groups==true)
+      $choice=$groups.recipients($form.to,$s.groups==true,$form.parentId!=nil)
       if $choice.note!=nil then
         $s.form.note=$choice.note
       elif len($form.topic)>200 then
@@ -547,13 +550,13 @@ fn form_step($s,$e,$effects)
           $s.form.note=$groups.lookup_note("ROUTE")
         else
           $to=join($form.choice.emails,", ")
-          $topic=trim($form.topic)
-          $draft_key=json_encode([$form.account,lower($to),$topic,"group"])
+          $topic=if trim($form.topic)=="" then "" else $form.topic end
+          $draft_key=json_encode([$form.account,lower($to),$topic,"group",$form.parentId])
           $slot=$s.provisional[$draft_key] ?? ""
           if $s.panes[$slot]==nil or $s.panes[$slot].id!=nil then
             $slot=json_encode([$form.account,"new",$form.ticket])
             $s.provisional[$draft_key]=$slot
-            $s.panes[$slot]=merge(pane($form.account,nil,$to,$topic),{group:true,recipients:$form.choice.emails})
+            $s.panes[$slot]=merge(pane($form.account,nil,$to,$topic),{group:true,recipients:$form.choice.emails,parentId:$form.parentId})
           end
           $s.active=$slot
           $s.form=nil
