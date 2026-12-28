@@ -167,7 +167,7 @@ impl Home {
             tx.execute("INSERT INTO chat_group_changes VALUES(?1,?2,?3,?4,?5)",params![id,revision,actor.key,line,serde_json::to_string(&people)?])?;
             match event {
                 Change::Start(add)|Change::Add(add)=>{
-                    for p in Some(actor).filter(|_|start).into_iter().chain(add) {
+                    for p in start.then_some(actor).into_iter().chain(add) {
                         tx.execute("INSERT INTO chat_group_members VALUES(?1,?2,?3,?4,NULL)
                             ON CONFLICT(chat_id,member_key) DO UPDATE SET joined=excluded.joined,left_at=NULL,address=excluded.address",
                             params![id,p.key,p.email,revision])?;

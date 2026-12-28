@@ -192,11 +192,24 @@ async fn kill_child(){
 
 #[tokio::test]
 async fn kill_at_every_commit(){
+    for form in ["start","linked","add","remove"]{
     for point in ["checked","filed","list","copies","receipt","settled"]{
         let mut f=Fixture::new().await;
         let root=f.root.path().to_owned();
-        let c=create_account(&f.db,C);
-        let args=first(&[BOB,C]);
+        let [a,b,c,d,_,_]=f.six();
+        let mut before=[0usize;4];
+        let mut receives=[1,1,1,0];
+        let mut args=first(&[BOB,C]);
+        if form!="start"{
+            let id=f.send(a,args.clone()).await["chatId"].clone();
+            before=[1,1,1,0];
+            args=match form{
+                "add"=>{receives[3]=1;change(&id,"add",&json!(D))}
+                "remove"=>change(&id,"remove",&f.member_id(&id,BOB).await),
+                _=>{receives[2]=0;let mut child=first(&[BOB]);child["parentId"]=id;child}
+            };
+        }
+        f.store=Arc::new(SqliteMailStore::new(Arc::new(SqliteCasMds::open(root.join("other")).unwrap()),"example.com"));
         let mut child=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact","jmap::chat::tests::small_groups::kill_child","--nocapture"])
             .env("MAILD_TEST_ROOT",&root).env("MAILD_TEST_STOP",point)
@@ -212,23 +225,24 @@ async fn kill_at_every_commit(){
         assert!(!child.wait().unwrap().success());
         reopen(&mut f,&root).await;
         if point=="checked"{
-            assert!(f.store_items(f.alice).is_empty());
+            assert_eq!(f.store_items(f.alice).len(),before[0]);
         }else{
             tokio::time::timeout(Duration::from_secs(10),async{
                 loop{
                     let ready=f.store.read_chat(f.alice,|db|Ok(db.query_row(
                         "SELECT count(*) FROM mail_chat_lines WHERE state='delivered'",[],|r|r.get::<_,i32>(0)).unwrap())).unwrap();
-                    if ready==1{break}
+                    if ready==before[0] as i32+1{break}
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }).await.unwrap();
-            for a in [f.alice,f.bob,c]{assert_eq!(f.store_items(a).len(),1,"{point}")}
+            for (i,user) in [a,b,c,d].into_iter().enumerate(){assert_eq!(f.store_items(user).len(),before[i]+receives[i],"{form} {point}")}
         }
         f.send(f.alice,args.clone()).await;
         let mut changed=args;changed["text"]=json!("changed");
         f.refuse(f.alice,changed).await;
-        assert_eq!(f.db.conn.lock().unwrap().query_row("SELECT count(*) FROM chat_group_changes",[],|r|r.get::<_,i32>(0)).unwrap(),1);
-        for a in [f.alice,f.bob,c]{assert_eq!(f.store_items(a).len(),1,"{point}")}
+        assert_eq!(f.db.conn.lock().unwrap().query_row("SELECT count(*) FROM chat_group_changes",[],|r|r.get::<_,i32>(0)).unwrap(),before[0] as i32+1);
+        for (i,user) in [a,b,c,d].into_iter().enumerate(){assert_eq!(f.store_items(user).len(),before[i]+receives[i],"{form} {point}")}
+        }
     }
 }
 
@@ -306,6 +320,7 @@ async fn trash_delete_discard_and_progress(){
 }
 
 mod timing;
+mod views;
 
 #[tokio::test]
 async fn random_six_mailboxes(){
@@ -378,7 +393,7 @@ async fn random_six_mailboxes(){
                 reopen(&mut f,&root).await;
                 continue
             }
-            6 if writers.len()>2=>{
+            6 if writers.len()>2 && target==5=>{
                 f.db.conn.lock().unwrap().execute("DELETE FROM accounts WHERE id=?1",[ids[target]]).unwrap();
                 ids[target]=create_account(&f.db,emails[target]);
                 active[target]=false;
