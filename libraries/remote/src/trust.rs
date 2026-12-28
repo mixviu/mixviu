@@ -3,6 +3,8 @@
 
 use std::{path::PathBuf, str::FromStr};
 
+use datetime::{DateTime, SecondsFormat};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::{BytePath, Location, ProviderError, Result, Step};
@@ -86,18 +88,29 @@ pub struct KnownHostsRef {
     pub accepted_key: HostKeyIdentity,
 }
 
-/// An RFC 3339 certificate validity time in UTC with an uppercase `Z`.
-/// Uses calendar values in `YYYY-MM-DDTHH:MM:SSZ` at whole-second precision.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CertificateTime(String);
+/// An RFC 3339 time in UTC with an uppercase `Z`, for certificate validity
+/// and file times. Uses calendar values in `YYYY-MM-DDTHH:MM:SSZ` at
+/// whole-second precision. Providers drop any fraction before conversion.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct UtcTime(String);
 
-impl CertificateTime {
+impl UtcTime {
+    /// Convert seconds since 1970, as SFTP reports them. A value outside
+    /// the years 0000 to 9999 is `Protocol`.
+    pub fn from_unix_seconds(seconds: i64) -> Result<Self> {
+        DateTime::from_timestamp(seconds, 0)
+            .ok_or(ProviderError::Protocol)?
+            .to_rfc3339_opts(SecondsFormat::Secs, true)
+            .parse()
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl FromStr for CertificateTime {
+impl FromStr for UtcTime {
     type Err = ProviderError;
 
     fn from_str(value: &str) -> Result<Self> {
@@ -146,8 +159,8 @@ pub struct CertificateIdentity {
     pub fingerprint_sha256: [u8; 32],
     pub subject: String,
     pub names: Vec<String>,
-    pub valid_from_utc: CertificateTime,
-    pub valid_until_utc: CertificateTime,
+    pub valid_from_utc: UtcTime,
+    pub valid_until_utc: UtcTime,
 }
 
 /// Only local verification results and bounded identity fields belong here.
@@ -189,5 +202,5 @@ pub enum Destination {
 pub struct OverwriteChallenge {
     pub destination: Destination,
     pub size: Option<u64>,
-    pub mtime_utc: Option<String>,
+    pub mtime_utc: Option<UtcTime>,
 }

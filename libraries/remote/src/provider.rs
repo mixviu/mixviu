@@ -11,7 +11,7 @@ use serde::{Serialize, ser::SerializeStruct};
 
 use crate::{
     ByteName, BytePath, ByteString, CertificateCheck, CertificateIdentity, CredentialHandle,
-    CredentialSource, ProviderError, Result, TrustBinding, TrustChallenge,
+    CredentialSource, ProviderError, Result, TrustBinding, TrustChallenge, UtcTime,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -277,7 +277,7 @@ pub struct Metadata {
     pub kind: Option<EntryType>,
     #[serde(serialize_with = "serialize_size")]
     pub size: Option<u64>,
-    pub mtime_utc: Option<String>,
+    pub mtime_utc: Option<UtcTime>,
     pub mode: Option<u32>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
@@ -347,6 +347,8 @@ impl ListingPage {
 pub trait Listing: Send {
     /// An entry that cannot fit an empty page fails with PROTOCOL. An error
     /// ends the enumeration. Later pulls return an empty terminal page.
+    /// Dropping an unfinished listing ends its session: the provider closes
+    /// it and the next call returns `Disconnected`.
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage>;
 }
 
@@ -354,6 +356,8 @@ pub trait Listing: Send {
 pub enum RenameMode {
     NoClobber,
     AtomicReplace,
+    /// The baseline of a writable session, also when it declares neither
+    /// `atomic_rename` nor `no_clobber_rename`.
     Plain,
 }
 
@@ -405,7 +409,7 @@ pub struct ReadCompletion {
 pub struct WriteCompletion {
     pub bytes: u64,
     pub confirmed_size: u64,
-    pub mtime_utc: Option<String>,
+    pub mtime_utc: Option<UtcTime>,
 }
 
 impl WriteCompletion {
@@ -433,7 +437,10 @@ pub trait Session: Send {
     fn identity(&self) -> &SessionIdentity;
     fn capabilities(&self) -> Capabilities;
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities>;
+    /// Entries describe the names in the directory and do not follow links.
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>>;
+    /// Describe the named entry itself without following a link, so
+    /// `NotFound` means that the name is absent.
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata>;
     /// A lost or unclear reply after a possible send returns `Ok(Unknown)`.
     /// The directory may exist. A later stat establishes current state only.
@@ -460,7 +467,10 @@ pub trait Session: Send {
         sink: &mut (dyn Write + Send),
         step: &Step<'_>,
     ) -> Result<ReadCompletion>;
-    /// Write to the attempt's recorded temporary name. Publication is a
+    /// Write to the attempt's recorded temporary name. The caller uses a new
+    /// name for every attempt: a file already there is refused with `Exists`
+    /// where the protocol can create exclusively and may be replaced where it
+    /// cannot, as with FTPS. Publication is a
     /// separate operation after the worker has verified the returned evidence.
     /// Require protocol completion and a confirmed server size. Missing size
     /// or a mismatch is `Integrity`.

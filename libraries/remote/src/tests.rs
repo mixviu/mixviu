@@ -250,9 +250,53 @@ fn rename_reports_definite_server_refusals() {
 }
 
 #[test]
+fn renaming_a_directory_moves_its_children() {
+    let mut session = browse(&FakeProvider::new("r1"));
+    let old = path(b"/video");
+    let new = path(b"/films");
+    let child = path(b"/video/\xff");
+    let size = session.stat(&child, &step()).unwrap().size;
+    assert_eq!(
+        session.rename(&old, &path(b"/video/inside"), RenameMode::NoClobber, &step()),
+        Ok(RenameOutcome::Refused)
+    );
+    assert_eq!(
+        session.rename(&old, &new, RenameMode::NoClobber, &step()),
+        Ok(RenameOutcome::Renamed)
+    );
+    assert_eq!(session.stat(&child, &step()), Err(ProviderError::NotFound));
+    let moved = session.stat(&path(b"/films/\xff"), &step()).unwrap();
+    assert_eq!((moved.kind, moved.size), (Some(EntryType::File), size));
+}
+
+#[test]
+fn file_times_have_one_wire_form() {
+    for (seconds, text) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (1_798_448_400, "2026-12-28T09:00:00Z"),
+        (i64::from(u32::MAX), "2106-02-07T06:28:15Z"),
+        (-1, "1969-12-31T23:59:59Z"),
+    ] {
+        let time = UtcTime::from_unix_seconds(seconds).unwrap();
+        assert_eq!(time, text.parse().unwrap());
+        let meta = Metadata {
+            mtime_utc: Some(time),
+            ..Metadata::default()
+        };
+        assert_eq!(to_value(meta).unwrap()["mtime_utc"], text);
+    }
+    for seconds in [i64::MIN, -62_167_219_201, 253_402_300_800, i64::MAX] {
+        assert_eq!(
+            UtcTime::from_unix_seconds(seconds),
+            Err(ProviderError::Protocol)
+        );
+    }
+}
+
+#[test]
 fn certificate_times_require_utc_calendar_values() {
     let valid = "2028-02-29T23:59:59Z";
-    assert_eq!(valid.parse::<CertificateTime>().unwrap().as_str(), valid);
+    assert_eq!(valid.parse::<UtcTime>().unwrap().as_str(), valid);
     for invalid in [
         "2026-07-01T00:00:00+00:00",
         "2026-07-01T00:00:00z",
@@ -266,7 +310,7 @@ fn certificate_times_require_utc_calendar_values() {
         "2026-01-01T00:00:60Z",
     ] {
         assert_eq!(
-            invalid.parse::<CertificateTime>(),
+            invalid.parse::<UtcTime>(),
             Err(ProviderError::Protocol),
             "{invalid}"
         );

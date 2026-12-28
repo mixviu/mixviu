@@ -428,26 +428,42 @@ fn rename_file(
     to: &BytePath,
     mode: RenameMode,
 ) -> RenameOutcome {
-    match lookup(files, from) {
-        Ok(Node::File(_)) => {}
-        Ok(_) => return RenameOutcome::Unsupported,
+    let source_is_file = match lookup(files, from) {
+        Ok(node) => matches!(node, Node::File(_)),
         Err(ProviderError::NotFound) => return RenameOutcome::NotFound,
         Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
         Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
         Err(_) => return RenameOutcome::Refused,
+    };
+    let mut prefix = from.as_bytes().to_vec();
+    prefix.push(b'/');
+    if from.as_bytes() == b"/" || to.as_bytes().starts_with(&prefix) {
+        return RenameOutcome::Refused;
     }
     match new_path(files, to) {
         Ok(()) => {}
         Err(ProviderError::Exists) if mode == RenameMode::NoClobber => {
             return RenameOutcome::TargetExists;
         }
-        Err(ProviderError::Exists) if matches!(lookup(files, to), Ok(Node::File(_))) => {}
+        Err(ProviderError::Exists)
+            if source_is_file && matches!(lookup(files, to), Ok(Node::File(_))) => {}
         Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
         Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
         Err(_) => return RenameOutcome::Refused,
     }
     let node = files.remove(from).unwrap();
     files.insert(to.clone(), node);
+    let children: Vec<_> = files
+        .keys()
+        .filter(|path| path.as_bytes().starts_with(&prefix))
+        .cloned()
+        .collect();
+    for old in children {
+        let mut moved = to.as_bytes().to_vec();
+        moved.extend_from_slice(&old.as_bytes()[from.as_bytes().len()..]);
+        let node = files.remove(&old).unwrap();
+        files.insert(BytePath::new(moved).expect("moved fixture path"), node);
+    }
     RenameOutcome::Renamed
 }
 
