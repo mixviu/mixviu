@@ -1107,11 +1107,14 @@ fn stage_install($dir)
     exit(1)
   end
   $head = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
-  if $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
+  -- A debug build carries the null id unless MIX_BUILD_STAMP=1. The staged
+  -- engines share it, so env.mx names it too; its age cannot be checked.
+  if $commit == repeat("0", 40) then
+    eprint("stage-install: unstamped debug build: not checked against HEAD")
+  elif $commit != $head and trim(run_argv_must(["git", "status", "--porcelain"])) == "" then
     print("::error::stage-install: target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head .. ": rebuild it")
     exit(1)
-  end
-  if $commit != $head then
+  elif $commit != $head then
     eprint("stage-install: warning: the tree is dirty and target/debug/mix was built from " .. $commit .. ", not HEAD " .. $head)
   end
   $env_mx = require("env_mx.mix")

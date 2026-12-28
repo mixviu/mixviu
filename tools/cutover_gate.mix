@@ -148,7 +148,7 @@ if $mode == "builtins" then
 end
 if $mode == "bundle" then
   -- Light check of the apps.tar step with a debug mix; prints the summary.
-  $b = gate_step(["cargo", "build", "--locked", "-p", "mix", "-p", "viu", "--bins"], "6")
+  $b = gate_step(["cargo", "build", "--locked", "-p", "mix", "-p", "viu", "--bins"], "6", {MIX_BUILD_STAMP: "1"})
   if not $b.ok then exit(1) end
   $r = gate_step(["target/debug/mix", "tools/apps_bundle.mix", "/tmp/cutover-apps-check.tar", "--mix", "target/debug/mix", "--assets", args()[1] ?? asset_store()], "6")
   exit(if $r.ok then 0 else 1 end)
