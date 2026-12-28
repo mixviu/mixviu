@@ -97,11 +97,16 @@ impl History {
         let mut torn = false;
         for file in self.files()? {
             let (rows, damaged) = self.read(&file)?;
-            if rows.iter().any(|row| row.kind == "gap" && row.data["reason"] == "torn_row") {
+            if rows
+                .iter()
+                .any(|row| row.kind == "gap" && row.data["reason"] == "torn_row")
+            {
                 torn = false;
             }
             torn |= damaged;
-            self.seq = self.seq.max(rows.iter().map(|row| row.seq).max().unwrap_or(0));
+            self.seq = self
+                .seq
+                .max(rows.iter().map(|row| row.seq).max().unwrap_or(0));
         }
         self.torn = torn;
         Ok(())

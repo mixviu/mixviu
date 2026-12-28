@@ -8,8 +8,9 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        Arc, Mutex, mpsc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -53,7 +54,11 @@ struct FixtureCredentials {
 
 #[cfg(test)]
 impl CredentialSource for FixtureCredentials {
-    fn password(&self, handle: &CredentialHandle, step: &Step<'_>) -> remote::Result<remote::Secret> {
+    fn password(
+        &self,
+        handle: &CredentialHandle,
+        step: &Step<'_>,
+    ) -> remote::Result<remote::Secret> {
         if self.forgotten.lock().unwrap().contains(&handle.0) {
             return Err(ProviderError::SecretUnavailable);
         }
@@ -123,7 +128,10 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         sync_ext(move |_| Ok(json_to_value(&json!(reaper.reap())))),
     );
     for (name, action) in [
-        ("remote_drop_session", Native::drop_session as fn(&Native, &str) -> bool),
+        (
+            "remote_drop_session",
+            Native::drop_session as fn(&Native, &str) -> bool,
+        ),
         ("remote_drop_challenge", Native::drop_challenge),
         ("remote_session_live", Native::session_live),
     ] {
@@ -152,7 +160,12 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
             }),
         );
         #[cfg(target_os = "linux")]
-        bus_test::install_fixture(evaluator, Arc::clone(&native), registrar.clone(), fixture_credentials);
+        bus_test::install_fixture(
+            evaluator,
+            Arc::clone(&native),
+            registrar.clone(),
+            fixture_credentials,
+        );
     }
     #[cfg(not(test))]
     evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(false))));
@@ -216,7 +229,10 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
                     let session = record["result"]["session_id"].as_str().map(str::to_owned);
                     let challenge = record["result"]["challenge_id"].as_str().map(str::to_owned);
                     #[cfg(test)]
-                    while session.is_some() && native.fixture.hold_session_result.load(Relaxed) && step.check().is_ok() {
+                    while session.is_some()
+                        && native.fixture.hold_session_result.load(Relaxed)
+                        && step.check().is_ok()
+                    {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     if !sender.finish(record) {
@@ -505,11 +521,9 @@ impl Native {
                 next,
                 limit,
                 pane_generation,
-            } => {
-                self.with_browse(&session, step, true, |browse, step| {
-                    self.list(browse, path, cursor, next, limit, pane_generation, step)
-                })
-            }
+            } => self.with_browse(&session, step, true, |browse, step| {
+                self.list(browse, path, cursor, next, limit, pane_generation, step)
+            }),
             Request::Stat { session, path } => self.with_session(&session, step, |browse, step| {
                 Ok(json!({"meta": browse.stat(&path, step)?}))
             }),
@@ -575,18 +589,24 @@ impl Native {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &expired {
-            self.cleanup.retire(Retired::Session(sessions.remove(id).unwrap()));
+            self.cleanup
+                .retire(Retired::Session(sessions.remove(id).unwrap()));
         }
         expired
     }
 
     fn expired_listing(browse: &Browse) -> bool {
-        browse.listings.values().any(|page| page.touched.elapsed() >= SNAPSHOT_IDLE)
+        browse
+            .listings
+            .values()
+            .any(|page| page.touched.elapsed() >= SNAPSHOT_IDLE)
     }
 
     fn drop_session(&self, id: &str) -> bool {
         let mut sessions = self.sessions.lock().unwrap();
-        let Some(slot) = sessions.remove(id) else { return false };
+        let Some(slot) = sessions.remove(id) else {
+            return false;
+        };
         slot.closed.store(true, Relaxed);
         self.cleanup.retire(Retired::Session(slot));
         true
@@ -594,7 +614,9 @@ impl Native {
 
     fn drop_challenge(&self, id: &str) -> bool {
         let mut waiting = self.pending.lock().unwrap();
-        let Some(pending) = waiting.remove(id) else { return false };
+        let Some(pending) = waiting.remove(id) else {
+            return false;
+        };
         pending.cancelled.store(true, Relaxed);
         if let Some(continuation) = pending.continuation {
             self.cleanup.retire(Retired::Pending(continuation));
@@ -603,7 +625,11 @@ impl Native {
     }
 
     fn session_live(&self, id: &str) -> bool {
-        self.sessions.lock().unwrap().get(id).is_some_and(|slot| !slot.closed.load(Relaxed))
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|slot| !slot.closed.load(Relaxed))
     }
 
     fn slot(&self, session: &str) -> Result<Arc<SessionSlot>> {
@@ -645,10 +671,14 @@ impl Native {
         let result = if expired || slot.closed.load(Relaxed) {
             Err(ProviderError::Disconnected.into())
         } else {
-            step.check().map_err(code).and_then(|()| action(&mut browse, &step))
+            step.check()
+                .map_err(code)
+                .and_then(|()| action(&mut browse, &step))
         };
-        let dead = matches!(result, Err(ErrorCode::Provider(ProviderError::Disconnected)))
-            || (listing && result.is_err() && !matches!(result, Err(ErrorCode::Busy)));
+        let dead = matches!(
+            result,
+            Err(ErrorCode::Provider(ProviderError::Disconnected))
+        ) || (listing && result.is_err() && !matches!(result, Err(ErrorCode::Busy)));
         if dead {
             slot.closed.store(true, Relaxed);
             drop(browse);
@@ -806,7 +836,10 @@ impl Native {
         if accept && !pending.acceptable {
             return Err(ProviderError::TrustInvalid.into());
         }
-        let continuation = pending.continuation.take().ok_or(ErrorCode::ChallengeExpired)?;
+        let continuation = pending
+            .continuation
+            .take()
+            .ok_or(ErrorCode::ChallengeExpired)?;
         let session_id = pending.session_id.clone();
         let cancelled = Arc::clone(&pending.cancelled);
         drop(waiting);
@@ -815,10 +848,13 @@ impl Native {
             cancelled: &|| cancelled.load(Relaxed) || (step.cancelled)(),
         };
         let result = if accept {
-            continuation.accept(self.credentials.as_ref(), &step).and_then(|session| {
-                step.check()?;
-                Ok(session)
-            }).map(Some)
+            continuation
+                .accept(self.credentials.as_ref(), &step)
+                .and_then(|session| {
+                    step.check()?;
+                    Ok(session)
+                })
+                .map(Some)
         } else {
             drop(continuation);
             Ok(None)

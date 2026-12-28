@@ -11,12 +11,15 @@ use mix::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     cell::RefCell,
+    collections::BTreeMap,
     fs,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -36,56 +39,69 @@ pub(super) fn install_fixture(
     credentials: FixtureCredentials,
 ) {
     let held = RefCell::new(Vec::new());
-    eval.register("remote_fixture", sync_ext(move |args| {
-        let [MixValue::String(command), arg] = args.as_slice() else {
-            return Err(MixError::structured("ARGUMENT", "Expected a fixture command."));
-        };
-        let body = match command.as_str() {
-            "hold" => {
-                native.fixture.hold_session_result.store(matches!(arg, MixValue::Bool(true)), Relaxed);
-                json!({})
-            }
-            "handles" => json!({
-                "sessions": native.sessions.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
-                "questions": native.pending.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
-            }),
-            "disconnect_next" => {
-                native.fixture.disconnect_next.store(true, Relaxed);
-                json!({})
-            }
-            "omit_acceptability" => {
-                native.fixture.omit_acceptability.store(true, Relaxed);
-                json!({})
-            }
-            "age_listing" => {
-                let MixValue::String(id) = arg else { panic!("expected session ID") };
-                let slot = native.slot(id).unwrap();
-                for listing in slot.browse.try_lock().unwrap().listings.values_mut() {
-                    listing.touched -= super::SNAPSHOT_IDLE;
+    eval.register(
+        "remote_fixture",
+        sync_ext(move |args| {
+            let [MixValue::String(command), arg] = args.as_slice() else {
+                return Err(MixError::structured(
+                    "ARGUMENT",
+                    "Expected a fixture command.",
+                ));
+            };
+            let body = match command.as_str() {
+                "hold" => {
+                    native
+                        .fixture
+                        .hold_session_result
+                        .store(matches!(arg, MixValue::Bool(true)), Relaxed);
+                    json!({})
                 }
-                json!({})
-            }
-            "fill_workers" => {
-                let mut held = held.borrow_mut();
-                while let Ok(sender) = registrar.register() {
-                    held.push(sender);
+                "handles" => json!({
+                    "sessions": native.sessions.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
+                    "questions": native.pending.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
+                }),
+                "disconnect_next" => {
+                    native.fixture.disconnect_next.store(true, Relaxed);
+                    json!({})
                 }
-                json!({"held": held.len()})
-            }
-            "release_workers" => {
-                for sender in held.borrow_mut().drain(..) {
-                    sender.finish(json!({}));
+                "omit_acceptability" => {
+                    native.fixture.omit_acceptability.store(true, Relaxed);
+                    json!({})
                 }
-                json!({})
-            }
-            "has_password" => {
-                let MixValue::String(id) = arg else { panic!("expected site ID") };
-                json!({"has_password": !credentials.forgotten.lock().unwrap().contains(id)})
-            }
-            _ => unreachable!(),
-        };
-        Ok(crate::bus::json_to_value(&body))
-    }));
+                "age_listing" => {
+                    let MixValue::String(id) = arg else {
+                        panic!("expected session ID")
+                    };
+                    let slot = native.slot(id).unwrap();
+                    for listing in slot.browse.try_lock().unwrap().listings.values_mut() {
+                        listing.touched -= super::SNAPSHOT_IDLE;
+                    }
+                    json!({})
+                }
+                "fill_workers" => {
+                    let mut held = held.borrow_mut();
+                    while let Ok(sender) = registrar.register() {
+                        held.push(sender);
+                    }
+                    json!({"held": held.len()})
+                }
+                "release_workers" => {
+                    for sender in held.borrow_mut().drain(..) {
+                        sender.finish(json!({}));
+                    }
+                    json!({})
+                }
+                "has_password" => {
+                    let MixValue::String(id) = arg else {
+                        panic!("expected site ID")
+                    };
+                    json!({"has_password": !credentials.forgotten.lock().unwrap().contains(id)})
+                }
+                _ => unreachable!(),
+            };
+            Ok(crate::bus::json_to_value(&body))
+        }),
+    );
 }
 
 struct Fixture {
@@ -258,7 +274,9 @@ async fn execute(client: &NodedClient, id: &str, params: Value) -> Value {
 }
 
 async fn control(client: &NodedClient, cmd: &str, arg: Value) -> Value {
-    let (rc, body) = raw(client, "remote.fixture", json!({"cmd":cmd,"arg":arg})).await.unwrap();
+    let (rc, body) = raw(client, "remote.fixture", json!({"cmd":cmd,"arg":arg}))
+        .await
+        .unwrap();
     assert_eq!(rc, 0, "{body}");
     body
 }
@@ -276,17 +294,27 @@ async fn wait_handles(client: &NodedClient, count: usize) {
 }
 
 async fn add_site(client: &NodedClient, scheme: &str, kind: &str) -> Value {
-    execute(client, "sites.add", json!({
-        "request_id":req(),"label":"Fixture site","scheme":scheme,"host":"files.example.org",
-        "port":21,"user":"viewer","start":{"utf8":"/video"},
-        "auth":{"kind":kind,"profile_ref":null}
-    })).await
+    execute(
+        client,
+        "sites.add",
+        json!({
+            "request_id":req(),"label":"Fixture site","scheme":scheme,"host":"files.example.org",
+            "port":21,"user":"viewer","start":{"utf8":"/video"},
+            "auth":{"kind":kind,"profile_ref":null}
+        }),
+    )
+    .await
 }
 
 async fn connect(client: &NodedClient, site: &Value, rev: u64) -> Value {
-    execute(client, "connect", json!({
-        "request_id":req(),"site_id":site["site_id"],"if_rev":rev,"pane_generation":7,
-    })).await
+    execute(
+        client,
+        "connect",
+        json!({
+            "request_id":req(),"site_id":site["site_id"],"if_rev":rev,"pane_generation":7,
+        }),
+    )
+    .await
 }
 
 async fn question(client: &NodedClient, ticket: &Value) -> Value {
@@ -300,7 +328,12 @@ fn accept(question: &Value) -> Value {
 
 async fn login(client: &NodedClient, site: &Value) -> Value {
     let ticket = connect(client, site, 1).await;
-    execute(client, "trust.answer", accept(&question(client, &ticket).await)).await;
+    execute(
+        client,
+        "trust.answer",
+        accept(&question(client, &ticket).await),
+    )
+    .await;
     let done = wait_op(client, &ticket, false).await;
     assert_eq!(done["state"], "done", "{done}");
     done["result"]["session_id"].clone()
@@ -356,7 +389,13 @@ async fn fake_provider_bus_round_trip() {
     let actions = raw(client, "remote.actions", json!({})).await.unwrap().1;
     assert_eq!(actions["actions"].as_array().unwrap().len(), 27);
     let providers = execute(agent.client(), "providers", json!({})).await;
-    assert!(providers["providers"].as_array().unwrap().iter().any(|p| p["scheme"] == "r1"));
+    assert!(
+        providers["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["scheme"] == "r1")
+    );
     assert_eq!(
         call(
             agent.client(),
@@ -558,9 +597,15 @@ async fn fake_provider_bus_round_trip() {
             .iter()
             .any(|row| row["ref"] == rename["op_id"])
     );
-    assert!(history.1["rows"].as_array().unwrap().iter().all(|row|
-        row["kind"] != "query" && row["data"]["action"] != "list"
-            && row["data"]["action"] != "stat"));
+    assert!(
+        history.1["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["kind"] != "query"
+                && row["data"]["action"] != "list"
+                && row["data"]["action"] != "stat")
+    );
     for marker in [
         "/video",
         "L3ZpZGVvL/8=",
@@ -701,9 +746,14 @@ async fn site_edits_rebind_or_cancel_questions_and_close_late_logins() {
     let site = add_site(client, "r1", "password").await;
     let ticket = connect(client, &site, 1).await;
     let question = question(client, &ticket).await;
-    execute(client, "sites.edit", json!({
-        "request_id":req(),"site_id":site["site_id"],"if_rev":1,"changes":{"label":"Renamed"},
-    })).await;
+    execute(
+        client,
+        "sites.edit",
+        json!({
+            "request_id":req(),"site_id":site["site_id"],"if_rev":1,"changes":{"label":"Renamed"},
+        }),
+    )
+    .await;
     control(client, "hold", json!(true)).await;
     execute(client, "trust.answer", accept(&question)).await;
     wait_handles(client, 1).await;
@@ -717,22 +767,49 @@ async fn site_edits_rebind_or_cancel_questions_and_close_late_logins() {
     let waiting = add_site(client, "r1", "password").await;
     let pending = connect(client, &waiting, 1).await;
     assert_eq!(wait_op(client, &pending, true).await["state"], "waiting");
-    assert_eq!(control(client, "handles", Value::Null).await["questions"].as_array().unwrap().len(), 1);
-    execute(client, "sites.remove", json!({
-        "request_id":req(),"site_id":waiting["site_id"],"if_rev":1,
-    })).await;
-    assert_eq!(control(client, "handles", Value::Null).await["questions"], json!([]));
-    assert_eq!(wait_op(client, &pending, false).await["error_code"], "STALE");
+    assert_eq!(
+        control(client, "handles", Value::Null).await["questions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    execute(
+        client,
+        "sites.remove",
+        json!({
+            "request_id":req(),"site_id":waiting["site_id"],"if_rev":1,
+        }),
+    )
+    .await;
+    assert_eq!(
+        control(client, "handles", Value::Null).await["questions"],
+        json!([])
+    );
+    assert_eq!(
+        wait_op(client, &pending, false).await["error_code"],
+        "STALE"
+    );
 
     let pinned = add_site(client, "r1", "password").await;
     let session = login(client, &pinned).await;
-    execute(client, "disconnect", json!({"request_id":req(),"session_id":session})).await;
+    execute(
+        client,
+        "disconnect",
+        json!({"request_id":req(),"session_id":session}),
+    )
+    .await;
     control(client, "hold", json!(true)).await;
     let late = connect(client, &pinned, 1).await;
     wait_handles(client, 1).await;
-    execute(client, "sites.remove", json!({
-        "request_id":req(),"site_id":pinned["site_id"],"if_rev":1,
-    })).await;
+    execute(
+        client,
+        "sites.remove",
+        json!({
+            "request_id":req(),"site_id":pinned["site_id"],"if_rev":1,
+        }),
+    )
+    .await;
     assert_eq!(wait_op(client, &late, false).await["error_code"], "STALE");
     control(client, "hold", json!(false)).await;
     wait_handles(client, 0).await;
@@ -746,30 +823,56 @@ async fn disconnected_failed_and_expired_listings_require_new_sessions() {
     fixture.start(client, false, false).await;
     let site = add_site(client, "r1", "password").await;
     let initial = login(client, &site).await;
+    let mkdir = execute(
+        client,
+        "mkdir",
+        json!({
+            "request_id":req(),"session_id":initial,
+            "location":location(&site,json!({"utf8":"/video/extra"})),"pane_generation":7,
+        }),
+    )
+    .await;
+    assert_eq!(wait_op(client, &mkdir, false).await["state"], "done");
     control(client, "disconnect_next", Value::Null).await;
     let stat = execute(client, "stat", json!({
         "session_id":initial,"location":location(&site,json!({"utf8":"/video"})),"pane_generation":7,
     })).await;
-    assert_eq!(wait_op(client, &stat, false).await["error_code"], "DISCONNECTED");
+    assert_eq!(
+        wait_op(client, &stat, false).await["error_code"],
+        "DISCONNECTED"
+    );
     wait_handles(client, 0).await;
     let ticket = connect(client, &site, 1).await;
     let after_stat = wait_op(client, &ticket, false).await["result"]["session_id"].clone();
     assert!(after_stat.is_string() && after_stat != initial);
 
-    let missing = execute(client, "list", json!({
-        "session_id":after_stat,"location":location(&site,json!({"utf8":"/absent"})),
-        "cursor":null,"limit":1,"pane_generation":7,
-    })).await;
-    assert_eq!(wait_op(client, &missing, false).await["error_code"], "NOT_FOUND");
+    let missing = execute(
+        client,
+        "list",
+        json!({
+            "session_id":after_stat,"location":location(&site,json!({"utf8":"/absent"})),
+            "cursor":null,"limit":1,"pane_generation":7,
+        }),
+    )
+    .await;
+    assert_eq!(
+        wait_op(client, &missing, false).await["error_code"],
+        "NOT_FOUND"
+    );
     wait_handles(client, 0).await;
     let ticket = connect(client, &site, 1).await;
     let after_failure = wait_op(client, &ticket, false).await["result"]["session_id"].clone();
     assert!(after_failure.is_string() && after_failure != after_stat);
 
-    let page = execute(client, "list", json!({
-        "session_id":after_failure,"location":location(&site,json!({"utf8":"/"})),
-        "cursor":null,"limit":1,"pane_generation":7,
-    })).await;
+    let page = execute(
+        client,
+        "list",
+        json!({
+            "session_id":after_failure,"location":location(&site,json!({"utf8":"/video"})),
+            "cursor":null,"limit":1,"pane_generation":7,
+        }),
+    )
+    .await;
     assert!(wait_op(client, &page, false).await["result"]["next"].is_string());
     control(client, "age_listing", after_failure.clone()).await;
     wait_handles(client, 0).await;
@@ -777,16 +880,29 @@ async fn disconnected_failed_and_expired_listings_require_new_sessions() {
     let after_expiry = wait_op(client, &ticket, false).await["result"]["session_id"].clone();
     assert!(after_expiry.is_string() && after_expiry != after_failure);
 
-    let page = execute(client, "list", json!({
-        "session_id":after_expiry,"location":location(&site,json!({"utf8":"/"})),
-        "cursor":null,"limit":1,"pane_generation":7,
-    })).await;
+    let page = execute(
+        client,
+        "list",
+        json!({
+            "session_id":after_expiry,"location":location(&site,json!({"utf8":"/video"})),
+            "cursor":null,"limit":1,"pane_generation":7,
+        }),
+    )
+    .await;
     let cursor = wait_op(client, &page, false).await["result"]["next"].clone();
-    let wrong_pane = execute(client, "list", json!({
-        "session_id":after_expiry,"location":location(&site,json!({"utf8":"/"})),
-        "cursor":cursor,"limit":1,"pane_generation":8,
-    })).await;
-    assert_eq!(wait_op(client, &wrong_pane, false).await["error_code"], "CURSOR_EXPIRED");
+    let wrong_pane = execute(
+        client,
+        "list",
+        json!({
+            "session_id":after_expiry,"location":location(&site,json!({"utf8":"/video"})),
+            "cursor":cursor,"limit":1,"pane_generation":8,
+        }),
+    )
+    .await;
+    assert_eq!(
+        wait_op(client, &wrong_pane, false).await["error_code"],
+        "CURSOR_EXPIRED"
+    );
     wait_handles(client, 0).await;
     let ticket = connect(client, &site, 1).await;
     let after_drop = wait_op(client, &ticket, false).await["result"]["session_id"].clone();
@@ -803,15 +919,38 @@ async fn disconnect_and_site_retirement_work_with_all_workers_occupied() {
     let first_session = login(client, &first).await;
     let second = add_site(client, "r1", "password").await;
     login(client, &second).await;
-    let slow = execute(client, "list", json!({
-        "session_id":first_session,"location":location(&first,json!({"utf8":"/"})),
-        "cursor":null,"limit":1,"pane_generation":7,
-    })).await;
-    assert!(control(client, "fill_workers", Value::Null).await["held"].as_u64().unwrap() >= 127);
-    let disconnect = execute(client, "disconnect", json!({"request_id":req(),"session_id":first_session})).await;
-    assert_eq!(wait_op(client, &disconnect, false).await["result"]["disconnected"], true);
+    let slow = execute(
+        client,
+        "list",
+        json!({
+            "session_id":first_session,"location":location(&first,json!({"utf8":"/video"})),
+            "cursor":null,"limit":1,"pane_generation":7,
+        }),
+    )
+    .await;
+    assert!(
+        control(client, "fill_workers", Value::Null).await["held"]
+            .as_u64()
+            .unwrap()
+            >= 127
+    );
+    let disconnect = execute(
+        client,
+        "disconnect",
+        json!({"request_id":req(),"session_id":first_session}),
+    )
+    .await;
+    assert_eq!(
+        wait_op(client, &disconnect, false).await["result"]["disconnected"],
+        true
+    );
     assert_eq!(wait_op(client, &slow, false).await["state"], "cancelled");
-    execute(client, "sites.remove", json!({"request_id":req(),"site_id":second["site_id"],"if_rev":1})).await;
+    execute(
+        client,
+        "sites.remove",
+        json!({"request_id":req(),"site_id":second["site_id"],"if_rev":1}),
+    )
+    .await;
     wait_handles(client, 0).await;
     control(client, "release_workers", Value::Null).await;
 }
@@ -826,18 +965,29 @@ async fn failed_saves_keep_the_previous_site_and_a_forgotten_password_stays_gone
     let open = connect(client, &site, 1).await;
     let ask = question(client, &open).await;
     let db = rusqlite::Connection::open(fixture.dir.path().join("mix/remoted/sites.db")).unwrap();
-    let block_saves = || db.execute_batch(
+    let block_saves = || {
+        db.execute_batch(
         "CREATE TRIGGER refuse_save BEFORE UPDATE ON sites BEGIN SELECT RAISE(FAIL, 'fixture'); END;",
-    ).unwrap();
+    ).unwrap()
+    };
     let allow_saves = || db.execute_batch("DROP TRIGGER refuse_save").unwrap();
     let saved = |site: &Value| -> Value {
-        let row: String = db.query_row("SELECT record FROM sites WHERE id = ?", [site["site_id"].as_str().unwrap()], |row| row.get(0)).unwrap();
+        let row: String = db
+            .query_row(
+                "SELECT record FROM sites WHERE id = ?",
+                [site["site_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
         serde_json::from_str(&row).unwrap()
     };
 
     block_saves();
     let approval = accept(&ask);
-    assert_eq!(call(client, "trust.answer", approval.clone()).await.1["error_code"], "IO");
+    assert_eq!(
+        call(client, "trust.answer", approval.clone()).await.1["error_code"],
+        "IO"
+    );
     assert!(saved(&site)["pin"].is_null());
     let list = || execute(client, "sites.list", json!({"cursor":null,"limit":20}));
     assert!(list().await["sites"][0]["trust_ref"].is_null());
@@ -853,12 +1003,18 @@ async fn failed_saves_keep_the_previous_site_and_a_forgotten_password_stays_gone
         assert_eq!(wait_op(client, &changed, false).await["error_code"], "IO");
         assert_eq!(saved(&site)["trust_changed"], false);
     }
-    assert_eq!(control(client, "has_password", site["site_id"].clone()).await["has_password"], true);
+    assert_eq!(
+        control(client, "has_password", site["site_id"].clone()).await["has_password"],
+        true
+    );
     let edit = json!({
         "request_id":req(),"site_id":site["site_id"],"if_rev":1,"changes":{"host":"new.example.org"},
     });
     assert_eq!(call(client, "sites.edit", edit).await.1["error_code"], "IO");
-    assert_eq!(control(client, "has_password", site["site_id"].clone()).await["has_password"], false);
+    assert_eq!(
+        control(client, "has_password", site["site_id"].clone()).await["has_password"],
+        false
+    );
     assert_eq!(saved(&site)["host"], "files.example.org");
     assert_eq!(list().await["sites"][0]["host"], "files.example.org");
     assert_eq!(list().await["sites"][0]["rev"], 1);
@@ -873,10 +1029,15 @@ async fn ssh_key_change_has_no_certificate_review_state() {
     let site = add_site(client, "r2", "agent_key").await;
     for _ in 0..2 {
         let open = connect(client, &site, 1).await;
-        assert_eq!(wait_op(client, &open, false).await["error_code"], "TRUST_CHANGED");
+        assert_eq!(
+            wait_op(client, &open, false).await["error_code"],
+            "TRUST_CHANGED"
+        );
     }
     let db = rusqlite::Connection::open(fixture.dir.path().join("mix/remoted/sites.db")).unwrap();
-    let row: String = db.query_row("SELECT record FROM sites", [], |row| row.get(0)).unwrap();
+    let row: String = db
+        .query_row("SELECT record FROM sites", [], |row| row.get(0))
+        .unwrap();
     let site: Value = serde_json::from_str(&row).unwrap();
     assert!(site["pin"].is_null());
     assert_eq!(site["trust_changed"], false);
@@ -893,7 +1054,10 @@ async fn missing_acceptability_does_not_authorise_a_trust_answer() {
     let open = connect(client, &site, 1).await;
     let question = question(client, &open).await;
     assert!(question["details"].get("acceptable").is_none());
-    assert_eq!(call(client, "trust.answer", accept(&question)).await.1["error_code"], "TRUST_INVALID");
+    assert_eq!(
+        call(client, "trust.answer", accept(&question)).await.1["error_code"],
+        "TRUST_INVALID"
+    );
     assert_eq!(wait_op(client, &open, true).await["state"], "waiting");
 }
 
@@ -907,7 +1071,11 @@ async fn broker_refuses_forged_trust_headers_and_history_limits_refusals() {
     let open = connect(client, &site, 1).await;
     let question = question(client, &open).await;
     let approval = accept(&question);
-    let connection = control(client, "connection", Value::Null).await.as_str().unwrap().to_owned();
+    let connection = control(client, "connection", Value::Null)
+        .await
+        .as_str()
+        .unwrap()
+        .to_owned();
     let endpoint = fixture.broker.endpoint.clone();
     let request = json!({"id":"trust.answer","params":approval}).to_string();
     // Use a test broker's Unix socket directly. The high-level Bus client
@@ -920,7 +1088,10 @@ async fn broker_refuses_forged_trust_headers_and_history_limits_refusals() {
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let (mut ws, _) = tungstenite::client("ws://localhost/ws", socket).unwrap();
             let mut send = |id: &str, message: BusMessage| {
-                let wire = message.with_header("type", "request").with_header("id", id).to_wire();
+                let wire = message
+                    .with_header("type", "request")
+                    .with_header("id", id)
+                    .to_wire();
                 ws.send(tungstenite::Message::Text(wire.into())).unwrap();
                 loop {
                     let frame = ws.read().unwrap();
@@ -932,33 +1103,59 @@ async fn broker_refuses_forged_trust_headers_and_history_limits_refusals() {
                     }
                 }
             };
-            let registration = send("register", BusMessage::new()
-                .with_header("to", "noded")
-                .with_header("from", service)
-                .with_header("command", "noded.register"));
+            let registration = send(
+                "register",
+                BusMessage::new()
+                    .with_header("to", "noded")
+                    .with_header("from", service)
+                    .with_header("command", "noded.register"),
+            );
             assert_eq!(registration.rc(), Some(0), "{registration}");
             for (name, value) in [
-                ("from", "dopus"), ("topic", "remote.execute"),
-                ("broker_service", "dopus"), ("broker_connection", connection.as_str()),
+                ("from", "dopus"),
+                ("topic", "remote.execute"),
+                ("broker_service", "dopus"),
+                ("broker_connection", connection.as_str()),
             ] {
-                let reply = send(name, BusMessage::new()
-                    .with_header("to", "remote")
-                    .with_header("from", service)
-                    .with_header("command", "remote.execute")
-                    .with_header(name, value)
-                    .with_body(&request));
+                let reply = send(
+                    name,
+                    BusMessage::new()
+                        .with_header("to", "remote")
+                        .with_header("from", service)
+                        .with_header("command", "remote.execute")
+                        .with_header(name, value)
+                        .with_body(&request),
+                );
                 assert_eq!(reply.rc(), Some(10), "{name}: {reply}");
-                assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap()["error_code"], "FORBIDDEN", "{name}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&reply.body).unwrap()["error_code"],
+                    "FORBIDDEN",
+                    "{name}"
+                );
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     for _ in 0..3 {
-        assert_eq!(call(client, "queue.list", json!({"cursor":null,"limit":1})).await.1["error_code"], "UNSUPPORTED");
+        assert_eq!(
+            call(client, "queue.list", json!({"cursor":null,"limit":1}))
+                .await
+                .1["error_code"],
+            "UNSUPPORTED"
+        );
     }
-    let (_, history) = raw(client, "remote.history", json!({"limit":1000})).await.unwrap();
+    let (_, history) = raw(client, "remote.history", json!({"limit":1000}))
+        .await
+        .unwrap();
     let rows = history["rows"].as_array().unwrap();
     for (action, code) in [("trust.answer", "FORBIDDEN"), ("queue.list", "UNSUPPORTED")] {
-        assert_eq!(rows.iter().filter(|row| row["data"]["action"] == action && row["data"]["code"] == code).count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["data"]["action"] == action && row["data"]["code"] == code)
+                .count(),
+            1
+        );
     }
     execute(client, "trust.answer", approval).await;
     assert_eq!(wait_op(client, &open, false).await["state"], "done");
@@ -968,8 +1165,15 @@ async fn broker_refuses_forged_trust_headers_and_history_limits_refusals() {
 fn installed_unit_leaves_margin_after_the_serve_backstop() {
     let unit = include_str!("../../../services/remoted/units/remoted@.service");
     let serve = include_str!("../../../docs/mix/serve.md");
-    let (before, _) = serve.split_once(" seconds by default or the configured").unwrap();
+    let (before, _) = serve
+        .split_once(" seconds by default or the configured")
+        .unwrap();
     let backstop: u64 = before.split_whitespace().last().unwrap().parse().unwrap();
-    let stop: u64 = unit.lines().find_map(|line| line.strip_prefix("TimeoutStopSec=")).unwrap().parse().unwrap();
+    let stop: u64 = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("TimeoutStopSec="))
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(stop >= backstop + 5);
 }
