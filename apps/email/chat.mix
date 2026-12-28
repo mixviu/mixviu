@@ -157,7 +157,10 @@ fn exact($p,$seq,$line)
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  if $line.state=="delivered" and (($p.meta ?? {}).stuck ?? {}).seq==$seq then $p.meta.stuck=nil end
+  -- The details named this line as the stuck one. It may be too old for the page, so its news goes there.
+  if (($p.meta ?? {}).stuck ?? {}).seq==$seq then
+    $p.meta.stuck=if $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
+  end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
