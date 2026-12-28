@@ -10,8 +10,13 @@ check(deep_eq(map($buttons,fn($b)=$b.id),["view.text_light","file.new"]),"Empty 
 check($buttons[1].enabled and $buttons[1].shortcut=="Ctrl+N","New tab stays enabled and shows its shortcut")
 $ids=map($rows,fn($r)=$r.id)
 for $id in $actions.repeating check(contains($ids,$id),"A held key repeats a command Ced does not have: "..$id) end
-for $id in ["file.new","file.open","file.close","file.save","file.exit","edit.overwrite","edit.toggle_comment","view.problems","search.find"] check(contains($ids,$id) and not $actions.repeats($id),"A held key runs "..$id.." once") end
-for $id in ["edit.undo","edit.redo","edit.delete_line","edit.move_line_up","edit.delete_word_left","view.zoom_in","tabs.next"] check($actions.repeats($id),"A held key keeps running "..$id) end
+$s.keys={"edit.paste":["F9"],"edit.undo_any":["F10"],"view.line_numbers":["F11"]}
+$sent=$actions.shortcut_rows($s)
+fn sent_repeats($sent,$id,$want) return (any($sent,fn($r)=$r.id==$id) and not any($sent,fn($r)=$r.id==$id and $r.repeat!=$want)) end
+for $id in ["file.new","file.open","file.close","file.save","file.exit","edit.overwrite","edit.toggle_comment","view.problems","view.line_numbers","search.find"] check(sent_repeats($sent,$id,false),"A held key runs "..$id.." once") end
+for $id in ["edit.undo","edit.redo","edit.undo_other","edit.undo_any","edit.paste","edit.delete_line","edit.move_line_up","edit.delete_word_left","view.zoom_in","tabs.next"] check(sent_repeats($sent,$id,true),"A held key keeps running "..$id) end
+check(not any($sent,fn($r)=contains(["edit.cut","edit.copy"],$r.id)),"The editor keeps its own cut and copy keys")
+$s.keys={}
 $s.tabs=[{document:"1",phase:"live",language:"markdown"}]
 $rows=$actions.action_rows($s)
 $source=$ui.tab_actions($rows,true,"source")
