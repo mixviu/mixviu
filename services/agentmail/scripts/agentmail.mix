@@ -579,6 +579,8 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   $a = $S.a[$me.address]
   if $a.paused == "asked" then
+    -- Its turn goes on, also if this service has not heard of it: resume waits for agentd again.
+    check_anew($me.address)
     refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: what you have not answered comes again with a later wake-up, and then you can send.")
     return
   end
