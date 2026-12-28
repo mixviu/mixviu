@@ -342,19 +342,22 @@ How a class is counted:
   which nearly every script has.
 - **A literal `require()` runs the module's top level** on the first load, so
   every unit that requires a module is charged with what its top level touches.
-  A module lint cannot read or parse is `unknown`.
+  A module lint cannot read or parse is `unknown`, and so is any past the 2,000
+  modules or 16 MiB that one run reads.
 - **An option counts where the builtin reads it**: `http_get($u, {ca_file: $p})`
   adds `fs-read`, and the same key in the body of an `http_post` does not.
 - **A handler's body is its own line.** Registering it costs nothing.
   `task_start("cmd", …)` starts the handlers of that name, so it reaches what
-  they touch. A name that is computed, or has no handler in the file, is
-  `unknown`.
+  they touch. It is always `unknown` as well: another file of the program may
+  handle the same command.
 - **A lambda counts where it is called**: by `map` and the other builtins that
   take a function, or through a variable bound once. One that is stored,
   returned or passed on gets a line of its own, `fn <lambda>`.
-- **A local that may hold a function hides the one of its name**, as it does
-  when the program runs, so the call is `unknown` too. `$config = config()` is
-  taken to hold no function.
+- **A variable that may hold a function hides the one of its name**, as it does
+  when the program runs, so the call is `unknown` too. That covers a local, and
+  in a function or lambda also a variable of the file's top level, which a
+  `require()`d module's functions see as a local. `$config = config()` hides
+  nothing when every `return` of `config` is proved to give something else.
 - **`$m.f()` is followed** when `$m` is bound once to a literal `require()`, by
   the rule `MIX-W2314` uses, and carries what `f` touches in its own file.
 
