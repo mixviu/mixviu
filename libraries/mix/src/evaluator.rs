@@ -2407,6 +2407,11 @@ pub trait BusHandler {
 /// keeping `mix` core feature-clean per the core/citizen
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
+    /// Opt in to the native worker lifecycle implemented by the service host.
+    fn supports_native_workers(&self) -> bool {
+        false
+    }
+
     /// Publish the declared handler set when a serve generation enters its pump.
     fn publish_commands<'a>(
         &'a self,
@@ -5536,6 +5541,8 @@ pub(crate) struct EvaluatorGlobals {
     /// scripts and every committed generation — the serve driver clears it
     /// before the swap commits.
     reload_candidate: bool,
+    /// Shared by the main pump and the sleep yield-point pump.
+    bus_admission_closed: bool,
     /// Exactly-once guard for [`Evaluator::queue_lifecycle_commit`]: one
     /// commit event per generation, refused if a second injection is
     /// attempted.
@@ -5650,6 +5657,7 @@ impl EvaluatorGlobals {
             quit_requested: Arc::new(AtomicBool::new(false)),
             quit_notify: Arc::new(tokio::sync::Notify::new()),
             reload_candidate: false,
+            bus_admission_closed: false,
             lifecycle_commit_queued: false,
             pending_local: std::collections::VecDeque::new(),
             exit_requested: None,
@@ -6372,12 +6380,18 @@ impl Evaluator {
     /// shadowed by design (DECIDED §7-Q4: runtime wins).
     pub fn set_serve_runtime(&mut self, runtime: Rc<dyn ServeRuntime>) {
         let mut globals = self.globals.borrow_mut();
-        globals.serve_runtime = Some(runtime);
         #[cfg(feature = "native-workers")]
-        globals
-            .native_events
-            .workers
-            .get_or_insert_with(Default::default);
+        if runtime.supports_native_workers() {
+            let candidate = globals.reload_candidate;
+            globals
+                .native_events
+                .workers
+                .get_or_insert_with(Default::default)
+                .set_candidate(candidate);
+        } else if let Some(workers) = globals.native_events.workers.take() {
+            workers.retire();
+        }
+        globals.serve_runtime = Some(runtime);
     }
 
     /// Registration is available only to the native host of a Mix service.
@@ -6391,10 +6405,11 @@ impl Evaluator {
             .map(|workers| crate::native_workers::WorkerRegistrar(Arc::downgrade(workers)))
     }
 
-    /// Cancel the retiring generation's workers and keep dispatching local
-    /// native events. The caller has stopped the Bus pump before entering.
+    /// Fence Bus admission, cancel the retiring generation's workers and
+    /// keep dispatching local native events.
     #[cfg(feature = "native-workers")]
     pub async fn drain_native_workers(&mut self) {
+        self.globals.borrow_mut().bus_admission_closed = true;
         let (workers, queue) = {
             let globals = self.globals.borrow();
             let Some(workers) = globals.native_events.workers.clone() else {
@@ -6412,7 +6427,10 @@ impl Evaluator {
                 .store(false, Ordering::Relaxed);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
             let drain = async {
-                while tokio::time::Instant::now() < deadline {
+                loop {
+                    // Even a continuously ready native source must let the
+                    // enclosing timeout run.
+                    tokio::task::consume_budget().await;
                     tokio::select! {
                         biased;
                         record = workers.next(true) => {
@@ -6469,16 +6487,26 @@ impl Evaluator {
 
     /// Mark this evaluator as a hot-reload candidate while its init body
     /// executes (SPEC 18 RELOAD, post-commit handover). The serve driver
-    /// sets this on the replacement evaluator BEFORE `execute()` and clears
-    /// it once the init body returned — so `is_reload_candidate()` is true
-    /// exactly during candidate preparation, and false for the initial boot,
-    /// plain scripts and every committed generation.
+    /// sets this before preparation and clears it when the replacement takes
+    /// over. A candidate leaves incoming Bus events in the shared receiver.
     pub fn set_reload_candidate(&mut self, candidate: bool) {
         let mut globals = self.globals.borrow_mut();
         globals.reload_candidate = candidate;
+        globals.bus_admission_closed = candidate;
         #[cfg(feature = "native-workers")]
         if let Some(workers) = &globals.native_events.workers {
             workers.set_candidate(candidate);
+        }
+    }
+
+    /// Leave incoming events in the shared receiver during candidate prep
+    /// and retirement. Outbound calls and replies retain their own access.
+    fn admitting_bus_handler(&self) -> Option<Rc<dyn BusHandler>> {
+        let globals = self.globals.borrow();
+        if globals.bus_admission_closed {
+            None
+        } else {
+            globals.bus_handler.clone()
         }
     }
 
@@ -6955,12 +6983,15 @@ impl Evaluator {
         }
         let (handler, mut available) = {
             let g = self.globals.borrow();
-            let serving = g.serve_runtime.is_some();
+            let native_workers = g
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.supports_native_workers());
             let available: Vec<String> = g
                 .handlers
                 .iter()
                 .filter(|(name, entries)| {
-                    !(entries.is_empty() || serving && is_native_worker_event(name))
+                    !(entries.is_empty() || native_workers && is_native_worker_event(name))
                 })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();
@@ -7049,7 +7080,14 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
-        if is_native_worker_event(&event.command) && self.globals.borrow().serve_runtime.is_some() {
+        if is_native_worker_event(&event.command)
+            && self
+                .globals
+                .borrow()
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.supports_native_workers())
+        {
             self.refuse_unknown_command(&event).await;
             return Ok(());
         }
@@ -7294,7 +7332,8 @@ impl Evaluator {
                     .handlers
                     .iter()
                     .filter(|(name, _)| {
-                        name.as_str() != TOPIC_FALLBACK && !is_native_worker_event(name)
+                        name.as_str() != TOPIC_FALLBACK
+                            && !(runtime.supports_native_workers() && is_native_worker_event(name))
                     })
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
@@ -7388,7 +7427,7 @@ impl Evaluator {
             let bus_handler = if bus_closed {
                 None
             } else {
-                self.globals.borrow().bus_handler.clone()
+                self.admitting_bus_handler()
             };
             let native = self.globals.borrow().native_events.queue.clone();
             #[cfg(feature = "native-workers")]
@@ -7481,7 +7520,8 @@ impl Evaluator {
                                     .iter()
                                     .filter(|(cmd, _)| {
                                         cmd.as_str() != TOPIC_FALLBACK
-                                            && !is_native_worker_event(cmd)
+                                            && !(rt.supports_native_workers()
+                                                && is_native_worker_event(cmd))
                                     })
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
@@ -14875,16 +14915,7 @@ impl Evaluator {
                                 // Any refactor that violates any of these three
                                 // properties silently breaks the select! — read
                                 // the comments, don't just rearrange the code.
-                                let handler = {
-                                    let globals = self.globals.borrow();
-                                    // A replacement prepares with the shared
-                                    // connection but cannot admit its requests.
-                                    if globals.reload_candidate {
-                                        None
-                                    } else {
-                                        globals.bus_handler.clone()
-                                    }
-                                };
+                                let handler = self.admitting_bus_handler();
                                 let native = self.globals.borrow().native_events.queue.clone();
                                 let families = {
                                     let g = self.globals.borrow();
@@ -15784,11 +15815,9 @@ impl Evaluator {
                             .unwrap_or(Value::Nil));
                     }
 
-                    // is_reload_candidate() — true only while THIS evaluator
-                    // is a hot-reload candidate executing its init body (set
-                    // by the serve driver around the replacement's execute;
-                    // cleared before the swap commits). False in a plain
-                    // script, the initial boot and committed generations, so
+                    // is_reload_candidate() — true during preparation and
+                    // until THIS replacement evaluator takes over. False in
+                    // a plain script, the initial boot and committed generations, so
                     // a loader branches its top-level on it: candidate =
                     // passive preparation, anything else = full boot.
                     if name == "is_reload_candidate" {
@@ -20289,6 +20318,7 @@ mod invocation_reply_tests {
     /// (which is the load-bearing property reply-once guards).
     struct RecordingReplyHandler {
         generations: RefCell<Vec<(u64, bool)>>,
+        incoming_polls: Cell<usize>,
         /// One entry per `reply()` invocation.
         calls: RefCell<Vec<RecordedReply>>,
         /// When `true`, `reply()` returns an error before recording the
@@ -20303,6 +20333,7 @@ mod invocation_reply_tests {
         fn new() -> Rc<Self> {
             Rc::new(Self {
                 generations: RefCell::new(Vec::new()),
+                incoming_polls: Cell::new(0),
                 calls: RefCell::new(Vec::new()),
                 fail: Cell::new(false),
                 stall: Cell::new(false),
@@ -20363,7 +20394,10 @@ mod invocation_reply_tests {
         }
 
         fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<super::IncomingEvent>> {
-            Box::pin(async { None })
+            Box::pin(async {
+                self.incoming_polls.set(self.incoming_polls.get() + 1);
+                None
+            })
         }
 
         fn reply<'a>(
@@ -20397,6 +20431,32 @@ mod invocation_reply_tests {
                 Ok(())
             })
         }
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn candidate_and_retiring_evaluators_leave_incoming_bus_untouched() {
+        let bus = RecordingReplyHandler::new();
+        let mut eval = super::Evaluator::new();
+        eval.set_bus_handler(bus.clone());
+        eval.execute_script_source("on fixture.request\n  reply(0, {})\nend")
+            .await
+            .unwrap();
+
+        eval.set_reload_candidate(true);
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        eval.run_event_pump().await.unwrap();
+        assert_eq!(bus.incoming_polls.get(), 0);
+
+        eval.set_reload_candidate(false);
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        let open_polls = bus.incoming_polls.get();
+        assert!(open_polls > 0);
+
+        eval.drain_native_workers().await;
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        eval.run_event_pump().await.unwrap();
+        assert_eq!(bus.incoming_polls.get(), open_polls);
     }
 
     /// Register a request handle with the given Bus handler and
