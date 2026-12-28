@@ -803,3 +803,47 @@ async fn two_first_lines_of_one_person_make_one_chat() -> Result<()> {
     assert_eq!(chats["list"].as_array().unwrap().len(), 1);
     Ok(())
 }
+
+async fn lines_at(node: &Node, who: &str, id: &Value) -> Result<usize> {
+    Ok(node.lines(who, id).await?.as_array().unwrap().len())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    fs::write(a.root.join("trace-calls"), "")?;
+    b.mail.stop();
+    for i in 1..=121 {
+        fs::write(a.root.join("clock"), (i * 2000).to_string())?;
+        let sent = a.send("a", &say(&id, &i.to_string())).await?;
+        assert_eq!(sent["state"], "waiting");
+    }
+    let calls = a.root.join("calls");
+    let tries = || Ok(fs::read_to_string(&calls)?.lines().filter(|l| *l == LINE).count());
+    b.start("").await?;
+    // Sixty lines arrive, and the receiver's minute is full.
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 61)).await?;
+    // Three more tries are refused while the wait doubles.
+    until(async || Ok(tries()? >= 65)).await?;
+    fs::write(b.root.join("clock"), "61000")?;
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 121)).await?;
+    // The minute is free again: the lines that arrived end the doubled wait.
+    fs::write(b.root.join("clock"), "122000")?;
+    let begin = Instant::now();
+    until(async || Ok(lines_at(&b, "b", &id).await? == 122)).await?;
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    a.drained().await?;
+    let lines = b.lines("b", &id).await?;
+    let texts: Vec<_> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec!["first".to_owned()];
+    expected.extend((1..=121).map(|i| i.to_string()));
+    assert_eq!(texts, expected);
+    Ok(())
+}
