@@ -70,34 +70,43 @@ impl Home {
                 if valid { Ok(value) } else { Err("update") }
             });
         self.record_answer(node, command, &answer);
-        answer
+        // A setting that can't be read says nothing about the node: callers wait.
+        answer.map_err(|code| if code == "unreadable" { "later" } else { code })
     }
 
+    /// A setting that can't be read ends a call before any was made, and
+    /// nothing is known about the node: its state and the history stay as they
+    /// were, and its timer runs again below. Every other end of a call is
+    /// recorded as it stands, whatever the setting is by now.
     pub(super) fn record_answer(
         &self,
         node: &str,
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
-        self.contact(node, None, answer.as_ref().err().copied());
-        if let Err(code) = &answer {
-            self.history(node, command, code);
+        if !matches!(answer, Err("unreadable")) {
+            self.contact(node, None, answer.as_ref().err().copied());
+            if let Err(code) = &answer {
+                self.history(node, command, code);
+            }
+            if let Ok(value) = &answer
+                && command == "maild.peer.line"
+                && let Some((state, reason)) =
+                    line_answer(value, value["to"][0]["key"].as_str().unwrap_or_default())
+                && state != "filed"
+            {
+                self.history(node, command, reason);
+            }
         }
-        if let Ok(value) = &answer
-            && command == "maild.peer.line"
-            && let Some((state, reason)) =
-                line_answer(value, value["to"][0]["key"].as_str().unwrap_or_default())
-            && state != "filed"
-        {
-            self.history(node, command, reason);
-        }
-        if matches!(answer, Err("away")) || self.rule().unreadable {
+        if matches!(answer, Err("away" | "unreadable")) {
             self.away(node);
         } else if !matches!(answer, Err("removed")) {
             self.online(node);
         }
     }
 
+    /// Ends with `unreadable` when the setting can't be read, before any call.
+    /// `call_peer` turns that into `later` for its callers.
     pub(super) async fn exchange(
         &self,
         node: &str,
@@ -106,7 +115,7 @@ impl Home {
     ) -> Result<Value, &'static str> {
         let rule = self.rule();
         if rule.unreadable {
-            return Err("later");
+            return Err("unreadable");
         }
         if !rule.neighbours.contains(node) {
             return Err("removed");
@@ -151,7 +160,7 @@ impl Home {
             }
             let rule = self.rule();
             if rule.unreadable {
-                return Err("later");
+                return Err("unreadable");
             }
             if !rule.neighbours.contains(node) {
                 return Err("removed");
@@ -257,7 +266,7 @@ impl Home {
         if !valid_sender(&p, node, &rule) {
             return Err(Refusal::Recipient.into());
         }
-        let _people = self.store.groups.peers.people.lock().unwrap();
+        let _people = self.people();
         let db = self.conn()?;
         check_person(&db, &p)?.map_err(|code| Refusal::Peer(code.into(), node.into()))?;
         remember(&db, &p)?;
