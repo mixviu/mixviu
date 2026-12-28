@@ -36,3 +36,16 @@ per sender and 1024 total. notifyd failures return errors naming notifyd.
 Summary and body text are never logged. Sender departures are handled by
 `NameOwnerChanged`; native Bus lifecycle events retire stale mappings.
 Notification state follows events without periodic reads.
+
+## Secret Service
+
+`portald secrets` serves `org.freedesktop.secrets` in the optional
+`portald-secrets@.service` system unit. The unit ships disabled and requires the
+session environment. The process disables dumps before connecting and requires a
+broker with unit-name binding. The `--allow-unbound-test-broker` flag is for
+synthetic fixtures and is reported in `portald-secrets.status` and the log.
+
+There is one collection, `login`, with the `default` alias. Collection
+`Created` and `Modified` are both zero (unknown). Item timestamps come from
+`secret.item.info`. The store owns the items and lock state. A store fault or
+outage is reported as a D-Bus failure. See the [store contract](../secret/README.md).
