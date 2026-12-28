@@ -347,7 +347,7 @@ on panel.test.observe async
       $retry[$source .. "_retrying"]=$state[$source .. "_retrying"]
       $retry[$source .. "_delay"]=$state[$source .. "_delay"]
     end
-    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty,notes_count:len(keys($state.notify.rows)),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
+    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),notes_count:len(keys($state.notify.rows)),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
     sleep(0.02)
   end
 end
