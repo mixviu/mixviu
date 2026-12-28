@@ -73,8 +73,9 @@ fn reconcile()
     send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
     if $rc!=0 or type($reply.values)!="map" then
       -- Said once: a retry comes every minute.
-      if not $refused then eprint("sound: settingsd gave no settings for "..$binding.instance..": "..json_encode($result)) end
-      $refused=true
+      $first=not $refused;$refused=true
+      $status=if type($reply)=="map" then to_string($reply.status ?? "") else "" end
+      if $first then eprint("sound: settingsd gave no settings for "..json_encode($binding.instance)..": rc "..to_string($rc).." "..$status) end
       return false
     end
     $refused=false
