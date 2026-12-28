@@ -1847,9 +1847,9 @@ mod tests {
                                 .rows
                                 .iter()
                                 .map(|row| {
-                                    row.visuals.mesh_bounds.translate(
-                                        shape.pos.to_vec2() + row.pos.to_vec2(),
-                                    )
+                                    row.visuals
+                                        .mesh_bounds
+                                        .translate(shape.pos.to_vec2() + row.pos.to_vec2())
                                 })
                                 .collect::<Vec<_>>(),
                         ),
