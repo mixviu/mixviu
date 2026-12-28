@@ -45,9 +45,47 @@ fn mutation($action, $body, $version=nil)
 end
 
 fn accepted($answer, $action)
-  if $answer.rc < 0 then raise("UNKNOWN_WRITE", $action .. " outcome unknown: " .. to_string($answer.message)) end
+  if $answer.rc < 0 then raise("NEIGHBOUR", $action .. " outcome unknown: " .. to_string($answer.message)) end
   require_ok($answer.rc == 0, $action .. " refused: " .. json_encode($answer.reply ?? $answer.message))
   return $answer.reply
+end
+
+fn set_neighbours($call, $row, $fields)
+  $answer = $call("setting", $fields, $row.version)
+  if $answer.rc < 0 then
+    try
+      $actual = setting_get()
+      eprint("chat_neighbours at version " .. $actual.version .. ": " .. json_encode($actual.fields.neighbours ?? []) .. ". Its writer cannot be identified, so the setting was left as found.")
+    catch $err
+      eprint("Could not check chat_neighbours after the unknown outcome: " .. $err)
+    end
+  end
+  accepted($answer, "chat_neighbours update")
+end
+
+fn revoke_timed($call, $id)
+  accepted($call("revoke", {id:$id}, nil), "Timed allow revoke")
+end
+
+fn grant_timed($call, $entry)
+  -- The broker returns its ID on success. A unique note identifies the
+  -- request if the reply is lost, even beside another client's grant.
+  $note = "mail-neighbour " .. $entry.transport .. " " .. date_format(time(), "%Y-%m-%d", {utc:true}) .. " " .. uuid()
+  $answer = $call("grant", merge($entry, {seconds:$seconds, note:$note}), nil)
+  if $answer.rc < 0 then
+    try
+      $matches = filter(broker("noded.remote.status").runtime_allows, fn($g) = $g.node == $entry.node and $g.note == $note)
+      if len($matches) == 1 then
+        eprint("Found this run's timed allow " .. $matches[0].id .. " after the unknown outcome. Revoking it.")
+        revoke_timed($call, $matches[0].id)
+      else
+        eprint("Could not identify this run's timed allow for " .. $entry.node .. ". Any timed allows were left as found.")
+      end
+    catch $err
+      eprint("Check the timed allow for " .. $entry.node .. ": " .. $err)
+    end
+  end
+  return accepted($answer, "Timed allow grant")
 end
 
 fn account_name($name)
@@ -163,13 +201,13 @@ fn take_lock($path)
   require_ok($locked, "Another neighbour change is running. Retry once it finishes")
 end
 
-fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($step) = nil, $rpc=nil)
+fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($step) = nil, $rpc=nil, $read_nodes=nil)
   require_ok(uid() == 0, "This command needs root. Run sudo " .. $installed .. " " .. $action .. (if $node == nil then "" else " " .. $node end))
   if $opts.account != nil then require_ok(account_name($opts.account), "Invalid --account " .. $opts.account) end
   $call = $rpc ?? fn($op, $body, $version) = mutation($op, $body, $version)
   $ping = broker("noded.ping")
   $status = broker("noded.remote.status")
-  $nodes = mail_nodes()
+  $nodes = $read_nodes ?? fn() = mail_nodes()
   $row = setting_get()
   $mode = $file.check_file($path)
   $source = read_file($path)
@@ -183,7 +221,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
     "Select the node.conf.mix used by the local broker with MIX_NODE_CONFIG")
   $allows = ($config.noded.remote ?? {}).allow ?? []
   if $action == "list" then
-    report_nodes($allows, $status, $row, $nodes, date_parse(broker("noded.info").noded.started_at), $mode.mtime)
+    report_nodes($allows, $status, $row, $nodes(), date_parse(broker("noded.info").noded.started_at), $mode.mtime)
     if len($allows) > 0 then
       startup_check($allows, $bin, $helper)
       print("The installed noded accepted the permanent allow list in a private start.")
@@ -215,7 +253,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
     $transport = $existing.transport ?? $opts.transport ?? (if len($live) == 1 then $live[0] else nil end)
     for $key in ["account", "transport"]
       if $opts[$key] != nil and $opts[$key] != $existing[$key] and $existing[$key] != nil then
-        raise("NEIGHBOUR", "Existing " .. $key .. " is " .. $existing[$key] .. "; requested " .. $opts[$key])
+        raise("NEIGHBOUR", "Existing " .. $key .. " is " .. $existing[$key] .. ". Requested " .. $opts[$key])
       end
     end
     require_ok(contains(["tls", "ws-d2"], $transport), "Supply --transport tls or --transport ws-d2 when there is no single live link")
@@ -235,16 +273,12 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
       "A neighbour setting changed during the check. Rerun the command")
   end
   if $add then
-    $pending = nil
     $grant = nil
     $written = nil
-    $note = "mail-neighbour " .. $entry.transport .. " " .. date_format(time(), "%Y-%m-%d", {utc:true}) .. " " .. uuid()
     try
       $checkpoint("add.check")
       if $timed_change then
-        $pending = "grant"
-        $grant = accepted($call("grant", merge($entry, {seconds:$seconds, note:$note}), nil), "Timed allow grant")
-        $pending = nil
+        $grant = grant_timed($call, $entry)
         $current = choice(broker("noded.remote.status").runtime_allows, $node, "timed")
         require_ok($current != nil and $current.id == $grant.id, "The timed allow changed during the grant")
       end
@@ -254,19 +288,8 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
         fsync(dirname($path))
       end
       $checkpoint("add.permanent")
-      if $mail_change then
-        $pending = "setting"
-        accepted($call("setting", $fields, $row.version), "chat_neighbours update")
-      end
-    catch $error, $details
-      if $details.code == "UNKNOWN_WRITE" and $pending == "setting" then
-        try
-          $actual = setting_get()
-          eprint("chat_neighbours is now at version " .. $actual.version .. ": " .. json_encode($actual.fields.neighbours ?? []) .. ". Its writer cannot be identified, so the setting was left as found.")
-        catch $err
-          eprint("Could not check chat_neighbours after the unknown outcome: " .. $err)
-        end
-      end
+      if $mail_change then set_neighbours($call, $row, $fields) end
+    catch $error
       if $written != nil then
         try
           $file.write_rule($path, $after, $source, $written)
@@ -275,21 +298,8 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
           eprint("Restore node.conf.mix: " .. $err)
         end
       end
-      if $grant != nil or ($details.code == "UNKNOWN_WRITE" and $pending == "grant") then
-        try
-          if $grant == nil then
-            $matches = filter(broker("noded.remote.status").runtime_allows, fn($g) = $g.node == $node and $g.note == $note and managed($g))
-            if len($matches) == 1 then
-              $grant = $matches[0]
-              eprint("Found this run's timed allow " .. $grant.id .. " after the unknown outcome. Revoking it.")
-            else
-              eprint("Could not identify this run's timed allow for " .. $node .. ". Any timed allows were left as found.")
-            end
-          end
-          if $grant != nil then accepted($call("revoke", {id:$grant.id}, nil), "Timed allow revoke") end
-        catch $err
-          eprint("Check the timed allow for " .. $node .. ": " .. $err)
-        end
+      if $grant != nil then
+        try revoke_timed($call, $grant.id) catch $err eprint("Check timed allow " .. $grant.id .. ": " .. $err) end
       end
       raise("ADD", $error)
     end
@@ -297,15 +307,14 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
     print("On " .. $node .. ": " .. $installed .. " add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
     if $written != nil then print("Before going back to an older noded, run " .. $installed .. " remove " .. $node .. " or that noded will fail to start.") end
     try
-      $checkpoint("add.report")
-      print("maild.nodes " .. json_encode(filter(mail_nodes(), fn($n) = $n.node == $node)[0]))
+      print("maild.nodes " .. json_encode(filter($nodes(), fn($n) = $n.node == $node)[0]))
     catch $err
       eprint("Added " .. $node .. ". Could not read maild.nodes: " .. $err)
     end
   else
-    if $mail_change then accepted($call("setting", $fields, $row.version), "chat_neighbours update") end
+    if $mail_change then set_neighbours($call, $row, $fields) end
     $checkpoint("remove.maild")
-    if $timed_change then accepted($call("revoke", {id:$timed.id}, nil), "Timed allow revoke") end
+    if $timed_change then revoke_timed($call, $timed.id) end
     $checkpoint("remove.timed")
     if $edit then
       $file.write_rule($path, $source, $after, $mode)

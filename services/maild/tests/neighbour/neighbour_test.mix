@@ -9,6 +9,7 @@ $cli = $dir .. "/neighbour_fixture_cli.mix"
 $jmap = "https://mixviu.ai/jmap/chat"
 $root = trim(run_argv_must(["mktemp", "-d", "/tmp/mail-neighbour.XXXXXXXX"]))
 chmod($root, 0o711)
+$baseline = $root .. "/baseline"
 
 fn expect($ok, $message)
   if not $ok then raise("PROOF", $message) end
@@ -47,8 +48,8 @@ fn start_mail($n)
   return $n
 end
 
-fn tool($n, $action, $step="", $account="", $bin=$noded, $transport="ws-d2")
-  return run_argv([$mix, $cli, $action, $n.other, $bin, $step, $account, $transport],
+fn tool($n, $action, $step="", $account="", $bin=$noded, $transport="ws-d2", $driver=$cli)
+  return run_argv([$mix, $driver, $action, $n.other, $bin, $step, $account, $transport],
     {env:$n.env, clear_env:true, timeout:12})
 end
 
@@ -71,6 +72,39 @@ end
 
 fn stable_parts($snap)
   return {file:$snap.file, timed:$snap.status.runtime_allows, loaded:$snap.status.standing_allows, settings:$snap.settings.fields}
+end
+
+fn prepare_baseline()
+  mkdir($baseline)
+  for $name in ["neighbour_ops", "neighbour_file", "neighbour_probe"]
+    $text = run_argv_must(["git", "show", "93ff25ae0:services/maild/scripts/" .. $name .. ".mix"])
+    if $name == "neighbour_ops" then
+      -- Faults are injected at the reply boundary. Leave the rollback intact.
+      $text = replace($text, 'return broker("noded.execute", {id:"allow." .. $name, params:$params})',
+        '$answer = broker("noded.execute", {id:"allow." .. $name, params:$params})
+  if $name == "grant" and args()[3] == "grant-timeout" then
+    broker("noded.execute", {id:"allow.grant", params:$params})
+    raise("INJECTED", "reply timed out")
+  end
+  return $answer')
+      $text = replace($text, '      $now = mail_nodes()', '      $checkpoint("add.report")
+      $now = mail_nodes()')
+    end
+    write_file($baseline .. "/" .. $name .. ".mix", $text)
+  end
+  $driver = split(read_file($cli), '$rpc = fn')[0]
+  $driver = replace($driver, '../../scripts/neighbour_ops.mix', 'neighbour_ops.mix')
+  $driver = $driver .. '$ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2], dirname(realpath($0)) .. "/neighbour_probe.mix", $ops.mail_account, $cut)'
+  write_file($baseline .. "/cli.mix", $driver)
+end
+
+fn restore_fixture($n, $initial)
+  for $rule in snapshot($n).status.runtime_allows
+    $input = '$id = ' .. data_encode($rule.id) .. "\n" .. 'send noded noded.execute body={id:"allow.revoke", params:{id:$id}} timeout=2; exit($rc)'
+    retry_bus($n, $input)
+  end
+  succeeds(tool($n, "set"))
+  write_file($n.env.MIX_NODE_CONFIG, $initial.file)
 end
 
 fn api($n, $who, $method, $args)
@@ -102,6 +136,7 @@ end
 $a = nil
 $b = nil
 try
+  prepare_baseline()
   copy($noded, $root .. "/noded")
   $noded = $root .. "/noded"
   copy($maild, $root .. "/maild-fixture")
@@ -131,16 +166,42 @@ try
   expect(not any($offline.status.links, fn($l) = $l.node == "beta" and len($l.admitted) > 0), "Fixture has a live link")
   succeeds(tool($a, "add", "", "", $noded, ""))
   expect(deep_eq(stable_parts($offline), stable_parts(snapshot($a))), "Offline repeat changed the allow")
+  $old = tool($a, "add", "", "", $noded, "", $baseline .. "/cli.mix")
+  expect(not $old.ok and contains($old.stderr, "single live link"), "Baseline did not reproduce the offline failure: " .. $old.stderr)
   $mismatch = tool($a, "add", "", "someone", $noded, "tls")
-  expect(not $mismatch.ok and contains($mismatch.stderr, "daemon; requested someone"), $mismatch.stderr)
+  expect(not $mismatch.ok and contains($mismatch.stderr, "daemon. Requested someone"), $mismatch.stderr)
   $mismatch = tool($a, "add", "", "", $noded, "tls")
-  expect(not $mismatch.ok and contains($mismatch.stderr, "ws-d2; requested tls"), $mismatch.stderr)
+  expect(not $mismatch.ok and contains($mismatch.stderr, "ws-d2. Requested tls"), $mismatch.stderr)
   succeeds(tool($a, "remove"))
-  print("Offline repeat used the recorded account and transport. Conflicting values were refused.")
+  print("Offline repeat used the recorded account and transport. Conflicting values were refused. The repeat failed on 93ff25ae0.")
   $b = start_broker($nodes[1])
   $b = start_mail($b)
   succeeds(tool($b, "set"))
   $initial = snapshot($a)
+  succeeds(tool($a, "list", "", "", "/missing-noded"))
+  $config = load_data($a.env.MIX_NODE_CONFIG)
+  $config.noded.remote = {allow:[{node:"beta", account:"daemon", service:"probe", commands:["probe.count"], note:"example allow"}]}
+  write_file($a.env.MIX_NODE_CONFIG, data_encode($config))
+  $missing = snapshot($a)
+  $r = tool($a, "add")
+  expect(not $r.ok and contains($r.stderr, "Add transport") and contains($r.stderr, "example allow"), $r.stderr)
+  expect(deep_eq(stable_parts($missing), stable_parts(snapshot($a))), "A transport-less entry did not stop all changes")
+  write_file($a.env.MIX_NODE_CONFIG, $initial.file)
+  for $fault in ["other-setting", "other-grant", "grant-timeout", "error:add.report"]
+    $old = tool($a, "add", $fault, "", $noded, "ws-d2", $baseline .. "/cli.mix")
+    $state = snapshot($a)
+    if $fault == "other-setting" then
+      expect(not $old.ok and not contains($state.settings.fields.neighbours, "beta"), "Expected the baseline to undo the other client")
+    elif $fault == "other-grant" then
+      expect($old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to accept concurrent timed grants")
+    elif $fault == "grant-timeout" then
+      expect(not $old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to leave its unknown grant alongside the other grant")
+    else
+      expect(not $old.ok and deep_eq(stable_parts($state), stable_parts($initial)), "Expected the baseline to undo a finished add on a reporting error")
+    end
+    print($fault .. " failed the revised invariant on 93ff25ae0")
+    restore_fixture($a, $initial)
+  end
   $socket = stat($a.env.MIX_BUS_SOCKET).ino
   $connection = registration($a)
   $inventory = read_file($a.env.MIX_VAR .. "/noded/inventory.signed")
@@ -194,7 +255,7 @@ sleep(30)
     expect($now.file == $initial.file, "Permanent config changed at " .. $failure)
     expect(contains($now.settings.fields.neighbours, "beta") == contains(["other-setting", "setting-timeout"], $failure),
       "chat_neighbours at " .. $failure .. ": " .. $r.stderr)
-    expect(len($now.status.runtime_allows) == (if $failure == "other-grant" then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
+    expect(len($now.status.runtime_allows) == (if contains(["other-grant", "grant-timeout"], $failure) then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
     if $failure == "grant-timeout" then expect(contains($r.stderr, "Found this run's timed allow"), $r.stderr) end
     if $failure == "setting-timeout" then expect(contains($r.stderr, "writer cannot be identified"), $r.stderr) end
     succeeds(tool($a, "remove"))

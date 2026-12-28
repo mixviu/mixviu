@@ -56,8 +56,11 @@ try
   $loaded = merge($allow, {transport:"ws-d2"})
   compare("Missing transport", refusal(fn() = $ops.startup_check([$allow], $noded, $probe), "Add transport"),
     refusal(fn() = $old_ops.startup_check([$allow], [$loaded], $noded, $root .. "/neighbour_probe.mix"), "Add transport"))
+  $blocked = replace(read_file($root .. "/neighbour_ops.mix"), '"/usr/bin/unshare"', '"/usr/bin/false"')
+  write_file($root .. "/neighbour_blocked.mix", $blocked)
+  $old_blocked = require($root .. "/neighbour_blocked.mix")
   compare("Namespace failure names setup", refusal(fn() = $ops.startup_check([$loaded], $noded, $probe, "/usr/bin/false"), "private startup room"),
-    refusal(fn() = $old_ops.startup_check([$loaded], [], "/missing-noded", $root .. "/neighbour_probe.mix"), "private startup room"))
+    refusal(fn() = $old_blocked.startup_check([$loaded], [], $noded, $root .. "/neighbour_probe.mix"), "private startup room"))
 
   $cmd = [$mix, $repo .. "/neighbour.mix", "add", "beta", "--account", "invalid account"]
   $env = {MIX_NODE_CONFIG:$root .. "/missing-config", MIX_BUS_SOCKET:$root .. "/no-live-socket", MIX_NODED_URL:"unix://" .. $root .. "/no-live-socket"}

@@ -33,9 +33,17 @@ $cut = fn($step)
 end
 $rpc = fn($op, $body, $version)
   $r = $ops.mutation($op, $body, $version)
-  if $r.rc == 0 and $stop == "grant-timeout" and $op == "grant" then return {rc:-2, message:"reply timed out"} end
+  if $r.rc == 0 and $stop == "grant-timeout" and $op == "grant" then
+    $other = $ops.mutation("grant", merge($body, {note:"mail-neighbour ws-d2 2026-12-28"}))
+    if $other.rc != 0 then raise("INJECTED", "Could not write the competing grant") end
+    return {rc:-2, message:"reply timed out"}
+  end
   if $r.rc == 0 and $stop == "setting-timeout" and $op == "setting" then return {rc:-2, message:"reply timed out"} end
   return $r
 end
+$read_nodes = fn()
+  if $stop == "error:add.report" then raise("INJECTED", "maild.nodes reply timed out") end
+  return $ops.mail_nodes()
+end
 $ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2],
-  dirname(realpath($0)) .. "/../../scripts/neighbour_probe.mix", $cut, $rpc)
+  dirname(realpath($0)) .. "/../../scripts/neighbour_probe.mix", $cut, $rpc, $read_nodes)
