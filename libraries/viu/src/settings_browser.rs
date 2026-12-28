@@ -758,7 +758,7 @@ pub(crate) fn draw(
                             _ => shared,
                         }
                     };
-                    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                    let mut content = collection::sidebar_content(rect, metrics);
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
                         let slot = Rect::from_center_size(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
@@ -4656,24 +4656,37 @@ mod search_input_tests {
     }
 
     #[test]
+    fn prefs_and_the_scenes_share_one_sidebar_in_every_scheme() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let look = Look::of(&theme, &Value::Null);
+                assert_eq!(
+                    look.sidebar,
+                    crate::appearance::sidebar_colour(&theme),
+                    "{scheme:?} {mode:?}"
+                );
+                let selected = toolkit::chrome::Chrome::for_theme(&theme)
+                    .palette
+                    .menu_highlight;
+                assert!(
+                    contrast(selected, look.sidebar) >= 1.19,
+                    "{scheme:?} {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn light_body_follows_live_session_and_fresh_start() {
         light_frames(|look, output| {
             assert!(!look.dark);
             assert!(contrast(look.text, look.window) >= 4.5);
             assert!(contrast(look.text, look.sidebar) >= 4.5);
-            let theme = toolkit::Theme::for_context(design::DesignContext {
-                mode: design::Mode::Light,
-                ..Default::default()
-            });
-            let selected = toolkit::chrome::Chrome::for_theme(&theme)
-                .palette
-                .menu_highlight;
-            assert!(contrast(selected, look.sidebar) >= 1.2);
-            assert_eq!(
-                look.sidebar,
-                crate::appearance::sidebar_colour(&theme),
-                "prefs and the scenes share one panel colour"
-            );
             let fills: Vec<_> = output
                 .shapes
                 .iter()

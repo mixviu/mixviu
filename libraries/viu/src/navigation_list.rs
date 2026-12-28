@@ -85,7 +85,7 @@ pub fn draw(
                             let response =
                                 response.with_tooltip(row["path"].as_str().unwrap_or(""));
                             collection::row_surface(ui, rect, selected, response.hovered());
-                            let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                            let mut content = collection::sidebar_content(rect, metrics);
                             let icon_rect = egui::Rect::from_center_size(
                                 content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                                 Vec2::splat(metrics.icon),
