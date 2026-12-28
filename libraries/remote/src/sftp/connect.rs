@@ -33,7 +33,6 @@ const MANAGED: &[&str] = &[
     "-oControlPath=none",
     "-oControlMaster=no",
     "-oControlPersist=no",
-    "-oBatchMode=no",
     "-oFingerprintHash=sha256",
     "-oUpdateHostKeys=no",
     "-oKbdInteractiveAuthentication=no",
@@ -46,6 +45,12 @@ const MANAGED: &[&str] = &[
     "-oPermitLocalCommand=no",
     "-oVerifyHostKeyDNS=no",
     "-oVisualHostKey=no",
+    "-oNoHostAuthenticationForLocalhost=no",
+    "-oCheckHostIP=no",
+    "-oLogLevel=INFO",
+    "-oForkAfterAuthentication=no",
+    "-oStdinNull=no",
+    "-oTunnel=no",
     "-oConnectionAttempts=1",
     "-oServerAliveInterval=5",
     "-oServerAliveCountMax=2",
@@ -97,12 +102,7 @@ impl SftpProvider {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.ssh);
-        command
-            .env_clear()
-            .env("LC_ALL", "C")
-            .env(ASKPASS_MODE, "1")
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("SSH_ASKPASS", &self.helper);
+        command.env_clear().env("LC_ALL", "C");
         if let Some(config) = &self.config {
             command.arg("-F").arg(config);
         }
@@ -112,31 +112,22 @@ impl SftpProvider {
     fn effective(&self, command: &mut Command, host: &str, step: &Step<'_>) -> Result<String> {
         step.check()?;
         let mut child = Process::spawn(command.args(["-G", "--", host]), false)?;
-        let result = (|| {
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let n = child.read(&mut buffer, step)?;
-                if n == 0 {
-                    break;
-                }
-                if n > MAX_CONFIG - bytes.len() {
-                    return Err(ProviderError::Protocol);
-                }
-                bytes.extend_from_slice(&buffer[..n]);
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let n = child.read(&mut buffer, step)?;
+            if n == 0 {
+                break;
             }
-            if !child.wait(step)?.success() {
-                return Err(ProviderError::Argument);
+            if n > MAX_CONFIG - bytes.len() {
+                return Err(ProviderError::Protocol);
             }
-            String::from_utf8(bytes).map_err(|_| ProviderError::Protocol)
-        })();
-        if matches!(
-            result,
-            Err(ProviderError::Cancelled | ProviderError::Timeout)
-        ) {
-            child.drain();
+            bytes.extend_from_slice(&buffer[..n]);
         }
-        result
+        if !child.wait(step)?.success() {
+            return Err(ProviderError::Argument);
+        }
+        String::from_utf8(bytes).map_err(|_| ProviderError::Protocol)
     }
 
     fn check_jumps(&self, route: &str, step: &Step<'_>) -> Result<()> {
@@ -184,7 +175,7 @@ struct Launch {
     identity: SessionIdentity,
     options: KnownHostsOptions,
     request_options: KnownHostsOptions,
-    routed: bool,
+    route: Option<String>,
 }
 
 impl Launch {
@@ -208,13 +199,17 @@ impl Launch {
         }
         if enrol {
             command.args([
+                "-oBatchMode=no",
                 "-oStrictHostKeyChecking=ask",
                 "-oPreferredAuthentications=none",
                 "-oPubkeyAuthentication=no",
                 "-oIdentityAgent=none",
-            ]);
+            ]).env(ASKPASS_MODE, "1")
+              .env("SSH_ASKPASS_REQUIRE", "force")
+              .env("SSH_ASKPASS", &self.provider.helper);
         } else {
             command.args([
+                "-oBatchMode=yes",
                 "-oStrictHostKeyChecking=yes",
                 "-oPreferredAuthentications=publickey",
                 "-oPubkeyAuthentication=yes",
@@ -235,7 +230,7 @@ impl Launch {
                 }
             }
         }
-        if (!enrol || self.routed)
+        if (!enrol || self.route.is_some())
             && let Some(agent) = &self.provider.agent
         {
             command.env("SSH_AUTH_SOCK", agent);
@@ -243,13 +238,25 @@ impl Launch {
         command
     }
 
-    fn start(&self, mut command: Command, step: &Step<'_>) -> Result<Process> {
-        step.check()?;
-        Process::spawn(command.args(["-s", "--", &self.host, "sftp"]), true)
+    fn launch_command(&self, enrol: bool) -> Command {
+        let mut command = self.command(enrol);
+        command.arg(format!("-oHostName={}", self.endpoint.host));
+        if self.request_options.host_key_alias.is_none()
+            && let Some(alias) = &self.options.host_key_alias
+        {
+            command.arg(format!("-oHostKeyAlias={alias}"));
+        }
+        match &self.route {
+            Some(route) => { command.arg(format!("-oProxyJump={route}")); }
+            None => { command.arg("-oProxyCommand=none"); }
+        }
+        command.args(["-s", "--", &self.host, "sftp"]);
+        command
     }
 
     fn working(self, step: &Step<'_>) -> Result<Box<dyn Session>> {
-        let process = self.start(self.command(false), step)?;
+        step.check()?;
+        let process = Process::spawn(&mut self.launch_command(false), true)?;
         SftpSession::connect(process, self.identity, step)
             .map(|session| Box::new(session) as Box<dyn Session>)
     }
@@ -294,11 +301,7 @@ impl Provider for SftpProvider {
             || request_options
                 .user_known_hosts_file
                 .as_ref()
-                .is_some_and(|p| {
-                    !p.is_absolute()
-                        || p.to_str()
-                            .is_none_or(|s| s.contains(['\n', '\r', '"', '\\', '%', '$']))
-                })
+                .is_some_and(|p| !safe_known_hosts(p))
         {
             return Err(ProviderError::Argument);
         }
@@ -317,7 +320,7 @@ impl Provider for SftpProvider {
             },
             options: KnownHostsOptions::default(),
             request_options,
-            routed: false,
+            route: None,
         };
         let effective = self.effective(&mut launch.command(false), host, step)?;
         let get = |key| field(&effective, key).ok_or(ProviderError::Protocol);
@@ -332,14 +335,18 @@ impl Provider for SftpProvider {
             port: get("port")?.parse().map_err(|_| ProviderError::Protocol)?,
         };
         launch.identity.endpoint = launch.endpoint.clone();
-        launch.options.host_key_alias = field(&effective, "hostkeyalias").map(str::to_owned);
+        launch.options.host_key_alias = field(&effective, "hostkeyalias")
+            .filter(|alias| *alias != "none").map(str::to_owned);
+        if launch.options.host_key_alias.as_deref().is_some_and(|alias| !safe_name(alias)) {
+            return Err(ProviderError::Argument);
+        }
         launch.options.user_known_hosts_file = launch.request_options.user_known_hosts_file.clone();
         if field(&effective, "proxycommand").is_some_and(|v| v != "none") {
             return Err(ProviderError::Unsupported);
         }
         if let Some(route) = field(&effective, "proxyjump").filter(|v| *v != "none") {
             self.check_jumps(route, step)?;
-            launch.routed = true;
+            launch.route = Some(route.into());
         }
         let identity_files = fields(&effective, "identityfile")
             .filter(|v| *v != "none")
@@ -360,11 +367,12 @@ impl Provider for SftpProvider {
         // Probe in ask mode without a target credential. A peer OpenSSH
         // already knows gives no prompt; the separate working launch is strict.
         let listener = ChallengeSocket::new()?;
-        let mut command = launch.command(true);
+        let mut command = launch.launch_command(true);
         command
             .env(TOKEN, &listener.token)
             .env(SOCKET, &listener.path);
-        let mut process = launch.start(command, step)?;
+        step.check()?;
+        let mut process = Process::spawn(&mut command, false)?;
         match listener.challenge(&mut process, &launch, step) {
             Ok(Some((stream, checked))) => {
                 let challenge = TrustChallenge::HostKey(checked.identity.clone());
@@ -383,12 +391,7 @@ impl Provider for SftpProvider {
                 drop(process);
                 launch.working(step).map(ConnectOutcome::Connected)
             }
-            Err(error) => {
-                if matches!(error, ProviderError::Cancelled | ProviderError::Timeout) {
-                    process.drain();
-                }
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -402,7 +405,15 @@ fn safe_name(value: &str) -> bool {
         && (1..=192).contains(&value.len())
         && value
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._:%".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:".contains(&b))
+}
+
+fn safe_known_hosts(path: &Path) -> bool {
+    path.is_absolute() && path.to_str().is_some_and(|path| {
+        path.len() <= 4096 && path.chars().all(|ch| {
+            !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '"' | '\'' | '\\' | '%' | '$')
+        })
+    })
 }
 
 fn jump_destination(value: &str) -> Result<(&str, Option<&str>)> {
@@ -531,11 +542,8 @@ impl ChallengeSocket {
                 }
                 Err(error) if retry(&error) => {
                     if process.exited()? {
-                        process.wait(step)?;
-                        return match failure(process) {
-                            ProviderError::AuthFailed => Ok(None),
-                            other => Err(other),
-                        };
+                        finish_enrolment(process, step)?;
+                        return Ok(None);
                     }
                     process.pause(Some((self.listener.as_raw_fd(), libc::POLLIN)), step)?;
                 }
@@ -627,7 +635,7 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
     if host != expected {
         return Err(ProviderError::Protocol);
     }
-    if launch.routed {
+    if launch.route.is_some() {
         if ip != "<no hostip for proxy command>" {
             return Err(ProviderError::Protocol);
         }
@@ -662,15 +670,30 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
         "ECDSA-SK" => "sk-ecdsa",
         _ => return Err(ProviderError::Protocol),
     };
-    if !matches!(
-        lines.next(),
-        Some("This key is not known by any other names.")
-    ) || !matches!(
-        lines.next(),
-        Some("Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
-    ) || lines.next().is_some()
-        || fingerprint.len() != 43
-    {
+    let confirm = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+    let mut lines = lines.peekable();
+    match lines.next() {
+        Some("This key is not known by any other names.") => (),
+        Some("This host key is known by the following other names/addresses:") => {
+            let mut names = 0;
+            while let Some(entry) = lines.peek().and_then(|line| line.strip_prefix("    ")) {
+                lines.next();
+                if let Some(omitted) = entry.strip_prefix('(').and_then(|line| line.strip_suffix(" additional names omitted)")) {
+                    if names != 8 || !positive_decimal(omitted) { return Err(ProviderError::Protocol); }
+                    break;
+                }
+                let (location, name) = entry.rsplit_once(": ").ok_or(ProviderError::Protocol)?;
+                let (file, line) = location.rsplit_once(':').ok_or(ProviderError::Protocol)?;
+                names += 1;
+                if names > 8 || file.is_empty() || name.is_empty() || !positive_decimal(line)
+                    || entry.chars().any(char::is_control)
+                { return Err(ProviderError::Protocol); }
+            }
+            if names == 0 { return Err(ProviderError::Protocol); }
+        }
+        _ => return Err(ProviderError::Protocol),
+    }
+    if lines.next() != Some(confirm) || lines.next().is_some() || fingerprint.len() != 43 {
         return Err(ProviderError::Protocol);
     }
     let fingerprint_sha256 = STANDARD_NO_PAD
@@ -685,6 +708,20 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
         },
         answer: format!("SHA256:{fingerprint}\n"),
     })
+}
+
+fn positive_decimal(value: &str) -> bool {
+    value.as_bytes().first().is_some_and(|&first| matches!(first, b'1'..=b'9'))
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
+fn finish_enrolment(process: &mut Process, step: &Step<'_>) -> Result<()> {
+    if process.wait(step)?.success() { return Ok(()); }
+    match failure(process) {
+        ProviderError::AuthFailed => Ok(()),
+        other => Err(other),
+    }
 }
 
 struct Pending {
@@ -708,33 +745,20 @@ impl PendingConnect for Pending {
             mut launch,
             _listener,
         } = *self;
-        let answer = (|| {
-            let mut data = checked.answer.as_bytes();
-            while !data.is_empty() {
-                step.check()?;
-                match stream.write(data) {
-                    Ok(0) => return Err(ProviderError::Disconnected),
-                    Ok(n) => data = &data[n..],
-                    Err(error) if retry(&error) => {
-                        poll(&mut [poll_fd(stream.as_raw_fd(), libc::POLLOUT)], step)?
-                    }
-                    Err(_) => return Err(ProviderError::Disconnected),
+        let mut data = checked.answer.as_bytes();
+        while !data.is_empty() {
+            step.check()?;
+            match stream.write(data) {
+                Ok(0) => return Err(ProviderError::Disconnected),
+                Ok(n) => data = &data[n..],
+                Err(error) if retry(&error) => {
+                    poll(&mut [poll_fd(stream.as_raw_fd(), libc::POLLOUT)], step)?
                 }
+                Err(_) => return Err(ProviderError::Disconnected),
             }
-            drop(stream);
-            process.wait(step)?;
-            match failure(&process) {
-                ProviderError::AuthFailed => Ok(()),
-                other => Err(other),
-            }
-        })();
-        if matches!(
-            answer,
-            Err(ProviderError::Cancelled | ProviderError::Timeout)
-        ) {
-            process.drain();
         }
-        answer?;
+        drop(stream);
+        finish_enrolment(&mut process, step)?;
         launch.identity.trust = Some(TrustBinding::KnownHosts(KnownHostsRef {
             options: launch.options.clone(),
             accepted_key: checked.identity,
@@ -762,10 +786,12 @@ fn askpass_reply(args: &[OsString]) -> Option<()> {
         return None;
     }
     let mut stream = UnixStream::connect(std::env::var_os(SOCKET)?).ok()?;
+    let reply = exchange_answer(&mut stream, &token, prompt)?;
+    std::io::stdout().write_all(&reply).ok()
+}
+
+fn exchange_answer(stream: &mut UnixStream, token: &str, prompt: &str) -> Option<Vec<u8>> {
     // The parent owns the challenge expiry and closes the socket on drop.
-    stream
-        .set_read_timeout(Some(Duration::from_secs(120)))
-        .ok()?;
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .ok()?;
@@ -779,7 +805,7 @@ fn askpass_reply(args: &[OsString]) -> Option<()> {
     if fp.len() != 43 || STANDARD_NO_PAD.decode(fp).ok()?.len() != 32 {
         return None;
     }
-    std::io::stdout().write_all(&reply).ok()
+    Some(reply)
 }
 
 #[cfg(test)]
@@ -817,7 +843,7 @@ mod tests {
             },
             options: KnownHostsOptions::default(),
             request_options: KnownHostsOptions::default(),
-            routed: false,
+            route: None,
         }
     }
 
@@ -828,42 +854,98 @@ mod tests {
             "-oControlPath=none",
             "-oControlMaster=no",
             "-oControlPersist=no",
-            "-oBatchMode=no",
             "-oFingerprintHash=sha256",
             "-oUpdateHostKeys=no",
             "-oKbdInteractiveAuthentication=no",
+            "-oPasswordAuthentication=no",
+            "-oGSSAPIAuthentication=no",
+            "-oHostbasedAuthentication=no",
+            "-oForwardAgent=no",
+            "-oForwardX11=no",
+            "-oClearAllForwardings=yes",
+            "-oPermitLocalCommand=no",
+            "-oVerifyHostKeyDNS=no",
+            "-oVisualHostKey=no",
+            "-oNoHostAuthenticationForLocalhost=no",
+            "-oCheckHostIP=no",
+            "-oLogLevel=INFO",
+            "-oForkAfterAuthentication=no",
+            "-oStdinNull=no",
+            "-oTunnel=no",
+            "-oConnectionAttempts=1",
+            "-oServerAliveInterval=5",
+            "-oServerAliveCountMax=2",
             "-T",
+            "-a",
+            "-x",
         ];
-        for (enrol, strict) in [
-            (true, "-oStrictHostKeyChecking=ask"),
-            (false, "-oStrictHostKeyChecking=yes"),
+        for (enrol, strict, batch, auth) in [
+            (true, "-oStrictHostKeyChecking=ask", "-oBatchMode=no", ["-oPreferredAuthentications=none", "-oPubkeyAuthentication=no", "-oIdentityAgent=none"]),
+            (false, "-oStrictHostKeyChecking=yes", "-oBatchMode=yes", ["-oPreferredAuthentications=publickey", "-oPubkeyAuthentication=yes", "-oIdentitiesOnly=yes"]),
         ] {
-            let command = launch.command(enrol);
+            let probe = launch.command(enrol);
+            assert!(expected.iter().all(|arg| probe.get_args().any(|item| item == *arg)));
+            let command = launch.launch_command(enrol);
             assert_eq!(command.get_program(), "/usr/bin/ssh");
             let args: Vec<_> = command.get_args().collect();
             assert!(
                 expected
                     .iter()
-                    .chain([&strict])
+                    .chain([&strict, &batch, &"-oHostName=192.0.2.10", &"-oProxyCommand=none"])
+                    .chain(auth.iter())
                     .all(|arg| args.contains(&OsStr::new(arg)))
             );
-            let auth = if enrol {
-                "-oPubkeyAuthentication=no"
-            } else {
-                "-oIdentitiesOnly=yes"
-            };
-            assert!(args.contains(&OsStr::new(auth)));
             let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
             assert_eq!(
-                env[OsStr::new("SSH_ASKPASS")],
-                Some(OsStr::new("/opt/mix/bin/mixd"))
+                env.get(OsStr::new("SSH_ASKPASS")).copied().flatten(),
+                enrol.then_some(OsStr::new("/opt/mix/bin/mixd"))
             );
             assert_eq!(
-                env[OsStr::new("SSH_ASKPASS_REQUIRE")],
-                Some(OsStr::new("force"))
+                env.get(OsStr::new("SSH_ASKPASS_REQUIRE")).copied().flatten(),
+                enrol.then_some(OsStr::new("force"))
             );
+            assert_eq!(env.contains_key(OsStr::new(ASKPASS_MODE)), enrol);
             assert!(!env.contains_key(OsStr::new(TOKEN)));
         }
+    }
+
+    #[test]
+    fn launch_names_and_known_hosts_overrides_reject_unsafe_values() {
+        let too_long = "x".repeat(4097);
+        for value in ["-start", "line\nbreak", "a'b", "a\"b", "a b", "a%b", &too_long] {
+            assert!(!safe_name(value), "accepted an invalid name");
+        }
+        for value in ["-file", "/line\nbreak", "/a'b", "/a\"b", "/a b", "/a%b", &format!("/{too_long}")] {
+            assert!(!safe_known_hosts(Path::new(value)), "accepted an invalid path");
+        }
+        assert!(safe_name("target.example.org"));
+        assert!(safe_known_hosts(Path::new("/home/user/known_hosts")));
+    }
+
+    #[test]
+    fn routed_launch_pins_the_checked_route_and_alias() {
+        let mut launch = launch();
+        launch.route = Some("fixture@jump.example.org:2222".into());
+        launch.options.host_key_alias = Some("display.example.org".into());
+        for enrol in [true, false] {
+            let command = launch.launch_command(enrol);
+            assert!(command.get_args().any(|arg| arg == "-oProxyJump=fixture@jump.example.org:2222"));
+            assert!(command.get_args().any(|arg| arg == "-oHostKeyAlias=display.example.org"));
+            assert!(!command.get_args().any(|arg| arg == "-oProxyCommand=none"));
+        }
+    }
+
+    #[test]
+    fn helper_read_has_no_expiry_and_ends_when_its_socket_closes() {
+        let (mut helper, mut parent) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut request = Vec::new();
+                parent.read_to_end(&mut request).unwrap();
+            });
+            assert_eq!(exchange_answer(&mut helper, "fixture", "prompt"), None);
+            assert_eq!(helper.read_timeout().unwrap(), None);
+        });
     }
 
     #[test]

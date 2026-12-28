@@ -5,19 +5,46 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{ProviderError, Result, Step};
 
 const IO_BUFFER: usize = 8192;
 const MAX_DIAGNOSTIC: usize = 16 * 1024;
-const DRAIN: Duration = Duration::from_secs(2);
 const REAP: Duration = Duration::from_secs(1);
+static REAPER: OnceLock<Result<mpsc::Sender<Child>>> = OnceLock::new();
+
+fn start_reaper(
+    start: impl FnOnce(mpsc::Receiver<Child>) -> io::Result<()>,
+) -> Result<mpsc::Sender<Child>> {
+    let (send, recv) = mpsc::channel();
+    start(recv).map_err(|_| ProviderError::Unavailable)?;
+    Ok(send)
+}
+
+fn reap_children(receiver: mpsc::Receiver<Child>) {
+    let mut pending = Vec::<Child>::new();
+    loop {
+        if pending.is_empty() {
+            match receiver.recv() {
+                Ok(child) => pending.push(child),
+                Err(_) => return,
+            }
+        } else if let Ok(child) = receiver.recv_timeout(Duration::from_millis(50)) {
+            pending.push(child);
+        }
+        pending.retain_mut(|child| match child.try_wait() {
+            Ok(status) => status.is_none(),
+            Err(error) => error.raw_os_error() != Some(libc::ECHILD),
+        });
+    }
+}
 
 pub(super) struct Leader {
     child: Mutex<Option<Child>>,
     pid: libc::pid_t,
+    reaper: &'static mpsc::Sender<Child>,
 }
 
 impl Leader {
@@ -43,9 +70,7 @@ impl Leader {
         }
         // A task blocked inside the kernel can outlive the caller's budget.
         // Keep the wait owned by a reaper in that case.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        let _ = self.reaper.send(child);
     }
 }
 
@@ -60,6 +85,10 @@ pub(super) struct Process {
 
 impl Process {
     pub(super) fn spawn(command: &mut Command, pipe_input: bool) -> Result<Self> {
+        let reaper = REAPER.get_or_init(|| start_reaper(|recv| {
+            std::thread::Builder::new().name("sftp-reaper".into()).spawn(move || reap_children(recv))?;
+            Ok(())
+        })).as_ref().map_err(|error| *error)?;
         command
             .stdin(if pipe_input {
                 Stdio::piped()
@@ -93,6 +122,7 @@ impl Process {
             leader: Arc::new(Leader {
                 pid: child.id() as libc::pid_t,
                 child: Mutex::new(Some(child)),
+                reaper,
             }),
             diagnostics: Vec::new(),
             error_eof: false,
@@ -262,16 +292,6 @@ impl Process {
         Ok(())
     }
 
-    pub(super) fn drain(&mut self) {
-        // Cancellation fences all writes. Give already-issued requests at
-        // most the drain budget, independently of the cancelled step.
-        let step = Step {
-            deadline: Instant::now() + DRAIN,
-            cancelled: &|| false,
-        };
-        let mut discard = [0; IO_BUFFER];
-        while self.read(&mut discard, &step).is_ok_and(|read| read != 0) {}
-    }
 }
 
 impl Drop for Process {
@@ -319,4 +339,15 @@ pub(super) fn retry(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reaper_start_failure_is_typed_before_any_child_is_spawned() {
+        let reaper = start_reaper(|_| Err(io::Error::from(io::ErrorKind::WouldBlock)));
+        assert!(matches!(reaper, Err(ProviderError::Unavailable)));
+    }
 }

@@ -41,6 +41,9 @@ child's direct helper can submit the exact endpoint prompt. The service
 owns the site and operation binding and selects which continuation receives
 acceptance.
 
+SFTP requires OpenSSH 8.7 or newer and trusts the person's OpenSSH config and processes running as the same user.
+OpenSSH handles `Match exec`, `Include`, `KnownHostsCommand` and `SendEnv` as it usually does, including for jump hosts.
+
 Key-file profiles select one `IdentityFile`. Agent profiles use agent keys
 and refuse profiles that also load identity files. ProxyJump profiles must
 resolve to safe OpenSSH jump settings. An unknown jump peer needs separate

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use remote::sftp::{SftpProvider, askpass};
 use remote::{
     AuthSelection, BytePath, ConnectOutcome, ConnectRequest, CredentialHandle, CredentialKind,
-    CredentialSource, Endpoint, PageBudget, Provider, ProviderError, ReadExtent, RenameMode,
-    RenameOutcome, Secret, Session, SessionRole, Step,
+    CredentialSource, DeleteOutcome, Endpoint, MkdirOutcome, PageBudget, Provider, ProviderError,
+    ReadExtent, RenameMode, RenameOutcome, Secret, Session, SessionRole, Step,
 };
 use remote::{HostKeyIdentity, KnownHostsOptions, KnownHostsRef, TrustBinding};
 
@@ -131,9 +131,18 @@ fn main() -> ExitCode {
 
 fn protocol_peer(mode: &str, args: &[OsString]) {
     if args.iter().any(|arg| arg == "-G") {
-        println!(
-            "hostname 127.0.0.1\nuser fixture-sftp\nport 22\nidentityfile /home/user/fixture-key"
-        );
+        println!("hostname 127.0.0.1\nuser fixture-sftp\nport 22\nhostkeyalias none\nidentityfile /home/user/fixture-key");
+        return;
+    }
+    if mode == "none" && args.iter().any(|arg| arg == "-oStrictHostKeyChecking=ask") {
+        assert!(!args.iter().any(|arg| arg == "-oHostKeyAlias=none"));
+        let mut stdin = std::io::stdin().lock();
+        assert_eq!(stdin.read(&mut [0]).unwrap(), 0);
+        return;
+    }
+    if mode == "redact" {
+        assert!(std::env::var_os("SSH_ASKPASS").is_none());
+        eprintln!("Permission denied: /home/user/fixture-key fixture-private-token");
         return;
     }
     let mut input = std::io::stdin().lock();
@@ -172,19 +181,39 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
                 }
                 negotiated = true;
             } else if kind == 3 {
+                let flags = if mode.starts_with("read-") { 1u32 } else { 0x2a };
                 assert_eq!(
                     &packet[packet.len() - 8..packet.len() - 4],
-                    &0x2au32.to_be_bytes()
+                    &flags.to_be_bytes()
                 );
+                if mode == "read-permission" {
+                    peer_reply(&mut output, &status_reply(id, 3));
+                    continue;
+                }
                 opened = true;
                 reply.push(102);
                 reply.extend_from_slice(id);
                 reply.extend_from_slice(b"\0\0\0\x01h");
-            } else if kind == 7 && opened {
+            } else if kind == 7 && (opened || mode.starts_with("read-") || mode == "lost-delete") {
                 reply.push(105);
                 reply.extend_from_slice(id);
-                reply.extend_from_slice(&1u32.to_be_bytes());
-                reply.extend_from_slice(&size.to_be_bytes());
+                let known = match mode {
+                    "read-mid-eof" => None,
+                    "read-excess" => Some(2),
+                    mode if mode.starts_with("read-") => Some(68),
+                    _ => Some(size),
+                };
+                let flags = 4u32 + u32::from(known.is_some());
+                reply.extend_from_slice(&flags.to_be_bytes());
+                if let Some(size) = known { reply.extend_from_slice(&size.to_be_bytes()); }
+                reply.extend_from_slice(&0o100644u32.to_be_bytes());
+            } else if kind == 5 {
+                reply = scripted_read(mode, id, &packet);
+            } else if mode.starts_with("lost-") {
+                assert_eq!(kind, match mode { "lost-rename" => 18, "lost-mkdir" => 14, "lost-delete" => 13, _ => unreachable!() });
+                let marker = Path::new(&args[0]).with_extension("operations");
+                writeln!(fs::OpenOptions::new().append(true).create(true).open(marker).unwrap(), "{kind}").unwrap();
+                return;
             } else {
                 let status = match kind {
                     7 => 2u32,
@@ -219,18 +248,47 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
                     }
                     unexpected => panic!("unexpected SFTP request {unexpected}"),
                 };
-                reply.push(101);
-                reply.extend_from_slice(id);
-                reply.extend_from_slice(&status.to_be_bytes());
-                reply.extend_from_slice(&[0; 8]);
+                reply = status_reply(id, status);
             }
         }
-        output
-            .write_all(&(reply.len() as u32).to_be_bytes())
-            .unwrap();
-        output.write_all(&reply).unwrap();
-        output.flush().unwrap();
+        peer_reply(&mut output, &reply);
     }
+}
+
+fn status_reply(id: &[u8], status: u32) -> Vec<u8> {
+    let mut reply = vec![101];
+    reply.extend_from_slice(id);
+    reply.extend_from_slice(&status.to_be_bytes());
+    reply.extend_from_slice(&[0; 8]);
+    reply
+}
+
+fn peer_reply(output: &mut impl Write, reply: &[u8]) {
+    output.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+    output.write_all(reply).unwrap();
+    output.flush().unwrap();
+}
+
+fn scripted_read(mode: &str, id: &[u8], packet: &[u8]) -> Vec<u8> {
+    let offset = u64::from_be_bytes(packet[10..18].try_into().unwrap());
+    let len = u32::from_be_bytes(packet[18..22].try_into().unwrap());
+    assert!(len > 0 && len <= 64);
+    let data: &[u8] = match (mode, offset) {
+        ("read-short", 0) => &[b'a'; 10],
+        ("read-short", 10) => { assert_eq!(len, 54); &[b'a'; 54] }
+        ("read-short" | "read-gap", 64) => b"tail",
+        ("read-mid-eof", 0) => &[b'b'; 64],
+        ("read-mid-eof", 64) => b"short",
+        ("read-excess", 0) => b"ok",
+        ("read-excess", 2) => &[b'x'; 64],
+        ("read-empty", 0) => b"",
+        _ => return status_reply(id, 1),
+    };
+    let mut reply = vec![103];
+    reply.extend_from_slice(id);
+    reply.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    reply.extend_from_slice(data);
+    reply
 }
 
 fn peer_status(output: &mut impl Write, id: &[u8; 4]) {
@@ -242,9 +300,26 @@ fn peer_status(output: &mut impl Write, id: &[u8; 4]) {
 
 fn upload_protocol(root: &Path) {
     for mode in ["ok", "write-error", "close-error", "window"] {
+        let mut session = session(scripted_connect(root, mode, true).unwrap());
+        let data = vec![0; if mode == "window" { 300 * 64 } else { 513 }];
+        let len = data.len() as u64;
+        let result = session.write_temporary(
+            &remote_path(&root.join("scripted.part")),
+            &mut Cursor::new(data),
+            &step(),
+        );
+        if matches!(mode, "ok" | "window") {
+            assert_eq!(result.unwrap().confirmed_size, len);
+        } else {
+            assert_eq!(result, Err(ProviderError::RemoteRefused));
+        }
+    }
+}
+
+fn scripted_connect(root: &Path, mode: &str, bound: bool) -> remote::Result<ConnectOutcome> {
         let exe = std::env::current_exe().unwrap();
         let peer = root.join(format!("sftp-peer-{mode}"));
-        std::os::unix::fs::symlink(&exe, &peer).unwrap();
+        if !peer.exists() { std::os::unix::fs::symlink(&exe, &peer).unwrap(); }
         let provider = SftpProvider::new(peer, exe, None, None).unwrap();
         let endpoint = Endpoint {
             host: "127.0.0.1".into(),
@@ -267,21 +342,55 @@ fn upload_protocol(root: &Path) {
             role: SessionRole::Transfer,
             auth: &auth,
             credential: None,
-            trust: Some(&trust),
+            trust: bound.then_some(&trust),
         };
-        let mut session = session(provider.connect(&request, &NoSecret, &step()).unwrap());
-        let data = vec![0; if mode == "window" { 300 * 64 } else { 513 }];
-        let len = data.len() as u64;
-        let result = session.write_temporary(
-            &remote_path(&root.join("scripted.part")),
-            &mut Cursor::new(data),
-            &step(),
-        );
-        if matches!(mode, "ok" | "window") {
-            assert_eq!(result.unwrap().confirmed_size, len);
+        provider.connect(&request, &NoSecret, &step())
+}
+
+fn download_protocol(root: &Path) {
+    let path = remote_path(&root.join("scripted"));
+    let mut expected_short = vec![b'a'; 64];
+    expected_short.extend_from_slice(b"tail");
+    let mut expected_mid = vec![b'b'; 64];
+    expected_mid.extend_from_slice(b"short");
+    for (mode, expected, expected_error) in [
+        ("read-short", expected_short.as_slice(), None),
+        ("read-mid-eof", expected_mid.as_slice(), None),
+        ("read-gap", b"".as_slice(), Some(ProviderError::Integrity)),
+        ("read-excess", b"ok".as_slice(), Some(ProviderError::Integrity)),
+        ("read-empty", b"".as_slice(), Some(ProviderError::Protocol)),
+        ("read-permission", b"".as_slice(), Some(ProviderError::Permission)),
+    ] {
+        let mut session = session(scripted_connect(root, mode, true).unwrap());
+        let mut bytes = Vec::new();
+        let result = session.read(&path, ReadExtent::Full, &mut bytes, &step());
+        assert_eq!(bytes, expected, "{mode}");
+        if let Some(error) = expected_error {
+            assert_eq!(result, Err(error), "{mode}");
+            if error == ProviderError::Permission {
+                assert_eq!(session.stat(&path, &step()).unwrap().size, Some(68));
+            } else {
+                assert_eq!(session.stat(&path, &step()), Err(ProviderError::Disconnected));
+            }
         } else {
-            assert_eq!(result, Err(ProviderError::RemoteRefused));
+            assert_eq!(result.unwrap().bytes, expected.len() as u64);
         }
+    }
+}
+
+fn lost_mutations(root: &Path) {
+    let path = remote_path(&root.join("source"));
+    let to = remote_path(&root.join("target"));
+    for (mode, request) in [("lost-rename", "18\n"), ("lost-mkdir", "14\n"), ("lost-delete", "13\n")] {
+        let mut session = session(scripted_connect(root, mode, true).unwrap());
+        match mode {
+            "lost-rename" => assert_eq!(session.rename(&path, &to, RenameMode::Plain, &step()), Ok(RenameOutcome::Unknown)),
+            "lost-mkdir" => assert_eq!(session.mkdir(&path, &step()), Ok(MkdirOutcome::Unknown)),
+            "lost-delete" => assert_eq!(session.delete(&path, &step()), Ok(DeleteOutcome::Unknown)),
+            _ => unreachable!(),
+        }
+        assert_eq!(session.stat(&path, &step()), Err(ProviderError::Disconnected));
+        assert_eq!(fs::read_to_string(root.join(format!("sftp-peer-{mode}.operations"))).unwrap(), request);
     }
 }
 
@@ -372,6 +481,15 @@ fn ssh_pids() -> Vec<PathBuf> {
                 .then_some(path)
         })
         .collect()
+}
+
+fn assert_enrolment_clean() {
+    assert!(!fs::read_dir("/tmp").unwrap().any(|entry| {
+        entry.unwrap().file_name().to_string_lossy().starts_with("mixd-sftp-")
+    }));
+    wait_for(|| !fs::read_dir("/proc").unwrap().filter_map(|entry| entry.ok())
+        .filter_map(|entry| fs::read(entry.path().join("environ")).ok())
+        .any(|env| env.split(|&byte| byte == 0).any(|var| var.starts_with(b"MIXD_SFTP_ASKPASS_TOKEN="))));
 }
 
 struct Scratch(PathBuf);
@@ -759,6 +877,7 @@ fn cancelled_transfers(provider: &SftpProvider, port: u16, root: &Path) {
         ),
         Err(ProviderError::Cancelled)
     ));
+    assert!(matches!(listing.next_page(PageBudget { entries: 2, encoded_bytes: 8192 }, &step()), Err(ProviderError::Disconnected)));
     wait_for(|| ssh_processes() == 0);
 
     let mut working =
@@ -850,6 +969,17 @@ fn exercise(root: &Path) {
     );
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
     upload_protocol(root);
+    download_protocol(root);
+    lost_mutations(root);
+    let existing = session(scripted_connect(root, "none", false).unwrap());
+    assert!(existing.identity().trust.is_none());
+    drop(existing);
+    assert_enrolment_clean();
+    let Err(error) = scripted_connect(root, "redact", true) else { panic!("expected a typed login error"); };
+    assert_eq!(error, ProviderError::AuthFailed);
+    let returned = format!("{error:?} {}", serde_json::to_string(&error).unwrap());
+    assert!(!returned.contains("fixture-private-token"));
+    assert!(!returned.contains("/home/user/fixture-key"));
     for name in ["host-a", "host-b", "jump", "identity"] {
         key(root, name, "");
     }
@@ -862,10 +992,12 @@ fn exercise(root: &Path) {
     let port = free_port();
     let mut sshd = server(root, "host-a", port);
     fs::write(&known, "").unwrap();
-    fs::write(&cfg, format!("Host key.example.org\n IdentityFile {}\nHost encrypted.example.org\n IdentityFile {}\nHost *\n Hostname 127.0.0.1\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n BatchMode yes\n CheckHostIP no\n", root.join("identity").display(), root.join("encrypted").display(), known.display())).unwrap();
+    fs::write(&cfg, format!("Host proxy.example.org\n ProxyCommand /usr/bin/false\n IdentityFile {}\nHost key.example.org\n IdentityFile {}\nHost encrypted.example.org\n IdentityFile {}\nHost *\n Hostname 127.0.0.1\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n BatchMode yes\n CheckHostIP yes\n NoHostAuthenticationForLocalhost yes\n LogLevel QUIET\n", root.join("identity").display(), root.join("identity").display(), root.join("encrypted").display(), known.display())).unwrap();
     let exe = std::env::current_exe().unwrap();
     let provider =
         SftpProvider::new("/usr/bin/ssh".into(), exe.clone(), Some(cfg.clone()), None).unwrap();
+    check_error(connect(&provider, port, "key.example.org", CredentialKind::Password), ProviderError::Unsupported);
+    check_error(connect(&provider, port, "proxy.example.org", CredentialKind::KeyFile), ProviderError::Unsupported);
     let missing = SftpProvider::new(
         root.join("absent-ssh"),
         exe.clone(),
@@ -892,8 +1024,15 @@ fn exercise(root: &Path) {
         }),
         ProviderError::Cancelled,
     );
-    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(start.elapsed() < Duration::from_secs(1));
     wait_for(|| ssh_processes() == 0);
+    assert_enrolment_clean();
+    let start = Instant::now();
+    let expired = Step { deadline: start + Duration::from_millis(120), cancelled: &|| false };
+    check_error(connect_step(&provider, blackhole_port, "key.example.org", CredentialKind::KeyFile, &expired), ProviderError::Timeout);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    wait_for(|| ssh_processes() == 0);
+    assert_enrolment_clean();
     drop(blackhole);
     let ConnectOutcome::Waiting {
         pending: cancelled, ..
@@ -911,6 +1050,7 @@ fn exercise(root: &Path) {
     ));
     assert_eq!(fs::read_to_string(&known).unwrap(), "");
     wait_for(|| ssh_processes() == 0);
+    assert_enrolment_clean();
 
     let configure_helper = |name: &str| {
         let helper = root.join(name);
@@ -944,7 +1084,11 @@ fn exercise(root: &Path) {
         pending
     });
     assert_eq!(fs::read_to_string(&known).unwrap(), "");
+    let plain = fs::read_to_string(&cfg).unwrap();
+    fs::write(&cfg, format!("Host key.example.org\n HostName 127.0.0.2\n ProxyCommand /usr/bin/false\n{plain}")).unwrap();
     let mut working = pending.accept(&NoSecret, &step()).unwrap();
+    fs::write(&cfg, plain).unwrap();
+    assert_enrolment_clean();
     assert!(working.identity().trust.is_some());
     assert_eq!(working.identity().endpoint.host, "127.0.0.1");
     assert_eq!(working.identity().endpoint.port, port);
@@ -998,7 +1142,15 @@ fn exercise(root: &Path) {
         .unwrap();
     assert_eq!(page.entries()[0].name.as_bytes(), b"file");
     assert!(!page.more());
+    let terminal = listing.next_page(PageBudget { entries: 4, encoded_bytes: 4096 }, &step()).unwrap();
+    assert!(!terminal.more() && terminal.entries().is_empty());
     drop(listing);
+    assert_eq!(working.delete(&remote_path(&directory), &step()), Ok(DeleteOutcome::Refused));
+    let missing = remote_path(&directory.join("missing"));
+    assert_eq!(working.read(&missing, ReadExtent::Full, &mut Vec::new(), &step()), Err(ProviderError::NotFound));
+    let file = remote_path(&final_name);
+    assert_eq!(working.write_temporary(&file, &mut Cursor::new(b"collision"), &step()), Err(ProviderError::Exists));
+    assert_eq!(working.read(&file, ReadExtent::OffsetToEof(data.len() as u64 + 1), &mut Vec::new(), &step()), Err(ProviderError::Integrity));
     assert_eq!(
         working
             .stat(&remote_path(&final_name), &step())
@@ -1141,6 +1293,11 @@ fn exercise(root: &Path) {
         connect(&provider, port, "key.example.org", CredentialKind::KeyFile),
         ProviderError::TrustRevoked,
     );
+    let key = fs::read_to_string(root.join("host-a.pub")).unwrap();
+    fs::write(&known, format!("other.example.org {key}")).unwrap();
+    let ConnectOutcome::Waiting { pending, .. } = connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap() else { panic!("host key recorded for another name must still ask"); };
+    pending.accept(&NoSecret, &step()).unwrap().close(&step()).unwrap();
+    assert_enrolment_clean();
     let jump_port = free_port();
     let _jump = server(root, "jump", jump_port);
     fs::write(&cfg, format!("Host jump-target.example.org\n IdentityFile {}\n ProxyJump {ACCOUNT}@jump.example.org:{jump_port}\nHost jump.example.org\n IdentityFile {}\n{plain_config}", root.join("identity").display(), root.join("identity").display())).unwrap();
@@ -1242,5 +1399,6 @@ fn exercise(root: &Path) {
         "the server must be killed after data reaches the sink"
     );
     wait_for(|| ssh_processes() == 0);
+    assert_enrolment_clean();
     println!("private OpenSSH enrolment, key file, agent, revocation and SFTP round trip passed");
 }

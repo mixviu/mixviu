@@ -225,12 +225,6 @@ fn needs_close(error: ProviderError) -> bool {
     )
 }
 
-fn finish_error(wire: &mut Wire, error: ProviderError) {
-    if matches!(error, ProviderError::Cancelled | ProviderError::Timeout) {
-        wire.process.drain();
-    }
-}
-
 enum Slot {
     Ready(Box<Wire>),
     Listing,
@@ -253,7 +247,6 @@ impl SftpSession {
         let mut wire = Wire::new(process);
         if let Err(error) = wire.initialize(step) {
             let typed = failure(&wire.process);
-            finish_error(&mut wire, error);
             return Err(if error == ProviderError::Disconnected {
                 typed
             } else {
@@ -295,11 +288,7 @@ impl SftpSession {
     fn run<T>(&self, step: &Step<'_>, operation: impl FnOnce(&mut Wire) -> Result<T>) -> Result<T> {
         let mut wire = self.take(step)?;
         let result = operation(&mut wire);
-        if let Err(error) = result
-            && needs_close(error)
-        {
-            finish_error(&mut wire, error);
-        } else {
+        if !result.as_ref().is_err_and(|&error| needs_close(error)) {
             *self.slot.lock().unwrap() = Slot::Ready(wire);
         }
         result
@@ -342,10 +331,6 @@ impl SftpSession {
                 *self.slot.lock().unwrap() = Slot::Ready(wire);
                 status_to_outcome(status)
             }
-            Err(error) => {
-                finish_error(&mut wire, error);
-                Ok(unknown)
-            }
             _ => Ok(unknown),
         }
     }
@@ -380,12 +365,11 @@ impl Session for SftpSession {
                     slot: Arc::clone(&self.slot),
                     handle,
                     rows: VecDeque::new(),
+                    failed: false,
                 }))
             }
             Err(error) => {
-                if needs_close(error) {
-                    finish_error(&mut wire, error);
-                } else {
+                if !needs_close(error) {
                     *self.slot.lock().unwrap() = Slot::Ready(wire);
                 }
                 Err(error)
@@ -463,36 +447,30 @@ impl Session for SftpSession {
         step: &Step<'_>,
     ) -> Result<ReadCompletion> {
         let mut wire = self.take(step)?;
+        let mut opened = false;
         let result = (|| {
             let meta = wire.stat(path, step)?;
             if meta.kind != Some(EntryType::File) {
                 return Err(ProviderError::Unsupported);
             }
-            let handle = wire.handle(Request::OpenRead(path.as_bytes()), step)?;
             let offset = match extent {
                 ReadExtent::Full => 0,
                 ReadExtent::OffsetToEof(offset) => offset,
             };
-            let bytes = download(&mut wire, &handle, offset, sink, step)?;
+            let remaining = meta.size.map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity)).transpose()?;
+            let handle = wire.handle(Request::OpenRead(path.as_bytes()), step)?;
+            opened = true;
+            let bytes = download(&mut wire, &handle, offset, meta.size, sink, step)?;
             wire.status(Request::Close(&handle), step)?;
-            if meta
-                .size
-                .is_some_and(|size| size.saturating_sub(offset) != bytes)
-            {
+            if remaining.is_some_and(|size| size != bytes) {
                 return Err(ProviderError::Integrity);
             }
             Ok(ReadCompletion { bytes })
         })();
-        match result {
-            Ok(completion) => {
-                *self.slot.lock().unwrap() = Slot::Ready(wire);
-                Ok(completion)
-            }
-            Err(error) => {
-                finish_error(&mut wire, error);
-                Err(error)
-            }
+        if !result.as_ref().is_err_and(|&error| opened || needs_close(error)) {
+            *self.slot.lock().unwrap() = Slot::Ready(wire);
         }
+        result
     }
 
     fn write_temporary(
@@ -502,6 +480,7 @@ impl Session for SftpSession {
         step: &Step<'_>,
     ) -> Result<WriteCompletion> {
         let mut wire = self.take(step)?;
+        let mut opened = false;
         let result = (|| {
             // v3 OPEN with EXCL reports an opaque failure for an existing file.
             // A positive LSTAT is useful evidence, while EXCL fences the race.
@@ -511,29 +490,20 @@ impl Session for SftpSession {
                 Err(error) => return Err(error),
             }
             let handle = wire.handle(Request::OpenTemporary(path.as_bytes()), step)?;
+            opened = true;
             let bytes = upload(&mut wire, &handle, source, step)?;
             wire.status(Request::Close(&handle), step)?;
             WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
         })();
-        match result {
-            Ok(completion) => {
-                *self.slot.lock().unwrap() = Slot::Ready(wire);
-                Ok(completion)
-            }
-            Err(error) => {
-                finish_error(&mut wire, error);
-                Err(error)
-            }
+        if !result.as_ref().is_err_and(|&error| opened || needs_close(error)) {
+            *self.slot.lock().unwrap() = Slot::Ready(wire);
         }
+        result
     }
 
     fn close(self: Box<Self>, step: &Step<'_>) -> Result<()> {
         let mut wire = self.take(step)?;
-        let result = wire.process.close(step);
-        if let Err(error) = result {
-            finish_error(&mut wire, error);
-        }
-        result
+        wire.process.close(step)
     }
 }
 
@@ -542,6 +512,7 @@ struct Directory {
     slot: Arc<Mutex<Slot>>,
     handle: Vec<u8>,
     rows: VecDeque<ListingEntry>,
+    failed: bool,
 }
 
 impl Directory {
@@ -581,12 +552,14 @@ impl Directory {
 
 impl Listing for Directory {
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage> {
+        if self.failed {
+            return Err(ProviderError::Disconnected);
+        }
         let result = self.page(budget, step);
-        if let Err(error) = result
-            && let Some(mut wire) = self.wire.take()
-        {
+        if result.is_err() {
+            self.failed = true;
             *self.slot.lock().unwrap() = Slot::Gone;
-            finish_error(&mut wire, error);
+            self.wire.take();
         }
         result
     }
@@ -637,6 +610,7 @@ fn download(
     wire: &mut Wire,
     handle: &[u8],
     offset: u64,
+    known_end: Option<u64>,
     sink: &mut (dyn Write + Send),
     step: &Step<'_>,
 ) -> Result<u64> {
@@ -649,10 +623,15 @@ fn download(
     let mut cursor = offset;
     let mut next = offset;
     let mut eof = None::<u64>;
+    let mut probing_end = false;
     loop {
         step.check()?;
-        while eof.is_none() && chunks.len() < window.size {
-            let len = (u64::MAX - next).min(size.into()) as u32;
+        while eof.is_none() && !probing_end && chunks.len() < window.size {
+            // Ask once at the known end to distinguish EOF from a growing file.
+            probing_end = known_end == Some(next);
+            let len = if probing_end { size } else {
+                (known_end.unwrap_or(u64::MAX) - next).min(size.into()) as u32
+            };
             if len == 0 {
                 return Err(ProviderError::Integrity);
             }
@@ -665,7 +644,7 @@ fn download(
                     done: false,
                 },
             );
-            next += u64::from(len);
+            if !probing_end { next += u64::from(len); }
         }
         if chunks.is_empty() {
             return Ok(cursor - offset);
@@ -674,8 +653,9 @@ fn download(
         let chunk = chunks.get_mut(&start).ok_or(ProviderError::Protocol)?;
         match reply {
             Payload::Data(data) => {
-                let returned = start + chunk.data.len() as u64 + data.len() as u64;
-                if eof.is_some_and(|eof| returned > eof) {
+                let returned = start.checked_add(chunk.data.len() as u64 + data.len() as u64)
+                    .ok_or(ProviderError::Integrity)?;
+                if eof.is_some_and(|eof| returned > eof) || known_end.is_some_and(|end| returned > end) {
                     return Err(ProviderError::Integrity);
                 }
                 chunk.data.extend_from_slice(&data);
