@@ -80,6 +80,9 @@ impl Fixture {
             .env("MIX_BROKER_ACCOUNT", account.trim())
             .env("MIX_ETC", root)
             .env("MIX_STATS", "off")
+            // The test harness normally gives the child a smaller stack
+            // than the process main thread used by mixd.
+            .env("RUST_MIN_STACK", (8 * 1024 * 1024).to_string())
             .env("XDG_STATE_HOME", root)
             .env_remove("MIX_SESSION_FD")
             .env_remove("MIX_NODED_URL")
