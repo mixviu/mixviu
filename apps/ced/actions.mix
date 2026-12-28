@@ -2,17 +2,17 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Action registry and execution policy, shared by menus, keys and ced.execute.
 fn text_light($s)
-  return $s.text_light ?? $s.look.values["ced.editor.light"] ?? false
+  return $s.look.values["ced.editor.light"] ?? $s.cached_light ?? false
 end
 fn light_shown($s,$t)
   $m=require("core.mix").tab_mode($s,$t)
   return if $m!=nil then $m=="light" else text_light($s) end
 end
 -- On a Markdown tab with its own content mode the toggle flips that tab; elsewhere the window setting.
-fn toggle_text_light($s,$t)
+fn toggle_text_light($s,$t,$call=nil)
   $m=require("core.mix").tab_mode($s,$t)
   if $m!=nil then $s.tab_modes[$t.document]=if $m=="light" then "dark" else "light" end
-  else $s.text_light=not text_light($s) end
+  else return require("light.mix").toggle($s,$call) end
   return $s
 end
 fn ui_action($s,$id,$origin)
@@ -23,8 +23,22 @@ fn ui_action($s,$id,$origin)
     $s.status="Failed: "..$message
     $s.mail_conflict_document=$error.details?.mail_document
     $s.status_failure=if $error.details?.reason=="dialog_busy" then "dialog_busy" elif $s.mail_conflict_document!=nil then "conflict" else "action_conflict" end
+    if $id=="view.text_light" then $s.status_failure="light-apply" end
     return $s
   end
+end
+-- Commands a held key runs again and again. Any other runs once for each press:
+-- a held Ctrl+N would open a tab for every repeat, and Ctrl+W close one.
+$repeating=["edit.undo","edit.redo","edit.undo_other","edit.undo_any","edit.paste","edit.duplicate_line","edit.delete_line","edit.move_line_up","edit.move_line_down","edit.indent","edit.outdent","edit.delete_word_left","edit.delete_word_right","search.find_next","search.find_prev","view.zoom_in","view.zoom_out","tabs.next","tabs.prev"]
+-- The keys the window listens for. Cut, copy and paste belong to the editor unless a person bound their own.
+fn shortcut_rows($s)
+  $out=[]
+  for $action in action_rows($s)
+    if not contains(["edit.cut","edit.copy","edit.paste"],$action.id) or len($s.keys[$action.id] ?? [])>0 then
+      for $chord in $action.keys push($out,{chord:$chord,id:$action.id,enabled:$action.enabled,repeat:contains($repeating,$action.id),text_scopes:if contains(["file.save","file.send"],$action.id) then ["mail-fields"] else [] end}) end
+    end
+  end
+  return $out
 end
 fn action_rows($s)
   $ced_core=require("core.mix")
@@ -160,7 +174,9 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   elif $id=="view.zoom_in" then $s.zoom=min(30,$s.zoom+1)
   elif $id=="view.zoom_out" then $s.zoom=max(-7,$s.zoom-1)
   elif contains(["view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output"],$id) then $key=split($id,".")[1];$s[$key]=not $s[$key]
-  elif $id=="view.text_light" then $s=toggle_text_light($s,$t)
+  elif $id=="view.text_light" then
+    if $ced_core.tab_mode($s,$t)==nil then $kind="light-apply" end
+    $s=toggle_text_light($s,$t,$call)
   elif $id=="view.reload_settings" then $s.settings_reload=($s.settings_reload ?? 0)+1
   elif starts_with($id,"view.markdown.") then $s.previews[$t.document]=split($id,".")[2]
   elif $id=="view.search" then $s.find.open=true;$s.find_instance=($s.find_instance ?? 0)+1

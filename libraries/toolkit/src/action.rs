@@ -411,12 +411,17 @@ impl<S> Registry<S> {
 
     /// Every command with a chord, as a grid of its label and its chords,
     /// for a Keyboard Shortcuts dialog: it shows the bindings in force.
-    pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings) {
+    /// It scrolls past `height` (never under egui's least, 64 points), and then
+    /// takes `width`, so the wheel works beside short rows. `width` is all it
+    /// may take, its own bar included: the width around it less any scroll bar
+    /// of the area it is in.
+    pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings, height: f32, width: f32) {
         let ctx = ui.ctx().clone();
+        let available = ui.available_width();
         egui::ScrollArea::vertical()
             .id_salt(SHORTCUT_GRID_SCROLL_SALT)
-            .max_height(360.0)
-            .show(ui, |ui| {
+            .max_height(height)
+            .show_viewport(ui, |ui, viewport| {
                 egui::Grid::new("shortcut-grid").show(ui, |ui| {
                     for command in &self.commands {
                         let all = self.shortcuts_of(command.id);
@@ -430,6 +435,8 @@ impl<S> Registry<S> {
                         ui.end_row();
                     }
                 });
+                crate::dialog::fill_scrolled(ui, viewport, available, width);
+                crate::dialog::page_keys(ui, viewport);
             });
     }
 
@@ -1006,8 +1013,8 @@ impl<S> EngineAdapter<S> {
     pub fn takes(&self, event: &egui::Event, state: &S) -> bool {
         self.ui.takes(event, state)
     }
-    pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings) {
-        self.ui.shortcut_grid(ui, strings);
+    pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings, height: f32, width: f32) {
+        self.ui.shortcut_grid(ui, strings, height, width);
     }
     pub fn model(&self, ctx: &egui::Context, state: &S, strings: &Strings) -> Vec<Menu> {
         self.ui.model(ctx, state, strings)

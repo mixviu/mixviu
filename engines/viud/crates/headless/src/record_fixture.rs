@@ -11,10 +11,13 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
         return;
     };
     let click = std::path::Path::new(&root).join("panel-corner-click");
-    if let Ok(edge) = std::fs::read_to_string(&click) {
+    if let Ok(request) = std::fs::read_to_string(&click)
+        && let Some((display, edge)) = request.trim().split_once(':')
+        && display == output.name()
+    {
         let _ = std::fs::remove_file(click);
         let size = output.current_mode().unwrap().size;
-        let point = match edge.trim() {
+        let point = match edge {
             "left" => (1.0, 1.0),
             "bottom" => (1.0, f64::from(size.h - 1)),
             "right" => (f64::from(size.w - 1), f64::from(size.h - 1)),
@@ -53,8 +56,7 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
         && mode.size.w != width
     {
         mode.size.w = width;
-        output.change_current_state(Some(mode), None, None, None);
-        smithay::desktop::layer_map_for_output(output).arrange();
+        state.inner.change_output_mode(output, mode);
     }
     let mode = std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
         .unwrap_or_default();
