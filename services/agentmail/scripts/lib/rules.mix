@@ -40,7 +40,7 @@ fn check_conf($c)
   return $out
 end
 
-fn _address($a) = type($a) == "string" and re_match($a, "^[^@ ]+@[^@ ]+$")
+fn _address($a) = type($a) == "string" and re_match($a, "^[^@# ]+@[^@# ]+$")
 
 -- The full address, or the first part of it, as a word.
 fn names($text, $address)

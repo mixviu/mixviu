@@ -20,7 +20,7 @@ $DIR = env("MIX_AGENTMAIL_STATE", mix_path("var", "agentmail"))
 $KEPT = $DIR .. "/state.json"
 $KEEP_DAYS = 30
 -- lint: globals S
-$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}}
+$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, again: {}}
 
 if not is_dir($DIR) then mkdir($DIR, {parents: true}) end
 chmod($DIR, 0o700)
@@ -67,6 +67,9 @@ fn for_operator()
   refuse("NOT_ALLOWED", "only a local caller that is not an agent's session may do this")
   return false
 end
+-- A task of this service, not a command from the Bus: only a task has no headers.
+fn is_task() = len(keys($event.headers ?? {})) == 0
+fn text($v) = if type($v) == "string" then $v else json_encode($v) end
 fn bound()
   $address = body().address ?? ""
   if $S.a[$address] != nil then return $address end
@@ -123,7 +126,12 @@ fn tell($address, $why, $text)
   note("told", $address, {why: $why})
   task_start("agentmail.tell", json_encode({summary: $address .. " " .. $text}))
 end
+-- For each task the async half waits, and the plain half after it changes the state.
 on agentmail.tell async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
   $b = json_encode({summary: slice(body().summary, 0, 120), app: "agentmail"})
   send notify notify.send body=$b timeout=5
   if $rc != 0 then eprint("agentmail: not shown, no notify: " .. body().summary) end
@@ -142,32 +150,32 @@ end
 -- From a task: agentd asks agentmail.op.get before it answers. The ID makes a
 -- repeat after a lost answer the same wait, not a second one.
 on agentmail.arm async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
   $b = body()
   $j = json_encode({session: $b.session, service: "agentmail", op: $b.op, suspend: true, note: "Your mailbox " .. $b.address, id: "agentmail-" .. split($b.op, "#")[1]})
   $wait = 0.3
   loop
     send agent agent.session.await body=$j timeout=20
-    $ok = $rc == 0
-    $why = if type($result) == "string" then $result else json_encode($result) end
-    if $ok or contains($why, "UNKNOWN_SESSION") or contains($why, "COMMAND_INTERRUPTED") or contains($why, "USAGE") then break end
+    $got = {ok: $rc == 0, why: text($result)}
+    if $got.ok or contains($got.why, "UNKNOWN_SESSION") or contains($got.why, "COMMAND_INTERRUPTED") or contains($got.why, "USAGE") then break end
     sleep($wait)
     $wait = min($wait * 2, 30)
   end
-  $done = json_encode({address: $b.address, op: $b.op, ok: $ok, why: $why})
-  send agentmail agentmail.armed body=$done timeout=20
-  if $rc != 0 then eprint("agentmail: " .. $b.address .. ": the wait's answer was not taken") end
+  $S.out[$b.op] = $got
 end
 on agentmail.arm
-end
-on agentmail.armed
-  if not for_operator() then return end
+  if not is_task() then return end
   $b = body()
-  reply(0, "{}")
+  $got = $S.out[$b.op]
+  $S.out = delete($S.out, $b.op)
   if $S.a[$b.address] == nil or $S.a[$b.address].op != $b.op then return end
   $S.arming[$b.address] = false
-  if $b.ok then
+  if $got.ok then
     look($b.address)
-  elif contains($b.why, "COMMAND_INTERRUPTED") then
+  elif contains($got.why, "COMMAND_INTERRUPTED") then
     check($b.address)
   else
     stop($b.address, "session", "has no session: its agent has ended. New lines wait")
@@ -175,7 +183,8 @@ on agentmail.armed
 end
 
 fn stop($address, $why, $text)
-  $S.a[$address].paused = $why
+  -- Asked for stays asked for: only that also keeps the agent from sending.
+  if $S.a[$address].paused != "asked" then $S.a[$address].paused = $why end
   save()
   note("paused", $address, {why: $why})
   tell($address, $why, $text)
@@ -208,10 +217,11 @@ end
 fn went_well($address, $await)
   $s = $S.a[$address].sent[$await]
   if $s == nil then return nil end
-  -- Not past lines that a failed turn left unread.
+  -- Not past lines that a failed turn left unread, nor lines the agent could not
+  -- answer because it was paused: resume offers those again.
   $marks = {}
   for each $chat in keys($s.marks)
-    if $S.a[$address].failed[$chat] != true then $marks[$chat] = $s.marks[$chat] end
+    if $S.a[$address].failed[$chat] != true and ($S.a[$address].paused != "asked" or $s.by[$chat] != nil) then $marks[$chat] = $s.marks[$chat] end
   end
   try $M.mark_read($S.box[$address], $marks) catch $m
     -- They stay unread in the mailbox, and given here, so nobody gets them twice.
@@ -265,36 +275,47 @@ fn check($address)
   $S.checking[$address] = true
   task_start("agentmail.check", json_encode({address: $address, session: $S.a[$address].session}))
 end
+-- Events may have been missed, also since a check that is still going on.
 fn check_all()
-  for each $address in keys($S.a) check($address) end
+  for each $address in keys($S.a)
+    $S.synced[$address] = false
+    $S.again[$address] = $S.checking[$address] == true
+    check($address)
+  end
 end
 on agentmail.check async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
   $b = body()
   $ask = json_encode({session: $b.session})
   $wait = 0.3
   loop
     send agent agent.await.list body=$ask timeout=5
-    if $rc == 0 then break end
+    $got = {rc: $rc, body: $result}
+    if $got.rc == 0 or contains(text($got.body), "error_code") then break end
     sleep($wait)
     $wait = min($wait * 2, 10)
   end
-  $list = if type($result) == "string" then json_parse($result) else $result end
-  $mine = filter($list.awaits, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
-  $done = json_encode({address: $b.address, session: $b.session, rows: map(slice($mine, max(0, len($mine) - 20)), fn($w) = {id: $w.id, op: $w.op, state: $w.state, reason: $w.reason, outcome: $w.outcome})})
-  send agentmail agentmail.checked body=$done timeout=20
-  if $rc != 0 then eprint("agentmail: " .. $b.address .. ": agentd's list was not taken") end
+  -- A session agentd doesn't know has no waits.
+  $list = if $got.rc != 0 then {awaits: []} elif type($got.body) == "string" then json_parse($got.body) else $got.body end
+  $S.out["check " .. $b.address] = filter($list.awaits, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
 end
 on agentmail.check
-end
-on agentmail.checked
-  if not for_operator() then return end
-  $b = body()
-  reply(0, "{}")
-  $address = $b.address
+  if not is_task() then return end
+  $address = body().address
+  $rows = $S.out["check " .. $address]
+  $S.out = delete($S.out, "check " .. $address)
   $S.checking[$address] = false
-  if $S.a[$address] == nil or $S.a[$address].session != $b.session then return end
+  if $S.a[$address] == nil then return end
+  if $S.again[$address] == true or $S.a[$address].session != body().session then
+    $S.again[$address] = false
+    check($address)
+    return
+  end
   $op = $S.a[$address].op
-  $now = filter($b.rows, fn($w) = $w.op == $op)
+  $now = filter($rows, fn($w) = $w.op == $op)
   if len($now) > 0 and contains(["fired", "delivered", "failed"], $now[0].state) and $now[0].outcome != nil then
     note("caught up", $address)
     taken($address, $now[0].id, json_parse($now[0].outcome))
@@ -306,10 +327,12 @@ on agentmail.checked
   elif $S.arming[$address] != true and $S.a[$address].paused != "session" then
     arm($address)
   end
-  for each $w in $b.rows
+  -- Both do nothing for a wait that isn't open here.
+  for each $w in $rows
     if $w.state == "delivered" then went_well($address, $w.id) end
     if $w.state == "failed" then went_wrong($address, $w.id, $w.reason) end
   end
+  $S.synced[$address] = true
 end
 on bus.connected
   check_all()
@@ -324,6 +347,8 @@ end
 -- Owners and mailboxes -----------------------------------------------------------
 
 fn listen($address)
+  if $S.listening[$address] == true then return nil end
+  $S.listening[$address] = true
   process_watch([mix_path("prefix", "bin/mix"), $here .. "/listen.mix", $address], {tag: $address, stderr: "inherit", env: {MIX_AGENTMAIL_CONF: $CONF_FILE}})
 end
 -- maild may be down when this starts: the listener is only started once it answers.
@@ -340,6 +365,7 @@ on proc.line
   if $event.args.line == "look" then look($event.args.tag) end
 end
 on proc.watch_exited
+  $S.listening[$event.args.tag] = false
   later(1, "listen", $event.args.tag)
 end
 on timer.tick
@@ -413,40 +439,47 @@ on agentmail.start desc "{address}: start the agent named in the settings in a n
   end
 end
 on agentmail.starting async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
   $b = body()
   $new = json_encode({agent: $b.agent, cwd: $b.cwd})
-  $session = nil
+  $got = {}
   send agent agent.session.new body=$new timeout=20
-  $why = if type($result) == "string" then $result else json_encode($result) end
-  if $rc == 0 then
+  $ok = $rc == 0
+  $why = text($result)
+  $drop = $b.old
+  if $ok then
     $session = json_parse($why).session
     $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
     send agent agent.session.prompt body=$first timeout=20
-    if $rc != 0 then
-      $why = if type($result) == "string" then $result else json_encode($result) end
-      $session = nil
+    if $rc == 0 then
+      $got.session = $session
+    else
+      $why = text($result)
+      $drop = $session
     end
   end
-  $done = json_encode({address: $b.address, session: $session, why: slice($why, 0, 300)})
-  send agentmail agentmail.started body=$done timeout=20
-  if $rc == 0 and $session != nil and $b.old != nil then
-    $close = json_encode({session: $b.old})
+  $got.why = slice($why, 0, 300)
+  if ($got.session != nil or $drop != $b.old) and $drop != nil then
+    $close = json_encode({session: $drop})
     send agent agent.session.close body=$close timeout=20
-    if $rc != 0 then eprint("agentmail: the earlier session " .. $b.old .. " was not closed; it may have ended") end
+    if $rc != 0 then eprint("agentmail: session " .. $drop .. " was not closed; it may have ended") end
   end
+  $S.out["start " .. $b.address] = $got
 end
 on agentmail.starting
-end
-on agentmail.started
-  if not for_operator() then return end
-  $b = body()
-  reply(0, "{}")
-  $S.starting[$b.address] = false
-  if $b.session != nil then
-    take_over($b.address, $b.session)
+  if not is_task() then return end
+  $address = body().address
+  $got = $S.out["start " .. $address]
+  $S.out = delete($S.out, "start " .. $address)
+  $S.starting[$address] = false
+  if $got.session != nil then
+    take_over($address, $got.session)
   else
-    eprint("agentmail: " .. $b.address .. ": no session: " .. to_string($b.why))
-    note("not started", $b.address)
+    eprint("agentmail: " .. $address .. ": no session: " .. $got.why)
+    note("not started", $address)
   end
 end
 
@@ -522,8 +555,20 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     refuse("PAUSED", "this mailbox is paused by its operator")
     return
   end
-  $turn = if $b.chat == nil then nil else filter(keys($a.sent), fn($k) = $a.sent[$k].marks[$b.chat] != nil)[0] end
+  -- Two waits can be open with lines of this chat: the second fires while the turn
+  -- of the first still goes on. Turns run in order, so the oldest is the one now.
+  $turn = nil
+  for each $k in keys($a.sent)
+    $mark = $a.sent[$k].marks[$b.chat ?? ""]
+    if $mark != nil and ($turn == nil or $mark < $a.sent[$turn].marks[$b.chat]) then $turn = $k end
+  end
   $was = if $turn != nil then $a.sent[$turn].by[$b.chat] else nil end
+  if $was != nil and $was.who != $me.who and $S.synced[$me.address] != true then
+    -- Perhaps that turn is over and its event was missed. Not an answer: the tool
+    -- asks again, and by then agentd has said.
+    reply(10, json_encode({message: "one moment"}))
+    return
+  end
   if $was != nil and $was.who != $me.who and ($was.warned == nil or $was.warned == $b.line_id) then
     -- An earlier try of this turn has answered, then failed. The same line again is
     -- the tool asking twice because it had no reply: it gets the same one.

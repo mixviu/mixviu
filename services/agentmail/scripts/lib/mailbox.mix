@@ -65,7 +65,9 @@ fn _unread_in($box, $chat, $position)
     $page = $r[0].lines
     $theirs = concat(filter($page, fn($l) = $l.mine != true), $theirs)
     $row = filter(values($r[1][$CHAT].chats ?? {}), fn($c) = $c.id == $chat)
-    $count = if len($row) > 0 then $row[0].unread ?? 0 else 0 end
+    -- Another chat moved it off this page. The caller asks again.
+    if len($row) == 0 then raise("MAILD", "the chats moved while they were read") end
+    $count = $row[0].unread ?? 0
     if $r[0].more != true or len($page) == 0 or len($theirs) >= $count then return slice($theirs, max(0, len($theirs) - $count)) end
     $before = $page[0].seq
   end
