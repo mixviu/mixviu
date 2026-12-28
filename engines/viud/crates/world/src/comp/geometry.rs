@@ -1031,7 +1031,7 @@ fn usable_around(
         .unwrap_or_default();
     Some((
         output.name(),
-        usable_area(&output, *space.output_geometry(&output)?, reserved),
+        usable_area(&output, space.output_geometry(&output)?, reserved),
     ))
 }
 
