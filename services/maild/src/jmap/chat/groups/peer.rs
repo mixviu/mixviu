@@ -570,12 +570,23 @@ impl Home {
                 &[],
                 false,
                 |db, seq| {
-                    if wire.quiet {
+                    let unread_notified = wire.quiet && db.query_row(&format!(
+                        "SELECT EXISTS(SELECT 1 FROM mail_chat_peer_notifications n
+                        JOIN mail_chat_lines l USING(chat_id,seq)
+                        WHERE n.chat_id=?1 AND {visible} AND NOT EXISTS(
+                            SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?2<>0
+                        ))", visible=crate::mailstore::chat::VISIBLE
+                    ), params![chat.id, Flags::SEEN], |r| r.get::<_,bool>(0)).map_err(sql)?;
+                    if unread_notified {
                         db.execute(
                             "UPDATE mail_chat_pending SET notify=0 WHERE chat_id=?1 AND seq=?2",
                             params![chat.id, seq],
-                        )
-                        .map_err(sql)?;
+                        ).map_err(sql)?;
+                    } else {
+                        db.execute("INSERT INTO mail_chat_peer_notifications
+                            SELECT chat_id,?2 FROM mail_chats WHERE chat_id=?1 AND NOT muted
+                            ON CONFLICT(chat_id) DO UPDATE SET seq=excluded.seq",
+                            params![chat.id,seq]).map_err(sql)?;
                     }
                     Ok(())
                 },

@@ -344,7 +344,7 @@ impl Home {
         sent: &str,
         hash: Option<&str>,
         quiet: bool,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool)> {
         anyhow::ensure!(key == chat.peer_key);
         let rule = self.rule();
         let node = rule.node(domain(key)).unwrap_or_default();
@@ -389,7 +389,7 @@ impl Home {
                 params![id,key,seq,blocked.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql)
         })?;
         let Some(flight) = flight else {
-            return Ok(false);
+            return Ok((false, false));
         };
         checkpoint("flight");
         let reply = match blocked {
@@ -423,6 +423,6 @@ impl Home {
             progress(db,id,seq)
         })?;
         checkpoint("settled");
-        Ok(waiting)
+        Ok((waiting, state == "filed"))
     }
 }

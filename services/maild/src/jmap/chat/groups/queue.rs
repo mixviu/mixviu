@@ -512,7 +512,7 @@ impl Home {
                 if self.park(route) {
                     return Ok(false);
                 }
-                if self.forward(
+                let (waiting, filed) = self.forward(
                     *account,
                     key,
                     &p.chat,
@@ -521,10 +521,11 @@ impl Home {
                     &p.sent,
                     p.hash.as_deref(),
                     quiet,
-                )? {
+                )?;
+                if waiting {
                     return Ok(!self.park(route));
                 }
-                quiet = true;
+                quiet |= filed;
             }
             return Ok(false);
         }

@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS mail_chat_attempts (
     flight INTEGER, tries INTEGER NOT NULL DEFAULT 0, reason TEXT,
     PRIMARY KEY(chat_id,member_key,seq)
 );
+CREATE TABLE IF NOT EXISTS mail_chat_peer_notifications (
+    chat_id TEXT PRIMARY KEY, seq INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS mail_group_waiting
     ON mail_chat_copies(chat_id,member_key,seq) WHERE state='waiting';";
 
@@ -566,8 +569,8 @@ impl SqliteMailStore {
             if !has_start_date(db)?
                 || !db
                     .query_row(
-                        "SELECT count(*)=4 FROM sqlite_schema WHERE type='table' AND name IN
-                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts')",
+                        "SELECT count(*)=5 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
                         [],
                         |r| r.get::<_, bool>(0),
                     )
