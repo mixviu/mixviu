@@ -686,6 +686,8 @@ bad edit can do is a logged revert. Things to know:
   reporting the PROCESS, so a reloaded citizen is not mistaken for a
   crash+restart.
 - **Incoming Bus events wait through candidate preparation and retirement.**
+  The old generation can still reply to requests it admitted before
+  preparation. The replacement starts admitting requests after the swap.
   A candidate's top-level `sleep()` can still dispatch native events. Keep
   its initialisation passive and put work that depends on a Bus handler or
   subscription delivery in `on lifecycle.commit` or a later handler.
@@ -774,7 +776,9 @@ native payload). The sender exposes sticky cancellation by polling or
 awaiting it. On stop or a committed reload, the retiring evaluator stops
 admitting Bus requests and new workers, cancels each worker and dispatches
 native events for up to 5 seconds, with queued terminal records ahead of
-progress. It proceeds as soon as all terminal handlers complete. Workers
+worker progress. Worker records and other native sources alternate first
+poll so a progress flood leaves native timers and child exits dispatchable.
+The drain proceeds as soon as all terminal handlers complete. Workers
 still active at the deadline lose their route to Mix. The 5-second bound
 depends on handlers yielding to the runtime. A handler that never yields
 holds a reload. On SIGTERM or SIGQUIT, the process backstop still forces
