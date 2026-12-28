@@ -381,7 +381,11 @@ mod tests {
 
     #[test]
     fn secret_events_are_public_but_owner_published() {
-        for topic in ["secret.props.changed", "secret.changed", "secret.prompt.done"] {
+        for topic in [
+            "secret.props.changed",
+            "secret.changed",
+            "secret.prompt.done",
+        ] {
             assert_eq!(publisher_owner(topic), Some("secret"));
             assert!(may_subscribe(topic));
             assert!(may_publish(topic, "secret"));
