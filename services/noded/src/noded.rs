@@ -12364,7 +12364,10 @@ pub(crate) mod tests {
         let hybrid = format!("0::/\n{legacy}");
         for (text, reason) in [
             (legacy.as_str(), "cgroup v1 has no unified entry"),
-            (&hybrid, "hybrid cgroup layout puts noded at the unified root"),
+            (
+                &hybrid,
+                "hybrid cgroup layout puts noded at the unified root",
+            ),
         ] {
             let names = super::unit_names::UnitNames::from_cgroups(text);
             assert!(!names.active());
