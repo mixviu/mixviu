@@ -14,6 +14,15 @@ const NOTICE: Duration = Duration::from_secs(8);
 #[derive(Default)]
 struct Links {
     bus: Option<(Arc<bus::SupervisedClient>, tokio::runtime::Handle)>,
+    requests: u64,
+}
+
+/// The outcome of the newest link request that has finished.
+#[derive(Clone, Copy)]
+struct Notice {
+    request: u64,
+    message: &'static str,
+    since: Instant,
 }
 
 pub(super) fn install(ctx: &egui::Context, bus: &Endpoint) {
@@ -29,21 +38,36 @@ fn notice_id() -> egui::Id {
 }
 
 pub(super) fn notice(ctx: &egui::Context) -> &'static str {
-    let shown: Option<(&str, Instant)> = ctx.data(|data| data.get_temp(notice_id()));
-    let Some((message, since)) = shown else {
+    let shown: Option<Notice> = ctx.data(|data| data.get_temp(notice_id()));
+    let Some(shown) = shown else {
         return "";
     };
-    let Some(left) = NOTICE.checked_sub(since.elapsed()) else {
+    let Some(left) = NOTICE.checked_sub(shown.since.elapsed()) else {
         return "";
     };
-    if !message.is_empty() {
+    if !shown.message.is_empty() {
         ctx.request_repaint_after(left);
     }
-    message
+    shown.message
 }
 
-fn show_notice(ctx: &egui::Context, message: &'static str) {
-    ctx.data_mut(|data| data.insert_temp(notice_id(), (message, Instant::now())));
+/// Replies can arrive out of order. A late one must not replace the notice
+/// of a link clicked after it.
+fn show_notice(ctx: &egui::Context, request: u64, message: &'static str) {
+    ctx.data_mut(|data| {
+        let shown: Option<Notice> = data.get_temp(notice_id());
+        if shown.is_none_or(|shown| shown.request <= request) {
+            let since = Instant::now();
+            data.insert_temp(
+                notice_id(),
+                Notice {
+                    request,
+                    message,
+                    since,
+                },
+            );
+        }
+    });
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
@@ -59,8 +83,10 @@ impl egui::Plugin for Links {
             tracing::warn!(scheme, "Ignored link with unsupported scheme");
         });
         for url in urls {
+            self.requests += 1;
+            let request = self.requests;
             let Some((client, runtime)) = &self.bus else {
-                show_notice(ctx, "The app service is unavailable.");
+                show_notice(ctx, request, "The app service is unavailable.");
                 continue;
             };
             let client = client.clone();
@@ -93,7 +119,7 @@ impl egui::Plugin for Links {
                     Ok(Ok(_)) => "The app service refused to open this link.",
                     _ => "The app service did not answer.",
                 };
-                show_notice(&ctx, message);
+                show_notice(&ctx, request, message);
             });
         }
     }
@@ -106,5 +132,58 @@ fn refusal(body: &str) -> &'static str {
         Some("invalid_request") => "This link is invalid.",
         Some("limit") => "The app service has reached its launch limit.",
         _ => "The app service refused to open this link.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_reply_does_not_replace_a_newer_notice() {
+        let ctx = egui::Context::default();
+        assert_eq!(notice(&ctx), "");
+        show_notice(&ctx, 2, "second");
+        for late in ["", "first"] {
+            show_notice(&ctx, 1, late);
+            assert_eq!(notice(&ctx), "second");
+        }
+        show_notice(&ctx, 3, "");
+        assert_eq!(notice(&ctx), "");
+        show_notice(&ctx, 2, "second");
+        assert_eq!(notice(&ctx), "");
+    }
+
+    #[test]
+    fn a_notice_goes_away_by_itself() {
+        let ctx = egui::Context::default();
+        let show = |since| {
+            let shown = Notice {
+                request: 1,
+                message: "shown",
+                since,
+            };
+            ctx.data_mut(|data| data.insert_temp(notice_id(), shown));
+            notice(&ctx)
+        };
+        let now = Instant::now();
+        assert_eq!(show(now), "shown");
+        assert_eq!(show(now.checked_sub(NOTICE).unwrap()), "");
+    }
+
+    #[test]
+    fn each_refusal_has_its_own_text() {
+        for (error, text) in [
+            ("forbidden", "Opening this kind of link is disabled."),
+            ("invalid_request", "This link is invalid."),
+            ("limit", "The app service has reached its launch limit."),
+            ("other", "The app service refused to open this link."),
+        ] {
+            assert_eq!(refusal(&json!({"error": error}).to_string()), text);
+        }
+        assert_eq!(
+            refusal("not json"),
+            "The app service refused to open this link."
+        );
     }
 }

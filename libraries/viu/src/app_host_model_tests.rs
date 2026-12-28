@@ -94,7 +94,14 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     .drop_without_applying_deltas();
     let clicked = frame(vec![click(false)], false, &[]);
     let request = next_open(URL);
-    assert!(clicked.platform_output.commands.is_empty());
+    // The click may also report the text it selected. Only the link is taken.
+    assert!(
+        !clicked
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)))
+    );
     clicked.drop_without_applying_deltas();
     // Remove the pointer so the Markdown hover tooltip cannot appear in
     // the frames used to inspect the host's error line.
@@ -126,9 +133,16 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     );
     assert!(blocked.platform_output.commands.is_empty());
     blocked.drop_without_applying_deltas();
-    let hidden = frame(vec![], true, &[]);
+    // A covered window still sends its link, once. Success clears the refusal.
+    let covered = "https://example.invalid/covered";
+    let hidden = frame(vec![], true, &[covered]);
     assert!(hidden.platform_output.commands.is_empty());
     hidden.drop_without_applying_deltas();
+    next_open(covered).reply.send((0, json!({}))).unwrap();
+    wait(
+        &mut || !check_notice(frame(vec![], false, &[]), REFUSAL),
+        "the refusal stayed after a link opened",
+    );
 
     // Use a different URI so a delayed duplicate of the click or a request
     // from either intervening frame fails the next request's assertion.
