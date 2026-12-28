@@ -189,7 +189,10 @@ impl Home {
                 let db = self.conn()?;
                 let peer = member(&db, "chat_key", pair.peer_key)?.ok_or(Refusal::Recipient)?;
                 let added = resolve(&db, &add)?;
-                if added.iter().any(|p| p.key == actor.key || p.key == peer.key) {
+                if added
+                    .iter()
+                    .any(|p| p.key == actor.key || p.key == peer.key)
+                {
                     return Err(Refusal::InvalidGroup.into());
                 }
                 let mut people = vec![Person::from(&peer)];

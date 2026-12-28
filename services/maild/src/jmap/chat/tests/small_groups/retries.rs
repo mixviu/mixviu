@@ -123,10 +123,16 @@ async fn replay_notifies_the_original_audience() {
     }
 }
 
-async fn until(ready: impl Fn() -> bool) {
+async fn until(f: &Fixture, ready: impl Fn() -> bool) {
     let started = Instant::now();
     while !ready() {
-        assert!(started.elapsed() < Duration::from_secs(90));
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "passes {} timers {} tasks {}",
+            f.store.groups.passes.load(Relaxed),
+            f.store.groups.timers.load(Relaxed),
+            tokio::runtime::Handle::current().metrics().num_alive_tasks()
+        );
         tokio::task::yield_now().await;
     }
 }
@@ -166,8 +172,8 @@ async fn drain_backlog(f: &Fixture, chats: &[Value]) {
     assert_eq!(q.timers.load(Relaxed), 1);
     assert_eq!(metrics.num_alive_tasks(), 1);
     f.update_quota(f.bob, 0);
-    tokio::time::advance(Duration::from_secs(300)).await;
-    until(|| metrics.num_alive_tasks() == 0).await;
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    until(f, || metrics.num_alive_tasks() == 0).await;
     assert_eq!(q.timers.load(Relaxed), 0);
     let reads = q.passes.load(Relaxed);
     tokio::time::advance(Duration::from_secs(600)).await;
@@ -184,19 +190,21 @@ async fn drain_backlog(f: &Fixture, chats: &[Value]) {
 async fn two_hundred_routes_share_one_timer() {
     let (f, chats) = backlog().await;
     let q = &f.store.groups;
+    let metrics = tokio::runtime::Handle::current().metrics();
+    let ten_minutes = tokio::time::Instant::now() + Duration::from_secs(600);
     assert_eq!(q.timers.load(Relaxed), 200);
     for delay in [1, 2, 4, 8, 16, 32, 64, 128, 256] {
         let reads = q.passes.load(Relaxed);
-        tokio::time::advance(Duration::from_secs(delay)).await;
-        until(|| {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        until(&f, || {
             let timers = q.timers.load(Relaxed);
             q.passes.load(Relaxed) == reads + 200
                 && (timers == 200 || (delay == 256 && timers == 1))
-                && tokio::runtime::Handle::current().metrics().num_alive_tasks() == timers
+                && metrics.num_alive_tasks() == timers
         })
         .await;
     }
-    tokio::time::advance(Duration::from_secs(89)).await;
+    tokio::time::sleep_until(ten_minutes).await;
     drain_backlog(&f, &chats).await;
 }
 
@@ -210,9 +218,12 @@ fn two_hundred_routes_restart_in_one_sweep() {
         let q = &f.store.groups;
         for pass in 1..=3 {
             if pass > 1 {
-                tokio::time::advance(Duration::from_secs(300)).await;
+                tokio::time::sleep(Duration::from_secs(300)).await;
             }
-            until(|| q.passes.load(Relaxed) == pass * 200 && q.timers.load(Relaxed) > 0).await;
+            until(&f, || {
+                q.passes.load(Relaxed) == pass * 200 && q.timers.load(Relaxed) > 0
+            })
+            .await;
             assert_eq!(q.timers.load(Relaxed), 1);
         }
         drain_backlog(&f, &chats).await;
@@ -242,7 +253,7 @@ async fn successful_wake_resets_the_next_retry_to_one_second() {
     let q = &f.store.groups;
     let first = failed_add(&f, &id, D).await;
     let (reached, resume) = q.pause_at("before_audience", f.alice);
-    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     reached.await.unwrap();
     resume.send(()).unwrap();
     assert_eq!(f.send(f.alice, first.clone()).await["state"], "waiting");
@@ -254,9 +265,9 @@ async fn successful_wake_resets_the_next_retry_to_one_second() {
     let reads = q.passes.load(Relaxed);
     tokio::time::advance(Duration::from_millis(999)).await;
     assert_eq!(q.passes.load(Relaxed), reads);
-    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     let metrics = tokio::runtime::Handle::current().metrics();
-    until(|| metrics.num_alive_tasks() == 0).await;
+    until(&f, || metrics.num_alive_tasks() == 0).await;
     assert_eq!(q.timers.load(Relaxed), 0);
     assert_eq!(f.history(f.bob, &id).await.len(), 3);
 }
