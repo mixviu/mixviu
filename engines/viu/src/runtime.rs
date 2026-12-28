@@ -201,6 +201,19 @@ struct PanelFit {
     minimum: f32,
 }
 
+/// The names of a `services.registered` list.
+fn roster_of(names: &Value) -> BTreeSet<String> {
+    names
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 struct State {
     bus_connected: Option<bool>,
     bus_outage_warned: bool,
@@ -208,6 +221,9 @@ struct State {
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
+    /// The `new` roster of the last `services.registered` notice that
+    /// carried `reregistered`, or none since a reconnect or a gap.
+    roster: Option<BTreeSet<String>>,
     thumbnails: crate::thumbnails::Shared,
     panel_generation: String,
     panel_revision: u64,
@@ -338,6 +354,7 @@ impl State {
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
             window_previews: false,
+            roster: None,
             thumbnails: Default::default(),
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
                 .expect("random host incarnation token")
@@ -423,6 +440,19 @@ impl State {
         }
     }
 
+    /// A `services.registered` notice. True when the compositor must be read
+    /// again in full.
+    ///
+    /// noded's `reregistered` names the present services that registered
+    /// again since its last notice. A restart inside its cap leaves the
+    /// compositor in both lists, so only the field shows it; with the field
+    /// the compositor is read again only if it arrived or is listed. Arrival
+    /// is judged against the roster the shell itself last applied, never the
+    /// notice's `old`: a subscriber that read mid-burst never saw that state.
+    /// Until a notice follows a reconnect or a gap there is no such roster,
+    /// and `old` stands in: the full resync covered everything. Without the
+    /// field (an older noded), or with a gap, every notice is a resync, as
+    /// before.
     fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
         let registered = body["path"] == "services.registered";
         if registered && let Some(names) = body["new"].as_array() {
@@ -433,9 +463,27 @@ impl State {
                 .as_array()
                 .is_some_and(|names| names.iter().any(|name| name == comp))
         };
-        let was_present = registered && contains(&body["old"]);
         let present = registered && contains(&body["new"]);
-        if present || was_present {
+        let again = if gap || !registered {
+            None
+        } else {
+            body["reregistered"].as_array()
+        };
+        let (was_present, resync) = match again {
+            Some(again) => {
+                let was_present = self.roster.as_ref().is_some_and(|names| names.contains(comp));
+                self.roster = Some(roster_of(&body["new"]));
+                (was_present, present && (!was_present || again.iter().any(|name| name == comp)))
+            }
+            None => {
+                self.forget_roster();
+                let was_present = registered && contains(&body["old"]);
+                (was_present, present || gap)
+            }
+        };
+        // A resync decides previews again; a departure drops them. A listed
+        // restart resyncs, and an unrelated registration touches nothing.
+        if resync || (was_present && !present) {
             self.window_previews = false;
         }
         // A coalesced restart looks like an unrelated registration when the
@@ -444,7 +492,13 @@ impl State {
         if gap || present != was_present {
             self.update_corners(BTreeMap::clear);
         }
-        present || gap
+        resync
+    }
+
+    /// A reconnect or a gap: the full resync covers every present service,
+    /// and the next notice has no roster of the shell's own to judge by.
+    fn forget_roster(&mut self) {
+        self.roster = None;
     }
 
     fn sync_outputs(&mut self, outputs: Value) {
@@ -2449,6 +2503,7 @@ async fn worker_connected(
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
                 // The connection watch can coalesce a disconnect and reconnect.
+                state.lock().unwrap().forget_roster();
                 state.lock().unwrap().update_corners(BTreeMap::clear);
                 pending_scene_deltas.clear();
                 scene_floor = None;
@@ -2734,9 +2789,9 @@ async fn worker_connected(
                 if command.is_topic_delivery() {
                     if command.topic()==Some("noded.props.changed") && command.header("broker_service")==Some("noded") && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            // Names-only native registry hints cannot identify
-                            // which incarnation changed. Re-sync per delivery
-                            // until native discovery carries registration ids.
+                            // A notice that carries `reregistered` says
+                            // which present service registered again; one
+                            // without it (an older noded) is read as before.
                             let gap = body["gap"] == true || command.header("gap")==Some("true");
                             if state.lock().unwrap().registry_changed(&comp, &body, gap) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
