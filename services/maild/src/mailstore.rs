@@ -1820,7 +1820,7 @@ impl SqliteMailStore {
     // Upload expiry reaps only the fresh staging items created by create_blob_ref.
     // Chat filing allocates its own item, and persistent blob aliases have no TTL.
     // Junk/Trash retention uses this wrapper because it can change chat visibility.
-    fn with_mail_tx<R>(
+    pub(crate) fn with_mail_tx<R>(
         &self,
         account: AccountId,
         delivery: bool,

@@ -181,3 +181,94 @@ impl Home {
         Ok(Audience{revision,people})
     }
 }
+
+mod send;
+pub(super) use send::create;
+
+fn sql(e:impl std::fmt::Display)->mds::Error{mds::Error::Other(e.to_string())}
+
+impl Change {
+    fn public(&self,id:&str)->Value {
+        let (kind,people)=match self {
+            Self::Start(add)|Self::Add(add)=>("add",add),
+            Self::Remove(out)=>("remove",out)
+        };
+        json!({(kind):people.iter().map(|p|json!({"id":public_id(id,&p.key),"email":p.email,"name":p.name})).collect::<Vec<_>>()})
+    }
+}
+
+fn progress(db:&Connection,id:&str,seq:i64)->mds::Result<()>{
+    db.execute("UPDATE mail_chat_lines SET state=CASE
+        WHEN EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND state='waiting') THEN 'waiting'
+        WHEN (SELECT copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2)>
+             (SELECT count(*) FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2) THEN 'delivered'
+        ELSE 'failed' END WHERE chat_id=?1 AND seq=?2",params![id,seq]).map_err(sql)?;
+    db.execute("INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,kind) VALUES(?1,?2,3)",params![id,seq]).map_err(sql)?;
+    Ok(())
+}
+
+fn enqueue(db:&Connection,id:&str,seq:i64,to:&Audience)->mds::Result<()>{
+    db.execute("UPDATE mail_chat_line_info SET revision=?3,copies=?4 WHERE chat_id=?1 AND seq=?2",
+        params![id,seq,to.revision,to.people.len() as i64]).map_err(sql)?;
+    for person in &to.people {
+        db.execute("INSERT INTO mail_chat_copies SELECT ?1,?2,?3,
+            CASE WHEN count(*)>=500 THEN 'dropped' ELSE 'waiting' END FROM mail_chat_copies
+            WHERE chat_id=?1 AND member_key=?3 AND state='waiting'",params![id,seq,person.key]).map_err(sql)?;
+    }
+    progress(db,id,seq)
+}
+
+struct Stamp<'a>{
+    sender:&'a Person,
+    sent_id:&'a str,
+    parent:Option<&'a str>,
+    change:Option<&'a Change>,
+    request:Option<&'a str>,
+    revision:Option<i64>,
+}
+
+impl Stamp<'_> {
+    fn write(&self,db:&Connection,id:&str,seq:i64)->mds::Result<()> {
+        db.execute("INSERT INTO mail_chat_line_info(chat_id,seq,sender,sent_id,revision,event,request)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,seq,serde_json::to_string(self.sender).map_err(sql)?,
+            self.sent_id,self.revision,self.change.map(serde_json::to_string).transpose().map_err(sql)?,self.request]).map_err(sql)?;
+        if let Some(parent)=self.parent {
+            db.execute("INSERT OR IGNORE INTO mail_chat_links SELECT ?1,chat_id FROM mail_chats WHERE chat_id=?2",params![id,parent]).map_err(sql)?;
+        }
+        Ok(())
+    }
+}
+
+impl Home {
+    // The send lane covers both the search for an unmade change and its
+    // completion. No accounts lookup runs inside the store transaction.
+    fn complete(&self,account:i32,id:&str)->Result<()> {
+        let pending=self.store.read_chat(account,|db|{
+            db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info
+                WHERE chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
+                .map_err(sql)?.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))
+                .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+        })?;
+        for (seq,sender,line,event) in pending {
+            let actor=serde_json::from_str(&sender)?;
+            let change=serde_json::from_str(&event)?;
+            let result=self.audience(id,&actor,&line,Some(&change),true);
+            let outcome=match result {
+                Ok(to)=>Ok(to),
+                Err(e) if e.is::<Refusal>()=>Err(e.to_string()),
+                Err(e)=>return Err(e),
+            };
+            self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
+                match &outcome {
+                    Ok(to)=>enqueue(tx.tx(),id,seq,to),
+                    Err(reason)=>{
+                        tx.tx().execute("UPDATE mail_chat_line_info SET reason=?3,copies=0 WHERE chat_id=?1 AND seq=?2",
+                            params![id,seq,reason]).map_err(sql)?;
+                        progress(tx.tx(),id,seq)
+                    }
+                }
+            })?;
+        }
+        Ok(())
+    }
+}

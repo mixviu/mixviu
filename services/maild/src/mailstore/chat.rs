@@ -553,7 +553,7 @@ impl SqliteMailStore {
             })
     }
 
-    fn read_chat<T: Default>(
+    pub(crate) fn read_chat<T: Default>(
         &self,
         account: AccountId,
         read: impl FnOnce(&rusqlite::Connection) -> mds::Result<T>,
@@ -727,6 +727,17 @@ impl SqliteMailStore {
         files: &[ChatFile],
         mine: bool,
     ) -> Result<Option<Line>> {
+        self.file_line(account,quota,chat,line_id,message,files,mine,|_,_|Ok(()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn file_line(
+        &self, account: AccountId, quota:u64, chat:&Chat, line_id:&str,
+        message:&EmailImport, files:&[ChatFile], mine:bool,
+        annotate:impl FnOnce(&rusqlite::Connection,i64)->mds::Result<()>,
+    )->Result<Option<Line>> {
+        let group=chat.peer_key.is_empty();
+        let kind=if group {"group"}else{"pair"};
         let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
@@ -734,8 +745,8 @@ impl SqliteMailStore {
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(
-                "SELECT peer_key=?2 AND kind='pair' AND topic=?3 FROM mail_chats WHERE chat_id=?1",
-                params![chat.id, chat.peer_key, chat.topic],
+                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, chat.peer_key, chat.topic,kind],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
             if owner == Some(false) {
@@ -748,7 +759,7 @@ impl SqliteMailStore {
             ).map_err(sql)? {
                 return Ok(Ok(None));
             }
-            if mine && blocked(tx.tx(), &chat.id)? {
+            if mine && !group && blocked(tx.tx(), &chat.id)? {
                 return Ok(Err(Refusal::Blocked));
             }
             let size = self.mds.blob_size(&message.blob)?;
@@ -760,8 +771,8 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at) VALUES (?1,?2,?3,?4)",
-                    params![chat.id, chat.peer_key, chat.topic, message.received_at],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind) VALUES (?1,?2,?3,?4,?5)",
+                    params![chat.id, chat.peer_key, chat.topic, message.received_at,kind],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
@@ -778,6 +789,7 @@ impl SqliteMailStore {
                 params![chat.id, seq, line_id, id, mine, state.as_str()],
             ).map_err(sql)?;
             files::add_line_files(tx.tx(), &chat.id, seq, files)?;
+            annotate(tx.tx(),seq)?;
             Ok(Ok(Some(Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state })))
         })?;
         Ok(result?)
