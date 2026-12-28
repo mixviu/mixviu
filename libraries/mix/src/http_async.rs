@@ -175,9 +175,9 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
 fn take_on_open(
     headers: Option<&Value>,
     opts: Option<&Value>,
-) -> MixResult<(Option<crate::scope::MixFunction>, Option<Value>)> {
+) -> MixResult<(Option<std::rc::Rc<crate::scope::MixFunction>>, Option<Value>)> {
     if let Some(Value::Map(map)) = headers
-        && matches!(map.get("on_open"), Some(Value::Function(_)))
+        && map.contains_key("on_open")
     {
         return Err(MixError::structured(
             "OPTION_INVALID",
@@ -188,10 +188,13 @@ fn take_on_open(
     let Some(Value::Map(map)) = opts else {
         return Ok((None, opts.cloned()));
     };
-    let mut rest = (**map).clone();
-    match rest.shift_remove("on_open") {
+    match map.get("on_open") {
         None => Ok((None, opts.cloned())),
-        Some(Value::Function(f)) => Ok((Some(f), Some(Value::map(rest)))),
+        Some(Value::Function(f)) => {
+            let mut rest = (**map).clone();
+            rest.shift_remove("on_open");
+            Ok((Some(f.clone()), Some(Value::map(rest))))
+        }
         Some(other) => Err(MixError::structured(
             "OPTION_INVALID",
             format!(
@@ -226,7 +229,7 @@ pub(crate) fn stream(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
             &headers,
             opts,
             Some(&callback),
-            on_open.as_ref(),
+            on_open.as_deref(),
         )
         .await
     })
@@ -576,6 +579,11 @@ async fn perform(
         }
         map.insert("headers".into(), Value::map(response_headers));
         if let Some(on_open) = on_open {
+            // The headers can win against an interrupt or the deadline.
+            if let Some((code, error)) = stop_reason(&flag, deadline) {
+                failure(&mut map, code, error);
+                return Ok(());
+            }
             let opened = indexmap::IndexMap::from(
                 ["status", "headers", "final_url"].map(|key| (key.into(), map[key].clone())),
             );

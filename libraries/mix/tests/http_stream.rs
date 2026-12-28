@@ -386,6 +386,13 @@ async fn cancellation_drops_a_blocked_response() {
     join(task).await;
 }
 
+async fn run_soon(source: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(5), run(source))
+        .await
+        .expect("the call must not wait for a line")
+        .unwrap()
+}
+
 #[tokio::test]
 async fn on_open_runs_once_before_the_first_line() {
     let (seen, first_line) = std::sync::mpsc::channel();
@@ -401,7 +408,7 @@ async fn on_open_runs_once_before_the_first_line() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     seen.send(listener).unwrap();
-    let output = run(&format!(
+    let output = run_soon(&format!(
         r#"
         $r = http_stream("GET", "{url}", fn($line) print($line) end, nil, nil, {{on_open: fn($o)
           print("open " .. $o.status .. " " .. $o.headers["content-type"][0])
@@ -410,8 +417,7 @@ async fn on_open_runs_once_before_the_first_line() {
         print($r.stopped)
     "#
     ))
-    .await
-    .unwrap();
+    .await;
     join(task).await;
     assert_eq!(output, "open 200 text/event-stream\ndata: one\nfalse\n");
 }
@@ -423,7 +429,7 @@ async fn on_open_can_stop_and_is_checked() {
         let mut byte = [0];
         assert_eq!(socket.read(&mut byte).unwrap(), 0);
     });
-    let output = run(&format!(
+    let output = run_soon(&format!(
         r#"
         $r = http_stream("GET", "{url}", fn($line) print($line) end, nil, nil, {{on_open: fn($o) = false}})
         print($r.status .. " " .. $r.stopped)
@@ -431,8 +437,7 @@ async fn on_open_can_stop_and_is_checked() {
         print($r.status)
     "#
     ))
-    .await
-    .unwrap();
+    .await;
     join(task).await;
     assert_eq!(output, "200 true\n0\n");
     for (call, why) in [
@@ -445,8 +450,8 @@ async fn on_open_can_stop_and_is_checked() {
             "belongs in opts",
         ),
         (
-            "http_get(\"http://127.0.0.1:1/\", {on_open: fn($o) = true, timeout: 1})",
-            "on_open",
+            "http_get(\"http://127.0.0.1:1/\", nil, {on_open: fn($o) = true, timeout: 1})",
+            "unknown opt \"on_open\"",
         ),
     ] {
         let error = run(call).await.unwrap_err().to_string();
@@ -490,6 +495,11 @@ async fn network_and_conditional_ca_file_capabilities_are_gated_before_io() {
             "$r = http_stream(\"GET\", \"http://127.0.0.1:1/\", fn($line) = true)",
             vec![],
             "http_stream requires Network capability",
+        ),
+        (
+            "$r = http_stream(\"GET\", \"http://127.0.0.1:1/\", fn($line) = true, nil, nil, {ca_file: \"absent.pem\", on_open: fn($o) = true})",
+            vec![mix::CapabilityClass::Network],
+            "FsRead capability not allowed",
         ),
         (
             "$r = http_stream(\"GET\", \"http://127.0.0.1:1/\", fn($line) = true, nil, nil, {ca_file: \"absent.pem\"})",
