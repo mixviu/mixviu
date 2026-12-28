@@ -59,6 +59,7 @@ fn counted($prefix)
 end
 -- {comp, noded, tray, apps} requests since the last look.
 fn traffic()
+  global $requests
   $out = {comp: counted("comp "), noded: counted("noded "), tray: counted("tray "), apps: counted("apps ")}
   $requests = []
   return $out
@@ -71,7 +72,7 @@ end
 -- $props: the shipped props.changed handler. $refresh: refresh_registry.
 -- $notice: the handler with a noded delivery built from its arguments.
 fn registry_cases($props, $refresh, $notice, $embedded)
-  global $embed
+  global $embed, $requests
   $embed = $embedded
   -- A roster read: one watch, one read, then every present service again.
   $refresh()
