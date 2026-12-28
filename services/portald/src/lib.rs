@@ -13,6 +13,8 @@ pub mod notifications;
 pub mod openuri;
 pub mod portal;
 pub mod screencast;
+#[cfg(test)]
+mod secrets_crypto;
 pub mod service;
 pub mod status;
 

@@ -40,6 +40,11 @@ buildinfo.workspace = true
 futures-util.workspace = true
 glob.workspace = true
 libc.workspace = true
+aes = { version = "=0.9.2", features = ["zeroize"] }
+cbc = { version = "=0.2.1", features = ["zeroize"] }
+crypto-bigint = { version = "=0.7.12", default-features = false, features = ["zeroize"] }
+ring = "0.17.14"
+zeroize.workspace = true
 # ScreenCast. The Wayland client crates are pinned to the versions already in
 # Cargo.lock (winit and viud testkit use the same ones). pipewire links the
 # system libpipewire-0.3; v0_3_34 is for pw_stream_trigger_process.
