@@ -175,7 +175,7 @@ end
 -- The first one waits no more. The next is tried now, and until then nobody knows why it would wait.
 fn first_over($p,$seq)
   $stuck=($p.meta ?? {}).stuck
-  if $stuck!=nil and $stuck.seq<$seq then return $p end
+  if $stuck!=nil and $shape.waits($stuck) and $stuck.seq<$seq then return $p end
   $mine=filter($p.lines,fn($line)=$line.mine and $shape.waits($line))
   if any($mine,fn($line)=$line.seq<$seq) then return $p end
   if not any($mine,fn($line)=$line.seq==$seq) and ($stuck==nil or $stuck.seq!=$seq or not $shape.waits($stuck)) then return $p end
