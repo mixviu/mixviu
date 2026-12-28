@@ -6960,7 +6960,7 @@ impl Evaluator {
                 .handlers
                 .iter()
                 .filter(|(name, entries)| {
-                    !entries.is_empty() && !(serving && is_native_worker_event(name))
+                    !(entries.is_empty() || serving && is_native_worker_event(name))
                 })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();

@@ -2255,9 +2255,6 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 Ok(_) => {
                     #[cfg(feature = "service-builtins")]
                     eval.drain_native_workers().await;
-                    // The candidate's init completed: it is a committed
-                    // generation from here, never a candidate again.
-                    new_eval.set_reload_candidate(false);
                     // Old evaluator's in-flight Class C work is drained with
                     // synth replies BEFORE it drops — the connection is live,
                     // so a stranded caller gets a terminal reply, not silence.
@@ -2271,6 +2268,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                         stats_io::flush_batch(stats);
                     }
                     eval = new_eval;
+                    eval.set_reload_candidate(false);
                     // Bump the shared identity ONLY here, once the swap has
                     // committed — so a caller polling lifecycle.generation
                     // sees it advance exactly once per live swap, never on a

@@ -1852,6 +1852,8 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         let registry = NativeEvents {
+            #[cfg(feature = "native-workers")]
+            workers: None,
             #[cfg(target_os = "linux")]
             uevent_senders: BTreeMap::new(),
             timers: BTreeMap::new(),
