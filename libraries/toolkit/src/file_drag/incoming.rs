@@ -252,6 +252,14 @@ fn receive(
 }
 
 #[test]
+fn decoded_controls_refuse_the_whole_offer() {
+    for escape in ["%0A","%0D","%09","%7F"] {
+        assert!(paths(format!("file:///good\nfile:///bad{escape}name").as_bytes()).is_none());
+    }
+    assert_eq!(paths(b"file:///a\nfile:///a").unwrap(),["/a","/a"]);
+}
+
+#[test]
 fn uri_list_is_bounded_and_local() {
     assert_eq!(
         paths(b"# comment\r\nfile:///a%20b\r\nfile://localhost/c%23\n").unwrap(),
