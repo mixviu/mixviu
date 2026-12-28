@@ -227,19 +227,27 @@ async fn idle_minute() -> Result<()> {
 async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
     let (a, mut b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
-    b.start("peer-before-file").await?;
+    b.start("peer-filed").await?;
     let held = start(B, "held");
-    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-before-file"));
+    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-filed"));
     paused?;
     assert_eq!(result?["state"], "waiting");
-    // Another person's line does not wait for the held filing.
+    // Another person's line is filed while the first is held after its filing.
     let other = a.send("c", &start("d@beta.example.com", "meanwhile")).await?;
-    assert_eq!(other["state"], "delivered");
+    let chat = other["chatId"].clone();
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines = b.api("d", "Chat/lines", json!({"chatId":&chat})).await?;
+        if lines["lines"].as_array().unwrap().len() == 1 {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < until, "the other line waited for the held one");
+        sleep(Duration::from_millis(50)).await;
+    }
     b.start("").await?;
-    a.send("a", &held).await?;
     a.drained().await?;
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
-    assert_eq!(b.lines("d", &other["chatId"]).await?[0]["text"], "meanwhile");
+    assert_eq!(b.lines("d", &chat).await?[0]["text"], "meanwhile");
     Ok(())
 }
 
