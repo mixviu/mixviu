@@ -3371,7 +3371,8 @@ fn boot_context($s)
     -- but never reuse a proof across dirty or unidentified host builds.
     for $host in $s.io.rpc("noded", "noded.list", {})
       if $host.name != $s.host then continue end
-      if $host.git_dirty != false or not re_match($host.git_sha ?? "", "^[0-9a-f]{7,64}$") or len($host.build_time ?? "") == 0 then return nil end
+      -- An unstamped debug build (all zeros) says nothing about its code.
+      if re_match($host.git_sha ?? "", "^0+$") or $host.git_dirty != false or not re_match($host.git_sha ?? "", "^[0-9a-f]{7,64}$") or len($host.build_time ?? "") == 0 then return nil end
       return hash_sha256(json_encode(["v4", $theme, mix_version(), $exe.dev, $exe.ino,
         $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s),
         $host.name, $host.binary, $host.version, $host.git_sha, $host.build_time]))

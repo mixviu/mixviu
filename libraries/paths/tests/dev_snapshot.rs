@@ -218,7 +218,12 @@ fn main() {{
     }
     // Nothing but the commit format is wrong in the named entry. Assert
     // the parser reason so an eventual authorisation mismatch cannot pass.
-    for malformed in [DEV[..39].to_owned(), DEV.to_uppercase(), "g".repeat(40)] {
+    for malformed in [
+        DEV[..39].to_owned(),
+        DEV.to_uppercase(),
+        "g".repeat(40),
+        "0".repeat(40),
+    ] {
         for (source, reason) in [
             (
                 valid.replace(DEV, &malformed),

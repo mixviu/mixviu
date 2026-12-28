@@ -73,8 +73,10 @@ pub(super) fn accepts(
     Ok(true)
 }
 
+/// A full commit. The null id of an unstamped debug build names nothing.
 fn commit(s: &str) -> bool {
     s.len() == 40
+        && s.bytes().any(|b| b != b'0')
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
