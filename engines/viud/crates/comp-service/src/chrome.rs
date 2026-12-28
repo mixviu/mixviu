@@ -453,11 +453,16 @@ pub(crate) async fn run(
                         if let Ok(body) = serde_json::from_str::<Value>(&event.body) {
                             let gap = body["gap"] == true || event.header("gap") == Some("true");
                             let registered = body["path"] == "services.registered";
+                            // Only this connection's notice carries a roster to
+                            // believe: one queued before a reconnect may be older
+                            // than the read that followed it.
+                            let again = roster(&body["reregistered"])
+                                .filter(|_| generation == Some(event.generation));
                             // noded that sends `reregistered` says itself which
                             // names registered again, so a new target need not
                             // read the registry.
                             if registered && !gap {
-                                noticed = body["reregistered"].is_array();
+                                noticed = again.is_some();
                             }
                             // With the field, no gap and no read owed, the
                             // roster is the notice's `new` and noded is asked
@@ -469,17 +474,13 @@ pub(crate) async fn run(
                             // stays as the last read left it, so the next full
                             // read still sees a restart the notice named.
                             let applied = (!gap && !registry_dirty && registered)
-                                .then(|| body["reregistered"].as_array())
+                                .then_some(again)
                                 .flatten()
                                 .and_then(|again| roster(&body["new"]).map(|names| (names, again)));
                             if let Some((names, again)) = applied {
                                 let targets = TARGETS.lock().unwrap().clone();
                                 for target in targets.iter().filter(|name| names.contains(*name)) {
-                                    if again
-                                        .iter()
-                                        .any(|name| name.as_str() == Some(target.as_str()))
-                                        || !services.contains(target)
-                                    {
+                                    if again.contains(target) || !services.contains(target) {
                                         bars_dirty.insert(target.clone());
                                         presentation_retry = None;
                                         presentation_delay = std::time::Duration::from_secs(1);
