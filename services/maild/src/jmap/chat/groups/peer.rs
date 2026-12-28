@@ -548,6 +548,7 @@ impl Home {
             return Ok(reject("topic"));
         }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
+        let too_many = || result("later", "rate");
         let allowed = self.policy(&format!("@{host}"), &wire.from.email)?;
         let now = now_ms();
         let _people = self.store.groups.peers.people.lock().unwrap();
@@ -563,7 +564,7 @@ impl Home {
                 |r| r.get::<_, i64>(0),
             )? >= 60
             {
-                return Ok(result("later", "rate"));
+                return Ok(too_many());
             }
             db.execute(
                 "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
@@ -573,13 +574,17 @@ impl Home {
             if !allowed {
                 return Ok(result("later", "notAllowed"));
             }
-            // Too many people from there: only a line that is here already counts.
+            // Too many people from there: a line that is here already is
+            // confirmed, and any other gets one answer, whoever it is for.
             let full = match check_person(&db, &wire.from)? {
                 Ok(()) => false,
                 Err("rate") => true,
                 Err(code) => return Ok(reject(code)),
             };
             let Some(m) = member(&db, "chat_key", key)? else {
+                if full {
+                    return Ok(too_many());
+                }
                 let gone=db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys WHERE chat_key=?1 AND domain=?2)",
                     params![key,domain(to)],|r|r.get::<_,bool>(0))?;
                 return Ok(if gone {
@@ -591,7 +596,7 @@ impl Home {
             (m, full)
         };
         if full_key(key, &target.address) != to {
-            return Ok(reject("target"));
+            return Ok(if full { too_many() } else { reject("target") });
         }
         let chat = Chat {
             id: id.to_string(),
@@ -610,7 +615,7 @@ impl Home {
             return Ok(filed);
         }
         if full {
-            return Ok(result("later", "rate"));
+            return Ok(too_many());
         }
         if let Some(existing) = self.store.chat(target.account, &chat.id)?
             && (existing.peer_key != chat.peer_key || existing.topic != chat.topic)
