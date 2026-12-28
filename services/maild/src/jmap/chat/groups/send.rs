@@ -214,7 +214,7 @@ impl Home {
                     .ok_or(Refusal::Recipient)?;
                 // Earlier lines go on their way even if this one is refused.
                 for key in self.routes_in_lane(account, &id)? {
-                    drop(self.start((account, id.clone(), key)));
+                    self.signal((account, id.clone(), key), None);
                 }
                 let db = self.conn()?;
                 if changing {

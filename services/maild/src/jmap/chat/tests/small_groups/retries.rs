@@ -318,3 +318,33 @@ async fn refused_send_still_carries_an_earlier_change() {
     assert_eq!(q.timers.load(Relaxed), 0);
     both_have(&f, &id, 2).await;
 }
+
+#[tokio::test]
+async fn refused_send_keeps_a_waiting_routes_delay() {
+    let f = Fixture::new().await;
+    create_account(&f.db, C);
+    let mut start = first(&[BOB]);
+    start["parentId"] = filled(&f).await;
+    tokio::time::pause();
+    let q = &f.store.groups;
+    let id = f.send(f.alice, start).await["chatId"].clone();
+    let reads = q.passes.load(Relaxed);
+    let tried = |times| {
+        let q = &f.store.groups;
+        until(&f, move || {
+            q.passes.load(Relaxed) == reads + times && q.timers.load(Relaxed) == 1
+        })
+    };
+    for (times, delay) in [(1, 1), (2, 2)] {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        tried(times).await;
+    }
+    f.update_quota(f.alice, 1);
+    let refused = f.refuse(f.alice, say(&id, "full")).await;
+    assert_eq!(refused["type"], "overQuota");
+    tried(3).await;
+    tokio::time::sleep(Duration::from_millis(3999)).await;
+    tried(3).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tried(4).await;
+}

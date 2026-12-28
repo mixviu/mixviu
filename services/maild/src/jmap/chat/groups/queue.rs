@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 type Route = (i32, String, String);
-// None is a sweep's nudge: look again, but keep the delay, or sweeps
-// would hold a route in its own task.
+// None is a nudge: look again, but keep the delay. Otherwise sweeps would
+// hold a route in its own task, and refused sends would reset its delay.
 type Done = Option<oneshot::Sender<()>>;
 const SWEEP_SECONDS: u64 = 300;
 
@@ -255,6 +255,11 @@ impl Home {
 
     pub(super) fn start(&self, route: Route) -> oneshot::Receiver<()> {
         let (done, wait) = oneshot::channel();
+        self.signal(route, Some(done));
+        wait
+    }
+
+    pub(super) fn signal(&self, route: Route, done: Done) {
         let mut active = self
             .store
             .groups
@@ -267,8 +272,7 @@ impl Home {
             tokio::spawn(async move { home.run(route, rx).await });
             sender
         });
-        let _ = sender.send(Some(done));
-        wait
+        let _ = sender.send(done);
     }
 
     fn start_sweep(&self, account: i32, initial: Option<Vec<String>>) {
@@ -283,6 +287,7 @@ impl Home {
         }
     }
 
+    // Its last timer may outlive the last waiting copy: one read, once.
     async fn sweep(self, account: i32, mut initial: Option<Vec<String>>) {
         let queues = &self.store.groups;
         loop {
