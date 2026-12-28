@@ -2,7 +2,14 @@
 use crate::native_bus::Endpoint;
 use eframe::egui;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long a notice stays in the window.
+const NOTICE: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 struct Links {
@@ -22,11 +29,21 @@ fn notice_id() -> egui::Id {
 }
 
 pub(super) fn notice(ctx: &egui::Context) -> &'static str {
-    ctx.data(|data| data.get_temp(notice_id()).unwrap_or_default())
+    let shown: Option<(&str, Instant)> = ctx.data(|data| data.get_temp(notice_id()));
+    let Some((message, since)) = shown else {
+        return "";
+    };
+    let Some(left) = NOTICE.checked_sub(since.elapsed()) else {
+        return "";
+    };
+    if !message.is_empty() {
+        ctx.request_repaint_after(left);
+    }
+    message
 }
 
 fn show_notice(ctx: &egui::Context, message: &'static str) {
-    ctx.data_mut(|data| data.insert_temp(notice_id(), message));
+    ctx.data_mut(|data| data.insert_temp(notice_id(), (message, Instant::now())));
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
@@ -49,7 +66,11 @@ impl egui::Plugin for Links {
             let client = client.clone();
             let ctx = ctx.clone();
             runtime.spawn(async move {
-                let payload = json!({"uri": url.trim()}).to_string();
+                let url = url.trim();
+                let mail = url
+                    .get(..7)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("mailto:"));
+                let payload = json!({"uri": url}).to_string();
                 let reply = tokio::time::timeout(
                     Duration::from_secs(3),
                     client.call_with_headers_raw_within(
@@ -65,6 +86,7 @@ impl egui::Plugin for Links {
                 // display fixed messages selected by the service's status.
                 let message = match reply {
                     Ok(Ok((0, _, _))) => "",
+                    Ok(Ok((14, _, _))) if mail => "No app is set up to open mail links.",
                     Ok(Ok((14, _, _))) => "No app is set up to open web links.",
                     Ok(Ok((11, _, _))) => "The app for this link could not start.",
                     Ok(Ok((10, body, _))) => refusal(&body),
