@@ -47,6 +47,10 @@ impl Rule {
             "invalid mail suffix"
         );
         ensure!(
+            rule.neighbours.is_empty() || !rule.suffix.is_empty(),
+            "neighbours need the mail suffix"
+        );
+        ensure!(
             rule.chat_group.len() <= 32
                 && rule.chat_group.bytes().all(|b| b.is_ascii_lowercase()
                     || b.is_ascii_digit()
