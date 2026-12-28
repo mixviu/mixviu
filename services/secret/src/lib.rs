@@ -6,6 +6,11 @@ mod crypto;
 mod disk;
 mod format;
 mod store;
+mod access;
+mod bus_loop;
+mod history;
+mod items;
+mod service;
 pub use store::Store;
 use std::process::ExitCode;
 pub const COMPONENT_VERSION:&str=env!("CARGO_PKG_VERSION");
@@ -23,7 +28,10 @@ fn harden()->Result<()>{
 }
 pub fn main()->ExitCode{
     if harden().is_err(){return ExitCode::FAILURE}
-    ExitCode::FAILURE
+    match bus_loop::run(){
+        Ok(())=>ExitCode::SUCCESS,
+        Err(_)=>{eprintln!("secret: cannot start or continue safely");ExitCode::FAILURE}
+    }
 }
 #[cfg(test)]
 mod tests;
