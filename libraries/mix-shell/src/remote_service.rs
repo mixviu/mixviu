@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, mpsc,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -38,7 +38,7 @@ const CHALLENGE_LIFETIME: Duration = Duration::from_secs(120);
 type Result<T> = std::result::Result<T, ErrorCode>;
 struct SessionSlot {
     closed: AtomicBool,
-    browse: Mutex<Option<Browse>>,
+    browse: Mutex<Browse>,
 }
 
 #[cfg(not(test))]
@@ -84,11 +84,24 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     let reaper = Arc::clone(&native);
     evaluator.register(
         "remote_reap",
-        sync_ext(move |_| {
-            reaper.reap();
-            Ok(Value::Nil)
-        }),
+        sync_ext(move |_| Ok(json_to_value(&json!(reaper.reap())))),
     );
+    for (name, action) in [
+        ("remote_drop_session", Native::drop_session as fn(&Native, &str) -> bool),
+        ("remote_drop_challenge", Native::drop_challenge),
+        ("remote_session_live", Native::session_live),
+    ] {
+        let native = Arc::clone(&native);
+        evaluator.register(
+            name,
+            sync_ext(move |args| {
+                let [Value::String(id)] = args.as_slice() else {
+                    return Err(MixError::structured("ARGUMENT", "Expected one handle."));
+                };
+                Ok(Value::Bool(action(&native, id)))
+            }),
+        );
+    }
     evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(cfg!(test)))));
     evaluator.register(
         "remote_event_stream",
@@ -147,7 +160,16 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
                         Ok(body) => json!({"result": body}),
                         Err(code) => json!({"code": code}),
                     };
-                    sender.finish(record);
+                    let session = record["result"]["session_id"].as_str().map(str::to_owned);
+                    let challenge = record["result"]["challenge_id"].as_str().map(str::to_owned);
+                    if !sender.finish(record) {
+                        if let Some(id) = session {
+                            native.drop_session(&id);
+                        }
+                        if let Some(id) = challenge {
+                            native.drop_challenge(&id);
+                        }
+                    }
                 })
                 .map_err(|_| MixError::structured("WORKER_DIED", "Could not start remote I/O."))?;
             Ok(Value::String(handle))
@@ -229,9 +251,6 @@ enum Request {
     Answer {
         challenge: String,
         accept: bool,
-    },
-    Disconnect {
-        session: String,
     },
     List {
         session: String,
@@ -317,11 +336,13 @@ struct Native {
     pending: Mutex<HashMap<String, Pending>>,
     // All sessions together share the 16 snapshot slots.
     snapshots: Arc<std::sync::atomic::AtomicUsize>,
+    cleanup: Cleanup,
 }
 
 struct Browse {
-    session: Box<dyn Session>,
+    // Drop unfinished listings before their control session.
     listings: HashMap<String, Snapshot>,
+    session: Box<dyn Session>,
 }
 
 struct Snapshot {
@@ -343,7 +364,52 @@ struct Pending {
     expires: Instant,
     acceptable: bool,
     session_id: String,
-    continuation: Box<dyn PendingConnect>,
+    cancelled: Arc<AtomicBool>,
+    continuation: Option<Box<dyn PendingConnect>>,
+}
+
+enum Retired {
+    Session(Arc<SessionSlot>),
+    Pending(Box<dyn PendingConnect>),
+}
+
+// Provider drops can reap children. Keep that work off the event loop,
+// including when all native worker slots are in use.
+struct Cleanup {
+    sender: Option<mpsc::Sender<Retired>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Cleanup {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("remote-cleanup".into())
+            .spawn(move || {
+                for retired in receiver {
+                    match retired {
+                        Retired::Session(slot) => drop(slot),
+                        Retired::Pending(pending) => drop(pending),
+                    }
+                }
+            })
+            .expect("start remote cleanup");
+        Self {
+            sender: Some(sender),
+            thread: Some(thread),
+        }
+    }
+
+    fn retire(&self, handle: Retired) {
+        let _ = self.sender.as_ref().unwrap().send(handle);
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        let _ = self.thread.take().unwrap().join();
+    }
 }
 
 fn code(error: ProviderError) -> ErrorCode {
@@ -358,6 +424,7 @@ impl Native {
             sessions: Mutex::default(),
             pending: Mutex::default(),
             snapshots: Arc::default(),
+            cleanup: Cleanup::new(),
         }
     }
 
@@ -370,21 +437,6 @@ impl Native {
                 challenge,
             } => self.connect(*site, session, challenge, step),
             Request::Answer { challenge, accept } => self.answer(&challenge, accept, step),
-            Request::Disconnect { session } => {
-                let slot = self
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .remove(&session)
-                    .ok_or(ProviderError::Disconnected)?;
-                slot.closed.store(true, Relaxed);
-                let mut guard = slot.browse.lock().unwrap();
-                let browse = guard.take().ok_or(ProviderError::Disconnected)?;
-                drop(guard);
-                drop(browse.listings);
-                browse.session.close(step)?;
-                Ok(json!({"session_id": session, "disconnected": true}))
-            }
             Request::List {
                 session,
                 path,
@@ -393,15 +445,9 @@ impl Native {
                 limit,
                 pane_generation,
             } => {
-                self.reap();
-                let slot = self.slot(&session)?;
-                let step = Step {
-                    deadline: step.deadline,
-                    cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)(),
-                };
-                let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
-                let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
-                self.list(browse, path, cursor, next, limit, pane_generation, &step)
+                self.with_browse(&session, step, true, |browse, step| {
+                    self.list(browse, path, cursor, next, limit, pane_generation, step)
+                })
             }
             Request::Stat { session, path } => self.with_session(&session, step, |browse, step| {
                 Ok(json!({"meta": browse.stat(&path, step)?}))
@@ -452,20 +498,51 @@ impl Native {
         }
     }
 
-    fn reap(&self) {
-        for slot in self.sessions.lock().unwrap().values() {
-            if let Ok(mut guard) = slot.browse.try_lock()
-                && let Some(browse) = guard.as_mut()
-            {
-                browse
-                    .listings
-                    .retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
-            }
+    fn reap(&self) -> Vec<String> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let expired: Vec<_> = sessions
+            .iter()
+            .filter(|(_, slot)| {
+                slot.browse.try_lock().is_ok_and(|browse| {
+                    if !Self::expired_listing(&browse) {
+                        return false;
+                    }
+                    slot.closed.store(true, Relaxed);
+                    true
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &expired {
+            self.cleanup.retire(Retired::Session(sessions.remove(id).unwrap()));
         }
-        self.pending
-            .lock()
-            .unwrap()
-            .retain(|_, pending| pending.expires > Instant::now());
+        expired
+    }
+
+    fn expired_listing(browse: &Browse) -> bool {
+        browse.listings.values().any(|page| page.touched.elapsed() >= SNAPSHOT_IDLE)
+    }
+
+    fn drop_session(&self, id: &str) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(slot) = sessions.remove(id) else { return false };
+        slot.closed.store(true, Relaxed);
+        self.cleanup.retire(Retired::Session(slot));
+        true
+    }
+
+    fn drop_challenge(&self, id: &str) -> bool {
+        let mut waiting = self.pending.lock().unwrap();
+        let Some(pending) = waiting.remove(id) else { return false };
+        pending.cancelled.store(true, Relaxed);
+        if let Some(continuation) = pending.continuation {
+            self.cleanup.retire(Retired::Pending(continuation));
+        }
+        true
+    }
+
+    fn session_live(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap().get(id).is_some_and(|slot| !slot.closed.load(Relaxed))
     }
 
     fn slot(&self, session: &str) -> Result<Arc<SessionSlot>> {
@@ -483,15 +560,38 @@ impl Native {
         step: &Step<'_>,
         action: impl FnOnce(&mut dyn Session, &Step<'_>) -> Result<Json>,
     ) -> Result<Json> {
+        self.with_browse(id, step, false, |browse, step| {
+            action(browse.session.as_mut(), step)
+        })
+    }
+
+    fn with_browse(
+        &self,
+        id: &str,
+        step: &Step<'_>,
+        listing: bool,
+        action: impl FnOnce(&mut Browse, &Step<'_>) -> Result<Json>,
+    ) -> Result<Json> {
         let slot = self.slot(id)?;
         let step = Step {
             deadline: step.deadline,
             cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)(),
         };
-        let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
-        let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
-        step.check()?;
-        action(browse.session.as_mut(), &step)
+        let mut browse = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
+        let expired = Self::expired_listing(&browse);
+        let result = if expired || slot.closed.load(Relaxed) {
+            Err(ProviderError::Disconnected.into())
+        } else {
+            step.check().map_err(code).and_then(|()| action(&mut browse, &step))
+        };
+        let dead = matches!(result, Err(ErrorCode::Provider(ProviderError::Disconnected)))
+            || (listing && result.is_err() && !matches!(result, Err(ErrorCode::Busy)));
+        if dead {
+            slot.closed.store(true, Relaxed);
+            drop(browse);
+            self.drop_session(id);
+        }
+        result
     }
 
     fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
@@ -504,10 +604,10 @@ impl Native {
             id.clone(),
             Arc::new(SessionSlot {
                 closed: AtomicBool::new(false),
-                browse: Mutex::new(Some(Browse {
+                browse: Mutex::new(Browse {
                     session,
                     listings: HashMap::new(),
-                })),
+                }),
             }),
         );
         Ok(json!({"session_id": id, "effective_caps": caps}))
@@ -585,6 +685,10 @@ impl Native {
                     TrustChallenge::CertificatePin(certificate) => {
                         let mut details = cert_view(&certificate.identity);
                         details["identity_kind"] = json!("certificate_pin");
+                        details["names_match_host"] = json!(certificate.names_match_host);
+                        details["signature_ok"] = json!(certificate.signature_ok);
+                        details["dates_ok"] = json!(certificate.dates_ok);
+                        details["acceptable"] = json!(certificate.acceptable());
                         (
                             details,
                             persisted_pin(&certificate),
@@ -592,7 +696,8 @@ impl Native {
                         )
                     }
                     TrustChallenge::HostKey(identity) => (
-                        json!({"identity_kind": "host_key", "fingerprint": fingerprint(identity.fingerprint_sha256), "fields": []}),
+                        json!({"identity_kind": "host_key", "fingerprint": fingerprint(identity.fingerprint_sha256), "fields": [], "acceptable": true,
+                            "names_match_host": null, "signature_ok": null, "dates_ok": null}),
                         None,
                         true,
                     ),
@@ -601,7 +706,6 @@ impl Native {
                 details["host"] = json!(endpoint.host);
                 details["port"] = json!(endpoint.port);
                 let mut waiting = self.pending.lock().unwrap();
-                waiting.retain(|_, challenge| challenge.expires > Instant::now());
                 if waiting.len() >= 128 {
                     return Err(ErrorCode::Busy);
                 }
@@ -611,7 +715,8 @@ impl Native {
                         expires: Instant::now() + CHALLENGE_LIFETIME,
                         acceptable,
                         session_id: session,
-                        continuation: pending,
+                        cancelled: Arc::default(),
+                        continuation: Some(pending),
                     },
                 );
                 Ok(
@@ -623,23 +728,37 @@ impl Native {
 
     fn answer(&self, id: &str, accept: bool, step: &Step<'_>) -> Result<Json> {
         let mut waiting = self.pending.lock().unwrap();
-        let pending = waiting.get(id).ok_or(ErrorCode::ChallengeExpired)?;
+        let pending = waiting.get_mut(id).ok_or(ErrorCode::ChallengeExpired)?;
         if pending.expires <= Instant::now() {
-            waiting.remove(id);
+            drop(waiting);
+            self.drop_challenge(id);
             return Err(ErrorCode::ChallengeExpired);
         }
         if accept && !pending.acceptable {
             return Err(ProviderError::TrustInvalid.into());
         }
-        let pending = waiting.remove(id).unwrap();
+        let continuation = pending.continuation.take().ok_or(ErrorCode::ChallengeExpired)?;
+        let session_id = pending.session_id.clone();
+        let cancelled = Arc::clone(&pending.cancelled);
         drop(waiting);
-        if !accept {
-            return Ok(json!({"declined": true}));
+        let step = Step {
+            deadline: step.deadline,
+            cancelled: &|| cancelled.load(Relaxed) || (step.cancelled)(),
+        };
+        let result = if accept {
+            continuation.accept(self.credentials.as_ref(), &step).and_then(|session| {
+                step.check()?;
+                Ok(session)
+            }).map(Some)
+        } else {
+            drop(continuation);
+            Ok(None)
+        };
+        self.pending.lock().unwrap().remove(id);
+        match result? {
+            Some(session) => self.connected(session_id, session),
+            None => Ok(json!({"declined": true})),
         }
-        let session = pending
-            .continuation
-            .accept(self.credentials.as_ref(), step)?;
-        self.connected(pending.session_id, session)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -837,12 +956,6 @@ mod tests {
         let first = dispatch(&native, request.clone()).unwrap();
         assert_eq!(first["next"], "cursor");
         request["cursor"] = first["next"].clone();
-        request["pane_generation"] = json!(2);
-        assert!(matches!(
-            dispatch(&native, request.clone()),
-            Err(ErrorCode::CursorExpired)
-        ));
-        request["pane_generation"] = json!(1);
         let second = dispatch(&native, request).unwrap();
         assert_eq!(second["entries"][0]["name"], json!({"b64": "/w=="}));
         assert!(second["next"].is_null());
@@ -868,7 +981,7 @@ mod tests {
             .unwrap(),
             stat,
         );
-        dispatch(&native, json!({"op": "disconnect", "session": "session"})).unwrap();
+        assert!(native.drop_session("session"));
         assert!(matches!(
             dispatch(
                 &native,

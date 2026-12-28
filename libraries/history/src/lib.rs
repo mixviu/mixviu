@@ -57,7 +57,9 @@ pub struct History {
     startup: bool,
     torn: bool,
     dropped: u64,
-    pruned: u64,
+    prune_pending: bool,
+    #[cfg(test)]
+    fail_first_write: bool,
 }
 
 impl History {
@@ -74,7 +76,9 @@ impl History {
             startup: true,
             torn: false,
             dropped: 0,
-            pruned: 0,
+            prune_pending: false,
+            #[cfg(test)]
+            fail_first_write: false,
         }
     }
 
@@ -93,11 +97,16 @@ impl History {
     }
 
     fn scan_tail(&mut self) -> io::Result<()> {
+        let mut torn = false;
         for file in self.files()? {
-            let (rows, torn) = self.read(&file)?;
-            self.torn |= torn;
-            self.seq = self.seq.max(rows.last().map_or(0, |row| row.seq));
+            let (rows, damaged) = self.read(&file)?;
+            if rows.iter().any(|row| row.kind == "gap" && row.data["reason"] == "torn_row") {
+                torn = false;
+            }
+            torn |= damaged;
+            self.seq = self.seq.max(rows.iter().map(|row| row.seq).max().unwrap_or(0));
         }
+        self.torn = torn;
         Ok(())
     }
 
@@ -133,15 +142,17 @@ impl History {
         }
     }
 
-    fn prune(&mut self, files: Vec<PathBuf>, now: SystemTime) -> io::Result<()> {
+    fn prune_plan(&self, files: Vec<PathBuf>, now: SystemTime) -> io::Result<(Vec<PathBuf>, u64)> {
         let mut total = 0;
         let mut keep_newest = true;
+        let mut paths = Vec::new();
+        let mut dropped = 0;
         for path in files.into_iter().rev() {
             let metadata = match path.symlink_metadata() {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 result => result?,
             };
-            if !metadata.is_file() {
+            if !metadata.is_file() || metadata.len() == 0 {
                 continue;
             }
             let age = now.duration_since(metadata.modified()?).unwrap_or_default();
@@ -149,25 +160,21 @@ impl History {
             if !keep_newest
                 && (age > Duration::from_secs(30 * 86_400) || total + metadata.len() > KEEP)
             {
-                let (rows, torn) = self.read(&path)?;
-                match fs::remove_file(&path) {
-                    Ok(()) => {
-                        self.pruned += rows.len() as u64;
-                        self.torn |= torn;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+                let (rows, _) = self.read(&path)?;
+                dropped += rows.len() as u64;
+                paths.push(path);
             } else {
                 total += metadata.len();
-                keep_newest = false;
+                if keep_newest {
+                    // An earlier failed first write can leave a segment with no valid row.
+                    keep_newest = self.read(&path)?.0.is_empty();
+                }
             }
         }
-        Ok(())
+        Ok((paths, dropped))
     }
 
-    fn rotate(&mut self, day: &str, now: SystemTime) -> io::Result<()> {
-        self.prune(self.files()?, now)?;
+    fn rotate(&mut self, day: &str) {
         self.segment = self.dir.join(format!(
             "{:020}-{}-{}.jsonl",
             self.seq + 1,
@@ -176,7 +183,6 @@ impl History {
         ));
         self.day = day.into();
         self.bytes = 0;
-        Ok(())
     }
 
     pub fn append(
@@ -217,16 +223,30 @@ impl History {
         self.recover()?;
         let ts = DateTime::<Utc>::from(now).to_rfc3339_opts(SecondsFormat::Millis, true);
         let day = &ts[..10];
+        let mut prune = None;
         if self.day != day || self.bytes + data.to_string().len() as u64 + 2048 > SEGMENT {
-            self.rotate(day, now)?;
+            self.scan_tail()?;
+            let plan = self.prune_plan(self.files()?, now)?;
+            self.prune_pending = !plan.0.is_empty();
+            prune = Some(plan);
+            self.rotate(day);
         }
         if self.torn {
             self.gap(node, "torn_row", None, &ts)?;
             self.torn = false;
         }
-        if self.pruned != 0 {
-            self.gap(node, "prune", Some(self.pruned), &ts)?;
-            self.pruned = 0;
+        if let Some((paths, dropped)) = prune
+            && !paths.is_empty()
+        {
+            self.gap(node, "prune", Some(dropped), &ts)?;
+            self.prune_pending = false;
+            for path in paths {
+                match fs::remove_file(path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    result => result?,
+                }
+            }
+            sync_parent(&self.segment)?;
         }
         if self.dropped != 0 {
             self.gap(node, "write_failure", Some(self.dropped), &ts)?;
@@ -260,7 +280,6 @@ impl History {
         data: Value,
         ts: &str,
     ) -> io::Result<u64> {
-        use io::Seek;
         let seq = self.seq + 1;
         let mut line = serde_json::to_vec(&json!({
             "ts_utc":ts,"node":node,"source":self.source,"seq":seq,"class":"operator",
@@ -273,13 +292,35 @@ impl History {
                 "operator row exceeds segment budget",
             ));
         }
-        let mut file = private(&self.segment, true)?;
-        let offset = file.seek(io::SeekFrom::End(0))?;
-        file.write_all(&line)?;
-        file.sync_data()?;
-        if offset == 0 {
-            sync_parent(&self.segment)?;
+        let first = self.bytes == 0;
+        let mut file = if first {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&self.segment)?
+        } else {
+            let mut file = private(&self.segment, true)?;
+            io::Seek::seek(&mut file, io::SeekFrom::End(0))?;
+            file
+        };
+        let result = (|| {
+            #[cfg(test)]
+            if first && self.fail_first_write {
+                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+            file.write_all(&line)?;
+            file.sync_data()?;
+            if first {
+                sync_parent(&self.segment)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() && first {
+            drop(file);
+            fs::remove_file(&self.segment)?;
         }
+        result?;
         self.seq = seq;
         self.bytes += line.len() as u64;
         Ok(seq)
@@ -287,6 +328,7 @@ impl History {
 
     pub fn query(&mut self, query: Query) -> io::Result<Page> {
         self.recover()?;
+        self.scan_tail()?;
         let limit = query.limit.unwrap_or(100);
         if !(1..=MAX_LIMIT).contains(&limit)
             || matches!((query.since_utc, query.until_utc), (Some(a), Some(b)) if a > b)
@@ -320,7 +362,11 @@ impl History {
         Ok(Page {
             rows,
             next_after_seq,
-            history: if self.dropped == 0 { "ok" } else { "degraded" },
+            history: if self.dropped != 0 || self.torn || self.prune_pending {
+                "degraded"
+            } else {
+                "ok"
+            },
         })
     }
 }

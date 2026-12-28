@@ -23,7 +23,6 @@ end
 on timer.tick
   if $event.args.tag == "remote-housekeeping" then
     $state = $s.expire($state)
-    remote_reap()
     timer_once(1, "remote-housekeeping")
   end
 end
@@ -46,8 +45,14 @@ fn forbidden($caller)
   refusal("FORBIDDEN", "This action needs an authorised session client.", $hint)
 end
 
-fn note_call($state, $action, $kind, $code = nil)
-  $s.record($state, {op_id: uuid(), site_id: nil, action: $action, error_code: $code}, $kind)
+fn note_call($state, $action, $kind, $code)
+  $key = $action .. "/" .. $code
+  $now = monotonic()
+  if ($state.refusals[$key] ?? -60) + 60 <= $now then
+    $state.refusals[$key] = $now
+    $s.record($state, {op_id: uuid(), site_id: nil, action: $action, error_code: $code}, $kind)
+  end
+  return $state
 end
 
 fn known_action($id)
@@ -72,13 +77,12 @@ end
 
 on remote.actions
   if $event.headers.topic != nil or not $policy.allowed("actions", $event.caller, $session_uid) then
-    note_call($state, "actions", "forbidden", "FORBIDDEN")
+    $state = note_call($state, "actions", "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   elif not deep_eq($event.args, {}) then
-    note_call($state, "actions", "refused", "ARGUMENT")
+    $state = note_call($state, "actions", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Expected an empty action discovery request.")
   else
-    note_call($state, "actions", "query")
     reply(0, json_encode({actions: $rows}))
   end
 end
@@ -86,42 +90,38 @@ end
 on remote.execute
   $args = $event.args
   if type($args) != "map" or len(keys($args)) != 2 or type($args.id) != "string" or type($args.params) != "map" then
-    note_call($state, "unknown", "refused", "ARGUMENT")
+    $state = note_call($state, "unknown", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Expected id and params.")
   elif $event.headers.topic != nil or not $policy.allowed($args.id, $event.caller, $session_uid) then
-    note_call($state, known_action($args.id), "forbidden", "FORBIDDEN")
+    $state = note_call($state, known_action($args.id), "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   else
     $row = filter($rows, fn($row) = $row.id == $args.id)[0]
     if $row == nil or $row.id == "history" then
-      note_call($state, "unknown", "refused", "UNKNOWN_ACTION")
+      $state = note_call($state, "unknown", "refused", "UNKNOWN_ACTION")
       refusal("UNKNOWN_ACTION", "Unknown remote action.")
     elif not $contract.matches_args($args.params, $row.schema, $row.schema["$" .. "defs"] ?? {}) then
-      note_call($state, $row.id, "refused", "ARGUMENT")
+      $state = note_call($state, $row.id, "refused", "ARGUMENT")
       refusal("ARGUMENT", "Invalid action arguments.")
     elif $row.id == "queue.add" and byte_length(json_encode($args.params.entries)) > 262144 then
-      note_call($state, $row.id, "refused", "ARGUMENT")
+      $state = note_call($state, $row.id, "refused", "ARGUMENT")
       refusal("ARGUMENT", "The entries exceed the queue request budget.")
     elif starts_with($row.id, "queue.") or $row.id == "overwrite.answer" then
-      note_call($state, $row.id, "refused", "UNSUPPORTED")
+      $state = note_call($state, $row.id, "refused", "UNSUPPORTED")
       refusal("UNSUPPORTED", $row.reason)
     else
-      $state = $s.expire($state)
       try
         $result = $execute.dispatch($state, $row.id, $args.params, $event.caller.service, $event.headers.broker_connection)
         $state = $result.state
         if $result.error_code != nil then
           action_error($result.error_code)
         else
-          if contains(["providers", "sites.list", "challenge.get", "op.get"], $row.id) then
-            note_call($state, $row.id, "query")
-          end
           reply(0, json_encode($result.body))
         end
       catch $message, $error
         $code = $error.code
         if $code == nil or $code == "" then $code = "ARGUMENT" end
-        if $code != "HISTORY_DEGRADED" then note_call($state, $row.id, "refused", $code) end
+        if $code != "HISTORY_DEGRADED" then $state = note_call($state, $row.id, "refused", $code) end
         action_error($code)
       end
     end
@@ -131,9 +131,10 @@ end
 on remote.history
   $row = filter($rows, fn($row) = $row.id == "history")[0]
   if $event.headers.topic != nil or not $policy.allowed("history", $event.caller, $session_uid) then
-    note_call($state, "history", "forbidden", "FORBIDDEN")
+    $state = note_call($state, "history", "forbidden", "FORBIDDEN")
     forbidden($event.caller)
   elif not $contract.matches_args($event.args, $row.schema, {}) then
+    $state = note_call($state, "history", "refused", "ARGUMENT")
     refusal("ARGUMENT", "Invalid history filters.")
   else
     try

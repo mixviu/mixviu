@@ -13,7 +13,7 @@ UMask=0077
 LimitCORE=0
 NoNewPrivileges=yes
 KillMode=control-group
-TimeoutStopSec=10
+TimeoutStopSec=30
 Restart=on-failure
 
 [Install]

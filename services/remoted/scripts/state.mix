@@ -15,7 +15,7 @@ fn initialise()
     dir: $dir, db: $db, sites: $sites, run: uuid(), last_id: 0,
     seq: 0, action_seq: 0, dropped_actions: 0, node: hostname(),
     ops: {}, completed: [], jobs: {}, receipts: {}, sessions: {},
-    questions: {}, pages: {}, publish: remote_event_stream()
+    questions: {}, pages: {}, refusals: {}, publish: remote_event_stream()
   }
 end
 
@@ -42,7 +42,10 @@ fn checked_record($state, $op, $kind, $required)
 end
 
 fn phase($state, $op, $kind, $required = false)
-  $saved = checked_record($state, $op, if $kind == "started" then "start" else $kind end, $required)
+  $saved = true
+  if not contains(["list", "stat"], $op.action) then
+    $saved = checked_record($state, $op, if $kind == "started" then "start" else $kind end, $required)
+  end
   $state.seq = $state.seq + 1
   $op.seq = to_string($state.seq)
   $state.ops[$op.op_id] = $op
@@ -214,14 +217,16 @@ fn detach($state, $session)
 end
 
 fn fire_close($session)
-  try
-    remote_submit({op: "disconnect", session: $session})
-  catch $message
-    -- Generation retirement releases the native handle if the worker pool is full.
-  end
+  remote_drop_session($session)
 end
 
-fn retire_site($state, $site_id)
+fn drop_question($state, $id)
+  remote_drop_challenge($id)
+  $state.questions = delete($state.questions, $id)
+  return $state
+end
+
+fn retire_site($state, $site_id, $keep_op = nil)
   for $session in keys($state.sessions)
     if $state.sessions[$session].site_id == $site_id then
       $state = detach($state, $session)
@@ -230,8 +235,12 @@ fn retire_site($state, $site_id)
   end
   for $id in keys($state.questions)
     if $state.questions[$id].site_id == $site_id then
-      $op = $state.ops[$state.questions[$id].op_id]
-      $state.questions = delete($state.questions, $id)
+      $state = drop_question($state, $id)
+    end
+  end
+  for $op in values($state.ops)
+    if ($op.action == "connect" and $op.site_id == $site_id and $op.op_id != $keep_op
+      and contains(["accepted", "running", "waiting"], $op.state)) then
       $state = finish($state, $op, nil, "STALE")
     end
   end
@@ -247,7 +256,7 @@ fn expire($state)
   for $id in keys($state.questions)
     $question = $state.questions[$id]
     if $question.until <= $now and not $question.consuming then
-      $state.questions = delete($state.questions, $id)
+      $state = drop_question($state, $id)
       $op = $state.ops[$question.op_id]
       record($state, $op, "expired")
       if $question.kind == "trust_replace" then
@@ -256,6 +265,9 @@ fn expire($state)
         $state = finish($state, $op, nil, "TRUST_REQUIRED")
       end
     end
+  end
+  for $session in remote_reap()
+    $state = detach($state, $session)
   end
   return $state
 end

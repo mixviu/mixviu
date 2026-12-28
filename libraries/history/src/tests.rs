@@ -57,6 +57,7 @@ fn torn_last_row_preserves_the_prefix_and_records_a_gap() {
         .unwrap();
     drop(history);
     let mut replay = History::new(dir, "example".into());
+    assert_eq!(replay.query(Query::default()).unwrap().history, "degraded");
     let after = operation(&mut replay, "op2");
     assert!(after > before);
     assert_ne!(replay.segment, old);
@@ -72,6 +73,10 @@ fn torn_last_row_preserves_the_prefix_and_records_a_gap() {
             .any(|row| row.kind == "gap" && row.data["reason"] == "torn_row")
     );
     assert!(page.rows.iter().any(|row| row.reference == "op2"));
+    assert_eq!(page.history, "ok");
+    let dir = replay.dir.clone();
+    drop(replay);
+    assert_eq!(History::new(dir, "example".into()).query(Query::default()).unwrap().history, "ok");
 }
 
 #[test]
@@ -113,8 +118,10 @@ fn vanished_segment_does_not_interrupt_pruning() {
     private(&gone, true).unwrap();
     let files = history.files().unwrap();
     fs::remove_file(gone).unwrap();
-    history.prune(files, SystemTime::now()).unwrap();
-    assert!(!old.exists());
+    let (paths, dropped) = history.prune_plan(files, SystemTime::now()).unwrap();
+    assert!(paths.is_empty());
+    assert_eq!(dropped, 0);
+    assert!(old.exists());
 }
 
 #[test]
@@ -132,6 +139,7 @@ fn unwritable_target_refuses_append_and_recovers_with_drop_count() {
     );
     fs::remove_dir(&blocked).unwrap();
     fs::rename(renamed, blocked).unwrap();
+    assert_eq!(history.query(Query::default()).unwrap().history, "degraded");
     operation(&mut history, "op2");
     let page = history
         .query(Query {
@@ -145,6 +153,51 @@ fn unwritable_target_refuses_append_and_recovers_with_drop_count() {
             .any(|row| row.data["reason"] == "write_failure" && row.data["dropped"] == 1)
     );
     assert!(page.rows.iter().all(|row| row.reference != "lost"));
+}
+
+#[test]
+fn full_disk_first_write_leaves_no_segments_or_reused_sequence() {
+    let (_temp, mut history) = fixture();
+    let before = operation(&mut history, "before");
+    let files = history.files().unwrap();
+    history.day.clear();
+    history.fail_first_write = true;
+    for _ in 0..200 {
+        let error = history.append("example-node", "start", json!("lost"), json!({})).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(history.files().unwrap(), files);
+    }
+    assert_eq!(history.query(Query::default()).unwrap().history, "degraded");
+    let dir = history.dir.clone();
+    drop(history);
+    let mut replay = History::new(dir, "example".into());
+    assert_eq!(operation(&mut replay, "after"), before + 2);
+}
+
+#[test]
+fn failed_prune_gap_preserves_rows_and_reports_degradation() {
+    let (_temp, mut history) = fixture();
+    let before = operation(&mut history, "old");
+    let old = history.segment.clone();
+    private(&old, false).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    history.day.clear();
+    operation(&mut history, "keep");
+    history.day.clear();
+    history.fail_first_write = true;
+    assert!(history.append("example-node", "start", json!("lost"), json!({})).is_err());
+    assert!(old.exists());
+    assert!(history.prune_pending);
+    let page = history.query(Query::default()).unwrap();
+    assert_eq!(page.history, "degraded");
+    assert!(page.rows.iter().any(|row| row.seq == before));
+    history.fail_first_write = false;
+    operation(&mut history, "after");
+    assert!(!old.exists());
+    let dir = history.dir.clone();
+    drop(history);
+    let page = History::new(dir, "example".into()).query(Query::default()).unwrap();
+    assert_eq!(page.history, "ok");
+    assert!(page.rows.iter().any(|row| row.data["reason"] == "prune" && row.data["dropped"] == 2));
 }
 
 #[test]

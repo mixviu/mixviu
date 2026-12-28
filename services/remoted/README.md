@@ -26,6 +26,23 @@ waiting operation. PR 6 owns the human-seat input proof. Certificate review
 returns a decision and site revision. Opening a browse session after
 acceptance requires a separate connect.
 
+Any process of the same user can register `dopus`. The caller check alone
+cannot prove a person answered. PR 6 adds that proof in the dialog.
+
+Disconnect and retirement remove native handles without reserving a worker.
+On reload or stop remoted drops sessions, listings and pending connections.
+Each provider must prove that dropping closes its socket and kills and reaps
+its child within a bound, without waiting for the network.
+
+Successful queries add no journal row. Refusals are recorded at most once
+per action and code in a rolling 60-second window. The row schema has no
+field for a suppressed count.
+
+Receipts last for the service run. Each stores the 36-byte request UUID,
+a 64-byte hex BLAKE3 digest of the canonical action and parameters, and the
+reply (up to 160 bytes in compact JSON for the current reply shapes).
+Allocator and map overhead are additional.
+
 `remote.op` is held off in product builds. The test route uses the store's
 topic publisher. An unverified loopback TCP subscriber can receive those
 metadata frames, and generic broker subscriptions do not enforce verified

@@ -94,6 +94,16 @@ fn change_site($state, $id, $params)
           $state.sessions[$session].result.site_rev = $site.rev
         end
       end
+      for $question in keys($state.questions)
+        if $state.questions[$question].site_id == $site.site_id then
+          $state.questions[$question].rev = $site.rev
+        end
+      end
+      for $worker in keys($state.jobs)
+        if $state.ops[$state.jobs[$worker].op_id].site_id == $site.site_id then
+          $state.jobs[$worker].rev = $site.rev
+        end
+      end
     end
   end
   return {state: $s.finish($state, $op, $body), body: $body}
@@ -111,10 +121,17 @@ fn connect_site($state, $p)
   $state = $admitted.state
   $op = $admitted.op
   if not $site.trust_changed then
-    for $known in values($state.sessions)
+    for $id in remote_reap()
+      $state = $s.detach($state, $id)
+    end
+    for $id in keys($state.sessions)
+      $known = $state.sessions[$id]
       if $known.site_id == $site.site_id and $known.rev == $site.rev then
-        $state = started($state, $op)
-        return {state: $s.finish($state, $op, $known.result), body: $s.ticket($op)}
+        if remote_session_live($id) then
+          $state = started($state, $op)
+          return {state: $s.finish($state, $op, $known.result), body: $s.ticket($op)}
+        end
+        $state.sessions = delete($state.sessions, $id)
       end
     end
   end
@@ -166,8 +183,14 @@ fn browse_action($state, $action, $p)
   $must_log = contains(["mkdir", "delete", "rename"], $action)
   $admitted = $s.new_op($state, $action, $browse.site_id, $p.pane_generation, $p.session_id, $must_log)
   $state = $admitted.state
-  if $action == "disconnect" then $state = $s.detach($state, $p.session_id) end
-  $state = $s.begin_io($state, $admitted.op, $request, {})
+  if $action == "disconnect" then
+    $state = $s.detach($state, $p.session_id)
+    $s.fire_close($p.session_id)
+    $state = started($state, $admitted.op)
+    $state = $s.finish($state, $admitted.op, {session_id: $p.session_id, disconnected: true})
+  else
+    $state = $s.begin_io($state, $admitted.op, $request, {})
+  end
   return {state: $state, body: $s.ticket($admitted.op)}
 end
 
@@ -179,12 +202,15 @@ fn challenge_result($state, $op_id, $connection)
     raise("CHALLENGE_EXPIRED", "The trust question expired.")
   end
   $question = $state.questions[$op.challenge_id]
+  if $question != nil and $question.until <= monotonic() then
+    raise("CHALLENGE_EXPIRED", "The trust question expired.")
+  end
   if $question == nil or $question.consuming or $op.state != "waiting" then
     raise("NO_RESULT", "No trust question is pending.")
   end
   if $connection == nil then raise("FORBIDDEN", "The dialog has no verified connection.") end
   if $question.connection != nil and $question.connection != $connection then
-    $state.questions = delete($state.questions, $op.challenge_id)
+    $state = $s.drop_question($state, $op.challenge_id)
     return {state: $s.finish($state, $op, nil, "STALE"), error_code: "STALE"}
   end
   $state.questions[$op.challenge_id].connection = $connection
@@ -221,22 +247,22 @@ fn answer($state, $id, $p, $connection)
   if $accept and not $saved then
     return {state: $s.finish($state, $op, nil, "HISTORY_DEGRADED"), error_code: "HISTORY_DEGRADED"}
   end
-  if $accept then
-    $site.pin = $question.pin
-    $site.trust_ref = if $site.pin == nil then nil else uuid() end
-    $site.trust_changed = false
-    if $review then $site.rev = $site.rev + 1 end
+  if $accept and ($review or $question.pin != nil) then
+    $updated = merge($site, {pin: $question.pin, trust_changed: false,
+      trust_ref: if $question.pin == nil then nil else uuid() end})
+    if $review then $updated.rev = $site.rev + 1 end
     try
-      $state = $s.save_site($state, $site)
+      $state = $s.save_site($state, $updated)
     catch $message
       return {state: $s.finish($state, $op, nil, "IO"), error_code: "IO"}
     end
+    $site = $updated
   end
   $result = {challenge_id: $p.challenge_id, decision: $decision}
   if $review then
-    $state.questions = delete($state.questions, $p.challenge_id)
+    $state = $s.drop_question($state, $p.challenge_id)
     if $accept then
-      $state = $s.retire_site($state, $site.site_id)
+      $state = $s.retire_site($state, $site.site_id, $connect.op_id)
       $result = merge($result, {site_rev: $site.rev, requeued: 0})
     end
     $state = $s.finish($state, $connect, {session_id: nil, review: {
@@ -248,7 +274,7 @@ fn answer($state, $id, $p, $connection)
     $state = $s.begin_io($state, $connect, {op: "answer", challenge: $p.challenge_id, accept: $accept},
       {rev: $site.rev, answering: $p.challenge_id})
     if $state.ops[$connect.op_id].state == "failed" then
-      $state.questions = delete($state.questions, $p.challenge_id)
+      $state = $s.drop_question($state, $p.challenge_id)
     end
   end
   $state = started($state, $op)
@@ -257,10 +283,12 @@ end
 
 fn dispatch($state, $id, $p, $caller, $connection)
   $p = canonical($id, $p)
+  $digest = nil
   if $p.request_id != nil then
+    $digest = hash_blake3(json_encode([$id, delete($p, "request_id")]))
     $old = $state.receipts[$p.request_id]
     if $old != nil then
-      if $old.action != $id or not deep_eq($old.params, $p) then raise("CONFLICT", "The request id is already in use.") end
+      if $old.digest != $digest then raise("CONFLICT", "The request id is already in use.") end
       return {state: $state, body: $old.body}
     end
   end
@@ -278,7 +306,7 @@ fn dispatch($state, $id, $p, $caller, $connection)
     $admitted = browse_action($state, $id, $p)
   end
   if $p.request_id != nil and $admitted.error_code == nil then
-    $admitted.state.receipts[$p.request_id] = {action: $id, params: $p, body: $admitted.body}
+    $admitted.state.receipts[$p.request_id] = {digest: $digest, body: $admitted.body}
     $admitted.state = $s.executed($admitted.state, $id)
   end
   return $admitted
@@ -286,24 +314,27 @@ end
 
 fn terminal($state, $worker, $data)
   $job = $state.jobs[$worker]
-  if $job == nil then return $state end
   $state.jobs = delete($state.jobs, $worker)
-  $op = $state.ops[$job.op_id]
-  if $op == nil or $op.state != "running" then return $state end
-  if $job.answering != nil then $state.questions = delete($state.questions, $job.answering) end
+  $op = if $job == nil then nil else $state.ops[$job.op_id] end
+  $body = $data.result ?? {}
+  if $op == nil or $op.state != "running" then
+    if $body.session_id != nil then $s.fire_close($body.session_id) end
+    if $body.challenge_id != nil then remote_drop_challenge($body.challenge_id) end
+    return $state
+  end
+  if $job.answering != nil then $state = $s.drop_question($state, $job.answering) end
   $code = $data.code
   if $code == "WORKER_ABANDONED" then $code = "WORKER_DIED" end
-  $body = $data.result ?? {}
   if $op.action == "connect" then
     $site = $state.sites[$op.site_id]
     if $site == nil or $job.rev != $site.rev then
       if $body.session_id != nil then $s.fire_close($body.session_id) end
+      if $body.challenge_id != nil then remote_drop_challenge($body.challenge_id) end
       return $s.finish($state, $op, nil, "STALE")
     end
-    if $code == "TRUST_CHANGED" then
-      $site.trust_changed = true
+    if $code == "TRUST_CHANGED" and $site.pin != nil then
       try
-        $state = $s.save_site($state, $site)
+        $state = $s.save_site($state, merge($site, {trust_changed: true}))
       catch $message
         return $s.finish($state, $op, nil, "IO")
       end
@@ -313,7 +344,7 @@ fn terminal($state, $worker, $data)
       $state.questions[$op.challenge_id] = merge($body, {
         op_id: $op.op_id, site_id: $site.site_id, rev: $site.rev, until: monotonic() + 120,
         expires_utc: date_format(time() + 120, "%Y-%m-%dT%H:%M:%SZ", {utc: true}),
-        acceptable: $body.details.acceptable ?? true, consuming: false
+        acceptable: $body.details.acceptable == true, consuming: false
       })
       return $s.phase($state, $op, "waiting")
     elif $body.declined == true then
@@ -323,5 +354,10 @@ fn terminal($state, $worker, $data)
       $state.sessions[$body.session_id] = {site_id: $site.site_id, rev: $site.rev, scheme: $site.scheme, result: $body}
     end
   end
-  return $s.finish($state, $op, if $code == nil then $body else nil end, $code)
+  $state = $s.finish($state, $op, if $code == nil then $body else nil end, $code)
+  if $op.action != "connect" and ($code == "DISCONNECTED" or ($op.action == "list" and $code != nil and $code != "BUSY")) then
+    $s.fire_close($op.session_id)
+    $state = $s.detach($state, $op.session_id)
+  end
+  return $state
 end
