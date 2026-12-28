@@ -88,7 +88,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   model: nil, settings_watch: nil, clock: $r.PANEL_CLOCK,
   registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false, registry_noticed: 0,
   tray_rejected: false,
-  tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
+  tray_dirty: false, tray_retrying: false, tray_delay: 0.25, tray_read_no: 0,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
   comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
@@ -393,15 +393,12 @@ fn fetch_tray()
     return
   end
   $state.tray_dirty = true
+  $state.tray_read_no = $state.tray_read_no + 1
+  $read = $state.tray_read_no
   try
     $out = $r.call($TRAY, "tray.list", {})
-    if not contains($state.services, $TRAY) then
-      -- It left while its reply was on the way.
-      $state.tray = []
-      $state.tray_dirty = false
-      $state.tray_delay = 0.25
-      return
-    end
+    -- The tray left, or a newer read began, while this reply was on the way.
+    if $read != $state.tray_read_no then return end
     if $out.absent == true then
       $state.tray_rejected = true
       $state.tray = []
@@ -830,7 +827,12 @@ fn apply_services($live, $again)
   end
   if contains($live, $TRAY) then
     if due($again, $TRAY) then $state.tray_rejected = false; fetch_tray() end
-  else $state.tray = []; $state.tray_dirty = false; $state.tray_delay = 0.25 end
+  else
+    $state.tray = []
+    $state.tray_dirty = false
+    $state.tray_delay = 0.25
+    $state.tray_read_no = $state.tray_read_no + 1
+  end
   notification_service_changed($previous, $live)
   if contains($live, $APPS) and due($again, $APPS) then $state.icons = empty_icons() end
   if contains($live, $COMP) and due($again, $COMP) then
