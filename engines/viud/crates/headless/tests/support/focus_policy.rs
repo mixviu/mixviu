@@ -1572,6 +1572,12 @@ fn window_menu_key_lets_the_agent_stop_through() {
     }
     m.f.pump_for(60);
     assert_eq!(m.f.a.state.key_codes.len(), codes);
+    const CTRL_OR_SUPER: u32 = 4 | 64;
+    assert_eq!(
+        m.f.a.state.keyboard_mods & CTRL_OR_SUPER,
+        0,
+        "the client must hear that the modifiers went up"
+    );
     m.key("9", "tap");
     m.f.pump_for(60);
     assert_eq!(m.f.a.state.key_codes[codes..], [10, 10]);
