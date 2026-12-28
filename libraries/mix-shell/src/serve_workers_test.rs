@@ -329,7 +329,10 @@ async fn requests_during_terminal_sleep_on_stop_time_out() {
         fixture.until("terminal-sleep", "boot").await;
         let reply = tokio::time::timeout(
             Duration::from_millis(100),
-            fixture.connection.client().call(SERVICE, "proof.ping", json!({})),
+            fixture
+                .connection
+                .client()
+                .call(SERVICE, "proof.ping", json!({})),
         )
         .await;
         assert!(reply.is_err(), "queued request got a reply: {reply:?}");
@@ -346,9 +349,8 @@ async fn requests_during_terminal_sleep_on_stop_time_out() {
 async fn reload_answers_requests_queued_during_prep_and_terminal_sleep() {
     let mut fixture = Fixture::start().await;
     fixture.worker("fence").await;
-    let candidate = format!(
-        "{SOURCE}\nappend_file(\"trace\", \"preparing\" .. chr(10))\nsleep(0.25)\n"
-    );
+    let candidate =
+        format!("{SOURCE}\nappend_file(\"trace\", \"preparing\" .. chr(10))\nsleep(0.25)\n");
     std::fs::write(fixture.path("service.mix"), candidate).unwrap();
     let before = fixture.read("pings");
     fixture.call("RELOAD", json!({})).await.unwrap();
@@ -365,10 +367,8 @@ async fn reload_answers_requests_queued_during_prep_and_terminal_sleep() {
         std::fs::write(fixture.path("release-terminal"), "").unwrap();
         request.await
     };
-    let (preparing, draining) = tokio::join!(
-        fixture.call("proof.ping", json!({})),
-        during_terminal,
-    );
+    let (preparing, draining) =
+        tokio::join!(fixture.call("proof.ping", json!({})), during_terminal,);
     for reply in [preparing, draining] {
         assert_eq!(reply.unwrap(), json!({"generation": "reloaded"}));
     }

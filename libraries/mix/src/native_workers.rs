@@ -233,19 +233,18 @@ impl Workers {
                     pending.last = id;
                     let slot = pending.slots.get_mut(&id).unwrap();
                     let progress = slot.progress.take();
-                    let (command, data, terminal) = match progress
-                        .filter(|_| !stopping || slot.terminal.is_none())
-                    {
-                        Some(data) => (PROGRESS, data, None),
-                        None => (
-                            TERMINAL,
-                            slot.terminal.take().unwrap(),
-                            Some(TerminalDelivery {
-                                queue: Arc::downgrade(self),
-                                id,
-                            }),
-                        ),
-                    };
+                    let (command, data, terminal) =
+                        match progress.filter(|_| !stopping || slot.terminal.is_none()) {
+                            Some(data) => (PROGRESS, data, None),
+                            None => (
+                                TERMINAL,
+                                slot.terminal.take().unwrap(),
+                                Some(TerminalDelivery {
+                                    queue: Arc::downgrade(self),
+                                    id,
+                                }),
+                            ),
+                        };
                     drop(pending);
                     return Some((
                         event(command, json!({"worker": id.to_string(), "data": data})),

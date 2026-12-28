@@ -6428,6 +6428,9 @@ impl Evaluator {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
             let drain = async {
                 loop {
+                    // Even a continuously ready native source must let the
+                    // enclosing timeout run.
+                    tokio::task::consume_budget().await;
                     tokio::select! {
                         biased;
                         record = workers.next(true) => {
@@ -6484,10 +6487,8 @@ impl Evaluator {
 
     /// Mark this evaluator as a hot-reload candidate while its init body
     /// executes (SPEC 18 RELOAD, post-commit handover). The serve driver
-    /// sets this on the replacement evaluator BEFORE `execute()` and clears
-    /// it once the init body returned — so `is_reload_candidate()` is true
-    /// exactly during candidate preparation, and false for the initial boot,
-    /// plain scripts and every committed generation.
+    /// sets this before preparation and clears it when the replacement takes
+    /// over. A candidate leaves incoming Bus events in the shared receiver.
     pub fn set_reload_candidate(&mut self, candidate: bool) {
         let mut globals = self.globals.borrow_mut();
         globals.reload_candidate = candidate;
@@ -15814,11 +15815,9 @@ impl Evaluator {
                             .unwrap_or(Value::Nil));
                     }
 
-                    // is_reload_candidate() — true only while THIS evaluator
-                    // is a hot-reload candidate executing its init body (set
-                    // by the serve driver around the replacement's execute;
-                    // cleared before the swap commits). False in a plain
-                    // script, the initial boot and committed generations, so
+                    // is_reload_candidate() — true during preparation and
+                    // until THIS replacement evaluator takes over. False in
+                    // a plain script, the initial boot and committed generations, so
                     // a loader branches its top-level on it: candidate =
                     // passive preparation, anything else = full boot.
                     if name == "is_reload_candidate" {

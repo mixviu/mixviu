@@ -2232,13 +2232,9 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
 
             // Execute the new init body RACED against shutdown: a new script
             // whose top-level sleeps/hangs must still yield to SIGTERM. A
-            // top-level `sleep()` dispatches events, so the new (not-yet-
-            // committed) evaluator can spawn Class C tasks during init — on
-            // ANY exit from here that does not commit the swap, its tasks
-            // MUST be cancelled or they outlive the discarded evaluator and
-            // reply on the shared connection after the old one resumes
-            // (codex arm MAJOR-6). `reload_drain` with synth replies answers
-            // anyone who got in rather than stranding them (MAJOR-5).
+            // top-level `sleep()` can dispatch native events, so a candidate
+            // can spawn Class C tasks during init. Cancel those tasks if the
+            // candidate is discarded so they cannot outlive its evaluator.
             let exec_res = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
