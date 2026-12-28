@@ -78,8 +78,40 @@ pub(super) async fn connect(
 struct Status {
     registration: Option<String>,
     snapshot: Option<(String, u64)>,
-    conflict: bool,
     queried: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Conflicts {
+    current: Option<String>,
+    notices: HashMap<String, Notice>,
+}
+
+#[derive(Default)]
+struct Notice {
+    attempted: Option<Instant>,
+    delivered: bool,
+}
+
+impl Conflicts {
+    fn due(&mut self, now: Instant) -> Option<String> {
+        let owner = self.current.as_ref()?;
+        let notice = self.notices.entry(owner.clone()).or_default();
+        if notice.delivered || notice.attempted.is_some_and(|then| now - then < Duration::from_secs(60)) {
+            return None;
+        }
+        if notice.attempted.is_none() {
+            eprintln!("portald-secrets: another service owns {NAME}");
+        }
+        notice.attempted = Some(now);
+        Some(owner.clone())
+    }
+
+    fn delivered(&mut self, owner: &str) {
+        if let Some(notice) = self.notices.get_mut(owner) {
+            notice.delivered = true;
+        }
+    }
 }
 
 enum Check {
@@ -122,12 +154,13 @@ async fn refresh(
         return Err(Error::unavailable());
     }
     if !compare
+        && !invalidate
         && !*face.stalled.borrow()
         && status
             .queried
             .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
     {
-        return Ok(true);
+        return Ok(status.snapshot.as_ref().is_some_and(|(state, _)| readable(state)));
     }
     let props = face
         .store_direct(who, "secret.props.get", json!({}), true)
@@ -137,14 +170,14 @@ async fn refresh(
         .as_u64()
         .ok_or_else(Error::unavailable)?;
     let next = (state.to_owned(), generation);
-    let readable = matches!(state, "absent" | "locked" | "unlocked");
+    let readable = readable(state);
     if compare || invalidate || status.snapshot.as_ref() != Some(&next) {
         if readable {
             let (revision, previous) = {
                 let objects = face.objects.lock().await;
                 (objects.item_revision, objects.items.clone())
             };
-            let (unlocked, locked) = face.search(who, json!({})).await?;
+            let (unlocked, locked) = face.search(who, Json(json!({}))).await?;
             let mut objects = face.objects.lock().await;
             if revision != objects.item_revision {
                 return Err(Error::unavailable());
@@ -191,6 +224,10 @@ async fn refresh(
     Ok(readable)
 }
 
+fn readable(state: &str) -> bool {
+    matches!(state, "absent" | "locked" | "unlocked")
+}
+
 async fn collection_changed(conn: &Connection) -> Result<()> {
     conn.emit_signal(
         None::<&str>,
@@ -208,22 +245,25 @@ async fn collection_changed(conn: &Connection) -> Result<()> {
 }
 
 async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Result<()> {
-    let (signal, delete) = match body["kind"].as_str() {
-        Some("created") => ("ItemCreated", false),
-        Some("changed") => ("ItemChanged", false),
-        Some("deleted") => ("ItemDeleted", true),
+    let kind = match body["kind"].as_str() {
+        Some(kind @ ("created" | "changed" | "deleted")) => kind,
         _ => return Ok(()),
     };
     for id in ids(&body["ids"])? {
         let mut objects = face.objects.lock().await;
         objects.item_revision = objects.item_revision.wrapping_add(1);
-        objects.add_item(face, conn, &id).await?;
-        let p = item_path(&id);
-        item_signal(conn, signal, &id).await?;
-        if delete {
-            objects.remove_item(conn, &id).await?;
-        } else if signal == "ItemChanged" {
-            changed(conn, p.as_str(), ITEM, &["Label", "Attributes", "Modified"]).await?;
+        match kind {
+            "created" => objects.announce_item(face, conn, &id).await?,
+            "changed" => {
+                objects.announce_item(face, conn, &id).await?;
+                item_signal(conn, "ItemChanged", &id).await?;
+                changed(conn, item_path(&id).as_str(), ITEM, &["Label", "Attributes", "Modified"]).await?;
+            }
+            _ => {
+                objects.add_item(face, conn, &id).await?;
+                item_signal(conn, "ItemDeleted", &id).await?;
+                objects.remove_item(conn, &id).await?;
+            }
         }
     }
     Ok(())
@@ -276,7 +316,7 @@ async fn dismiss(
     }
 }
 
-async fn take_name(face: &Arc<Face>, conn: &Connection, status: &mut Status) -> anyhow::Result<()> {
+async fn take_name(face: &Face, conn: &Connection) -> anyhow::Result<()> {
     if face.owned.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -286,29 +326,21 @@ async fn take_name(face: &Arc<Face>, conn: &Connection, status: &mut Status) -> 
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             face.owned.store(true, Ordering::Release);
-            status.conflict = false;
         }
-        Ok(RequestNameReply::Exists) | Err(zbus::Error::NameTaken) => {
-            if !status.conflict {
-                eprintln!("portald-secrets: another service owns {NAME}");
-                status.conflict = true;
-                let note = json!({
-                    "summary":"Another application owns the password service",
-                    "body":"Passwords supplied to the desktop password service go to that application.",
-                    "source":"portald-secrets",
-                    "urgency":"critical",
-                });
-                let notifying = face.clone();
-                face.finish_in_background(async move {
-                    let _ = notifying
-                        .broker("notify", "notify.send", &note.to_string())
-                        .await;
-                });
-            }
-        }
+        Ok(RequestNameReply::Exists) | Err(zbus::Error::NameTaken) => {}
         _ => anyhow::bail!("could not request the Secret Service name"),
     }
     Ok(())
+}
+
+async fn notify_conflict(face: &Face) -> bool {
+    let note = json!({
+        "summary":"Another application owns the password service",
+        "body":"Passwords supplied to the desktop password service go to that application.",
+        "source":"portald-secrets",
+        "urgency":"critical",
+    });
+    matches!(face.broker("notify", "notify.send", &note.to_string()).await, Ok((0, _)))
 }
 
 pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
@@ -362,6 +394,9 @@ pub(super) async fn serve(
     let mut tick = tokio::time::interval(Duration::from_secs(3));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut checks = tokio::task::JoinSet::new();
+    let mut notices = tokio::task::JoinSet::new();
+    let mut conflicts = Conflicts::default();
+    let mut owner_known = false;
     let mut query = false;
     let mut compare = false;
     let mut invalidate = false;
@@ -369,6 +404,12 @@ pub(super) async fn serve(
     let outcome = loop {
         #[cfg(test)]
         face.checkpoint("event dispatch").await;
+        if link.is_some() && notices.is_empty() && !face.owned.load(Ordering::Acquire)
+            && let Some(owner) = conflicts.due(Instant::now())
+        {
+            let face = face.clone();
+            notices.spawn(async move { (notify_conflict(&face).await, owner) });
+        }
         if query && checks.is_empty() {
             query = false;
             let face = face.clone();
@@ -420,11 +461,17 @@ pub(super) async fn serve(
                 let Some(owner) = owner else { break Err(anyhow::anyhow!("the session bus owner stream closed")) };
                 if let Ok(args) = owner.args() {
                     let name = args.name().as_str();
-                    if name == NAME && args.new_owner().as_ref().is_none() {
-                        query = true;
-                        compare = true;
+                    if name == NAME {
+                        let new_owner = args.new_owner().as_ref().map(|name| name.as_str());
+                        conflicts.current = new_owner.filter(|name| *name != who).map(str::to_owned);
+                        owner_known = true;
+                        if new_owner.is_none() {
+                            query = true;
+                            compare = true;
+                        }
                     }
                     if name.starts_with(':') && args.new_owner().as_ref().is_none() {
+                        conflicts.notices.remove(name);
                         face.call_sender_left(name);
                         let mut objects = face.objects.lock().await;
                         objects.owner_left(name);
@@ -443,7 +490,24 @@ pub(super) async fn serve(
                     None => std::future::pending().await,
                 }
             } => dismiss(&face, &conn, |_, p| p.deadline <= Instant::now(), true).await,
-            _ = tick.tick() => query = true,
+            _ = tick.tick() => {
+                query = true;
+                if !owner_known {
+                    match tokio::time::timeout(TIMEOUT, dbus.get_name_owner(NAME.try_into().expect("valid bus name"))).await {
+                        Ok(Ok(owner)) => {
+                            conflicts.current = (owner.as_str() != who).then(|| owner.to_string());
+                            owner_known = true;
+                        }
+                        Ok(Err(zbus::fdo::Error::NameHasNoOwner(_))) => owner_known = true,
+                        _ => {}
+                    }
+                }
+            },
+            done = notices.join_next(), if !notices.is_empty() => {
+                if let Some(Ok((true, owner))) = done {
+                    conflicts.delivered(&owner);
+                }
+            },
             checked = checks.join_next(), if !checks.is_empty() => match checked.expect("active check").unwrap_or_else(|error| Err(error.into())) {
                 Ok(Check::Connected(new)) => {
                     *face.bus.write().await = new.clone();
@@ -458,14 +522,15 @@ pub(super) async fn serve(
                     status = snapshot;
                     match result {
                         Ok(readable) => {
-                            let can_take = !compare && (readable || !status.conflict);
+                            let can_take = !compare && (readable || conflicts.current.is_none());
                             compare |= checked_paths && !readable;
                             invalidate |= checked_properties && !readable;
-                            if can_take && let Err(error) = take_name(&face, &conn, &mut status).await {
+                            if can_take && let Err(error) = take_name(&face, &conn).await {
                                 break Err(error);
                             }
                         }
                         Err(_) => {
+                            status.queried = None;
                             compare |= checked_paths;
                             invalidate |= checked_properties;
                         }
@@ -488,7 +553,7 @@ pub(super) async fn serve(
                     epoch = epoch.wrapping_add(1);
                     face.prompt_epoch.fetch_add(1, Ordering::AcqRel);
                     dismiss(&face, &conn, |_, _| true, false).await;
-                    status = Status { conflict: status.conflict, ..Status::default() };
+                    status = Status::default();
                     query = true;
                     compare = true;
                     invalidate = true;
@@ -511,7 +576,7 @@ pub(super) async fn serve(
                 } else if !cmd.is_topic_delivery() && cmd.command == STATUS {
                     let reply = json!({
                         "name_owned":face.owned.load(Ordering::Acquire),
-                        "name_conflict":status.conflict,
+                        "name_conflict":conflicts.current.is_some(),
                         "allow_unbound_test_broker":override_binding,
                         "store_registered":status.registration.is_some(),
                         "broker_unit_binding":!override_binding,
@@ -529,7 +594,13 @@ pub(super) async fn serve(
                         (Some("secret"), Some(topic)) => {
                             if let Ok(body) = serde_json::from_str::<Value>(&cmd.body) {
                                 match topic {
-                                    CHANGE if face.owned.load(Ordering::Acquire) => { let _ = item_changed(&face, &conn, &body).await; }
+                                    CHANGE if face.owned.load(Ordering::Acquire) => {
+                                        if item_changed(&face, &conn, &body).await.is_err() {
+                                            query = true;
+                                            compare = true;
+                                            invalidate = true;
+                                        }
+                                    }
                                     DONE => { let _ = prompt_done(&face, &conn, &body).await; }
                                     _ => {}
                                 }

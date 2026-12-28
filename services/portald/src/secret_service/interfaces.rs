@@ -60,10 +60,10 @@ async fn search(
     face: &Arc<Face>,
     conn: &Connection,
     owner: &str,
-    attributes: Attributes,
+    attributes: Json,
 ) -> Result<(Paths, Paths)> {
     let who = face.ready(owner, conn).await?;
-    let (unlocked, locked) = face.search(who, json!(attributes)).await?;
+    let (unlocked, locked) = face.search(who, attributes).await?;
     let mut objects = face.objects.lock().await;
     for id in unlocked.iter().chain(&locked) {
         objects.add_item(face, conn, id).await?;
@@ -104,7 +104,7 @@ async fn get_secrets(
         .await
     {
         Err(Error::NoSuchObject(_)) if skip_unknown => {
-            let (unlocked, locked) = face.search(who, json!({})).await?;
+            let (unlocked, locked) = face.search(who, Json(json!({}))).await?;
             let present: BTreeSet<_> = unlocked.into_iter().chain(locked).collect();
             requested.retain(|id| present.contains(*id));
             if requested.is_empty() {
@@ -206,6 +206,7 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(Paths, Paths)> {
+        let attributes = Json::attributes(attributes);
         call!(
             self.0,
             self,
@@ -268,7 +269,7 @@ impl Service {
                 let reply = async {
                     match object.0.store(who, "secret.unlock", body).await {
                         Err(Error::NoSuchObject(_)) if !collection => {
-                            let (unlocked, locked) = object.0.search(who, json!({})).await?;
+                            let (unlocked, locked) = object.0.search(who, Json(json!({}))).await?;
                             let present: BTreeSet<_> = unlocked.into_iter().chain(locked).collect();
                             requested.retain(|id| present.contains(*id));
                             if requested.is_empty() {
@@ -500,6 +501,7 @@ impl Collection {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<Paths> {
+        let attributes = Json::attributes(attributes);
         call!(
             self.0,
             self,
@@ -527,6 +529,17 @@ impl Collection {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
+        let mut body = Json(json!({"replace":replace}));
+        let label = properties.remove(ITEM_LABEL).map_or_else(
+            || Ok(String::new()),
+            String::try_from,
+        ).map(|label| body.0["label"] = label.into());
+        let attributes = properties.remove(ITEM_ATTRIBUTES).map_or_else(
+            || Ok(Attributes::new()),
+            Attributes::try_from,
+        ).map(|attributes| body.0["attributes"] = Json::attributes(attributes).0.take());
+        drop(properties);
+        let input = label.and(attributes).map(|()| body).map_err(|_| Error::invalid());
         call!(
             self.0,
             self,
@@ -540,28 +553,16 @@ impl Collection {
                 let who = object.0.ready(owner, conn).await?;
                 object.0.health(who).await?;
                 let session = secret.session.clone();
-                let mut body = object
+                let mut secret = object
                     .0
                     .objects
                     .lock()
                     .await
                     .cipher(who, &session)?
                     .decode(secret)?;
-                let label = properties
-                    .remove(ITEM_LABEL)
-                    .map(String::try_from)
-                    .transpose()
-                    .map_err(|_| Error::invalid())?
-                    .unwrap_or_default();
-                body.0["label"] = label.into();
-                let attributes = properties
-                    .remove(ITEM_ATTRIBUTES)
-                    .map(Attributes::try_from)
-                    .transpose()
-                    .map_err(|_| Error::invalid())?
-                    .unwrap_or_default();
-                body.0["attributes"] = json!(attributes);
-                body.0["replace"] = replace.into();
+                let mut body = input?;
+                body.0["secret"] = secret.0["secret"].take();
+                body.0["content_type"] = secret.0["content_type"].take();
                 let reply = object
                     .0
                     .store(who, "secret.item.create", body.0.take())
@@ -1061,8 +1062,33 @@ impl Properties {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
-        let interface = interface.to_owned();
-        let name = name.to_owned();
+        let input = (|| {
+            if interface != self.interface {
+                return Err(Error::Dbus(zbus::fdo::Error::UnknownInterface(
+                    "Unknown Secret Service interface.".into(),
+                )));
+            }
+            let (key, mut value) = match (interface, name) {
+                (ITEM, "Label") => ("label", Json(Value::String(String::try_from(value).map_err(|_| Error::invalid())?))),
+                (ITEM, "Attributes") => ("attributes", Json::attributes(Attributes::try_from(value).map_err(|_| Error::invalid())?)),
+                (ITEM, "Locked" | "Created" | "Modified")
+                | (COLLECTION, "Items" | "Label" | "Locked" | "Created" | "Modified")
+                | (SERVICE, "Collections") => {
+                    return Err(Error::Dbus(zbus::fdo::Error::PropertyReadOnly(
+                        "The Secret Service property is read-only.".into(),
+                    )));
+                }
+                _ => {
+                    return Err(Error::Dbus(zbus::fdo::Error::UnknownProperty(
+                        "Unknown Secret Service property.".into(),
+                    )));
+                }
+            };
+            let id = self.id.as_deref().ok_or_else(Error::missing)?;
+            let mut body = Json(json!({"id":id}));
+            body.0[key] = value.0.take();
+            Ok(body)
+        })();
         call!(
             self.face,
             self,
@@ -1074,38 +1100,9 @@ impl Properties {
             |_| Undo::None,
             {
                 let who = object.face.ready(owner, conn).await?;
-                if interface != object.interface {
-                    return Err(Error::Dbus(zbus::fdo::Error::UnknownInterface(
-                        "Unknown Secret Service interface.".into(),
-                    )));
-                }
-                let body = match (interface.as_str(), name.as_str()) {
-                    (ITEM, "Label") => {
-                        let id = object.id.as_deref().ok_or_else(Error::missing)?;
-                        let label = String::try_from(value).map_err(|_| Error::invalid())?;
-                        json!({"id":id,"label":label})
-                    }
-                    (ITEM, "Attributes") => {
-                        let id = object.id.as_deref().ok_or_else(Error::missing)?;
-                        let attributes =
-                            Attributes::try_from(value).map_err(|_| Error::invalid())?;
-                        json!({"id":id,"attributes":attributes})
-                    }
-                    (ITEM, "Locked" | "Created" | "Modified")
-                    | (COLLECTION, "Items" | "Label" | "Locked" | "Created" | "Modified")
-                    | (SERVICE, "Collections") => {
-                        return Err(Error::Dbus(zbus::fdo::Error::PropertyReadOnly(
-                            "The Secret Service property is read-only.".into(),
-                        )));
-                    }
-                    _ => {
-                        return Err(Error::Dbus(zbus::fdo::Error::UnknownProperty(
-                            "Unknown Secret Service property.".into(),
-                        )));
-                    }
-                };
+                let mut body = input?;
                 object.face.health(who).await?;
-                object.face.store(who, "secret.item.set", body).await?;
+                object.face.store(who, "secret.item.set", body.0.take()).await?;
                 Ok(())
             }
         )

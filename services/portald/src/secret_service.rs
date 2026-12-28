@@ -40,6 +40,7 @@ const WRITE_BUDGET: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const CALLS_TOTAL: usize = 64;
 const CALLS_PER_SENDER: usize = 8;
+const LATE_UNLOCKS: usize = 8;
 
 type Result<T> = std::result::Result<T, Error>;
 type Paths = Vec<OwnedObjectPath>;
@@ -156,6 +157,12 @@ fn sender<'a>(header: &'a Header<'_>) -> Result<&'a str> {
 // Own and clear the parsed values, including labels and attribute map keys.
 struct Json(Value);
 
+impl Json {
+    fn attributes(attributes: Attributes) -> Self {
+        Self(Value::Object(attributes.into_iter().map(|(key, value)| (key, Value::String(value))).collect()))
+    }
+}
+
 impl Drop for Json {
     fn drop(&mut self) {
         fn wipe(value: &mut Value) {
@@ -190,6 +197,7 @@ struct Face {
     prompt_epoch: AtomicU64,
     objects: Mutex<objects::Objects>,
     calls: Arc<Semaphore>,
+    late_unlocks: Arc<Semaphore>,
     call_senders: std::sync::Mutex<HashMap<String, Weak<CallSender>>>,
     background: std::sync::Mutex<tokio::task::JoinSet<()>>,
     stopping: watch::Sender<bool>,
@@ -288,6 +296,7 @@ impl Face {
             prompt_epoch: AtomicU64::new(0),
             objects: Mutex::default(),
             calls: Arc::new(Semaphore::new(CALLS_TOTAL)),
+            late_unlocks: Arc::new(Semaphore::new(LATE_UNLOCKS)),
             call_senders: std::sync::Mutex::default(),
             background: std::sync::Mutex::default(),
             stopping: watch::channel(false).0,
@@ -416,13 +425,13 @@ impl Face {
         body.0["on_behalf_of"] = json!({"sender": who});
         let bytes = Zeroizing::new(body.0.to_string());
         drop(body);
-        let reply = self.store_request(command, &bytes, false).await;
+        let reply = self.store_request(who, command, &bytes, false).await;
         if matches!(reply, Err(Error::Recoverable(_)))
             || command == "secret.props.get"
                 && reply.as_ref().is_ok_and(|p| recoverable(&p.0["state"]))
         {
             self.recover(who, sequence).await?;
-            return self.store_request(command, &bytes, false).await;
+            return self.store_request(who, command, &bytes, false).await;
         }
         reply
     }
@@ -438,10 +447,10 @@ impl Face {
         body.0["on_behalf_of"] = json!({"sender": who});
         let bytes = Zeroizing::new(body.0.to_string());
         drop(body);
-        self.store_request(command, &bytes, probe).await
+        self.store_request(who, command, &bytes, probe).await
     }
 
-    async fn store_request(&self, command: &str, bytes: &str, probe: bool) -> Result<Json> {
+    async fn store_request(&self, who: &str, command: &str, bytes: &str, probe: bool) -> Result<Json> {
         let mut stalled = self.stalled.subscribe();
         let cancel = command == "secret.prompt.cancel";
         let unlock = command == "secret.unlock";
@@ -449,6 +458,7 @@ impl Face {
             command,
             "secret.item.create" | "secret.item.set" | "secret.item.delete"
         );
+        let may_be_in_progress = write || command == "secret.lock";
         if !probe && !cancel && *stalled.borrow_and_update() {
             return Err(Error::Stalled);
         }
@@ -468,48 +478,11 @@ impl Face {
         let headers = BTreeMap::new();
         let limit = if write { WRITE_TIMEOUT } else { TIMEOUT };
         let result = if unlock {
-            // Retain the one reply that can carry a prompt even after the RPC
-            // deadline. The store scopes prompts to this verified connection.
-            let request = rpc_within(
-                client,
-                "secret",
-                command,
-                &headers,
-                bytes,
-                Duration::from_secs(120),
-            );
-            tokio::pin!(request);
-            match tokio::time::timeout(limit, &mut request).await {
-                Ok(result) => result,
-                Err(_) => {
-                    self.mark_stalled();
-                    #[cfg(test)]
-                    self.checkpoint("late unlock").await;
-                    let mut stopping = self.stopping.subscribe();
-                    let response = tokio::select! {
-                        _ = stopping.wait_for(|stopping| *stopping) => return Err(Error::Timeout),
-                        result = &mut request => result,
-                    };
-                    if let Ok((0, reply)) = response
-                        && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
-                    {
-                        let request: Json = serde_json::from_str(bytes)
-                            .map(Json)
-                            .map_err(|_| Error::invalid())?;
-                        let cancel = Zeroizing::new(
-                            json!({"prompt":id,"on_behalf_of":request.0["on_behalf_of"]})
-                                .to_string(),
-                        );
-                        let _ =
-                            rpc(client, "secret", "secret.prompt.cancel", &headers, &cancel).await;
-                    }
-                    return Err(Error::Timeout);
-                }
-            }
+            self.unlock_request(link, who, bytes).await
         } else {
             tokio::select! {
                 biased;
-                _ = stalled.changed(), if !probe && !cancel && !write => return Err(Error::Stalled),
+                _ = stalled.changed(), if !probe && !cancel && !may_be_in_progress => return Err(Error::Stalled),
                 result = rpc_within(client, "secret", command, &headers, bytes, limit) => result,
             }
         };
@@ -537,6 +510,39 @@ impl Face {
             _ if recoverable(&reply.0["error"]) => Error::Recoverable(hint.into()),
             _ => Error::failed(hint),
         })
+    }
+
+    async fn unlock_request(&self, link: Arc<VerifiedConnection>, who: &str, bytes: &str) -> Result<(u8, Json)> {
+        // The store scopes a prompt to this verified connection. Move only
+        // the pending RPC to the late waiter, leaving call slots and locks here.
+        let mut request = Box::pin({
+            let link = link.clone();
+            let bytes = Zeroizing::new(bytes.to_owned());
+            async move {
+                rpc_within(link.client(), "secret", "secret.unlock", &BTreeMap::new(), &bytes, Duration::from_secs(120)).await
+            }
+        });
+        if let Ok(reply) = tokio::time::timeout(TIMEOUT, &mut request).await {
+            return reply;
+        }
+        if let Ok(slot) = self.late_unlocks.clone().try_acquire_owned() {
+            let who = who.to_owned();
+            let mut stopping = self.stopping.subscribe();
+            self.finish_in_background(async move {
+                let _slot = slot;
+                let reply = tokio::select! {
+                    _ = stopping.wait_for(|value| *value) => return,
+                    reply = request => reply,
+                };
+                if let Ok((0, reply)) = reply
+                    && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
+                {
+                    let cancel = Zeroizing::new(json!({"prompt":id,"on_behalf_of":{"sender":who}}).to_string());
+                    let _ = rpc(link.client(), "secret", "secret.prompt.cancel", &BTreeMap::new(), &cancel).await;
+                }
+            });
+        }
+        Err(Error::Timeout)
     }
 
     fn mark_stalled(&self) {
@@ -622,10 +628,8 @@ impl Face {
         Ok(who)
     }
 
-    async fn search(&self, who: &str, attributes: Value) -> Result<(Vec<String>, Vec<String>)> {
-        let attributes = Json(attributes);
+    async fn search(&self, who: &str, mut attributes: Json) -> Result<(Vec<String>, Vec<String>)> {
         self.health(who).await?;
-        let mut attributes = attributes;
         let reply = self
             .store(
                 who,

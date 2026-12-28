@@ -16,6 +16,7 @@ use zbus::{
 
 const A: &str = "11111111111111111111111111111111";
 const B: &str = "22222222222222222222222222222222";
+const C: &str = "33333333333333333333333333333333";
 const SESSION: &str = "org.freedesktop.Secret.Session";
 
 pub(super) type Hook = (oneshot::Sender<()>, oneshot::Receiver<bool>);
@@ -36,6 +37,7 @@ struct Fixture {
     address: String,
     store: Arc<SupervisedClient>,
     requests: mpsc::UnboundedReceiver<IncomingCommand>,
+    props: watch::Sender<Value>,
     listener: JoinHandle<()>,
     lifecycle: Option<JoinHandle<anyhow::Result<()>>>,
     _broker: test_broker::Broker,
@@ -96,19 +98,14 @@ impl Fixture {
         let face = Arc::new(Face::new(false));
         let mut deliveries = store.deliveries_bounded().unwrap();
         let (send, requests) = mpsc::unbounded_channel();
+        let (props, props_rx) = watch::channel(json!({"state":"unlocked","generation":1,"protection":"key-file"}));
         let responder = store.clone();
         let listener = tokio::spawn(async move {
             while let Some(bus::BoundedDeliveryEvent::Command(delivery)) = deliveries.recv().await {
                 let cmd = delivery.into_command();
                 if cmd.command == "secret.props.get" {
-                    responder
-                        .respond(
-                            &cmd,
-                            0,
-                            r#"{"state":"unlocked","generation":1,"protection":"key-file"}"#,
-                        )
-                        .await
-                        .unwrap();
+                    let body = props_rx.borrow().to_string();
+                    responder.respond(&cmd, 0, &body).await.unwrap();
                 } else if send.send(cmd).is_err() {
                     break;
                 }
@@ -156,6 +153,7 @@ impl Fixture {
             address: address.to_owned(),
             store,
             requests,
+            props,
             listener,
             lifecycle,
             _broker: broker,
@@ -454,17 +452,21 @@ async fn dismiss_cancels_while_stalled_and_retries_one_failed_emit_after_deadlin
 }
 
 #[tokio::test]
-async fn unlock_that_replies_after_both_deadlines_cancels_the_late_prompt() {
+async fn late_unlock_cancels_the_prompt_without_holding_the_next_unlock_or_call_slot() {
     let Some(mut f) = Fixture::new().await else {
         return;
     };
-    let (entered, release) = f.pause("late unlock");
     let call = tokio::spawn(unlock(f.service().await));
     let cmd = f.request("secret.unlock").await;
-    reached(entered).await;
     no_reply(call).await;
+    drains(&f).await;
+    assert_eq!(f.face.late_unlocks.available_permits(), LATE_UNLOCKS - 1);
+    f.face.store_direct(":1.0", "secret.props.get", json!({}), true).await.unwrap();
+    let next = tokio::spawn(unlock(f.service().await));
+    let next_request = f.request("secret.unlock").await;
+    f.answer(&next_request, json!({"unlocked":[]})).await;
+    assert_eq!(next.await.unwrap().unwrap(), path("/"));
     f.answer(&cmd, json!({"prompt":A})).await;
-    release.send(false).unwrap();
     let cancel = f.request("secret.prompt.cancel").await;
     assert_eq!(
         serde_json::from_str::<Value>(&cancel.body).unwrap()["prompt"],
@@ -479,6 +481,54 @@ async fn unlock_that_replies_after_both_deadlines_cancels_the_late_prompt() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn late_recovery_leaves_its_lock_free_and_cancels_the_prompt() {
+    let Some(mut f) = Fixture::new().await else { return };
+    let face = f.face.clone();
+    let old = tokio::spawn(async move { face.recover(":1.0", 0).await });
+    let old_request = f.request("secret.unlock").await;
+    assert!(matches!(timeout(Duration::from_secs(3), old).await.unwrap().unwrap(), Err(Error::Timeout)));
+    f.face.store_direct(":1.0", "secret.props.get", json!({}), true).await.unwrap();
+    let face = f.face.clone();
+    let new = tokio::spawn(async move { face.recover(":1.0", 0).await });
+    let new_request = f.request("secret.unlock").await;
+    f.answer(&new_request, json!({"unlocked":[]})).await;
+    new.await.unwrap().unwrap();
+    f.answer(&old_request, json!({"prompt":A})).await;
+    let cancel = f.request("secret.prompt.cancel").await;
+    let body: Value = serde_json::from_str(&cancel.body).unwrap();
+    assert_eq!(body["prompt"], A);
+    assert_eq!(body["on_behalf_of"]["sender"], ":1.0");
+    f.answer(&cancel, json!({})).await;
+}
+
+#[tokio::test]
+async fn excess_late_unlocks_are_left_to_the_store_deadline() {
+    let Some(mut f) = Fixture::new().await else { return };
+    let _occupied = f.face.late_unlocks.acquire_many(LATE_UNLOCKS as u32).await.unwrap();
+    let call = tokio::spawn(unlock(f.service().await));
+    let cmd = f.request("secret.unlock").await;
+    no_reply(call).await;
+    drains(&f).await;
+    // The timed-out RPC no longer has a receiver on this side of the Bus.
+    let _ = f.store.respond(&cmd, 0, &json!({"prompt":A}).to_string()).await;
+    assert!(timeout(Duration::from_millis(150), f.requests.recv()).await.is_err());
+}
+
+#[tokio::test]
+async fn in_flight_lock_survives_another_calls_stalled_mark() {
+    let Some(mut f) = Fixture::new().await else { return };
+    f.props.send_replace(json!({"state":"unlocked","generation":1,"protection":"passphrase"}));
+    let service = f.service().await;
+    let call = tokio::spawn(async move {
+        service.call::<_, _, (Paths, OwnedObjectPath)>("Lock", &(vec![path(DEFAULT)],)).await
+    });
+    let request = f.request("secret.lock").await;
+    f.face.mark_stalled();
+    f.answer(&request, json!({})).await;
+    assert_eq!(call.await.unwrap().unwrap(), (vec![path(DEFAULT)], path("/")));
 }
 
 #[tokio::test]
@@ -767,6 +817,114 @@ async fn same_generation_mark_survives_a_failed_pass_and_signals_both_aliases() 
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn comparison_announces_a_served_item_and_changed_announces_an_unknown_item_first() {
+    let Some(mut f) = Fixture::with_loop(true).await else { return };
+    f.start_with_item().await;
+    let login = proxy(&f.client, LOGIN.to_owned(), COLLECTION).await;
+    let default = proxy(&f.client, DEFAULT.to_owned(), COLLECTION).await;
+    let mut left = login.receive_all_signals().await.unwrap();
+    let mut right = default.receive_all_signals().await.unwrap();
+
+    let found = tokio::spawn(search(f.service().await));
+    let search_request = f.request("secret.search").await;
+    f.answer(&search_request, json!({"unlocked":[A,B],"locked":[]})).await;
+    assert_eq!(found.await.unwrap().unwrap().0, [item_path(A), item_path(B)]);
+    f.publish("secret.props.changed", json!({"generation":1})).await;
+    let compare = f.request("secret.search").await;
+    f.answer(&compare, json!({"unlocked":[A,B],"locked":[]})).await;
+    for stream in [&mut left, &mut right] {
+        item_event(stream, "ItemCreated", B).await;
+    }
+
+    // A late live create and a subsequent comparison must agree it was sent.
+    f.publish("secret.changed", json!({"kind":"created","ids":[B]})).await;
+    f.publish("secret.changed", json!({"kind":"changed","ids":[C]})).await;
+    for stream in [&mut left, &mut right] {
+        item_event(stream, "ItemCreated", C).await;
+        item_event(stream, "ItemChanged", C).await;
+    }
+}
+
+async fn item_event(stream: &mut zbus::proxy::SignalStream<'_>, member: &str, item: &str) {
+    let event = timeout(TIMEOUT, stream.next()).await.unwrap().unwrap();
+    assert_eq!(event.header().member().unwrap().as_str(), member);
+    let (path,): (OwnedObjectPath,) = event.body().deserialize().unwrap();
+    assert_eq!(path, item_path(item));
+}
+
+#[tokio::test]
+async fn failed_live_create_compares_again_and_sends_only_the_missing_alias() {
+    let Some(mut f) = Fixture::with_loop(true).await else { return };
+    f.start_with_item().await;
+    let login = proxy(&f.client, LOGIN.to_owned(), COLLECTION).await;
+    let default = proxy(&f.client, DEFAULT.to_owned(), COLLECTION).await;
+    let mut left = login.receive_all_signals().await.unwrap();
+    let mut right = default.receive_all_signals().await.unwrap();
+    let (entered, release) = f.pause(DEFAULT);
+    f.publish("secret.changed", json!({"kind":"created","ids":[B]})).await;
+    reached(entered).await;
+    item_event(&mut left, "ItemCreated", B).await;
+    release.send(true).unwrap();
+    // No props event or generation change is needed after the emit fails.
+    let compare = f.request("secret.search").await;
+    f.answer(&compare, json!({"unlocked":[A,B],"locked":[]})).await;
+    item_event(&mut right, "ItemCreated", B).await;
+    assert!(timeout(Duration::from_millis(150), left.next()).await.is_err());
+    f.publish("secret.changed", json!({"kind":"created","ids":[B]})).await;
+    assert!(timeout(Duration::from_millis(150), right.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn probe_collision_retries_on_the_next_tick_without_another_mark() {
+    let Some(mut f) = Fixture::with_loop(true).await else { return };
+    f.start_with_item().await;
+    let collection = proxy(&f.client, LOGIN.to_owned(), COLLECTION).await;
+    let mut signals = collection.receive_all_signals().await.unwrap();
+    f.props.send_replace(json!({"state":"unlocked","generation":2,"protection":"key-file"}));
+    f.face.mark_stalled();
+    let held = f.request("secret.search").await;
+    assert!(!*f.face.stalled.borrow());
+    f.publish("secret.changed", json!({"kind":"changed","ids":[A]})).await;
+    item_event(&mut signals, "ItemChanged", A).await;
+    f.answer(&held, json!({"unlocked":[A,B],"locked":[]})).await;
+    let retry = f.request("secret.search").await;
+    f.answer(&retry, json!({"unlocked":[A,B],"locked":[]})).await;
+    item_event(&mut signals, "ItemCreated", B).await;
+}
+
+#[tokio::test]
+async fn failed_conflict_notice_retries_after_a_minute_and_success_is_per_owner() {
+    let Some(f) = Fixture::with_loop(true).await else { return };
+    let notify = SupervisedClient::connect_options("notify", &f._broker.url)
+        .verified_unix(f._broker.options())
+        .bounded_incoming_rpc(8)
+        .connect().await.unwrap();
+    let mut deliveries = notify.deliveries_bounded().unwrap();
+    let blocker = f.client.clone();
+    blocker.request_name(NAME).await.unwrap();
+    let first = timeout(Duration::from_secs(6), deliveries.recv()).await.unwrap().unwrap();
+    let bus::BoundedDeliveryEvent::Command(first) = first else { panic!("expected a notice") };
+    let first = first.into_command();
+    assert_eq!(first.command, "notify.send");
+    let start = Instant::now();
+    notify.respond(&first, 10, "{}").await.unwrap();
+    let retry = timeout(Duration::from_secs(66), deliveries.recv()).await.unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(59));
+    let bus::BoundedDeliveryEvent::Command(retry) = retry else { panic!("expected a retry") };
+    notify.respond(&retry.into_command(), 0, "{}").await.unwrap();
+
+    let replacement = zbus::connection::Builder::address(f.address.as_str()).unwrap().build().await.unwrap();
+    blocker.release_name(NAME).await.unwrap();
+    replacement.request_name(NAME).await.unwrap();
+    let next = timeout(Duration::from_secs(6), deliveries.recv()).await.unwrap().unwrap();
+    let bus::BoundedDeliveryEvent::Command(next) = next else { panic!("expected the new owner notice") };
+    notify.respond(&next.into_command(), 0, "{}").await.unwrap();
+    replacement.release_name(NAME).await.unwrap();
+    blocker.request_name(NAME).await.unwrap();
+    assert!(timeout(Duration::from_secs(4), deliveries.recv()).await.is_err());
 }
 
 #[tokio::test]

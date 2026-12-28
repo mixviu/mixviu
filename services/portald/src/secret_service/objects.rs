@@ -35,6 +35,7 @@ pub(super) struct Done {
 #[derive(Default)]
 pub(super) struct Objects {
     pub items: BTreeSet<String>,
+    announced: BTreeMap<String, [bool; 2]>,
     pub sessions: HashMap<OwnedObjectPath, Session>,
     pub prompts: HashMap<String, Pending>,
     pub early: Option<HashMap<String, Done>>,
@@ -154,6 +155,23 @@ impl Objects {
                 .await
                 .map_err(internal)?;
         }
+        self.announced.remove(id);
+        Ok(())
+    }
+
+    pub async fn announce_item(&mut self, face: &Arc<Face>, conn: &Connection, id: &str) -> Result<()> {
+        self.add_item(face, conn, id).await?;
+        let announced = self.announced.entry(id.to_owned()).or_default();
+        for (done, collection) in announced.iter_mut().zip([LOGIN, DEFAULT]) {
+            if !*done {
+                #[cfg(test)]
+                if face.checkpoint(collection).await {
+                    return Err(Error::unavailable());
+                }
+                emit_item(conn, collection, "ItemCreated", &item_path(id)).await?;
+                *done = true;
+            }
+        }
         Ok(())
     }
 
@@ -173,10 +191,12 @@ impl Objects {
             self.remove_item(conn, &id).await?;
         }
         for id in next {
-            let added = !self.items.contains(&id);
-            self.add_item(face, conn, &id).await?;
-            if signal && added {
-                item_signal(conn, "ItemCreated", &id).await?;
+            if signal {
+                self.announce_item(face, conn, &id).await?;
+            } else {
+                // The initial collection is published with the name itself.
+                self.add_item(face, conn, &id).await?;
+                self.announced.insert(id, [true; 2]);
             }
         }
         Ok(())
@@ -216,11 +236,15 @@ impl Objects {
 pub(super) async fn item_signal(conn: &Connection, signal: &str, id: &str) -> Result<()> {
     let p = item_path(id);
     for collection in [LOGIN, DEFAULT] {
-        conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(&p,))
-            .await
-            .map_err(internal)?;
+        emit_item(conn, collection, signal, &p).await?;
     }
     Ok(())
+}
+
+async fn emit_item(conn: &Connection, collection: &str, signal: &str, item: &OwnedObjectPath) -> Result<()> {
+    conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(item,))
+        .await
+        .map_err(internal)
 }
 
 impl Face {
