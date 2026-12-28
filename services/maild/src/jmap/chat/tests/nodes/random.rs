@@ -124,7 +124,11 @@ async fn random_four_people() -> Result<()> {
         for node in [&*source, &*dest] {
             fs::write(node.root.join("clock"), (i * 2000).to_string())?;
         }
-        let input = start(address, &i.to_string());
+        let input = if m.id.is_null() {
+            start(address, &"x".repeat(12000))
+        } else {
+            start(address, &i.to_string())
+        };
         let action = if m.sent.is_empty() {
             0
         } else {
@@ -208,11 +212,14 @@ async fn random_four_people() -> Result<()> {
             }
             22..=24 => {
                 dest.db()
-                    .execute("UPDATE accounts SET quota=1 WHERE email=?1", [address])?;
+                    .execute("UPDATE accounts SET quota=8192 WHERE email=?1", [address])?;
                 let sent = source.send(who, &input).await?;
-                assert_eq!(sent["state"], "failed");
+                assert_eq!(sent["reason"]["code"], "mailboxFull");
                 dest.db()
                     .execute("UPDATE accounts SET quota=0 WHERE email=?1", [address])?;
+                source.send(who, &input).await?;
+                source.drained().await?;
+                m.copies.push(input["lineId"].as_str().unwrap().into());
                 m.sent.push((input, sent));
             }
             _ => {

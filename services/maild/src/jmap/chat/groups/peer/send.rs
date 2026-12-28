@@ -261,14 +261,21 @@ impl Home {
             revision: 0,
             people: vec![peer],
         };
+        let node = rule.node(domain(&address)).ok_or(Refusal::Recipient)?;
+        let away = self.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_nodes WHERE node=?1 AND away_since IS NOT NULL)",
+            [node],
+            |r| r.get::<_, bool>(0),
+        )?;
         let slot = reserve(&self.db, account, now)?;
         checkpoint("checked");
         let filed=self.store.file_line(account,sender.quota,&chat,&line,&message,&[],true,|db,seq|{
             stamp.write(db,&chat.id,seq,account)?;
             enqueue(db,&chat.id,seq,&to)?;
             db.execute("INSERT INTO mail_chat_attempts(chat_id,seq,member_key,reason)
-                SELECT chat_id,seq,member_key,CASE state WHEN 'dropped' THEN 'queueFull' ELSE 'queued' END
-                FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",params![chat.id,seq]).map_err(sql)?;
+                SELECT chat_id,seq,member_key,CASE state WHEN 'dropped' THEN 'queueFull' ELSE ?3 END
+                FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",
+                params![chat.id,seq,if away {"away"} else {"queued"}]).map_err(sql)?;
             Ok(())
         });
         if let Err(e) = filed {

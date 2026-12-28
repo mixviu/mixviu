@@ -65,7 +65,7 @@ pub(crate) fn reason(db: &Connection, id: &str, seq: i64, row: &mut Value) -> md
     else {
         return Ok(false);
     };
-    let code=db.query_row("SELECT CASE a.reason WHEN 'queued' THEN coalesce((
+    let code=db.query_row("SELECT CASE WHEN a.tries=0 AND a.reason IN ('queued','away') THEN coalesce((
         SELECT h.reason FROM mail_chat_attempts h JOIN mail_chat_copies q USING(chat_id,seq,member_key)
         WHERE h.chat_id=a.chat_id AND h.seq<=a.seq AND q.state='waiting' ORDER BY h.seq LIMIT 1
         ),a.reason) ELSE a.reason END FROM mail_chat_attempts a WHERE a.chat_id=?1 AND a.seq=?2",params![id,seq],|r|r.get::<_,String>(0)).optional().map_err(sql)?;

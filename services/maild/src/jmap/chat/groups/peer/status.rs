@@ -78,8 +78,12 @@ impl Home {
         let mut waiting = BTreeMap::<String, BTreeMap<String, i64>>::new();
         for account in accounts {
             let rows=self.store.read_chat(account,|db|{
-                db.prepare("SELECT member_key,reason,count(*) FROM mail_chat_attempts JOIN mail_chat_copies USING(chat_id,seq,member_key)
-                WHERE state='waiting' GROUP BY member_key,reason").map_err(sql)?
+                db.prepare("SELECT member_key,reason,count(*) FROM (
+                    SELECT member_key,first_value(reason) OVER (
+                        PARTITION BY chat_id,member_key ORDER BY seq
+                    ) reason FROM mail_chat_attempts JOIN mail_chat_copies USING(chat_id,seq,member_key)
+                    WHERE state='waiting'
+                ) GROUP BY member_key,reason").map_err(sql)?
                 .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?
                 .collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
             })?;

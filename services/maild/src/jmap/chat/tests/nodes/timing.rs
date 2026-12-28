@@ -70,6 +70,7 @@ async fn hour_away() -> Result<()> {
     }
     let status = a.nodes().await?;
     assert_eq!(status["waiting"], 100);
+    assert_eq!(status["reasons"], json!({"away":100}));
     assert!(status["awaySince"].is_number());
     fs::write(b.root.join("clock"), "3600000")?;
     // Hold the link down until beta's first hello has actually failed.

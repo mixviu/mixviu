@@ -77,13 +77,23 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
                           DROP TRIGGER IF EXISTS accounts_removed_chat_key;",
         )?;
     }
-    tx.execute_batch(
+    // The file worker also uses the key migration on an ID-only table.
+    let domain = if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        "lower(substr(OLD.email,instr(OLD.email,'@')+1))"
+    } else {
+        "NULL"
+    };
+    tx.execute_batch(&format!(
         "CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
          WHEN OLD.chat_key IS NOT NULL BEGIN
              INSERT OR IGNORE INTO removed_chat_keys(chat_key,domain)
-             VALUES (OLD.chat_key,lower(substr(OLD.email,instr(OLD.email,'@')+1)));
-         END;",
-    )?;
+             VALUES (OLD.chat_key,{domain});
+         END;"
+    ))?;
     tx.commit()?;
     Ok(())
 }
