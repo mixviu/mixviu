@@ -71,7 +71,7 @@ impl Verifier {
             .filter_map(|name| match name {
                 GeneralName::DNSName(dns) => Some(bounded(dns)),
                 GeneralName::IPAddress(ip) => match *ip {
-                    [a, b, c, d] => Some(std::net::Ipv4Addr::new(a, b, c, d).to_string()),
+                    [a, b, c, d] => Some(std::net::Ipv4Addr::new(*a, *b, *c, *d).to_string()),
                     v6 => <[u8; 16]>::try_from(v6).ok().map(|ip| std::net::Ipv6Addr::from(ip).to_string()),
                 },
                 _ => None,
@@ -151,6 +151,7 @@ impl Tls {
     pub fn new(host: &str, pin: Option<&CertificateIdentity>, roots: Arc<RootCertStore>, review: bool)
         -> Result<Self> {
         let name = ServerName::try_from(host.to_owned()).map_err(|_| ProviderError::Argument)?;
+        #[expect(deprecated, reason = "Use the workspace's admitted ring provider")]
         let crypto = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(Verifier {
             roots, crypto: crypto.clone(), pin: pin.map(|pin| pin.fingerprint_sha256), review,

@@ -8818,8 +8818,13 @@ dependencies = [
 name = "remote-ftps-fixture"
 version = "0.1.2"
 dependencies = [
+ "base64 0.22.1",
+ "log",
+ "rcgen 0.13.2",
+ "remote",
  "rustix 1.1.6",
  "rustls",
+ "tempfile",
  "time",
 ]
 

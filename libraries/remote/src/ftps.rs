@@ -348,6 +348,11 @@ impl Control {
         if meta.kind != Some(EntryType::File) {
             return Err(ProviderError::Unsupported);
         }
+        self.complete_metadata(path, &mut meta, step)?;
+        Ok(meta)
+    }
+
+    fn complete_metadata(&mut self, path: &BytePath, meta: &mut Metadata, step: &Step<'_>) -> Result<()> {
         if meta.size.is_none() {
             let reply = self.command(b"SIZE", Some(path.as_bytes()), step)?;
             match reply.code {
@@ -364,7 +369,7 @@ impl Control {
                 code => return Err(refusal(code)),
             }
         }
-        Ok(meta)
+        Ok(())
     }
 }
 
@@ -429,11 +434,12 @@ impl Directory {
                 return Ok(value);
             }
         }
-        if !input.wire.clean_eof() {
-            return Err(ProviderError::Integrity);
-        }
+        let clean = input.wire.clean_eof();
         drop(self.input.take());
         control.complete_transfer(step)?;
+        if !clean {
+            return Err(ProviderError::Integrity);
+        }
         Ok(None)
     }
 }
@@ -491,7 +497,13 @@ impl Session for FtpsSession {
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
         valid_path(path)?;
-        self.with_control(|control| control.stat_entry(path, step))
+        self.with_control(|control| {
+            let mut meta = control.stat_entry(path, step)?;
+            if meta.kind == Some(EntryType::File) {
+                control.complete_metadata(path, &mut meta, step)?;
+            }
+            Ok(meta)
+        })
     }
 
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {
@@ -548,7 +560,7 @@ impl Session for FtpsSession {
     fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<DeleteOutcome> {
         mutable_path(path)?;
         self.with_control(|control| {
-            let verb = match control.stat_entry(path, step) {
+            let verb: &'static [u8] = match control.stat_entry(path, step) {
                 Ok(Metadata { kind: Some(EntryType::Directory), .. }) => b"RMD",
                 Ok(Metadata { kind: Some(_), .. }) => b"DELE",
                 Ok(_) => return Ok(DeleteOutcome::Refused),
@@ -580,23 +592,24 @@ impl Session for FtpsSession {
             let mut data = control.open_data(b"RETR", path, offset, step)?.wire()?;
             let mut buffer = [0u8; 32 * 1024];
             let mut bytes = 0u64;
-            loop {
-                let n = data.read(&mut buffer, step).map_err(|error| match error {
-                    ProviderError::Disconnected => ProviderError::Integrity,
-                    other => other,
-                })?;
-                if n == 0 { break; }
+            let ended = loop {
+                let n = match data.read(&mut buffer, step) {
+                    Ok(0) => break true,
+                    Err(ProviderError::Disconnected) => break false,
+                    other => other?,
+                };
                 bytes = bytes.checked_add(n as u64).ok_or(ProviderError::Integrity)?;
                 if expected.is_some_and(|expected| bytes > expected) {
                     return Err(ProviderError::Integrity);
                 }
                 sink.write_all(&buffer[..n]).map_err(|_| ProviderError::Io)?;
-            }
-            if expected.map_or_else(|| !data.clean_eof(), |n| bytes != n) {
-                return Err(ProviderError::Integrity);
-            }
+            };
+            let clean = data.clean_eof();
             drop(data);
             control.complete_transfer(step)?;
+            if !ended || expected.map_or_else(|| !clean, |n| bytes != n) {
+                return Err(ProviderError::Integrity);
+            }
             Ok(ReadCompletion { bytes })
         })
     }

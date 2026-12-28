@@ -32,7 +32,7 @@ fn resolve(host: &str, port: u16, step: &Step<'_>) -> Result<Vec<SocketAddr>> {
     }
     // The OS resolver can block in NSS. Bound both caller waits and the
     // number of OS calls still running after callers have cancelled.
-    RESOLVERS.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+    RESOLVERS.try_update(Ordering::AcqRel, Ordering::Acquire,
         |active| (active < MAX_RESOLVERS).then_some(active + 1))
         .map_err(|_| ProviderError::Unavailable)?;
     let slot = ResolverSlot;
