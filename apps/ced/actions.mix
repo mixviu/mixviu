@@ -27,6 +27,19 @@ fn ui_action($s,$id,$origin)
     return $s
   end
 end
+-- Commands a held key runs again and again. Any other runs once for each press:
+-- a held Ctrl+N would open a tab for every repeat, and Ctrl+W close one.
+$repeating=["edit.undo","edit.redo","edit.undo_other","edit.undo_any","edit.paste","edit.duplicate_line","edit.delete_line","edit.move_line_up","edit.move_line_down","edit.indent","edit.outdent","edit.delete_word_left","edit.delete_word_right","search.find_next","search.find_prev","view.zoom_in","view.zoom_out","tabs.next","tabs.prev"]
+-- The keys the window listens for. Cut, copy and paste belong to the editor unless a person bound their own.
+fn shortcut_rows($s)
+  $out=[]
+  for $action in action_rows($s)
+    if not contains(["edit.cut","edit.copy","edit.paste"],$action.id) or len($s.keys[$action.id] ?? [])>0 then
+      for $chord in $action.keys push($out,{chord:$chord,id:$action.id,enabled:$action.enabled,repeat:contains($repeating,$action.id),text_scopes:if contains(["file.save","file.send"],$action.id) then ["mail-fields"] else [] end}) end
+    end
+  end
+  return $out
+end
 fn action_rows($s)
   $ced_core=require("core.mix")
   $rows=$s.actions
