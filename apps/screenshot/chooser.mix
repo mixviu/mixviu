@@ -85,10 +85,11 @@ fn poll($s,$id)
       $s=chosen($s,$reply.outcome)
       if $s.chooser==nil then return $s end
     else
-      $s.chooser.missed=if $rc==0 then 0 else ($s.chooser.missed ?? 0)+1 end
-      if $rc==0 or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
+      $waiting=$rc==0 and $reply?.state=="open"
+      $s.chooser.missed=if $waiting then 0 else ($s.chooser.missed ?? 0)+1 end
+      if $waiting or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
     end
   catch $message end
   $s=withdraw($s)
-  return failed($s,"The file requester went away. Enter the full path.")
+  return failed($s,"The file requester did not answer. Enter the full path.")
 end
