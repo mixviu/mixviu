@@ -480,7 +480,10 @@ mod tests {
     #[test]
     fn tab_stops_only_on_controls_with_a_name() {
         let ctx = egui::Context::default();
-        crate::install(&ctx, &crate::Theme::for_context(design::DesignContext::default()));
+        crate::install(
+            &ctx,
+            &crate::Theme::for_context(design::DesignContext::default()),
+        );
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 320.0));
         let bars = Id::new("document");
         let (mut handle, mut button) = (Id::NULL, Id::NULL);
@@ -496,7 +499,13 @@ mod tests {
                 });
                 (handle, button) = (shown.handle.id, shown.inner.unwrap());
                 let view = Rect::from_min_size(pos2(0.0, 160.0), vec2(480.0, 160.0));
-                crate::canvas::scrollbars(ui, bars, view, vec2(2000.0, 2000.0), &mut egui::Vec2::ZERO);
+                crate::canvas::scrollbars(
+                    ui,
+                    bars,
+                    view,
+                    vec2(2000.0, 2000.0),
+                    &mut egui::Vec2::ZERO,
+                );
             });
             output.textures_delta.clear();
             (ctx.memory(|memory| memory.focused()), handle, button)
