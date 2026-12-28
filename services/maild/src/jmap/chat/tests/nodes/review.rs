@@ -990,3 +990,39 @@ async fn a_policy_that_is_not_enforced_is_recorded_as_not_allowed() -> Result<()
     assert_eq!(noted()?, 1);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_call_cut_by_an_unreadable_setting_is_later_and_records_nothing() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let rows = || -> Result<i64> {
+        Ok(a.db().query_row("SELECT count(*) FROM chat_peer_history", [], |r| r.get(0))?)
+    };
+    let before = (a.nodes().await?, rows()?);
+    // The call waits before its second look at the setting.
+    let fault = a.root.join("settings-unreadable");
+    fs::write(a.root.join("delay-line"), "")?;
+    let line = say(&id, "cut by the setting");
+    let (sent, set) = tokio::join!(a.send("a", &line), async {
+        sleep(Duration::from_millis(300)).await;
+        fs::write(&fault, "")?;
+        rule(&a, "mesh").await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    set?;
+    assert_eq!(sent?["state"], "waiting");
+    fs::remove_file(a.root.join("delay-line"))?;
+    let heard = until(async || Ok(a.lines("a", &id).await?[1]["reason"]["code"] == "later")).await;
+    anyhow::ensure!(heard.is_ok(), "the line says {}", a.lines("a", &id).await?[1]);
+    let after = a.nodes().await?;
+    for field in ["awaySince", "reason", "lastAnswer", "incoming", "outgoing"] {
+        assert_eq!(after[field], before.0[field], "{after}");
+    }
+    assert_eq!(rows()?, before.1);
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}
