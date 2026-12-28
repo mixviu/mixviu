@@ -37,6 +37,14 @@ fn packet(from: &str, email: &str, to: &str) -> Value {
 }
 
 async fn rule(node: &Node, group: &str) -> Result<()> {
+    set_rule(
+        node,
+        json!({"suffix":"example.com","chat_group":group,"neighbours":[node.other]}),
+    )
+    .await
+}
+
+async fn set_rule(node: &Node, fields: Value) -> Result<()> {
     let headers = [
         ("namespace".into(), "chat_neighbours".into()),
         ("merge".into(), "replace".into()),
@@ -47,8 +55,7 @@ async fn rule(node: &Node, group: &str) -> Result<()> {
             "maild",
             "maild.props.set",
             &headers,
-            &json!({"suffix":"example.com","chat_group":group,"neighbours":[node.other]})
-                .to_string(),
+            &fields.to_string(),
         )
         .await?;
     Ok(())
@@ -702,5 +709,36 @@ async fn discard_after_a_final_answer_removes_the_line() -> Result<()> {
         assert_eq!(a.discard(&id, &line).await?, "discarded");
         assert_eq!(a.lines("a", &id).await?.as_array().unwrap().len(), 1);
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn another_mail_suffix_ends_no_wait() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.mail.stop();
+    a.send("a", &say(&id, "kept")).await?;
+    assert!(set_rule(&a, json!({"neighbours":["beta"]})).await.is_err());
+    set_rule(
+        &a,
+        json!({"suffix":"example.org","chat_group":"mesh","neighbours":["beta"]}),
+    )
+    .await?;
+    b.start("").await?;
+    until(async || Ok(a.lines("a", &id).await?[1]["reason"]["code"] != "away")).await?;
+    let line = a.lines("a", &id).await?[1].clone();
+    assert_eq!(line["state"], "waiting", "{line}");
+    assert_eq!(line["reason"]["code"], "later");
+    rule(&a, "mesh").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?[1]["text"], "kept");
+    // With the whole setting cleared, nobody is a neighbour any more.
+    b.mail.stop();
+    a.send("a", &say(&id, "ended")).await?;
+    set_rule(&a, json!({})).await?;
+    until(async || Ok(a.lines("a", &id).await?[2]["state"] == "failed")).await?;
+    let line = a.lines("a", &id).await?[2].clone();
+    assert_eq!(line["reason"]["code"], "removed");
     Ok(())
 }
