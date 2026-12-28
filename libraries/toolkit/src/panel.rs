@@ -202,7 +202,8 @@ fn section<R>(
             header.x_range(),
             card_top..=card_top + crate::chrome::Chrome::of(ui.ctx()).style.panel_drag_band as f32,
         );
-        let handle = ui.interact(band, id.with("handle"), Sense::click_and_drag());
+        // For the pointer only: no key works it, so Tab must not stop here.
+        let handle = ui.interact(band, id.with("handle"), Sense::CLICK | Sense::DRAG);
         if handle.double_clicked() {
             state.collapsed = !state.collapsed;
         }
