@@ -343,10 +343,7 @@ impl Collection {
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
         let who = self.0.ready(&header, conn).await?;
         let mut objects = self.0.objects.lock().await;
-        let props = self.0.health(who).await?;
-        if props.0["state"] == "locked" {
-            return Err(Error::IsLocked("Call secret.unlock first.".into()));
-        }
+        self.0.health(who).await?;
         let cipher = objects.cipher(who, &secret.session)?;
         let mut body = cipher.decode(secret)?;
         let label = properties

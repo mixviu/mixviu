@@ -70,7 +70,7 @@ fn derive<const LIMBS: usize>(
     let shared = Zeroizing::new(Group::new(&peer).pow(exponent));
     let integer = Zeroizing::new(shared.retrieve());
     let bytes = Zeroizing::new(integer.to_be_bytes());
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&*bytes);
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&bytes);
     let mut key = Zeroizing::new([0; 16]);
     prk.expand(&[], AesKeyLength)
         .map_err(|_| CryptoError)?
