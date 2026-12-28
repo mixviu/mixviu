@@ -42,7 +42,7 @@ end
 -- How far a running transfer is, for the window: the job writes it here. Nil for
 -- a part that isn't a UUID, so that nothing else is ever written or removed.
 fn progress_path($part)
-  if type($part)!="string" or not re_match($part,"^[0-9a-f-]{36}$") then return nil end
+  if type($part)!="string" or not re_match($part,"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$") then return nil end
   return path_join(env("XDG_RUNTIME_DIR") ?? "","email-transfer/"..$part..".at")
 end
 fn progress($part)
@@ -108,7 +108,7 @@ fn move($request)
   if not is_file($mix) then $mix=which("mix") end
   if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
   try
-    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
+    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode(delete($request,"part"))}})
     $turn=0
     $at=-1
     $note=progress_path($request.part)
