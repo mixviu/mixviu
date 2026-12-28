@@ -982,6 +982,8 @@ mod tests {
     const DESK: [&str; 4] = ["chrome-observer", "comp-idle", "example-app", "settingsd"];
     /// Long enough for a failed read's first retry; an idle comp is silent.
     const SETTLED: std::time::Duration = std::time::Duration::from_millis(1200);
+    /// Long enough for a row noded wrote before the worker's last reply.
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
     impl Desk {
         async fn start() -> Self {
             let broker = test_broker::Broker::start();
@@ -1034,7 +1036,7 @@ mod tests {
             desk.app.wait("example-app.ui.titlebar.form", 1).await;
             desk.noded.wait("noded.list", 1).await;
             desk.settle().await;
-            desk.assert_calls(1, 1);
+            desk.assert_calls(1, 1).await;
             assert_eq!(
                 desk.app.count("example-app.ui.titlebar.form"),
                 1,
@@ -1047,7 +1049,10 @@ mod tests {
             self.settings.checkpoint("comp-idle").await;
             self.wiring.service.service(&mut Sink);
         }
-        fn assert_calls(&self, reads: usize, lists: usize) {
+        /// Once no further call has come in, exactly these calls: the
+        /// observer's rows trail the worker's own replies.
+        async fn assert_calls(&self, reads: usize, lists: usize) {
+            self.noded.assert_idle(QUIET).await;
             assert_eq!(
                 self.noded.count("noded.props.get"),
                 reads,
@@ -1110,7 +1115,7 @@ mod tests {
             .await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         assert_eq!(
             desk.app.count("example-app.ui.titlebar.form"),
             1,
@@ -1127,7 +1132,7 @@ mod tests {
         desk.app.wait("example-app.ui.titlebar.form", 2).await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         assert_eq!(
             desk.app.count("example-app.ui.titlebar.form"),
             2,
@@ -1143,13 +1148,13 @@ mod tests {
         targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
         desk.noded.wait("noded.list", 2).await;
         desk.settle().await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
         let late = idle_bus::Service::start(&desk.broker, "late-app").await;
         desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
             .await;
         late.wait("late-app.ui.titlebar.form", 1).await;
         desk.settle().await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
         assert_eq!(
             desk.app.count("example-app.ui.titlebar.form"),
             1,
@@ -1162,7 +1167,7 @@ mod tests {
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
         assert!(!has_bar("late-app"), "a departed target kept its bar");
     }
     #[tokio::test]
@@ -1171,7 +1176,7 @@ mod tests {
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         // An older noded: both calls, as before.
         desk.hints
             .send(idle_bus::Service::registration_hint(&DESK))
@@ -1179,7 +1184,7 @@ mod tests {
             .unwrap();
         desk.noded.wait("noded.list", 2).await;
         desk.settle().await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
         // A field that is not a list is no field.
         desk.hints
             .send(hint(
@@ -1190,13 +1195,13 @@ mod tests {
             .unwrap();
         desk.noded.wait("noded.list", 3).await;
         desk.settle().await;
-        desk.assert_calls(3, 3);
+        desk.assert_calls(3, 3).await;
         // So a new target is a registry read again.
         let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
         targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
         desk.noded.wait("noded.list", 4).await;
         desk.settle().await;
-        desk.assert_calls(4, 4);
+        desk.assert_calls(4, 4).await;
     }
     #[tokio::test]
     async fn notice_field_gap_reads_the_registry_as_before() {
@@ -1204,7 +1209,7 @@ mod tests {
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         // A gap in the header, whatever the field says.
         desk.hints
             .send(hint(
@@ -1215,7 +1220,7 @@ mod tests {
             .unwrap();
         desk.noded.wait("noded.list", 2).await;
         desk.settle().await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
         // A gap in the body.
         desk.hints
             .send(hint(
@@ -1226,7 +1231,7 @@ mod tests {
             .unwrap();
         desk.noded.wait("noded.list", 3).await;
         desk.settle().await;
-        desk.assert_calls(3, 3);
+        desk.assert_calls(3, 3).await;
     }
     #[tokio::test]
     async fn notice_field_while_a_read_is_owed_keeps_the_read() {
@@ -1234,7 +1239,7 @@ mod tests {
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         // A gap while noded is stalled: the read it owes fails and waits
         // for its retry.
         let paused = desk.broker.pause();
@@ -1246,7 +1251,7 @@ mod tests {
         desk.noded.wait("noded.list", 2).await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
     }
     #[tokio::test]
     async fn notice_field_new_target_reads_its_bar_and_asks_noded_nothing() {
@@ -1258,14 +1263,14 @@ mod tests {
         desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
             .await;
         desk.settle().await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         // A new target that is present: its bar is read, noded is asked
         // nothing.
         targets(BTreeSet::from(["example-app".into(), "late-app".into()]));
         late.wait("late-app.ui.titlebar.form", 1).await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         assert_eq!(
             late.count("late-app.ui.titlebar.form"),
             1,
@@ -1280,7 +1285,7 @@ mod tests {
         targets(BTreeSet::from(["example-app".into()]));
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         assert_eq!(late.count("late-app.ui.titlebar.form"), 1);
     }
     #[tokio::test]
@@ -1294,13 +1299,13 @@ mod tests {
         desk.notice(&DESK, &["example-app"]).await;
         desk.app.wait("example-app.ui.titlebar.form", 1).await;
         desk.settle().await;
-        desk.assert_calls(1, 1);
+        desk.assert_calls(1, 1).await;
         // A gap reads the registry, and the new registration is seen there
         // too: the bar is read once more, never missed.
         desk.hints.send(hint(json!({"gap":true}), false)).await.unwrap();
         desk.app.wait("example-app.ui.titlebar.form", 2).await;
         desk.settle().await;
-        desk.assert_calls(2, 2);
+        desk.assert_calls(2, 2).await;
     }
 
     #[test]
