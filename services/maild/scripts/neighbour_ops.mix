@@ -26,6 +26,7 @@ end
 
 fn setting_get()
   send maild maild.props.get namespace=chat_neighbours timeout=3
+  if $rc == 10 and ($reply ?? {}).error_code == "not_found" then return {version:0, fields:{}} end
   require_ok($rc == 0, "Set maild chat_neighbours with a suffix and chat_group first: " .. json_encode($reply))
   return $reply
 end
