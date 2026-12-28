@@ -897,13 +897,17 @@ let x = 1;
 
     #[test]
     fn each_line_of_a_table_cell_follows_its_column() {
-        let h = harness(Document::parse(
+        let h = harness(Document::parse_with_options(
             "| Amount |\n|--:|\n| 7<br>1234567 |\n| 7654321<br>[8](https://mixviu.ai/) |",
+            crate::markdown::ParseOptions { readme_html: true },
         ));
         let right = drawn_line(&h, "7\n1234567", 1).1;
         for (text, line) in [("7\n1234567", 0), ("7654321\n8", 0), ("7654321\n8", 1)] {
             let end = drawn_line(&h, text, line).1;
-            assert!((end - right).abs() <= 1.5, "{text:?} line {line}: {end} {right}");
+            assert!(
+                (end - right).abs() <= 1.5,
+                "{text:?} line {line}: {end} {right}"
+            );
         }
     }
 
