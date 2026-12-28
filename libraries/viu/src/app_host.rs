@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod file_drag;
 mod layout;
 mod osd;
 #[cfg(test)]
@@ -896,16 +897,14 @@ impl eframe::App for Host {
             self.input_at = Some(Instant::now());
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frame(ui);
+        self.bind_file_drag(ui.ctx(), frame);
     }
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
-        for outcome in self.file_drag.iter().flat_map(|s| s.outcomes()).collect::<Vec<_>>() {
-            let result = if outcome.dropped { "dropped" } else { "cancelled" };
-            self.dispatch("viu.files.drag_ended".into(), json!({"result":result,"paths":outcome.paths}), BTreeMap::new(), None);
-        }
+        self.file_drag_events();
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -3520,11 +3519,7 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-            if let (Ok(display), Ok(window)) = (cc.display_handle(), cc.window_handle()) {
-                // SAFETY: the host joins the worker before eframe drops the window.
-                host.file_drag = unsafe { toolkit::file_drag::Source::new(display.as_raw(), window.as_raw(), wake.clone()) };
-            }
+            use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
             // matching the pinned gold window/selection-worker ownership.
             if host.native_selection {

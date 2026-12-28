@@ -5,17 +5,34 @@
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use smithay_client_toolkit::reexports::{
-    calloop::{EventLoop, LoopHandle, PostAction, channel, generic::Generic, Interest, Mode},
+    calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
     calloop_wayland_source::WaylandSource,
 };
-use std::{collections::HashMap, fs::File, io::Write, os::fd::{AsFd, AsRawFd, FromRawFd}, sync::{Arc, mpsc}};
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child, protocol::{
-    wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor,
-    wl_data_device::{self, WlDataDevice}, wl_data_device_manager::{DndAction,WlDataDeviceManager},
-    wl_data_offer::WlDataOffer, wl_data_source::{self,WlDataSource},
-    wl_pointer::{self,WlPointer}, wl_registry::{self,WlRegistry}, wl_seat::{self,WlSeat},
-    wl_shm::{self,WlShm}, wl_shm_pool::WlShmPool, wl_surface::WlSurface,
-}};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    os::fd::{AsFd, AsRawFd, FromRawFd},
+    sync::{Arc, mpsc},
+};
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_callback::WlCallback,
+        wl_compositor::WlCompositor,
+        wl_data_device::{self, WlDataDevice},
+        wl_data_device_manager::{DndAction, WlDataDeviceManager},
+        wl_data_offer::WlDataOffer,
+        wl_data_source::{self, WlDataSource},
+        wl_pointer::{self, WlPointer},
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface,
+    },
+};
 
 const URI: &str = "text/uri-list";
 const TEXT: &str = "text/plain";
@@ -50,51 +67,111 @@ pub struct Source {
 impl Source {
     /// # Safety
     /// The window and its display must live until this source is dropped.
-    pub unsafe fn new(display: RawDisplayHandle, window: RawWindowHandle, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
-        let (RawDisplayHandle::Wayland(display),RawWindowHandle::Wayland(window)) = (display,window) else { return None };
+    pub unsafe fn new(
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Self> {
+        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
+            (display, window)
+        else {
+            return None;
+        };
         // SAFETY: borrowed from the live window. Drop joins before teardown.
-        let surface = unsafe { wayland_client::backend::ObjectId::from_ptr(WlSurface::interface(),window.surface.as_ptr().cast()).ok()? };
-        let backend = unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
+        let surface = unsafe {
+            wayland_client::backend::ObjectId::from_ptr(
+                WlSurface::interface(),
+                window.surface.as_ptr().cast(),
+            )
+            .ok()?
+        };
+        let backend = unsafe {
+            wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
+        };
         let conn = Connection::from_backend(backend);
         let (tx, requests) = channel::channel();
         let (answers, rx) = mpsc::channel();
-        let thread = std::thread::Builder::new().name("viu-file-drag".into()).spawn(move || {
-            let Ok(mut events) = EventLoop::<Worker>::try_new() else { return };
-            let queue = conn.new_event_queue::<Worker>();
-            let qh = queue.handle();
-            conn.display().get_registry(&qh, ());
-            let handle = events.handle();
-            let mut worker = Worker {
-                handle: handle.clone(), conn: conn.clone(), qh, origin: surface.protocol_id(),
-                seats: HashMap::new(), manager: None, compositor: None, shm: None,
-                answers, wake, current: None, exit: false,
-            };
-            if WaylandSource::new(conn,queue).insert(handle.clone()).is_err() { return }
-            if handle.insert_source(requests, |event,_,state| match event {
-                channel::Event::Msg(Some(request)) => {
-                    // Drain any pointer events already read by the window's
-                    // queue before matching this request to an implicit grab.
-                    state.conn.display().sync(&state.qh, request);
+        let thread = std::thread::Builder::new()
+            .name("viu-file-drag".into())
+            .spawn(move || {
+                let Ok(mut events) = EventLoop::<Worker>::try_new() else {
+                    return;
+                };
+                let queue = conn.new_event_queue::<Worker>();
+                let qh = queue.handle();
+                conn.display().get_registry(&qh, ());
+                let handle = events.handle();
+                let mut worker = Worker {
+                    handle: handle.clone(),
+                    conn: conn.clone(),
+                    qh,
+                    origin: surface.protocol_id(),
+                    seats: HashMap::new(),
+                    manager: None,
+                    compositor: None,
+                    shm: None,
+                    answers,
+                    wake,
+                    current: None,
+                    exit: false,
+                };
+                if WaylandSource::new(conn, queue)
+                    .insert(handle.clone())
+                    .is_err()
+                {
+                    return;
                 }
-                _ => state.exit = true,
-            }).is_err() { return }
-            while !worker.exit && events.dispatch(None,&mut worker).is_ok() {}
-            worker.finish(false);
-            let _ = worker.conn.flush();
-        }).ok()?;
-        Some(Self {tx, rx, thread: Some(thread)})
+                if handle
+                    .insert_source(requests, |event, _, state| match event {
+                        channel::Event::Msg(Some(request)) => {
+                            // Drain any pointer events already read by the window's
+                            // queue before matching this request to an implicit grab.
+                            state.conn.display().sync(&state.qh, request);
+                        }
+                        _ => state.exit = true,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                while !worker.exit && events.dispatch(None, &mut worker).is_ok() {}
+                worker.finish(false);
+                let _ = worker.conn.flush();
+            })
+            .ok()?;
+        Some(Self {
+            tx,
+            rx,
+            thread: Some(thread),
+        })
     }
 
     /// Call after drawing the source. Inside the viewport the normal row
     /// drag, including any same-window drop targets, remains untouched.
-    pub fn hand_off(&self, ctx: &egui::Context, paths: &[String], icon: impl FnOnce() -> Option<Icon>) {
-        let Some((press,pos)) = ctx.input(|i| {
-            i.pointer.primary_down().then_some((i.pointer.press_origin()?,i.pointer.latest_pos()?))
-        }) else {return};
+    pub fn hand_off(
+        &self,
+        ctx: &egui::Context,
+        paths: &[String],
+        icon: impl FnOnce() -> Option<Icon>,
+    ) {
+        let Some((press, pos)) = ctx.input(|i| {
+            i.pointer
+                .primary_down()
+                .then_some((i.pointer.press_origin()?, i.pointer.latest_pos()?))
+        }) else {
+            return;
+        };
         let bounds = ctx.viewport_rect();
-        if paths.is_empty() || bounds.contains(pos) || !bounds.contains(press) {return}
+        if paths.is_empty() || bounds.contains(pos) || !bounds.contains(press) {
+            return;
+        }
         let zoom = ctx.zoom_factor();
-        let request = Request { press: press * zoom, bounds: bounds * zoom, paths: paths.to_vec(), icon: icon() };
+        let request = Request {
+            press: press * zoom,
+            bounds: bounds * zoom,
+            paths: paths.to_vec(),
+            icon: icon(),
+        };
         if self.tx.send(Some(request)).is_ok() {
             // A Wayland leave clears hover but need not deliver button-up.
             // Retire the local grab now, without clicking a row on return.
@@ -113,7 +190,9 @@ impl Source {
 impl Drop for Source {
     fn drop(&mut self) {
         let _ = self.tx.send(None);
-        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -122,7 +201,7 @@ struct Seat {
     pointer: Option<WlPointer>,
     surface: Option<WlSurface>,
     pos: egui::Pos2,
-    press: Option<(u32,egui::Pos2)>,
+    press: Option<(u32, egui::Pos2)>,
 }
 
 struct Drag {
@@ -135,11 +214,11 @@ struct Drag {
 }
 
 struct Worker {
-    handle: LoopHandle<'static,Self>,
+    handle: LoopHandle<'static, Self>,
     conn: Connection,
     qh: QueueHandle<Self>,
     origin: u32,
-    seats: HashMap<u32,Seat>,
+    seats: HashMap<u32, Seat>,
     manager: Option<WlDataDeviceManager>,
     compositor: Option<WlCompositor>,
     shm: Option<WlShm>,
@@ -151,29 +230,37 @@ struct Worker {
 
 impl Worker {
     fn answer(&self, paths: Vec<String>, dropped: bool) {
-        let _ = self.answers.send(Outcome{paths,dropped});
+        let _ = self.answers.send(Outcome { paths, dropped });
         (self.wake)();
     }
 
     fn finish(&mut self, dropped: bool) {
         if let Some(drag) = self.current.take() {
             drag.source.destroy();
-            if let Some(icon) = drag.icon {icon.destroy()}
-            self.answer(drag.paths,dropped);
+            if let Some(icon) = drag.icon {
+                icon.destroy()
+            }
+            self.answer(drag.paths, dropped);
         }
     }
 
     fn start(&mut self, request: &Request) -> Option<()> {
-        if self.current.is_some() {return None}
+        if self.current.is_some() {
+            return None;
+        }
         let manager = self.manager.as_ref()?;
-        let mut matches = self.seats.iter().filter_map(|(&id,seat)| {
-            let (serial,press) = seat.press?;
+        let mut matches = self.seats.iter().filter_map(|(&id, seat)| {
+            let (serial, press) = seat.press?;
             let surface = seat.surface.as_ref()?;
-            (surface.id().protocol_id() == self.origin && press.distance(request.press) < 1.0 && !request.bounds.contains(seat.pos))
-                .then_some((id,serial,seat,surface))
+            (surface.id().protocol_id() == self.origin
+                && press.distance(request.press) < 1.0
+                && !request.bounds.contains(seat.pos))
+            .then_some((id, serial, seat, surface))
         });
-        let (id,serial,seat,surface) = matches.next()?;
-        if matches.next().is_some() {return None}
+        let (id, serial, seat, surface) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
         let mut uris = String::new();
         for path in &request.paths {
             let bytes = files::chooser::location(&serde_json::Value::String(path.clone())).ok()?;
@@ -187,75 +274,149 @@ impl Worker {
         source.set_actions(DndAction::Copy);
         // Only need a device to issue this request. Leave incoming offers
         // entirely to the window and clipboard handlers.
-        let device = manager.get_data_device(&seat.seat,&self.qh,());
-        device.start_drag(Some(&source),surface,icon.as_ref().map(|(s,_)|s),serial);
+        let device = manager.get_data_device(&seat.seat, &self.qh, ());
+        device.start_drag(
+            Some(&source),
+            surface,
+            icon.as_ref().map(|(s, _)| s),
+            serial,
+        );
         device.release();
-        let icon = icon.map(|(s,b)| {
-            s.attach(Some(&b),0,0);
+        let icon = icon.map(|(s, b)| {
+            s.attach(Some(&b), 0, 0);
+            s.damage(0, 0, i32::MAX, i32::MAX);
             s.commit();
             b.destroy();
             s
         });
         self.seats.get_mut(&id)?.press = None;
-        self.current = Some(Drag {seat:id, source, icon, paths:request.paths.clone(), uris:uris.into_bytes().into(),performed:false});
+        self.current = Some(Drag {
+            seat: id,
+            source,
+            icon,
+            paths: request.paths.clone(),
+            uris: uris.into_bytes().into(),
+            performed: false,
+        });
         Some(())
     }
 
-    fn icon(&self, icon: &Icon) -> Option<(WlSurface,WlBuffer)> {
+    fn icon(&self, icon: &Icon) -> Option<(WlSurface, WlBuffer)> {
         let compositor = self.compositor.as_ref()?;
         let shm = self.shm.as_ref()?;
         let stride = icon.width.checked_mul(4)?;
         let len = icon.height.checked_mul(stride)?;
-        if icon.width <= 0 || icon.height <= 0 || len as usize != icon.pixels.len() {return None}
+        if icon.width <= 0 || icon.height <= 0 || len as usize != icon.pixels.len() {
+            return None;
+        }
         // SAFETY: no borrowed memory, successful memfd_create returns an owned descriptor.
-        let fd = unsafe { libc::memfd_create(c"drag-icon".as_ptr(),libc::MFD_CLOEXEC) };
-        if fd < 0 {return None}
+        let fd = unsafe { libc::memfd_create(c"drag-icon".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
         let mut file = unsafe { File::from_raw_fd(fd) };
         file.write_all(&icon.pixels).ok()?;
-        let pool = shm.create_pool(file.as_fd(),len,&self.qh,());
-        let buffer = pool.create_buffer(0,icon.width,icon.height,stride,wl_shm::Format::Argb8888,&self.qh,());
+        let pool = shm.create_pool(file.as_fd(), len, &self.qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            icon.width,
+            icon.height,
+            stride,
+            wl_shm::Format::Argb8888,
+            &self.qh,
+            (),
+        );
         pool.destroy();
-        Some((compositor.create_surface(&self.qh,()),buffer))
+        Some((compositor.create_surface(&self.qh, ()), buffer))
     }
 
     fn send(&self, file: File, bytes: Arc<[u8]>) {
         // SAFETY: only the write end supplied for this transfer is changed.
-        if unsafe {libc::fcntl(file.as_raw_fd(),libc::F_SETFL,libc::O_NONBLOCK)} < 0 {return}
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+            return;
+        }
         let mut offset = 0;
-        let _ = self.handle.insert_source(Generic::new(file,Interest::WRITE,Mode::Level),move |_,file,_| {
-            let mut writer: &File = file;
-            match writer.write(&bytes[offset..]) {
-                Ok(0) => return Ok(PostAction::Remove),
-                Ok(n) => offset += n,
-                Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => (),
-                Err(_) => return Ok(PostAction::Remove),
-            }
-            Ok(if offset == bytes.len() {PostAction::Remove} else {PostAction::Continue})
-        });
+        let _ = self.handle.insert_source(
+            Generic::new(file, Interest::WRITE, Mode::Level),
+            move |_, file, _| {
+                let mut writer: &File = file;
+                match writer.write(&bytes[offset..]) {
+                    Ok(0) => return Ok(PostAction::Remove),
+                    Ok(n) => offset += n,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        ()
+                    }
+                    Err(_) => return Ok(PostAction::Remove),
+                }
+                Ok(if offset == bytes.len() {
+                    PostAction::Remove
+                } else {
+                    PostAction::Continue
+                })
+            },
+        );
     }
 }
 
-impl Dispatch<WlCallback,Request> for Worker {
-    fn event(state:&mut Self,_:&WlCallback,_:wayland_client::protocol::wl_callback::Event,request:&Request,_:&Connection,_:&QueueHandle<Self>) {
-        if state.start(request).is_none() { state.answer(request.paths.clone(),false); }
+impl Dispatch<WlCallback, Request> for Worker {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        request: &Request,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if state.start(request).is_none() {
+            state.answer(request.paths.clone(), false);
+        }
     }
 }
 
-impl Dispatch<WlRegistry,()> for Worker {
-    fn event(state:&mut Self, registry:&WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
+impl Dispatch<WlRegistry, ()> for Worker {
+    fn event(
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
         match event {
-            wl_registry::Event::Global {name,interface,version} => match interface.as_str() {
-                "wl_data_device_manager" if version >= 3 => state.manager = Some(registry.bind(name,3,qh,())),
-                "wl_compositor" => state.compositor = Some(registry.bind(name,1,qh,())),
-                "wl_shm" => state.shm = Some(registry.bind(name,1,qh,())),
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => match interface.as_str() {
+                "wl_data_device_manager" if version >= 3 => {
+                    state.manager = Some(registry.bind(name, 3, qh, ()))
+                }
+                "wl_compositor" => state.compositor = Some(registry.bind(name, 1, qh, ())),
+                "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => {
-                    let seat = registry.bind(name,version.min(5),qh,name);
-                    state.seats.insert(name,Seat {seat,pointer:None,surface:None,pos:egui::Pos2::ZERO,press:None});
+                    let seat = registry.bind(name, version.min(5), qh, name);
+                    state.seats.insert(
+                        name,
+                        Seat {
+                            seat,
+                            pointer: None,
+                            surface: None,
+                            pos: egui::Pos2::ZERO,
+                            press: None,
+                        },
+                    );
                 }
                 _ => (),
             },
-            wl_registry::Event::GlobalRemove{name} => {
-                if state.current.as_ref().is_some_and(|drag|drag.seat==name) {state.finish(false)}
+            wl_registry::Event::GlobalRemove { name } => {
+                if state.current.as_ref().is_some_and(|drag| drag.seat == name) {
+                    state.finish(false)
+                }
                 state.seats.remove(&name);
             }
             _ => (),
@@ -263,42 +424,92 @@ impl Dispatch<WlRegistry,()> for Worker {
     }
 }
 
-impl Dispatch<WlSeat,u32> for Worker {
-    fn event(state:&mut Self, seat:&WlSeat,event:wl_seat::Event,id:&u32,_:&Connection,qh:&QueueHandle<Self>) {
-        if let wl_seat::Event::Capabilities{capabilities:WEnum::Value(caps)}=event
-            && let Some(data)=state.seats.get_mut(id) {
+impl Dispatch<WlSeat, u32> for Worker {
+    fn event(
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+            && let Some(data) = state.seats.get_mut(id)
+        {
             if caps.contains(wl_seat::Capability::Pointer) {
-                data.pointer.get_or_insert_with(||seat.get_pointer(qh,*id));
+                data.pointer
+                    .get_or_insert_with(|| seat.get_pointer(qh, *id));
             } else {
-                data.press=None;
-                data.surface=None;
-                if let Some(pointer)=data.pointer.take() && pointer.version()>=3 {pointer.release()}
-                if state.current.as_ref().is_some_and(|drag|drag.seat==*id) { state.finish(false) }
+                data.press = None;
+                data.surface = None;
+                if let Some(pointer) = data.pointer.take()
+                    && pointer.version() >= 3
+                {
+                    pointer.release()
+                }
+                if state.current.as_ref().is_some_and(|drag| drag.seat == *id) {
+                    state.finish(false)
+                }
             }
         }
     }
 }
 
-impl Dispatch<WlPointer,u32> for Worker {
-    fn event(state:&mut Self,pointer:&WlPointer,event:wl_pointer::Event,id:&u32,_:&Connection,qh:&QueueHandle<Self>) {
-        let Some(seat)=state.seats.get_mut(id).filter(|s|s.pointer.as_ref()==Some(pointer)) else {return};
+impl Dispatch<WlPointer, u32> for Worker {
+    fn event(
+        state: &mut Self,
+        pointer: &WlPointer,
+        event: wl_pointer::Event,
+        id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let Some(seat) = state
+            .seats
+            .get_mut(id)
+            .filter(|s| s.pointer.as_ref() == Some(pointer))
+        else {
+            return;
+        };
         match event {
-            wl_pointer::Event::Enter{surface,surface_x,surface_y,..} => {
-                seat.surface=Some(surface);
-                seat.pos=egui::pos2(surface_x as f32,surface_y as f32);
-                seat.press=None;
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                seat.surface = Some(surface);
+                seat.pos = egui::pos2(surface_x as f32, surface_y as f32);
+                seat.press = None;
             }
-            wl_pointer::Event::Leave{..} => {seat.surface=None;seat.press=None;}
-            wl_pointer::Event::Motion{surface_x,surface_y,..} => seat.pos=egui::pos2(surface_x as f32,surface_y as f32),
-            wl_pointer::Event::Button{serial,button:LEFT,state:WEnum::Value(button),..} => {
-                if button==wl_pointer::ButtonState::Pressed {
-                    seat.press=Some((serial,seat.pos));
+            wl_pointer::Event::Leave { .. } => {
+                seat.surface = None;
+                seat.press = None;
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => seat.pos = egui::pos2(surface_x as f32, surface_y as f32),
+            wl_pointer::Event::Button {
+                serial,
+                button: LEFT,
+                state: WEnum::Value(button),
+                ..
+            } => {
+                if button == wl_pointer::ButtonState::Pressed {
+                    seat.press = Some((serial, seat.pos));
                 } else {
-                    seat.press=None;
-                    if let Some(drag)=&state.current && drag.seat==*id && !drag.performed {
+                    seat.press = None;
+                    if let Some(drag) = &state.current
+                        && drag.seat == *id
+                        && !drag.performed
+                    {
                         // A stale serial may be silently ignored. Give any
                         // drop_performed queued with this release precedence.
-                        state.conn.display().sync(qh,drag.source.clone());
+                        state.conn.display().sync(qh, drag.source.clone());
                     }
                 }
             }
@@ -307,35 +518,66 @@ impl Dispatch<WlPointer,u32> for Worker {
     }
 }
 
-impl Dispatch<WlCallback,WlDataSource> for Worker {
-    fn event(state:&mut Self,_:&WlCallback,_:wayland_client::protocol::wl_callback::Event,source:&WlDataSource,_:&Connection,_:&QueueHandle<Self>) {
-        if state.current.as_ref().is_some_and(|drag|drag.source==*source && !drag.performed) {state.finish(false)}
+impl Dispatch<WlCallback, WlDataSource> for Worker {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        source: &WlDataSource,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|drag| drag.source == *source && !drag.performed)
+        {
+            state.finish(false)
+        }
     }
 }
 
-impl Dispatch<WlDataSource,()> for Worker {
-    fn event(state:&mut Self,source:&WlDataSource,event:wl_data_source::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
-        let Some(drag)=state.current.as_mut().filter(|drag|drag.source==*source) else {return};
+impl Dispatch<WlDataSource, ()> for Worker {
+    fn event(
+        state: &mut Self,
+        source: &WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(drag) = state.current.as_mut().filter(|drag| drag.source == *source) else {
+            return;
+        };
         match event {
-            wl_data_source::Event::Send{mime_type,fd} => {
+            wl_data_source::Event::Send { mime_type, fd } => {
                 let bytes = match mime_type.as_str() {
                     URI => drag.uris.clone(),
                     TEXT => drag.paths.join("\n").into_bytes().into(),
                     _ => return,
                 };
-                state.send(File::from(fd),bytes);
+                state.send(File::from(fd), bytes);
             }
             wl_data_source::Event::Cancelled => state.finish(false),
-            wl_data_source::Event::DndDropPerformed => drag.performed=true,
+            wl_data_source::Event::DndDropPerformed => drag.performed = true,
             wl_data_source::Event::DndFinished => state.finish(true),
             _ => (),
         }
     }
 }
 
-impl Dispatch<WlDataDevice,()> for Worker {
-    fn event(_:&mut Self,_:&WlDataDevice,event:wl_data_device::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
-        if let wl_data_device::Event::DataOffer{id}=event {id.destroy()}
+impl Dispatch<WlDataDevice, ()> for Worker {
+    fn event(
+        _: &mut Self,
+        _: &WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_device::Event::DataOffer { id } = event {
+            id.destroy()
+        }
     }
     event_created_child!(Worker,WlDataDevice,[wl_data_device::EVT_DATA_OFFER_OPCODE=>(WlDataOffer,())]);
 }

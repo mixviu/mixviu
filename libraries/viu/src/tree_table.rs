@@ -421,6 +421,22 @@ mod numeric_state_tests {
     }
 
     #[test]
+    fn external_paths_are_all_or_nothing_and_independent_of_local_keys() {
+        let mut rows = [
+            json!({"key":"a","drag_paths":["/one", "/two"]}),
+            json!({"key":"b","drag_paths":["file:///three%FF"]}),
+        ];
+        let all = drag_rows("files", &rows[0], rows.iter());
+        assert_eq!(all.paths, ["/one", "/two", "file:///three%FF"]);
+        for refusal in [Value::Null, json!([])] {
+            rows[1]["drag_paths"] = refusal;
+            let drag = drag_rows("files", &rows[0], rows.iter());
+            assert!(drag.paths.is_empty());
+            assert_eq!(drag.keys, ["a", "b"]);
+        }
+    }
+
+    #[test]
     fn collection_review_drop_outline_uses_menu_highlight_ink() {
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -941,7 +957,8 @@ pub fn validate(value: &Value) -> Result<(), String> {
         if let Some(paths) = row.get("drag_paths")
             && !paths.is_null()
             && paths.as_array().is_none_or(|list| {
-                list.iter().any(|path| files::chooser::location(path).is_err())
+                list.iter()
+                    .any(|path| files::chooser::location(path).is_err())
             })
         {
             return Err("drag_paths must contain absolute local paths".into());
@@ -1214,9 +1231,16 @@ struct DragRows {
     label: String,
 }
 
+pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(Id::unique("viu.drag_paths")))
+        .unwrap_or(false)
+}
+
 pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source) {
     if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        source.hand_off(ui.ctx(), &rows.paths, || crate::drag_label::icon(ui, &rows.paths));
+        source.hand_off(ui.ctx(), &rows.paths, || {
+            crate::drag_label::icon(ui, &rows.paths)
+        });
     }
 }
 
@@ -1226,7 +1250,10 @@ fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) 
     let mut allowed = true;
     for item in items {
         keys.push(text_value(item, "key").to_owned());
-        if let Some(list) = item["drag_paths"].as_array().filter(|list| !list.is_empty()) {
+        if let Some(list) = item["drag_paths"]
+            .as_array()
+            .filter(|list| !list.is_empty())
+        {
             paths.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
         } else {
             allowed = false;
@@ -1432,6 +1459,9 @@ pub(crate) fn draw(
                     x1: body.right() as f64, y1: body.bottom() as f64,
                 });
             });
+            if !offers_files(ui.ctx()) && rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
+                ui.ctx().data_mut(|data| data.insert_temp(Id::unique("viu.drag_paths"),true));
+            }
             for index in range {
                 let row=&rows[index];
                 let key=text(row,"key");

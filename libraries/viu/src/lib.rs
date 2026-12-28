@@ -67,6 +67,7 @@ mod sse;
 pub mod svg_image;
 mod video;
 
+mod drag_label;
 pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;
@@ -80,7 +81,6 @@ pub mod terminal;
 pub mod thumbnail;
 pub mod timers;
 pub mod tree_table;
-mod drag_label;
 pub mod view;
 mod widget_rects;
 pub mod widgets;
