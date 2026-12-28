@@ -81,6 +81,7 @@ fn keyword_lexeme(tok: &Token) -> Option<&'static str> {
         Token::Source => "source",
         Token::Include => "include",
         Token::Global => "global",
+        Token::Provide => "provide",
         Token::Do => "do",
         Token::Label => "label",
         Token::Sh => "sh",
@@ -736,6 +737,7 @@ impl Parser {
             Token::Source => self.parse_source(),
             Token::Include => self.parse_include(),
             Token::Global => self.parse_global(),
+            Token::Provide => self.parse_provide(),
             Token::Do => Err(MixError::ParseError {
                 msg: "unexpected `do` — Mix has no `do` keyword; blocks close with `end` \
                       (for example, `for $i = 1 to 3; print($i); end`; see: mix man from-bash)"
@@ -1565,6 +1567,17 @@ impl Parser {
         }
         self.expect_end_of_statement()?;
         Ok(StmtKind::Global(names))
+    }
+
+    /// `provide MAP`, a newline, a body, `end`.
+    fn parse_provide(&mut self) -> MixResult<StmtKind> {
+        self.advance(); // skip 'provide'
+        let fakes = self.parse_expression()?;
+        self.expect_end_of_statement()?;
+        let body = self.parse_block(&[Token::End])?;
+        self.expect(&Token::End)?;
+        self.expect_end_of_statement()?;
+        Ok(StmtKind::Provide { fakes, body })
     }
 
     fn parse_alias(&mut self) -> MixResult<StmtKind> {

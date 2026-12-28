@@ -256,6 +256,7 @@ keyword_table!(
     ("source", Source),
     ("include", Include),
     ("global", Global),
+    ("provide", Provide),
     ("label", Label),
     ("sh", Sh),
     ("eq", StrEq),
@@ -2109,6 +2110,7 @@ fn classify(token: &Token, first: char) -> TokenClass {
         | Token::Source
         | Token::Include
         | Token::Global
+        | Token::Provide
         | Token::Do
         | Token::Sh
         | Token::Label
