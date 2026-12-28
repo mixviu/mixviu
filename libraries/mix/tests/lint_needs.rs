@@ -386,6 +386,15 @@ fn a_function_that_may_return_one_is_hidden_by_its_own_result() {
         "fn make() = upper(\"x\")",
         // A function inside it returns for itself.
         "fn make()\n  $l = map([1], fn($x) = $x)\n  return {l: $l}\nend",
+        // Nor does a block end with any of these.
+        "fn make()\n  $o = fn() = 1\nend",
+        "fn make()\n  $o = fn() = 1\n  $o\n  print(1)\nend",
+        "fn make()\n  $o = fn() = 1\n  for $i in [1]\n    $o\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  while 1 > 2\n    $o\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  try\n    1\n  catch $e\n    2\n  finally\n    $o\n  end\nend",
+        "fn make()\n  fn inner() = fn() = 1\nend",
+        "fn make()\n  text\nend",
+        "fn make()\n  other\nend\nfn other() = 1",
     ] {
         assert_eq!(with(make), "", "{make}");
     }
@@ -398,6 +407,19 @@ fn a_function_that_may_return_one_is_hidden_by_its_own_result() {
         "fn make() = other()\nfn other() = fn() = 1",
         "fn make() = 1 > 2 ? nil : other()\nfn other($p) = $p.member",
         "fn make() = 1\nif 1 > 2 then\n  fn make() = fn() = 1\nend",
+        // A block gives its last value back without a `return`.
+        "fn make()\n  $o = fn() = 1\n  $o\nend",
+        "fn make()\n  other()\nend\nfn other() = fn() = 1",
+        "fn make()\n  1 > 2 ? other() : nil\nend\nfn other() = fn() = 1",
+        "fn make()\n  $o = fn() = 1\n  if 1 > 2 then\n    1\n  elif 2 > 1 then\n    if 3 > 2 then\n      $o\n    end\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  if 1 > 2 then\n    1\n  else\n    $o\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  select 1\n  when 1 then\n    $o\n  otherwise\n    2\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  select 1\n  when 2 then\n    2\n  otherwise\n    $o\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  try\n    $o\n  catch $e\n    2\n  end\nend",
+        "fn make()\n  $o = fn() = 1\n  try\n    1\n  catch $e\n    $o\n  end\nend",
+        "fn make()\n  other() && other()\nend\nfn other() = fn() = 1",
+        "fn make()\n  other() || nil\nend\nfn other() = fn() = 1",
+        "fn make()\n  other\nend\nfn other() = fn() = 1",
     ] {
         assert_eq!(with(make), "?", "{make}");
     }
@@ -416,6 +438,26 @@ fn a_returned_function_is_not_taken_for_the_one_that_made_it() {
     );
     let found = needs_at(&dir, "require(\"init.mix\")\n");
     assert_eq!(pick(&found, "top level"), "?");
+    // The same without a `return` in the maker.
+    let src = "fn make()\n  $f = fn() = env(\"HOME\")\n  $f\nend\nfn boot()\n  $make = make()\n  return make()\nend\n";
+    assert_eq!(of(src, "fn boot"), "?");
+}
+
+#[test]
+fn a_top_level_call_finds_the_function_before_the_variable() {
+    // Run or `require()`d, a file calls its own variable from its top level
+    // only when no function has the name.
+    let sources = [
+        ("make.mix", "fn make() = fn() = env(\"HOME\")\n$make = make()\nmake()\n", ""),
+        ("sum.mix", "$sum = fn($l) = env(\"HOME\")\nsum([1])\n", ""),
+        ("only.mix", "$only = fn() = env(\"HOME\")\nonly()\n", "env"),
+    ];
+    let dir = tree("roles", &sources.map(|(name, src, _)| (name, src)));
+    for (name, src, want) in sources {
+        assert_eq!(of(src, "top level"), want, "{name}, run");
+        let found = needs_at(&dir, &format!("require(\"{name}\")\n"));
+        assert_eq!(pick(&found, "top level"), want, "{name}, required");
+    }
 }
 
 #[test]
