@@ -74,8 +74,7 @@ fn two_failed_tiers_open_the_in_process_chooser_with_the_same_request() {
     }
     assert_eq!(handle.tier(), Tier::InProcess);
     assert_eq!(handle.request, saved);
-    let Outcome::Chosen { choices, .. } =
-        handle.fallback.as_ref().unwrap().chosen(vec![], false)
+    let Outcome::Chosen { choices, .. } = handle.fallback.as_ref().unwrap().chosen(vec![], false)
     else {
         panic!()
     };

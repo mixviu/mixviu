@@ -616,8 +616,7 @@ mod tests {
         let open = json!([{"key":"new","title":"New","size":[400,300],"scene":source,"model":framed_model()}]);
         sync(open.clone());
         let child = ViewportId::from_hash_of(("child-test", "new"));
-        let requests =
-            |viewport| Arc::downgrade(&crate::header_controls::choosers(&ctx, viewport));
+        let requests = |viewport| Arc::downgrade(&crate::header_controls::choosers(&ctx, viewport));
         let closing = requests(child);
         let staying = requests(ViewportId::ROOT);
         sync(open);
