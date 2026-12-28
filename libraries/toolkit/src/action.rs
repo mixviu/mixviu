@@ -436,6 +436,7 @@ impl<S> Registry<S> {
                     }
                 });
                 crate::dialog::fill_scrolled(ui, viewport, available, width);
+                crate::dialog::page_keys(ui, viewport);
             });
     }
 
