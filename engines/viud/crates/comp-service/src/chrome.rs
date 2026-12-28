@@ -87,6 +87,16 @@ fn registration_identity(row: &Value) -> Option<String> {
         .then(|| json!(identity).to_string())
 }
 
+/// The names of a `services.registered` list, or none when it is no list
+/// of names.
+fn roster(names: &Value) -> Option<BTreeSet<String>> {
+    names
+        .as_array()?
+        .iter()
+        .map(|name| name.as_str().map(str::to_owned))
+        .collect()
+}
+
 pub struct Update {
     generation: u64,
     live: Arc<AtomicU64>,
@@ -174,6 +184,9 @@ pub(crate) async fn run(
     let mut work = None;
     let mut services = BTreeSet::new();
     let mut incarnations = BTreeMap::new();
+    // Set by a notice that carried `reregistered`, so a new target needs no
+    // registry read. A reconnect or an older noded clears it.
+    let mut noticed = false;
     let mut watched_targets = TARGETS.lock().unwrap().clone();
     #[cfg(test)]
     let mut checkpoints: Vec<IncomingCommand> = Vec::new();
@@ -190,6 +203,8 @@ pub(crate) async fn run(
                 // connection, even if its registration identity stayed equal.
                 incarnations.clear();
                 bars_dirty.clear();
+                // The noded behind the new connection may be an older one.
+                noticed = false;
                 presentation_retry = None;
                 presentation_delay = std::time::Duration::from_secs(1);
             }
@@ -273,14 +288,7 @@ pub(crate) async fn run(
                 })
                 .await;
                 let snapshot = result.ok().and_then(Result::ok);
-                let names = snapshot.as_ref().and_then(|(names, _)| {
-                    names.as_array().and_then(|names| {
-                        names
-                            .iter()
-                            .map(|name| name.as_str().map(str::to_owned))
-                            .collect::<Option<BTreeSet<String>>>()
-                    })
-                });
+                let names = snapshot.as_ref().and_then(|(names, _)| roster(names));
                 if let Some(names) = names {
                     services = names;
                     registry_dirty = false;
@@ -410,9 +418,25 @@ pub(crate) async fn run(
             _ = TARGETS_CHANGED.notified() => {
                 let current = TARGETS.lock().unwrap().clone();
                 if watched_targets != current {
+                    if noticed && !registry_dirty {
+                        // noded says itself which names registered again, so
+                        // the roster is the one of its last notice: a new
+                        // target that is present has its bar read, one that
+                        // left is forgotten, and noded is asked nothing.
+                        for target in current
+                            .difference(&watched_targets)
+                            .filter(|name| services.contains(*name))
+                        {
+                            bars_dirty.insert(target.clone());
+                            presentation_retry = None;
+                            presentation_delay = std::time::Duration::from_secs(1);
+                        }
+                        bars_dirty.retain(|name| current.contains(name));
+                    } else {
+                        registry_dirty = true;
+                        registry_retry = None;
+                    }
                     watched_targets = current;
-                    registry_dirty = true;
-                    registry_retry = None;
                 }
             }
             changed = states.changed() => { if changed.is_err() { break; } states.borrow_and_update(); }
@@ -426,11 +450,46 @@ pub(crate) async fn run(
                 if let Some(next) = consumer.native_delivery(&event) { work = Some(next); }
                 if event.header("broker_origin") == Some("local") {
                     if event.topic() == Some("noded.props.changed") && event.header("broker_service") == Some("noded") {
-                        if let Ok(body) = serde_json::from_str::<Value>(&event.body)
-                            && (body["path"] == "services.registered" || body["gap"] == true || event.header("gap") == Some("true")) {
-                            registry_dirty = true;
-                            registry_retry = None;
-                            registry_delay = std::time::Duration::from_secs(1);
+                        if let Ok(body) = serde_json::from_str::<Value>(&event.body) {
+                            let gap = body["gap"] == true || event.header("gap") == Some("true");
+                            let registered = body["path"] == "services.registered";
+                            // noded that sends `reregistered` says itself which
+                            // names registered again, so a new target need not
+                            // read the registry.
+                            if registered && !gap {
+                                noticed = body["reregistered"].is_array();
+                            }
+                            // With the field, no gap and no read owed, the
+                            // roster is the notice's `new` and noded is asked
+                            // nothing: a title bar is read again only for a target
+                            // that is listed, or that arrived against the roster
+                            // comp itself remembers, never the notice's `old`. A
+                            // gap, an older noded, a read already owed, the first
+                            // read and a reconnect read as before. `incarnations`
+                            // stays as the last read left it, so the next full
+                            // read still sees a restart the notice named.
+                            let applied = (!gap && !registry_dirty && registered)
+                                .then(|| body["reregistered"].as_array())
+                                .flatten()
+                                .and_then(|again| roster(&body["new"]).map(|names| (names, again)));
+                            if let Some((names, again)) = applied {
+                                let targets = TARGETS.lock().unwrap().clone();
+                                for target in targets.iter().filter(|name| names.contains(*name)) {
+                                    if again.iter().any(|name| name.as_str() == Some(target.as_str()))
+                                        || !services.contains(target)
+                                    {
+                                        bars_dirty.insert(target.clone());
+                                        presentation_retry = None;
+                                        presentation_delay = std::time::Duration::from_secs(1);
+                                    }
+                                }
+                                services = names;
+                                bars_dirty.retain(|name| services.contains(name));
+                            } else if registered || gap {
+                                registry_dirty = true;
+                                registry_retry = None;
+                                registry_delay = std::time::Duration::from_secs(1);
+                            }
                         }
                     } else if let Some(service) = event.header("broker_service")
                         && event.topic() == Some(format!("{service}.ui.titlebar.changed").as_str()) && services.contains(service) {
