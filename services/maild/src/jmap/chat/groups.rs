@@ -471,11 +471,15 @@ impl Change {
     }
 }
 
+// Taking somebody out is done once it is on the list, even with nobody
+// left to tell.
 fn progress(db: &Connection, id: &str, seq: i64) -> mds::Result<()> {
     db.execute("UPDATE mail_chat_lines SET state=CASE
         WHEN EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND state='waiting') THEN 'waiting'
         WHEN (SELECT copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2)>
              (SELECT count(*) FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2) THEN 'delivered'
+        WHEN EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NOT NULL
+             AND json_type(event,'$.remove')='array') THEN 'delivered'
         ELSE 'failed' END WHERE chat_id=?1 AND seq=?2",params![id,seq]).map_err(sql)?;
     db.execute(
         "INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,kind) VALUES(?1,?2,3)",

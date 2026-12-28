@@ -436,7 +436,7 @@ impl SqliteMailStore {
                     tx.tx().execute("UPDATE mail_chat_copies SET state='dropped' WHERE chat_id=?1 AND seq=?2 AND state='waiting'",
                         params![id,seq]).map_err(sql)?;
                     tx.tx().execute("UPDATE mail_chat_lines SET state=?3 WHERE chat_id=?1 AND seq=?2",
-                        params![id,seq,if delivered{"delivered"}else{"failed"}]).map_err(sql)?;
+                        params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
                     if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;

@@ -25,6 +25,45 @@ async fn upgrade_skips_mismatched_account() {
 }
 
 #[tokio::test]
+async fn removal_in_force_is_never_stuck() {
+    let f = Fixture::new().await;
+    let [a, b, c, _, _, _] = f.six();
+    let alone = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    for (account, address) in [(b, BOB), (c, C), (a, ALICE)] {
+        let me = f.member_id(&alone, address).await;
+        let line = f.send(account, change(&alone, "remove", &me)).await;
+        assert_eq!(line["state"], "delivered", "{address}: {line}");
+    }
+    let row = f.group_row(a, &alone).await;
+    assert!(row["stuck"].is_null(), "{row}");
+
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    let bob = f.member_id(&id, BOB).await;
+    remove_account(&f.db.conn, b);
+    remove_account(&f.db.conn, c);
+    let line = f.send(a, change(&id, "remove", &bob)).await;
+    assert_eq!(line["copies"]["delivered"], 0, "{line}");
+    assert_eq!(line["state"], "delivered", "{line}");
+    assert!(f.group_row(a, &id).await["stuck"].is_null());
+}
+
+#[tokio::test]
+async fn discard_clears_an_addition_nobody_received() {
+    let f = Fixture::new().await;
+    let [a, b, c, d, _, _] = f.six();
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    for account in [b, c, d] {
+        f.update_quota(account, 1);
+    }
+    let line = f.send(a, change(&id, "add", &json!(D))).await;
+    assert_eq!(line["state"], "failed", "{line}");
+    assert!(f.group_row(a, &id).await["stuck"].is_object());
+    assert_eq!(f.discard_group(&id, &line).await, "delivered");
+    assert!(f.group_row(a, &id).await["stuck"].is_null());
+    assert_eq!(f.history(a, &id).await[1]["state"], "delivered");
+}
+
+#[tokio::test]
 async fn only_one_lookup_takes_the_last_slot() {
     use crate::jmap::types::JmapMethodError;
     let f = Fixture::new().await;
