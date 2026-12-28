@@ -506,7 +506,7 @@ impl Session {
             "USER" => self.fixture.mark(if secure { "USER TLS" } else { "USER CLEAR" })?,
             "PASS" => self.fixture.mark(if secure { "PASS TLS" } else { "PASS CLEAR" })?,
             "AUTH" | "PBSZ" | "PROT" | "TYPE" | "SIZE" | "RETR" | "STOR" | "REST" | "EPSV"
-            | "PASV" | "MLST" | "MLSD" | "LIST" | "RNFR" | "RNTO" | "DELE" | "RMD" | "MKD" =>
+            | "PASV" | "MLST" | "MLSD" | "LIST" | "CWD" | "RNFR" | "RNTO" | "DELE" | "RMD" | "MKD" =>
                 self.fixture.mark(&command)?,
             _ => {}
         }

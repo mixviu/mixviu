@@ -269,14 +269,18 @@ impl Control {
         Ok(peer)
     }
 
-    fn open_data(&mut self, verb: &'static [u8], path: &BytePath, offset: u64, step: &Step<'_>)
+    fn open_data(&mut self, verb: &'static [u8], arg: Option<&[u8]>, offset: u64, step: &Step<'_>)
         -> Result<OpenData> {
         let address = self.passive(step)?;
         let mut wire = Wire::new(wire::connect(address, step)?);
         if offset != 0 {
             require(self.command(b"REST", Some(offset.to_string().as_bytes()), step)?, 350, ProviderError::Unsupported)?;
         }
-        let reply = self.command(verb, Some(path.as_bytes()), step)?;
+        let reply = self.command(verb, arg, step);
+        if offset != 0 && !reply.as_ref().is_ok_and(|reply| matches!(reply.code, 125 | 150)) {
+            self.healthy = false;
+        }
+        let reply = reply?;
         if !matches!(reply.code, 125 | 150) {
             return Ok(OpenData::Refused(reply.code));
         }
@@ -308,10 +312,16 @@ impl Control {
     }
 
     fn begin_list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Directory> {
-        match self.open_data(b"MLSD", path, 0, step)? {
+        match self.open_data(b"MLSD", Some(path.as_bytes()), 0, step)? {
             OpenData::Open(wire) => Ok(Directory::new(wire, true)),
             OpenData::Refused(code) if unimplemented(code) || code == 550 => {
-                self.open_data(b"LIST", path, 0, step)?.wire().map(|wire| Directory::new(wire, false))
+                // LIST arguments may be treated as patterns. CWD selects
+                // the exact directory and LIST enumerates it without one.
+                let cwd = self.command(b"CWD", Some(path.as_bytes()), step)?;
+                if cwd.code != 250 {
+                    return Err(refusal(cwd.code));
+                }
+                self.open_data(b"LIST", None, 0, step)?.wire().map(|wire| Directory::new(wire, false))
             }
             OpenData::Refused(code) => Err(refusal(code)),
         }
@@ -513,7 +523,10 @@ impl Session for FtpsSession {
             // The seam has no variant for definite refusal. Err is allowed
             // for an explicit denial; an unclear reply leaves state unknown.
             Some(reply) if (400..=599).contains(&reply.code) && reply.code != 421 => Err(refusal(reply.code)),
-            _ => Ok(MkdirOutcome::Unknown),
+            _ => {
+                control.healthy = false;
+                Ok(MkdirOutcome::Unknown)
+            }
         })
     }
 
@@ -530,6 +543,10 @@ impl Session for FtpsSession {
                 350 => {}
                 421 => return Err(ProviderError::Disconnected),
                 532 => return Ok(RenameOutcome::PermissionDenied),
+                550 => return match control.stat_entry(from, step) {
+                    Err(ProviderError::NotFound) => Ok(RenameOutcome::NotFound),
+                    _ => Ok(RenameOutcome::Refused),
+                },
                 code if unimplemented(code) => return Ok(RenameOutcome::Unsupported),
                 400..=599 => return Ok(RenameOutcome::Refused),
                 _ => return Err(ProviderError::Protocol),
@@ -589,7 +606,7 @@ impl Session for FtpsSession {
             let offset = match extent { ReadExtent::Full => 0, ReadExtent::OffsetToEof(offset) => offset };
             let meta = control.file_metadata(path, step)?;
             let expected = meta.size.map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity)).transpose()?;
-            let mut data = control.open_data(b"RETR", path, offset, step)?.wire()?;
+            let mut data = control.open_data(b"RETR", Some(path.as_bytes()), offset, step)?.wire()?;
             let mut buffer = [0u8; 32 * 1024];
             let mut bytes = 0u64;
             let ended = loop {
@@ -618,7 +635,7 @@ impl Session for FtpsSession {
         -> Result<WriteCompletion> {
         mutable_path(path)?;
         self.with_control(|control| {
-            let mut data = match control.open_data(b"STOR", path, 0, step)? {
+            let mut data = match control.open_data(b"STOR", Some(path.as_bytes()), 0, step)? {
                 OpenData::Refused(550 | 553) => return Err(ProviderError::Unsupported),
                 other => other.wire()?,
             };
@@ -656,7 +673,11 @@ impl Session for FtpsSession {
     fn close(mut self: Box<Self>, step: &Step<'_>) -> Result<()> {
         self.with_control(|control| {
             require(control.command(b"QUIT", None, step)?, 221, ProviderError::Protocol)?;
-            control.input.wire.finish_write(step)
+            // A peer may close as soon as it sends 221.
+            match control.input.wire.finish_write(step) {
+                Err(ProviderError::Disconnected) => Ok(()),
+                other => other,
+            }
         })
     }
 }

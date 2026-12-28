@@ -4,6 +4,17 @@
 use super::codec::{self, MAX_LINE, Reply, ReplyParser};
 use crate::{EntryType, ProviderError};
 
+#[test]
+fn stalled_resolver_cannot_hold_the_connect_step() {
+    use std::{sync::mpsc, time::{Duration, Instant}};
+    let (_still_resolving, receiver) = mpsc::channel();
+    let start = Instant::now();
+    let cancelled = || start.elapsed() >= Duration::from_millis(65);
+    let step = crate::Step { deadline: start + Duration::from_secs(5), cancelled: &cancelled };
+    assert_eq!(super::wire::wait_for_resolver(&receiver, &step), Err(ProviderError::Cancelled));
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
 fn reply(lines: &[&[u8]]) -> Reply {
     let mut parser = ReplyParser::default();
     let mut result = None;

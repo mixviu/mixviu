@@ -393,6 +393,11 @@ fn exact_mutations_and_lost_replies_are_never_replayed() {
     }
     assert_eq!(session.rename(&path(b"/same*"), &path(b"/moved"), RenameMode::NoClobber, &step()),
         Ok(RenameOutcome::Unsupported));
+    assert_eq!(session.delete(&path(b"/same*"), &step()), Ok(DeleteOutcome::Deleted));
+    assert!(fixture.data("same-sibling").exists());
+    assert_eq!(session.rename(&path(b"/same*"), &path(b"/moved"), RenameMode::Plain, &step()),
+        Ok(RenameOutcome::NotFound));
+    fs::write(fixture.data("same*"), b"literal").unwrap();
     assert_eq!(session.rename(&path(b"/same*"), &path(b"/moved"), RenameMode::Plain, &step()),
         Ok(RenameOutcome::Renamed));
     assert_eq!(session.delete(&path(b"/moved"), &step()), Ok(DeleteOutcome::Deleted));

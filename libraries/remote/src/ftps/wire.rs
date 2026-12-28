@@ -44,6 +44,13 @@ fn resolve(host: &str, port: u16, step: &Step<'_>) -> Result<Vec<SocketAddr>> {
             .map(|addresses| addresses.take(32).collect());
         let _ = send.send(addresses);
     }).map_err(|_| ProviderError::Unavailable)?;
+    wait_for_resolver(&recv, step)
+}
+
+pub(super) fn wait_for_resolver(
+    recv: &mpsc::Receiver<io::Result<Vec<SocketAddr>>>,
+    step: &Step<'_>,
+) -> Result<Vec<SocketAddr>> {
     loop {
         let result = recv.recv_timeout(step.network_wait()?);
         step.check()?;
