@@ -457,6 +457,52 @@ mod tests {
         );
     }
 
+    fn fifo(path: &Path) {
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path for the whole call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Run `f` on its own thread: a read that waits for a writer would never
+    /// return, so the wait is bounded here.
+    fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read waited for a writer")
+    }
+
+    #[test]
+    fn a_pipe_or_device_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        fifo(&pipe);
+        for path in [pipe, PathBuf::from("/dev/null")] {
+            let shown = path.display().to_string();
+            let Err(err) = within(move || load(&path)) else {
+                panic!("{shown} loaded");
+            };
+            assert_eq!(err.reason.as_deref(), Some("bad_path"), "{shown}");
+            assert_eq!(err.context["path"], shown);
+            assert!(err.context["hint"].as_str().unwrap().contains(&shown));
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_pipe_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.txt");
+        std::fs::write(&dest, "old").unwrap();
+        let base = identity(&dest).unwrap().unwrap();
+        std::fs::remove_file(&dest).unwrap();
+        fifo(&dest);
+        let probe = dest.clone();
+        let err = within(move || identity(&probe)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        within(move || save(&dest, b"new", Expect::Identity(base), false)).unwrap_err();
+        assert!(temp_names(dir.path()).is_empty());
+    }
+
     #[test]
     fn save_new_file_absent_precondition_and_no_temp_left() {
         let dir = tempfile::tempdir().unwrap();
