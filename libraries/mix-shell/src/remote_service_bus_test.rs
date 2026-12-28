@@ -681,7 +681,11 @@ async fn queue_move_preserves_source_after_zero_or_later_checkpoint_timeout() {
         if !has_budget {
             let queue = fixture.dir.path().join("queue.mix");
             let script = fs::read_to_string(&queue).unwrap();
-            fs::write(queue, script.replacen("budget: 3, due: nil", "budget: 0, due: nil", 1)).unwrap();
+            fs::write(
+                queue,
+                script.replacen("budget: 3, due: nil", "budget: 0, due: nil", 1),
+            )
+            .unwrap();
         }
         let desktop = fixture.client("dopus").await;
         let client = desktop.client();
@@ -696,9 +700,14 @@ async fn queue_move_preserves_source_after_zero_or_later_checkpoint_timeout() {
         if !has_budget {
             let paused = wait_queue(client, id, "paused").await;
             assert_eq!(paused["error_code"], "TIMEOUT");
-            execute(client, "queue.resume", json!({
-                "request_id":req(),"item_id":id,"if_attempt":paused["attempt"]
-            })).await;
+            execute(
+                client,
+                "queue.resume",
+                json!({
+                    "request_id":req(),"item_id":id,"if_attempt":paused["attempt"]
+                }),
+            )
+            .await;
         }
         let row = wait_queue(client, id, "done").await;
         assert_eq!(row["attempt"], 2);

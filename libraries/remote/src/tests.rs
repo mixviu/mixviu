@@ -889,7 +889,13 @@ fn upload_needs_matching_server_size_even_after_the_bytes_arrive() {
     assert_eq!(session.stat(&target, &step()).unwrap().size, Some(4));
     for size in [Some(3), Some(5), None] {
         assert_eq!(
-            WriteCompletion::from_confirmed_stat(4, Metadata { size, ..Metadata::default() }),
+            WriteCompletion::from_confirmed_stat(
+                4,
+                Metadata {
+                    size,
+                    ..Metadata::default()
+                }
+            ),
             Err(ProviderError::Integrity)
         );
     }

@@ -532,10 +532,11 @@ end
 
 fn source_checked($state, $saved, $body)
   $row = $saved.row
-  $result = $policy.settle_source($body, not transport_unreachable($body), $row.intent.passes)
+  $passes = $row.intent.passes ?? 0
+  $result = $policy.settle_source($body, not transport_unreachable($body), $passes)
   if $result.next == "done" then return closed_copy($state, $saved, $result.source_deleted) end
   if $result.pass then
-    $saved = $store.save($state.db, $saved, {intent: merge($row.intent, {passes: $row.intent.passes + 1})}, [])
+    $saved = $store.save($state.db, $saved, {intent: merge($row.intent, {passes: $passes + 1})}, [])
   end
   return settle_later($state, $saved, $result.code)
 end
@@ -836,7 +837,7 @@ fn folder_move($state, $saved, $children)
     fn($child) = $child.row.depth))
   $queue = map($folders, fn($child) = $child.row.item_id)
   push($queue, $row.item_id)
-  $intent = {folder_delete: true, remaining: $queue, delete_sent: false}
+  $intent = {folder_delete: true, remaining: $queue, delete_sent: false, passes: 0}
   $row = $store.save($state.db, $saved, {state: "deleting_source", intent: $intent}, []).row
   if $row.source.scheme == "file" then return delete_folder($state, $row) end
   return connect($state, $row, "folder_connect")
@@ -865,14 +866,13 @@ fn folder_delete_terminal($state, $saved, $stage, $body, $code, $stop)
     return check_source_later($state, $saved)
   end
   if $code != nil or $body.kind == "trust" then
-    return closed_copy($state, $saved, if $row.intent.delete_sent then nil else false end)
+    if $row.intent.delete_sent then return settle_later($state, $saved, "UNAVAILABLE") end
+    return closed_copy($state, $saved)
   end
   if $stage == "folder_connect" then return delete_folder($state, $row) end
   if $stage == "folder_check_connect" then return check_folder($state, $row) end
   if $stage == "folder_check" then
-    if $body.present != false then
-      return closed_copy($state, $saved, if $body.present == true then false else nil end)
-    end
+    if $body.present != false then return source_checked($state, $saved, $body) end
   elif not contains(["Deleted", "NotFound"], $body.outcome) then
     return closed_copy($state, $saved)
   end
@@ -881,7 +881,7 @@ fn folder_delete_terminal($state, $saved, $stage, $body, $code, $stop)
   $child = $store.get($state.db, $child_id)
   $store.save($state.db, $child, {source_deleted: true}, [])
   if $row.settled then return closed_copy($state, $saved) end
-  $intent = merge($row.intent, {remaining: slice($row.intent.remaining, 1), delete_sent: false})
+  $intent = merge($row.intent, {remaining: slice($row.intent.remaining, 1), delete_sent: false, passes: 0})
   $row = $store.save($state.db, $saved, {intent: $intent}, []).row
   return delete_folder($state, $row)
 end
