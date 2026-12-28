@@ -86,7 +86,10 @@ fn screencast_config(
 fn main() -> anyhow::Result<()> {
     buildinfo::exit_on_version!();
     let command = Cli::parse().command;
-    if let Command::Secrets { allow_unbound_test_broker } = command {
+    if let Command::Secrets {
+        allow_unbound_test_broker,
+    } = command
+    {
         // Never install environment-selected dependency tracing in this process.
         return portald::secret_service::run(allow_unbound_test_broker);
     }
@@ -101,7 +104,8 @@ fn main() -> anyhow::Result<()> {
         screencast,
         screencast_consent,
         screencast_max_framerate,
-    } = command else {
+    } = command
+    else {
         unreachable!()
     };
     anyhow::ensure!(
@@ -160,7 +164,8 @@ mod tests {
             ..
         } = Cli::try_parse_from(["portald", "serve", "--instance", "test"])
             .unwrap()
-            .command else {
+            .command
+        else {
             panic!("expected the serve command")
         };
         assert_eq!(screencast_max_framerate, None);

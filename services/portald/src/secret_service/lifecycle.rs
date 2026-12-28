@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use super::{*, interfaces::{Collection, Properties, Service, SessionObject, changed}};
+use super::{
+    interfaces::{Collection, Properties, Service, SessionObject, changed},
+    *,
+};
 use bus::native_client::{Delivery, UnixConnectOptions, UnixConnectOutcome};
 use futures_util::StreamExt;
-use tokio::{signal::unix::{SignalKind, signal}, time::{Instant, MissedTickBehavior}};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::{Instant, MissedTickBehavior},
+};
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 const STATUS: &str = "portald-secrets.status";
@@ -21,11 +27,15 @@ fn connect_options() -> anyhow::Result<(UnixConnectOptions, String)> {
     Ok((options, resolve_noded_url()))
 }
 
-async fn connect(options: &UnixConnectOptions, url: &str, override_binding: bool)
-    -> anyhow::Result<Option<Arc<VerifiedConnection>>>
-{
+async fn connect(
+    options: &UnixConnectOptions,
+    url: &str,
+    override_binding: bool,
+) -> anyhow::Result<Option<Arc<VerifiedConnection>>> {
     let attempt = NodedClient::connect_unix("portald-secrets", url, options, None);
-    let Ok(Ok(UnixConnectOutcome::VerifiedUnix(link))) = tokio::time::timeout(TIMEOUT, attempt).await else {
+    let Ok(Ok(UnixConnectOutcome::VerifiedUnix(link))) =
+        tokio::time::timeout(TIMEOUT, attempt).await
+    else {
         return Ok(None);
     };
     let client = link.client();
@@ -38,13 +48,20 @@ async fn connect(options: &UnixConnectOptions, url: &str, override_binding: bool
         client.close().await;
         anyhow::bail!("noded does not bind service names to system units");
     }
-    client.set_commands(vec![bus::CommandDescriptor::new(STATUS, &[], "Secret Service status", true)]);
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        STATUS,
+        &[],
+        "Secret Service status",
+        true,
+    )]);
     for topic in [CHANGE, PROPS, DONE, REGISTRATION] {
         let headers = BTreeMap::from([("name".into(), topic.into())]);
         // Successful topic subscriptions have empty response bodies.
-        let subscribed = tokio::time::timeout(TIMEOUT, client.call_with_headers_raw_within(
-            "noded", "topic.subscribe", &headers, "", TIMEOUT,
-        )).await;
+        let subscribed = tokio::time::timeout(
+            TIMEOUT,
+            client.call_with_headers_raw_within("noded", "topic.subscribe", &headers, "", TIMEOUT),
+        )
+        .await;
         if !matches!(subscribed, Ok(Ok((0, _, _)))) {
             client.close().await;
             return Ok(None);
@@ -62,16 +79,27 @@ struct Status {
 }
 
 async fn refresh(
-    face: &Arc<Face>, conn: &Connection, who: &str, status: &mut Status,
+    face: &Arc<Face>,
+    conn: &Connection,
+    who: &str,
+    status: &mut Status,
 ) -> Result<()> {
     let (rc, reply) = face.broker("noded", "noded.list", "").await?;
     if rc != 0 {
         return Err(Error::unavailable());
     }
-    let registration = reply.0.as_array().and_then(|services| services.iter().find(|s| s["name"] == "secret"))
-        .and_then(|s| s["meta"]["noded.registration_id"].as_str()).map(str::to_owned);
+    let registration = reply
+        .0
+        .as_array()
+        .and_then(|services| services.iter().find(|s| s["name"] == "secret"))
+        .and_then(|s| s["meta"]["noded.registration_id"].as_str())
+        .map(str::to_owned);
     if registration != status.registration {
-        face.objects.lock().await.dismiss_where(face, conn, |_| true, false).await;
+        face.objects
+            .lock()
+            .await
+            .dismiss_where(face, conn, |_| true, false)
+            .await;
         status.snapshot = None;
         status.queried = None;
         status.registration = registration;
@@ -79,12 +107,17 @@ async fn refresh(
     if status.registration.is_none() {
         return Err(Error::unavailable());
     }
-    if status.queried.is_some_and(|t| t.elapsed() < Duration::from_secs(45)) {
+    if status
+        .queried
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
+    {
         return Ok(());
     }
     let props = face.store(who, "secret.props.get", json!({})).await?;
     let state = props.0["state"].as_str().ok_or_else(Error::unavailable)?;
-    let generation = props.0["generation"].as_u64().ok_or_else(Error::unavailable)?;
+    let generation = props.0["generation"]
+        .as_u64()
+        .ok_or_else(Error::unavailable)?;
     let next = (state.to_owned(), generation);
     if status.snapshot.as_ref() != Some(&next) {
         if matches!(state, "absent" | "locked" | "unlocked") {
@@ -100,8 +133,15 @@ async fn refresh(
 }
 
 async fn collection_changed(conn: &Connection) -> Result<()> {
-    conn.emit_signal(None::<&str>, ROOT, SERVICE, "CollectionChanged", &(path(LOGIN),))
-        .await.map_err(internal)?;
+    conn.emit_signal(
+        None::<&str>,
+        ROOT,
+        SERVICE,
+        "CollectionChanged",
+        &(path(LOGIN),),
+    )
+    .await
+    .map_err(internal)?;
     for p in [LOGIN, DEFAULT] {
         changed(conn, p, COLLECTION, &["Items", "Locked"]).await?;
     }
@@ -121,7 +161,8 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
         let p = item_path(&id);
         for collection in [LOGIN, DEFAULT] {
             conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(&p,))
-                .await.map_err(internal)?;
+                .await
+                .map_err(internal)?;
         }
         if delete {
             objects.remove_item(conn, &id).await?;
@@ -133,7 +174,10 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
 }
 
 async fn prompt_done(face: &Arc<Face>, conn: &Connection, body: &Value) -> Result<()> {
-    let id = body["prompt"].as_str().filter(|id| valid_id(id)).ok_or_else(Error::unavailable)?;
+    let id = body["prompt"]
+        .as_str()
+        .filter(|id| valid_id(id))
+        .ok_or_else(Error::unavailable)?;
     let mut objects = face.objects.lock().await;
     if !objects.prompts.contains_key(id) {
         return Ok(());
@@ -153,7 +197,10 @@ async fn take_name(face: &Face, conn: &Connection, status: &mut Status) -> anyho
     if face.owned.load(Ordering::Acquire) {
         return Ok(());
     }
-    match conn.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into()).await {
+    match conn
+        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .await
+    {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             face.owned.store(true, Ordering::Release);
             status.conflict = false;
@@ -168,7 +215,9 @@ async fn take_name(face: &Face, conn: &Connection, status: &mut Status) -> anyho
                     "source":"portald-secrets",
                     "urgency":"critical",
                 });
-                let _ = face.broker("notify", "notify.send", &note.to_string()).await;
+                let _ = face
+                    .broker("notify", "notify.send", &note.to_string())
+                    .await;
             }
         }
         _ => anyhow::bail!("could not request the Secret Service name"),
@@ -187,23 +236,47 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let conn = zbus::connection::Builder::address(address.as_str())
-        .map_err(|_| anyhow::anyhow!("invalid session bus address"))?.build().await
+        .map_err(|_| anyhow::anyhow!("invalid session bus address"))?
+        .build()
+        .await
         .map_err(|_| anyhow::anyhow!("could not connect to the session bus"))?;
-    let who = conn.unique_name().ok_or_else(|| anyhow::anyhow!("session bus supplied no unique name"))?.as_str();
+    let who = conn
+        .unique_name()
+        .ok_or_else(|| anyhow::anyhow!("session bus supplied no unique name"))?
+        .as_str();
     let dbus = DBusProxy::new(&conn).await?;
     let mut owners = dbus.receive_name_owner_changed().await?;
-    interfaces::export(&conn, path(ROOT), Service(face.clone()), Properties::new(&face, SERVICE))
-        .await.map_err(|_| anyhow::anyhow!("could not export Secret Service"))?;
+    interfaces::export(
+        &conn,
+        path(ROOT),
+        Service(face.clone()),
+        Properties::new(&face, SERVICE),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("could not export Secret Service"))?;
     for p in [LOGIN, DEFAULT] {
-        interfaces::export(&conn, path(p), Collection(face.clone()), Properties::new(&face, COLLECTION))
-            .await.map_err(|_| anyhow::anyhow!("could not export the login collection"))?;
+        interfaces::export(
+            &conn,
+            path(p),
+            Collection(face.clone()),
+            Properties::new(&face, COLLECTION),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("could not export the login collection"))?;
     }
     let mut status = Status::default();
     let mut link: Option<Arc<VerifiedConnection>> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(3));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let outcome = loop {
-        let deadline = face.objects.lock().await.prompts.values().map(|p| p.deadline).min();
+        let deadline = face
+            .objects
+            .lock()
+            .await
+            .prompts
+            .values()
+            .map(|p| p.deadline)
+            .min();
         tokio::select! {
             biased;
             _ = term.recv() => break Ok(()),
@@ -317,7 +390,11 @@ pub(super) async fn run(override_binding: bool) -> anyhow::Result<()> {
         }
     };
     face.owned.store(false, Ordering::Release);
-    face.objects.lock().await.dismiss_where(&face, &conn, |_| true, true).await;
+    face.objects
+        .lock()
+        .await
+        .dismiss_where(&face, &conn, |_| true, true)
+        .await;
     face.objects.lock().await.sessions.clear();
     if let Some(link) = face.bus.write().await.take() {
         link.client().close().await;

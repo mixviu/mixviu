@@ -1544,6 +1544,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
+ "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.2",
  "zeroize",
@@ -8127,8 +8128,8 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
- "zeroize",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -9566,7 +9567,6 @@ dependencies = [
  "once_cell",
  "serde",
  "sha2 0.11.0",
- "tokio",
  "zbus",
 ]
 

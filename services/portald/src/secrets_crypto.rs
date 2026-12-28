@@ -3,15 +3,22 @@
 
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use crypto_bigint::{Encoding, U256, U1024, const_monty_params, modular::ConstMontyForm};
-use ring::{hkdf, rand::{SecureRandom, SystemRandom}};
+use ring::{
+    hkdf,
+    rand::{SecureRandom, SystemRandom},
+};
 use zeroize::Zeroizing;
 
-const_monty_params!(Oakley, U1024, concat!(
-    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74",
-    "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437",
-    "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED",
-    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF",
-));
+const_monty_params!(
+    Oakley,
+    U1024,
+    concat!(
+        "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74",
+        "020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437",
+        "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED",
+        "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF",
+    )
+);
 type Group = ConstMontyForm<Oakley, { U1024::LIMBS }>;
 type Encryptor = cbc::Encryptor<aes::Aes128>;
 type Decryptor = cbc::Decryptor<aes::Aes128>;
@@ -72,7 +79,10 @@ fn derive<const LIMBS: usize>(
     Ok((public.to_be_bytes(), key))
 }
 
-pub(super) fn seal(key: &[u8; 16], value: &[u8]) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CryptoError> {
+pub(super) fn seal(
+    key: &[u8; 16],
+    value: &[u8],
+) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CryptoError> {
     let mut iv = [0; 16];
     SystemRandom::new().fill(&mut iv).map_err(|_| CryptoError)?;
     Ok((iv, encrypt(key, &iv, value)?))
@@ -88,7 +98,11 @@ fn encrypt(key: &[u8; 16], iv: &[u8; 16], value: &[u8]) -> Result<Zeroizing<Vec<
     Ok(bytes)
 }
 
-pub(super) fn open(key: &[u8; 16], iv: &[u8], mut bytes: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+pub(super) fn open(
+    key: &[u8; 16],
+    iv: &[u8],
+    mut bytes: Zeroizing<Vec<u8>>,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let size = Decryptor::new_from_slices(key, iv)
         .map_err(|_| CryptoError)?
         .decrypt_padded::<Pkcs7>(&mut bytes)

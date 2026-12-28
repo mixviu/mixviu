@@ -49,3 +49,14 @@ There is one collection, `login`, with the `default` alias. Collection
 `Created` and `Modified` are both zero (unknown). Item timestamps come from
 `secret.item.info`. The store owns the items and lock state. A store fault or
 outage is reported as a D-Bus failure. See the [store contract](../secret/README.md).
+
+The face sends property invalidations with names only and reads properties
+from the store on demand. A full property read returns one error on a store
+fault, so a client cannot mistake an empty property map for a healthy store.
+An occasional read repairs gaps in the item path set. The face keeps the D-Bus
+name across store and broker restarts.
+
+Session keys and owned secret buffers are cleared when released. D-Bus message
+buffers in zbus, the D-Bus daemon and clients, native Bus frame buffers, and
+temporary copies inside the crypto primitives have independent lifetimes.
+Plain sessions carry clear values over D-Bus.
