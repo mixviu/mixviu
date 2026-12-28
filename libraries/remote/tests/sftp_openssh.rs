@@ -165,6 +165,11 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
         eprintln!("fixture-sftp@127.0.0.1: Permission denied (publickey).");
         return;
     }
+    if mode == "diagnostic-disconnect" {
+        eprintln!("Received disconnect from example.org: closed");
+        eprintln!("fixture-sftp@127.0.0.1: Permission denied (publickey).");
+        std::process::exit(255);
+    }
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let mut packet = Vec::new();
@@ -1079,6 +1084,12 @@ fn exercise(root: &Path) {
     let returned = format!("{error:?} {}", serde_json::to_string(&error).unwrap());
     assert!(!returned.contains("fixture-private-token"));
     assert!(!returned.contains("/home/user/fixture-key"));
+    for bound in [false, true] {
+        check_error(
+            scripted_connect(root, "diagnostic-disconnect", bound),
+            ProviderError::Disconnected,
+        );
+    }
     for name in ["host-a", "host-b", "jump", "identity"] {
         key(root, name, "");
     }
