@@ -70,11 +70,25 @@ if ($joined.inflight.history ?? {}).ticket==9 then raise("BUS","A request from b
 $gone.hidden=true;$joined=$fetch.joined($gone)
 if asked($gone,$joined)!=0 or $joined.fresh==nil or not contains($joined.status,"hidden") then raise("BUS","A hidden window waits until it is seen, and says so") end
 $gone.hidden=false;$gone.paused=true
-if not deep_eq($fetch.joined($gone).rings,$gone.rings) then raise("BUS","The charts of a paused window stay") end
+$joined=$fetch.joined($gone)
+if not deep_eq($joined.rings,$gone.rings) or asked($gone,$joined)!=0 or $joined.status!="Paused" then raise("BUS","A paused window stays as it is, and says so") end
+if asked($joined,$fetch.pause($joined,false))!=3 then raise("BUS","Going on after a lost Bus asks for the minute") end
+$gone.inflight={}
+if asked($gone,$fetch.pause($gone,false))!=0 then raise("BUS","Going on without a Bus asks for nothing") end
 $first=$c.initial()
-$first.inflight.snapshot={ticket:9,id:"example"};$met=$fetch.joined($first)
-if asked($first,$met)!=2 or $met.fresh!=nil or ($met.inflight.snapshot ?? {}).ticket!=9 then raise("BUS","The first connection owes nothing") end
+$first.history_seeded=true;$first.inflight.snapshot={ticket:9,id:"example"};$met=$fetch.joined($first)
+if asked($first,$met)!=2 or $met.fresh!=nil or ($met.inflight.snapshot ?? {}).ticket!=9 then raise("BUS","The first connection asks for the minute and keeps what is on its way") end
+$sick=$gone;$sick.error="monitord is not answering";$sick.hidden=true
+if not contains($fetch.joined($sick).status,"aused") or $fetch.joined($sick).error!=nil then raise("BUS","An error from before the Bus was lost says nothing now") end
+-- A history that never answers must not hold the charts for ever.
+$slow=$wait;$slow.fresh=[$v,$v,$v,$v,$v,$v,$v,$v];$slow.inflight.history={ticket:9,id:"example"}
+$slow=answer($slow,"snapshot",0,$busy)
+if len($slow.fresh)!=9 or $slow.inflight.history==nil then raise("SHOWN","The charts gave up on the minute too early") end
+$slow=answer($slow,"snapshot",0,$busy)
+if $slow.fresh!=nil or $slow.inflight.history!=nil or len($slow.rings["cpu.busy"])!=10 then raise("SHOWN","The charts wait for ever for a history that does not answer") end
 -- Another host behind the same name: what waited came from the old one.
 $other=$busy;$other.host="another";$old=$wait;$old.fresh=[$v,$v]
 if len(answer($old,"snapshot",0,$other).fresh)!=1 then raise("HOST","Readings of two hosts would share one chart") end
+$old.fresh=nil;$old=answer($old,"snapshot",0,$other)
+if len($old.fresh ?? [])!=1 or len(keys($old.rings))!=0 then raise("HOST","The new host's own minute is owed") end
 print("Monitor fetch tickets, rest while hidden and TCP ranking pass")

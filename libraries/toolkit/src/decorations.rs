@@ -58,7 +58,8 @@ pub fn window_hidden(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
 }
 
-/// How many times this window was shown again after it was hidden. No pass runs
+/// How many times this window was shown again after it was hidden, or its
+/// follower ended, after which nobody can say that it is hidden. No pass runs
 /// when a window is hidden, so an app that rests can miss that it was; the
 /// count tells it afterwards.
 pub fn times_shown(ctx: &egui::Context) -> u64 {

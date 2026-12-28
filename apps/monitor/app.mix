@@ -29,7 +29,9 @@ fn refresh_monitor($s)
     send $target "monitord.processes" body=$core.query($s)
     if $rc!=0 then raise("PROCESSES",to_string($result)) end
     if type($reply.rows)!="list" then raise("PROCESSES","Invalid process list") end
-    $s.processes_loaded=true;$s.snapshot=$snapshot;$s.processes=$reply.rows;$s.total=$reply.total ?? len($reply.rows)
+    -- An answer still on its way is older than these.
+    for $kind in ["snapshot","processes","connections"] $s=$fetch.cancel($s,$kind) end
+    $s=$fetch.host_of($s,$snapshot);$s.processes_loaded=true;$s.snapshot=$snapshot;$s.processes=$reply.rows;$s.total=$reply.total ?? len($reply.rows)
     $s.start_times=if $s.node=="" then viu_process("snapshot",{pids:map($s.processes,fn($p)=$p.pid)}) else {} end
     $s=$fetch.owed($s);$s.rings=$history.record($s.rings,$snapshot)
     if not $s.history_seeded then
@@ -47,7 +49,7 @@ fn refresh_monitor($s)
     if len($s.history)>60 then $s.history=slice($s.history,len($s.history)-60) end
     $s.error=nil;$s.status=$fetch.reading($s);$s.serial=$s.serial+1
   catch $message
-    $s.error=$message
+    $s.error=$message;$s.status="monitord is not answering"
   end
   return $s
 end
@@ -134,7 +136,7 @@ on monitor.intent
   elif $a.id=="performance" and $a.action=="choose" then $state.section=$a.value;$state=navigate_monitor($state)
   elif $a.id=="tree" then $out=execute_monitor($state,"view.tree","ui");$state=$out.state
   elif $a.id=="refresh" then $state=refresh_monitor($state)
-  elif $a.id=="pause" then $state=$fetch.pause($state,$a.value)
+  elif $a.id=="pause" then $state=$fetch.pause($state,$a.value==true)
   elif $a.id=="filter" then $state.filter=$a.value;$state=$fetch.requery($state)
   elif $a.id=="node" then
     $state.node_draft=$a.value

@@ -61,18 +61,20 @@ end
 -- Every way to pause or go on. Going on asks once, hidden or not.
 fn pause($s,$on)
   $s.paused=$on;$s=settled($s)
-  return if $on then $s else poll($s) end
+  return if $on or not $s.connected then $s else poll($s) end
 end
 -- The Bus is there. After a lost one the charts have a hole, as after a rest,
--- and what was asked for meanwhile went nowhere. A hidden window waits.
+-- and what was asked for meanwhile went nowhere. A window that is hidden
+-- or paused waits.
 fn joined($s)
   if not $s.connected then
     for $kind in ["snapshot","processes","history","connections"] $s=cancel($s,$kind) end
-    $s.connected=true
-    if not $s.paused then $s.fresh=[] end
+    $s.connected=true;$s.error=nil;$s.fresh=[]
   end
+  -- A tick can come before the first connection; what it asked for was lost.
+  if $s.snapshot==nil then $s.history_seeded=false end
   $s.status="Connecting to monitord…"
-  return if $s.hidden then settled($s) else poll($s) end
+  return if $s.hidden or $s.paused then settled($s) else poll($s) end
 end
 -- The minute has come, or will not come. Readings from before the rest go either
 -- way: beside newer ones they would look as if no time had passed.
@@ -81,6 +83,11 @@ fn rested($s)
   $s.rings={}
   for $snapshot in $s.fresh $s.rings=$history.record($s.rings,$snapshot) end
   $s.fresh=nil
+  return $s
+end
+-- Another host behind the same name: its charts begin again, with its own minute.
+fn host_of($s,$snapshot)
+  if $s.snapshot!=nil and $s.snapshot.host!=$snapshot.host then $s.rings={};$s.fresh=[] end
   return $s
 end
 -- A refresh that waits for its answers asks for the minute itself, when owed.
@@ -109,12 +116,12 @@ fn received($s,$d)
     return $s
   end
   if $kind=="snapshot" then
-    if $s.snapshot!=nil and $s.snapshot.host!=$value.host then
-      $s.rings={}
-      if $s.fresh!=nil then $s.fresh=[] end
-    end
-    $s.snapshot=$value
-    if $s.fresh!=nil then $s.fresh=push($s.fresh,$value) else $s.rings=$history.record($s.rings,$value) end
+    $s=host_of($s,$value);$s.snapshot=$value
+    if $s.fresh!=nil then
+      $s.fresh=push($s.fresh,$value)
+      -- An answer that takes longer than this will not come: go on without it.
+      if len($s.fresh)>=10 then $s=rested(cancel($s,"history")) end
+    else $s.rings=$history.record($s.rings,$value) end
     $s.error=nil;$s.status=reading($s)
   elif $kind=="processes" then
     if type($value.rows)!="list" then $s.error="invalid processes reply";return $s end
