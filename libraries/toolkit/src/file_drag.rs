@@ -349,7 +349,7 @@ impl Worker {
                             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                         ) =>
                     {
-                        ()
+                        return Ok(PostAction::Continue);
                     }
                     Err(_) => return Ok(PostAction::Remove),
                 }

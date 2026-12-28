@@ -112,15 +112,11 @@ requests!(
     |_s, _i, _r, _init| {}
 );
 requests!(pointer::WlPointer, pointer::Request, |_s, _i, _r, _init| {});
-requests!(
-    seat::WlSeat,
-    seat::Request,
-    |state, item, request, init| {
-        if let seat::Request::GetPointer { id } = request {
-            state.pointers.push((item.clone(), init.init(id, ())));
-        }
+requests!(seat::WlSeat, seat::Request, |state, item, request, init| {
+    if let seat::Request::GetPointer { id } = request {
+        state.pointers.push((item.clone(), init.init(id, ())));
     }
-);
+});
 requests!(
     manager::WlDataDeviceManager,
     manager::Request,
