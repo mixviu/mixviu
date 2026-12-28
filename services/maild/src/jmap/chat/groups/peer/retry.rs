@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use super::super::queue::Route;
+use std::collections::HashSet;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+#[derive(Default)]
+pub(super) struct Clock {
+    since: Option<Instant>,
+    delay: u64,
+    timer: Option<Arc<Notify>>,
+    hello: bool,
+    routes: HashSet<Route>,
+}
+
+impl Home {
+    pub(in crate::jmap::chat::groups) fn park(&self, route: &Route) -> bool {
+        let rule=self.rule();
+        let Some(node)=rule.node(domain(&route.2)).filter(|n|rule.neighbours.contains(*n)) else {return false};
+        let mut clocks=self.store.groups.peers.clocks.lock().unwrap();
+        let Some(clock)=clocks.get_mut(node).filter(|c|c.timer.is_some()) else{return false};
+        clock.routes.insert(route.clone());
+        true
+    }
+
+    pub(super) fn online(&self,node:&str) {
+        let mut clock=self.store.groups.peers.clocks.lock().unwrap().remove(node).unwrap_or_default();
+        if let Some(timer)=clock.timer.take(){timer.notify_one();}
+        for route in clock.routes { self.signal(route,None); }
+    }
+
+    pub(super) fn hello(&self,node:&str) {
+        self.store.groups.peers.clocks.lock().unwrap().entry(node.into()).or_default().hello=true;
+        let home=self.clone();
+        let node=node.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _=home.call_peer(&node,"maild.peer.hello",json!({}));
+        });
+    }
+
+    pub(super) fn away(&self,node:&str) {
+        if !self.rule().neighbours.contains(node){return;}
+        let mut clocks=self.store.groups.peers.clocks.lock().unwrap();
+        let clock=clocks.entry(node.into()).or_default();
+        if clock.timer.is_some(){return;}
+        let since=clock.since.get_or_insert_with(Instant::now);
+        let cap=if since.elapsed()>=Duration::from_secs(86400){3600}else{300};
+        let delay=(clock.delay*2).clamp(1,cap);
+        clock.delay=delay;
+        let cancel=Arc::new(Notify::new());
+        clock.timer=Some(cancel.clone());
+        let node=node.to_owned();
+        let home=self.clone();
+        tokio::spawn(async move {
+            tokio::select!{
+                ()=cancel.notified()=>return,
+                ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
+            }
+            let (hello,routes)={
+                let mut clocks=home.store.groups.peers.clocks.lock().unwrap();
+                let Some(clock)=clocks.get_mut(&node) else{return};
+                if !clock.timer.as_ref().is_some_and(|t|Arc::ptr_eq(t,&cancel)){return;}
+                clock.timer=None;
+                (clock.hello,std::mem::take(&mut clock.routes))
+            };
+            if hello {home.hello(&node);}
+            for route in routes {home.signal(route,None);}
+        });
+    }
+}

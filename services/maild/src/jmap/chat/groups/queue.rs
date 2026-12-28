@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use tokio::sync::{Notify, mpsc, oneshot};
 
-type Route = (i32, String, String);
+pub(super) type Route = (i32, String, String);
 // None is a nudge: look again, but keep the delay. Otherwise sweeps would
 // hold a route in its own task, and refused sends would reset its delay.
 type Done = Option<oneshot::Sender<()>>;
@@ -150,6 +150,12 @@ impl Parcel {
 }
 
 impl Home {
+    pub(super) fn refresh_routes(&self) {
+        let routes: Vec<_> = self.store.groups.active.lock().unwrap().keys()
+            .filter(|r| r.2.contains('@')).cloned().collect();
+        for route in routes { self.signal(route,None); }
+    }
+
     // Keep registration and successful removal in the sender lane with
     // the scan, so a later failure cannot lose its wake as a retry exits.
     pub(super) fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
@@ -362,6 +368,10 @@ impl Home {
     }
 
     fn sweep_route(&self, route: Route) -> bool {
+        if route.2.contains('@') {
+            self.signal(route,None);
+            return false;
+        }
         let active = &self.store.groups.active;
         let rx = {
             let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
@@ -418,7 +428,7 @@ impl Home {
             for done in callers.drain(..) {
                 let _ = done.send(());
             }
-            if !waiting || delay >= SWEEP_SECONDS {
+            if !waiting || (delay >= SWEEP_SECONDS && !route.2.contains('@')) {
                 let mut active = self
                     .store
                     .groups
@@ -446,7 +456,7 @@ impl Home {
                     }
                     callers.extend(done);
                 }
-                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay*=2
+                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(SWEEP_SECONDS)
             }
             #[cfg(test)]
             self.store
@@ -489,8 +499,9 @@ impl Home {
         if key.contains('@') {
             let mut quiet = false;
             while let Some(p) = self.oldest(route)? {
+                if self.park(route) { return Ok(false); }
                 if self.forward(*account, key, &p.chat, p.seq, &p.actor, &p.sent, p.hash.as_deref(), quiet)? {
-                    return Ok(true);
+                    return Ok(!self.park(route));
                 }
                 quiet = true;
             }

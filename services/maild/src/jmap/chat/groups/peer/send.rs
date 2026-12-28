@@ -3,7 +3,17 @@
 use super::*;
 
 impl Home {
-    fn call_peer(&self, node: &str, command: &str, mut body: Value) -> Result<Value,&'static str> {
+    pub(super) fn call_peer(&self, node: &str, command: &str, body: Value) -> Result<Value,&'static str> {
+        let answer=self.exchange(node,command,body);
+        if matches!(answer,Err("away")) {
+            self.away(node);
+        } else if !matches!(answer,Err("removed")) {
+            self.online(node);
+        }
+        answer
+    }
+
+    fn exchange(&self, node: &str, command: &str, mut body: Value) -> Result<Value,&'static str> {
         let rule = self.rule();
         if !rule.neighbours.contains(node) { return Err("removed"); }
         let session = self.store.groups.peers.session.read().unwrap().upgrade().ok_or("away")?;

@@ -11,10 +11,12 @@ use std::sync::{Weak, RwLock};
 use tokio::sync::OnceCell;
 
 mod send;
+mod retry;
 
 #[derive(Default)]
 pub(crate) struct Peers {
     session: RwLock<Weak<Session>>,
+    clocks: Mutex<std::collections::HashMap<String,retry::Clock>>,
 }
 
 pub(crate) struct Session {
@@ -71,11 +73,20 @@ impl Session {
 
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
+        let mut previous = Rule::default();
         loop {
             let rule = settings.borrow_and_update().clone();
             if !rule.neighbours.is_empty() {
                 self.identity().await;
             }
+            for node in previous.neighbours.difference(&rule.neighbours) {
+                self.home.online(node);
+            }
+            for node in rule.neighbours.difference(&previous.neighbours) {
+                self.home.hello(node);
+            }
+            self.home.refresh_routes();
+            previous = rule;
             if settings.changed().await.is_err() { break; }
         }
     }
@@ -107,6 +118,7 @@ impl Session {
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
         if body["v"] != 1 || body["kind"] != "pair" { return Err("update"); }
         let node = peer.node.clone();
+        self.home.online(&node);
         let local = local.node.clone();
         let home = self.home.clone();
         let command = cmd.command().command.clone();
