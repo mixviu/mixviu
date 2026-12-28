@@ -33,6 +33,13 @@ check(not $s.actual and $s.zoom==1 and $s.pan.x==0,"fit resets")
 $caught=false
 try $s=$core.view($s,"zoom",{factor:0}) catch $ignored $caught=true end
 check($caught,"reject zero zoom")
+$im={original_size:[256,256],file_bytes:3813,format:"Png"}
+check($core.details($im)=="256 × 256 · 3.7 KiB · PNG","details as Dopus writes them")
+$im.format="Jpeg";$im.file_bytes=2411724
+check($core.details($im)=="256 × 256 · 2.3 MiB · JPEG","a larger file")
+$im.format="WebP";$im.file_bytes=512;$im.text_not_rendered=true
+check($core.details($im)=="256 × 256 · 512 B · WebP · text not rendered","a small file, and the note")
+check($core.details(nil)=="","no image")
 print("viewer core: pass")
 check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")
 $caught=false

@@ -101,7 +101,7 @@ exit($r.exit_code ?? 1)
   elif contains(args(), "--capture-only") then
     $started = monotonic()
     $capture_env = merge($env, {MIX_TEST_E2E_EXE: $bin .. "/mix", MIX_TEST_MIX_EXE: $bin .. "/mix", MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/ci-capture-viud"})
-    for $filter in ["", "review_", "placement_", "moved_window_clip"]
+    for $filter in ["", "review_", "placement_", "moved_window_clip", "window_menu"]
       $argv = [$capture_exe]
       if $filter != "" then $argv = concat($argv, [$filter, "--ignored"]) end
       $r = run_argv(concat($argv, ["--test-threads=1"]), {env: $capture_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})

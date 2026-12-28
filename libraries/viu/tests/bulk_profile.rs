@@ -117,3 +117,62 @@ fn dopus_2000_sort_refresh_stage_profile() {
         );
     }
 }
+
+#[test]
+#[ignore = "paired publication and validation measurement"]
+fn dopus_drag_publication_cost() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("rows");
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(folder.join(format!("file-{i:05}.txt")), "").unwrap();
+    }
+    let config = json!({"schema_version":2,"left":{"path":folder,"previews":false},"right":{"path":empty,"previews":false}});
+    std::fs::write(tmp.path().join("config.conf.mix"), config.to_string()).unwrap();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+    let bundle = viu::launch::load(
+        &path,
+        &[
+            "--profile".into(),
+            tmp.path().to_string_lossy().into_owned(),
+        ],
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime.load(bundle.program).unwrap();
+    let mut model = done(&runtime, &rx).model.unwrap();
+    let with = viu::runtime::from_json(model.clone()).unwrap();
+    let rows = model["values"]["left-tree"]["rows"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), 20_000);
+    for row in rows {
+        assert!(row.as_object_mut().unwrap().remove("drag_paths").is_some());
+    }
+    let without = viu::runtime::from_json(model).unwrap();
+    let mut samples = [vec![], vec![]];
+    for i in 0..16 {
+        let index = [0, 1, 1, 0][i % 4];
+        let input = [&without, &with][index];
+        let start = Instant::now();
+        let published = viu::runtime::to_json(input).unwrap();
+        viu::tree_table::validate(&published["values"]["left-tree"]).unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        if i >= 2 {
+            samples[index].push(ms);
+        }
+    }
+    let [without, with] = samples;
+    println!(
+        "DOPUS_20000 without_ms={} with_ms={}",
+        stats(without),
+        stats(with)
+    );
+}

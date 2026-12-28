@@ -53,13 +53,15 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 10;
+pub const REGISTRY_VERSION: u32 = 12;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
 /// Changes plus resets in one batch, all or nothing.
 pub const MAX_BATCH: usize = 64;
+/// Longest concrete key: the startup placement prefix and a desktop file id.
+pub const MAX_KEY_BYTES: usize = "apps_startup.place.".len() + 255;
 
 /// Historical top-panel values remain readable, but scenes owns the bar.
 pub fn retired_panel_key(path: &str) -> bool {
@@ -244,6 +246,8 @@ pub enum Kind {
     WindowRule,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
+    /// An authority-owned pending claim set or completed import receipt.
+    ImportMarker,
     /// A `tune.*` entry, checked against `design::tunables()`.
     Tunable,
     /// A live catalogue entry: the type name of the owner's value.
@@ -466,6 +470,10 @@ pub fn keys() -> &'static [KeyDef] {
 
 /// The panel ids.
 pub const PANELS: &[&str] = &["top", "bottom", "left", "right"];
+
+/// Physical edges, independent of the panel records placed on them.
+pub(crate) const EDGES: &[&str] = &["top", "bottom", "left", "right"];
+
 /// The `apps_default.<category>` names.
 pub const CATEGORIES: &[&str] = &[
     "web",
@@ -486,10 +494,12 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a DRM connector: 1-32 ASCII letters, digits or -",
     ),
     ("<panel>", "top, bottom, left or right"),
+    ("<edge>", "top, bottom, left or right"),
     ("<horizontal_panel>", "top or bottom"),
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
+    ("<group>", "a registered settings import group identifier"),
     (
         "<action>",
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
@@ -538,8 +548,9 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
+        "<edge>" => EDGES.contains(&value),
         "<horizontal_panel>" => ["top", "bottom"].contains(&value),
-        "<tablet>" | "<app>" | "<name>" => scoped_id(value),
+        "<tablet>" | "<app>" | "<name>" | "<group>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
         "<desktop_id>" => {
@@ -636,6 +647,10 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     // Every capture, the ones before a rest capture included.
     for (part, value) in &captures {
         if !placeholder_ok(part, value) {
+            if *part == "<edge>" {
+                let choices = EDGES.join(", ");
+                return Fit::Bad(format!("Invalid edge {value:?}. Choose from {choices}"));
+            }
             return Fit::Bad(format!("{value:?} is not a valid {part}"));
         }
     }

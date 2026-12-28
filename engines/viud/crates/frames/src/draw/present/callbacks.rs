@@ -220,12 +220,9 @@ pub fn surface_awaits_frame(
 }
 
 /// The windows the trickle answers, with an output to attribute each callback
-/// to: occluded windows (covered on a pane), and windows the comp policy hides
-/// (minimised, or on a workspace that is not current). A hidden window is on no
-/// pane, so the occlusion record calls it `unknown` and never lists it; without
-/// this it got no callback at all, and a client that runs its UI loop on
-/// callbacks (egui answering Bus commands) stalled until it was shown again.
-fn trickle_targets(state: &Loop) -> Vec<(Window, Output)> {
+/// to. Hidden and off-screen windows have no pane to report them as covered.
+/// Without a callback their clients can stall even on a close request.
+pub fn trickle_targets(state: &Loop) -> Vec<(Window, Output)> {
     // One owner per window: a hover thumbnail's pacer outranks the trickle.
     let mut targets = trickle_candidates(state);
     let paced = world::window::draw::thumbnail::paced();
@@ -236,6 +233,8 @@ fn trickle_targets(state: &Loop) -> Vec<(Window, Output)> {
 fn trickle_candidates(state: &Loop) -> Vec<(Window, Output)> {
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
     use dispatcher::wire::trait_::wire_trait::WireTrait;
+    use world::camera::transform::translate::slot;
+    use world::window::draw::occlude::record;
     use world::window::interface::record::window::LoopWindow;
     // Under a session lock only the lock surface gets callbacks (batch C), and
     // the cull is not run, so the record's decisions are stale: no trickle.
@@ -243,51 +242,64 @@ fn trickle_candidates(state: &Loop) -> Vec<(Window, Output)> {
         return Vec::new();
     }
     let space = &state.inner.space_state().state;
-    let mut targets: Vec<(Window, Output)> = world::window::draw::occlude::record::occluded()
+    let live: Vec<_> = space
+        .outputs()
+        .map(|o| (world::state::output_key(o), o))
+        .collect();
+    let active = state.inner.active_output_key();
+    let fallback = live.iter().find(|(key, _)| *key == active).or(live.first());
+    let Some((_, output)) = fallback else {
+        return Vec::new();
+    };
+    let mut targets: Vec<(Window, Output)> = record::occluded()
         .into_iter()
         .filter_map(|(uuid, outputs)| {
-            let window = space.elements().find(|w| w.uuid() == Some(uuid))?.clone();
-            let output = space
-                .outputs()
-                .find(|o| {
-                    outputs
-                        .iter()
-                        .any(|key| *key == world::state::output_key(o))
-                })?
-                .clone();
-            awaits_frame(&window).then_some((window, output))
+            let window = space.elements().find(|w| w.uuid() == Some(uuid))?;
+            let (_, output) = live.iter().find(|(key, _)| outputs.contains(key))?;
+            awaits_frame(window).then(|| (window.clone(), (*output).clone()))
         })
         .collect();
     let comp = &state.inner.comp;
-    let active = state.inner.active_output_key();
-    let Some(output) = space
-        .outputs()
-        .find(|o| world::state::output_key(o) == active)
-        .or_else(|| space.outputs().next())
-        .cloned()
-    else {
-        return targets;
-    };
     // Every world, not only the spawn target: a hidden client in a world that
     // is not hosted keeps its policy state and its pending callbacks.
     for world_space in state.inner.all_world_spaces() {
-        for window in world_space.state.elements() {
-            if SurfaceHandle::of_window(window).is_some_and(|handle| comp.hidden(&handle))
-                && !targets.iter().any(|(w, _)| w == window)
-                && awaits_frame(window)
+        let space = &world_space.state;
+        for window in space.elements() {
+            let Some(id) = SurfaceHandle::of_window(window)
+                .and_then(|handle| comp.registry.id_for_handle(&handle))
+            else {
+                continue;
+            };
+            let hidden = comp.hidden_id(id);
+            // Drawn windows have their own pacer. Covered ones were checked above.
+            if !hidden && record::on_pane(window, |key| live.iter().any(|(k, _)| k == key)) {
+                continue;
+            }
+            if targets.iter().any(|(w, _)| w == window) || !awaits_frame(window) {
+                continue;
+            }
+            // An unknown vote alone proves nothing before the first draw.
+            // Use the placed slot, since wl_output membership is broadcast.
+            if hidden
+                || (comp.registry.get(id).is_some_and(|r| r.mapped())
+                    && slot::rect(space, window).is_some_and(|rect| {
+                        !space
+                            .outputs()
+                            .filter_map(|o| space.output_geometry(o))
+                            .any(|bounds| rect.overlaps(bounds))
+                    }))
             {
-                targets.push((window.clone(), output.clone()));
+                targets.push((window.clone(), (*output).clone()));
             }
         }
     }
     targets
 }
 
-/// Arm the trickle when an occluded or hidden window waits on a callback: a
-/// one-shot timer sends it (throttled by smithay to once per
-/// [`OCCLUDED_TRICKLE`] per surface) and re-arms only while such a window
-/// still waits. Never schedules a redraw: a window that stays idle costs no
-/// frame and, once its callback is answered, no further wake. Called after
+/// Arm the trickle when a covered, hidden or off-screen window waits. The
+/// one-shot timer limits sends to once per [`OCCLUDED_TRICKLE`] and re-arms
+/// only while such a window still waits. Never schedules a redraw or wakes
+/// the loop again once all callbacks have been answered. Called after
 /// each presented frame and on every main-loop pass: a hidden window's commit
 /// damages nothing, so no frame may follow it to arm the timer.
 pub fn trickle(state: &Loop) {

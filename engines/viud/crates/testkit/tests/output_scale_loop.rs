@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 
 use dispatcher::state::Dispatch;
+use dispatcher::wayland::grab::paired::PopupPointerGrab;
 use dispatcher::wire::trait_::surface_event::{
     InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle,
 };
 use dispatcher::wire::trait_::wire_trait::WireTrait;
-use smithay::desktop::{PopupKeyboardGrab, PopupManager, PopupPointerGrab, Window};
+use smithay::desktop::{PopupKeyboardGrab, PopupManager, Window};
 use smithay::input::pointer::{ClickGrab, MotionEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::EventLoop;
@@ -228,6 +229,763 @@ impl Desk {
             .unwrap()
             .clone()
     }
+}
+
+impl Desk {
+    fn add_right(&mut self) -> Output {
+        let x = self.geometry(&self.output).size.w;
+        self.add_at("right", x)
+    }
+
+    fn add_at(&mut self, name: &str, x: i32) -> Output {
+        let panel = output(name, 100, Transform::Normal);
+        self.lp.inner.map_output_everywhere(&panel, (x, 0).into());
+        policy_host::control::refresh_usable(&mut self.lp);
+        panel
+    }
+
+    fn unplug(&mut self, output: &Output) {
+        self.lp.inner.unmap_output_everywhere(output);
+        policy_host::control::refresh_usable(&mut self.lp);
+    }
+
+    fn display_off(&mut self, off: bool) {
+        use drivers::lid::base::DISPLAY_OFF_MUT;
+        *self.lp.inner.kernel.get_mut(&DISPLAY_OFF_MUT) = off;
+    }
+
+    fn pinned(&mut self) {
+        std::mem::swap(
+            &mut self.lp.inner.comp.registry,
+            &mut self.h.wire.inner.comp.registry,
+        );
+        self.reserve("top", 0);
+    }
+
+    fn reserve(&mut self, edge: &str, px: i32) -> bool {
+        let mut reserved = Reserved::default();
+        reserved.add(edge, px as f32);
+        self.lp.inner.comp.reserved.insert("left".into(), reserved);
+        policy_host::control::refresh_usable(&mut self.lp).windows
+    }
+}
+
+fn dock_twice(percent: u32) {
+    use world::camera::transform::translate::slot;
+
+    let mut desk = Desk::new(percent, Transform::Normal);
+    let window = desk.window((300, 4), (420, 560));
+    desk.pinned();
+    for (top, moved) in [(40, true), (0, false), (40, false)] {
+        let changed = desk.reserve("top", top);
+        assert_eq!(
+            slot::rect(&desk.lp.inner.host_space().state, &window),
+            Some(Rectangle::new((300, 40).into(), (420, 560).into()))
+        );
+        assert_eq!(changed, moved);
+    }
+}
+
+#[test]
+fn docked_bar_moves_a_float_once() {
+    dock_twice(100);
+}
+
+#[test]
+fn docked_bar_moves_a_float_once_at_fractional_scale() {
+    dock_twice(150);
+}
+
+#[test]
+fn docked_bar_keeps_the_stacking_order() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let below = desk.window((300, 4), (420, 560));
+    let above = desk.window((400, 200), (420, 560));
+    desk.pinned();
+    assert!(desk.reserve("top", 40));
+    assert_eq!(desk.at(&below), (300, 40));
+    let space = &desk.lp.inner.host_space().state;
+    let order: Vec<_> = space.elements().cloned().collect();
+    assert!(order == [below, above]);
+}
+
+#[test]
+fn docked_bar_only_moves_a_newly_covered_title_axis() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let low = desk.window((44, 2100), (340, 200));
+    let left = desk.window((-80, 4), (340, 200));
+    let high = desk.window((100, -8), (340, 200));
+    desk.pinned();
+    assert!(!desk.reserve("bottom", 40));
+    assert!(!desk.reserve("left", 40));
+    assert_eq!(desk.at(&low), (44, 2100));
+    assert_eq!(desk.at(&left), (-80, 4));
+    desk.reserve("top", 40);
+    assert_eq!(desk.at(&high), (100, -8));
+    assert_eq!(desk.at(&left), (-80, 40));
+    desk.reserve("left", 50);
+    assert_eq!(desk.at(&low), (50, 2100));
+    assert_eq!(desk.at(&left), (-80, 40));
+}
+
+#[test]
+fn docked_bar_spares_other_outputs_fullscreen_and_pointer_grabs() {
+    for edges in [0, 10] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        desk.add_right();
+        let other = desk.window((4000, 4), (340, 200));
+        let full = desk.window((0, 0), (3840, 2160));
+        full.set_fullscreen(Some(WindowFullscreen {
+            restore_loc: (100, 100).into(),
+            restore_size: (340, 200).into(),
+        }));
+        let grabbed = desk.window((100, 4), (340, 200));
+        let free = desk.window((600, 4), (340, 200));
+        desk.pinned();
+        desk.lp.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::of_window(&grabbed).unwrap(),
+            op: InteractiveOp::Begin {
+                edges,
+                pointer: (110.0, 10.0).into(),
+                source: InteractiveSource::Client,
+            },
+        });
+        assert_eq!(desk.lp.inner.comp.interactive.unwrap().edges, edges);
+        desk.reserve("top", 40);
+        assert_eq!(desk.at(&other), (4000, 4));
+        assert_eq!(desk.at(&full), (0, 0));
+        assert_eq!(desk.at(&grabbed), (100, 4));
+        assert_eq!(desk.at(&free), (600, 40));
+        desk.lp.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::of_window(&grabbed).unwrap(),
+            op: InteractiveOp::End,
+        });
+        policy_host::control::apply_interactive(&mut desk.lp);
+        policy_host::control::refresh_usable(&mut desk.lp);
+        assert_eq!(desk.at(&grabbed), (100, 40));
+    }
+}
+
+#[test]
+fn docked_bar_leaves_minimised_floats_in_place_until_they_return() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let mini = desk.window((-80, 4), (340, 200));
+    let away = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    let registry = &mut desk.lp.inner.comp.registry;
+    let id = |w| {
+        registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
+    let (a, b) = (id(&mini), id(&away));
+    registry.set_minimized(a, true).unwrap();
+    registry.set_workspace(b, 2).unwrap();
+    desk.reserve("top", 40);
+    assert_eq!(desk.at(&mini), (-80, 4));
+    let registry = &mut desk.lp.inner.comp.registry;
+    registry.set_minimized(a, false).unwrap();
+    registry.set_workspace(b, 1).unwrap();
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&mini), (-80, 40));
+    assert_eq!(desk.at(&away), (500, 40));
+}
+
+#[test]
+fn docked_bar_still_waits_for_a_float_that_was_fullscreen_while_minimised() {
+    for returns_fullscreen in [false, true] {
+        fullscreen_while_minimised(returns_fullscreen);
+    }
+}
+
+fn fullscreen_while_minimised(returns_fullscreen: bool) {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    let registry = &mut desk.lp.inner.comp.registry;
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let id = registry.id_for_handle(&handle).unwrap();
+    registry.set_minimized(id, true).unwrap();
+    desk.reserve("top", 40);
+    window.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (500, 4).into(),
+        restore_size: (340, 200).into(),
+    }));
+    desk.reserve("top", 44);
+    if !returns_fullscreen {
+        window.set_fullscreen(None);
+    }
+    let registry = &mut desk.lp.inner.comp.registry;
+    registry.set_minimized(id, false).unwrap();
+    policy_host::control::refresh_usable(&mut desk.lp);
+    if returns_fullscreen {
+        assert_eq!(desk.at(&window), (500, 4));
+        window.set_fullscreen(None);
+        policy_host::control::refresh_usable(&mut desk.lp);
+    }
+    assert_eq!(desk.at(&window), (500, 44));
+}
+
+#[test]
+fn monitor_loss_carries_floats_and_clamps_only_unreachable_axes() {
+    let mut desk = Desk::new(200, Transform::Normal);
+    let right = desk.add_right();
+    let fits = desk.window((2120, 120), (340, 200));
+    let far = desk.window((5320, 150), (340, 200));
+    desk.unplug(&right);
+    assert_eq!(desk.at(&fits), (200, 120));
+    assert_eq!(desk.at(&far), (1920 - 340, 150));
+}
+
+#[test]
+fn monitor_loss_returns_only_untouched_windows() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let still = desk.window((4040, 120), (340, 200));
+    let moved = desk.window((4140, 240), (340, 200));
+    desk.unplug(&right);
+    assert_eq!(desk.at(&still), (200, 120));
+    assert_eq!(desk.at(&moved), (300, 240));
+    desk.put(&moved, (500, 400));
+    desk.add_right();
+    assert_eq!(desk.at(&still), (4040, 120));
+    assert_eq!(desk.at(&moved), (500, 400));
+    assert!(!desk.lp.inner.output_scales.remembers(moved.uuid().unwrap()));
+}
+
+#[test]
+fn monitor_loss_keeps_the_original_place_through_zoom() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((7240, 120), (340, 200));
+    desk.unplug(&right);
+    desk.scale(&[("left", 200)]);
+    assert_eq!(desk.at(&window), (1580, 120));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (1920 + 3400, 120));
+}
+
+#[test]
+fn monitor_loss_under_lock_moves_hidden_windows_without_revealing_them() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let hidden = desk.window((4040, 120), (340, 200));
+    let minimised = desk.window((4140, 240), (340, 200));
+    let away = desk.window((4240, 360), (340, 200));
+    let _lock = desk.h.client.lock_session();
+    desk.h.pump();
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    let comp = &mut desk.lp.inner.comp;
+    let id = |w| {
+        comp.registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
+    let ids = [id(&hidden), id(&minimised), id(&away)];
+    let mut visual = comp.visual(ids[0]);
+    visual.visible = false;
+    let generation = comp.registry.get(ids[0]).unwrap().generation();
+    comp.visuals.insert(ids[0], (generation, visual));
+    comp.registry.set_minimized(ids[1], true).unwrap();
+    comp.registry.set_workspace(ids[2], 2).unwrap();
+    assert!(ids.iter().all(|id| comp.hidden_id(*id)));
+    desk.unplug(&right);
+    assert!(world::comp::session_lock::active(&desk.lp));
+    assert!(desk.lp.inner.comp.focused().is_none());
+    assert!(ids.iter().all(|id| desk.lp.inner.comp.hidden_id(*id)));
+    assert_eq!(desk.at(&hidden), (200, 120));
+    assert_eq!(desk.at(&minimised), (300, 240));
+    assert_eq!(desk.at(&away), (400, 360));
+}
+
+#[test]
+fn monitor_loss_leaves_a_reachable_straddling_frame_alone() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((3760, 120), (340, 200));
+    desk.unplug(&right);
+    assert_eq!(desk.at(&window), (3760, 120));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (3760, 120));
+}
+
+#[test]
+fn monitor_loss_with_no_survivors_waits_for_a_destination() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let a = desk.window((300, 120), (340, 200));
+    let b = desk.window((4040, 240), (340, 200));
+    desk.lp.inner.unmap_output_everywhere(&right);
+    desk.unplug(&desk.output.clone());
+    assert_eq!(desk.at(&a), (300, 120));
+    assert_eq!(desk.at(&b), (4040, 240));
+    desk.lp
+        .inner
+        .map_output_everywhere(&desk.output, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&a), (300, 120));
+    assert_eq!(desk.at(&b), (200, 240));
+    desk.add_right();
+    assert_eq!(desk.at(&b), (4040, 240));
+}
+
+#[test]
+fn monitor_loss_keeps_constrained_restore_behaviour() {
+    check_constrained_restore(false);
+}
+
+#[test]
+fn monitor_loss_defers_only_floats_until_display_on() {
+    check_constrained_restore(true);
+}
+
+fn check_constrained_restore(dark: bool) {
+    use world::comp::{Placement, TileSlot, geometry};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let tile = desk.window((4040, 120), (340, 200));
+    let max = desk.window((4140, 240), (340, 200));
+    let float = desk.window((4240, 360), (340, 200));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    let id = |w| {
+        comp.registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
+    let (t, m) = (id(&tile), id(&max));
+    geometry::set_placement(
+        comp,
+        space,
+        t,
+        &tile,
+        Placement::Tiled {
+            output: right.name(),
+            slot: TileSlot::Left,
+        },
+    );
+    geometry::set_maximized(comp, space, m, &max, true);
+    assert!(comp.placement(t).constrained());
+    assert!(comp.placement(m).maximized());
+    desk.display_off(dark);
+    desk.unplug(&right);
+    if dark {
+        assert_eq!(desk.at(&float), (4240, 360));
+    }
+    assert!(desk.lp.inner.comp.usable.contains_key("left"));
+    assert!(!desk.lp.inner.comp.usable.contains_key("right"));
+    assert_eq!(desk.lp.inner.comp.placement(t), Placement::Floating);
+    assert_eq!(desk.lp.inner.comp.placement(m), Placement::Floating);
+    assert_eq!(desk.at(&tile).0, 200);
+    assert_eq!(desk.at(&max).0, 300);
+    if dark {
+        desk.display_off(false);
+        policy_host::control::refresh_usable(&mut desk.lp);
+        assert_eq!(desk.at(&float), (400, 360));
+        assert_eq!(desk.at(&tile).0, 200);
+        assert_eq!(desk.at(&max).0, 300);
+    }
+}
+
+#[test]
+fn monitor_loss_empty_layout_clears_usable_areas() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert!(desk.lp.inner.comp.usable.contains_key("left"));
+    desk.unplug(&desk.output.clone());
+    assert!(desk.lp.inner.comp.usable.is_empty());
+}
+
+#[test]
+fn monitor_loss_smaller_mode_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    let full = desk.window((0, 0), (3840, 2160));
+    full.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (3400, 240).into(),
+        restore_size: (340, 200).into(),
+    }));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    desk.unplug(&desk.output.clone());
+    let smaller = output("left", 100, Transform::Normal);
+    smaller.change_current_state(
+        Some(Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        None,
+    );
+    desk.lp.inner.map_output_everywhere(&smaller, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+    assert_eq!(full.fullscreen().unwrap().restore_loc, (1580, 240).into());
+    assert_eq!(
+        world::camera::transform::translate::slot::decided_size(&full),
+        Some((1920, 1080).into())
+    );
+}
+
+#[test]
+fn monitor_loss_higher_zoom_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    desk.unplug(&desk.output.clone());
+    let zoomed = output("left", 200, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&zoomed, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+}
+
+#[test]
+fn monitor_loss_smaller_usable_area_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((400, 2040), (340, 200));
+    desk.unplug(&desk.output.clone());
+    desk.lp.inner.comp.reserved.get_mut("left").unwrap().bottom = 200;
+    desk.lp
+        .inner
+        .map_output_everywhere(&desk.output, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (400, 1760));
+}
+
+#[test]
+fn monitor_loss_two_changes_while_dark_use_current_window_positions() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let still = desk.window((4040, 120), (340, 200));
+    let moved = desk.window((4140, 240), (340, 200));
+    let safe = desk.window((4240, 360), (340, 200));
+    desk.display_off(true);
+    desk.lp.inner.unmap_output_everywhere(&right);
+    let extra = output("extra", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&extra, (7680, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    desk.put(&moved, (8180, 240));
+    desk.put(&safe, (700, 360));
+    desk.unplug(&extra);
+    assert_eq!(desk.at(&still), (4040, 120));
+    assert_eq!(desk.at(&moved), (8180, 240));
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&still), (200, 120));
+    assert_eq!(desk.at(&safe), (700, 360));
+    assert_eq!(desk.at(&moved), (500, 240));
+    desk.add_right();
+    assert_eq!(desk.at(&still), (4040, 120));
+    assert_eq!(desk.at(&moved), (500, 240));
+    assert_eq!(desk.at(&safe), (700, 360));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_carries_a_window_only_once() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let extra = desk.add_at("extra", 7680);
+    let window = desk.window((4040, 120), (340, 200));
+    desk.display_off(true);
+    desk.unplug(&extra);
+    assert!(desk.scale(&[("left", 200)]).0);
+    assert_eq!(desk.geometry(&right).loc.x, 1920);
+    assert_eq!(desk.at(&window), (2120, 120));
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (2120, 120));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_preserves_a_trip_home_from_a_moving_output() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    // The first output by name receives the window when home goes away.
+    let aux = desk.add_at("aux", 3840);
+    let home = desk.add_at("home", 7680);
+    let extra = desk.add_at("extra", 11520);
+    let window = desk.window((7980, 120), (340, 200));
+    desk.unplug(&home);
+    assert_eq!(desk.at(&window), (4140, 120));
+    desk.display_off(true);
+    desk.unplug(&extra);
+    assert!(desk.scale(&[("left", 200)]).0);
+    assert_eq!(desk.geometry(&aux).loc.x, 1920);
+    assert_eq!(desk.at(&window), (2220, 120));
+    desk.add_at("home", 5760);
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (6060, 120));
+}
+
+#[test]
+fn monitor_loss_dark_zoom_keeps_the_removed_output_as_home() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((4040, 120), (340, 200));
+    desk.display_off(true);
+    desk.unplug(&right);
+    assert!(!desk.scale(&[("left", 100)]).0);
+    assert_eq!(desk.at(&window), (4040, 120));
+    assert!(desk.scale(&[("left", 200)]).0);
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (200, 120));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (2120, 120));
+}
+
+#[test]
+fn monitor_loss_growing_survivor_respects_the_old_boundary() {
+    let mut desk = Desk::new(200, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((2120, 120), (340, 200));
+    let across = desk.window((1840, 240), (340, 200));
+    desk.lp.inner.unmap_output_everywhere(&right);
+    // The same pass doubles the survivor's width over both windows.
+    desk.output
+        .change_current_state(None, None, Some(Scale::Integer(1)), None);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&across), (1840, 240));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (4040, 120));
+    assert_eq!(desk.at(&across), (1840, 240));
+}
+
+#[test]
+fn monitor_loss_growing_home_clears_its_own_rescue() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    desk.unplug(&desk.output.clone());
+    let small = output("left", 200, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&small, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+    desk.unplug(&small);
+    desk.lp
+        .inner
+        .map_output_everywhere(&desk.output, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (3400, 120));
+    assert!(
+        !desk
+            .lp
+            .inner
+            .output_scales
+            .remembers(window.uuid().unwrap())
+    );
+}
+
+#[test]
+fn monitor_loss_intersection_at_i32_limits() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (i32::MAX - 3840, 0).into());
+    let y = i32::MIN + 4000;
+    let window = desk.window((i32::MAX - 20, y), (340, 200));
+    let huge = (i32::MAX, i32::MAX).into();
+    world::camera::transform::translate::slot::set_expected_size(&window, huge);
+    desk.unplug(&right);
+    // Only 20 pixels of width show. The height still spans the entire output.
+    assert_eq!(desk.at(&window), (0, y));
+}
+
+#[test]
+fn monitor_loss_makes_fullscreen_restore_reachable() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((3840, 0), (3840, 2160));
+    window.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (4040, 120).into(),
+        restore_size: (340, 200).into(),
+    }));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    desk.unplug(&right);
+    let restore = window.fullscreen().unwrap();
+    assert_eq!(restore.restore_size, (340, 200).into());
+    assert_eq!(restore.restore_loc, (200, 120).into());
+    assert_eq!(desk.at(&window), (0, 0));
+}
+
+#[test]
+fn offscreen_trickle_candidates() {
+    use frames::draw::present::callbacks::trickle_targets;
+    use world::window::draw::{occlude, thumbnail};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (3840, 0).into());
+    let mut waiting = |x| {
+        let (surface, _, _) = desk.h.mapped_toplevel(100, 100);
+        let window = desk.harness_window(&desk.h.handle_of(&surface));
+        desk.lp
+            .inner
+            .host_space_mut()
+            .state
+            .map_element(window.clone(), (x, 10), false);
+        desk.h.client.request_frame(&surface);
+        desk.h.pump();
+        window
+    };
+    let visible = waiting(0);
+    let covered = waiting(100);
+    let hidden = waiting(200);
+    let both = waiting(300);
+    let edge = waiting(7679);
+    let off = waiting(7680);
+    let preview = waiting(-500);
+    let _idle = desk.window((8000, 0), (100, 100));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    let registry = &mut desk.lp.inner.comp.registry;
+    for window in [&hidden, &both] {
+        let handle = SurfaceHandle::of_window(window).unwrap();
+        let id = registry.id_for_handle(&handle).unwrap();
+        registry.set_minimized(id, true).unwrap();
+    }
+    // A stale covered vote and a policy hide must still produce one target.
+    occlude::record::record(
+        "left",
+        None,
+        &occlude::Visible {
+            drawn: vec![visible.clone()],
+            on_pane: vec![visible, covered.clone(), both.clone()],
+            ..Default::default()
+        },
+        desk.lp
+            .inner
+            .host_space()
+            .state
+            .elements()
+            .filter_map(Window::uuid),
+    );
+    thumbnail::captured(&preview);
+    let targets = trickle_targets(&desk.lp);
+    for (kind, window) in [
+        ("covered", covered),
+        ("hidden", hidden),
+        ("covered and hidden", both),
+        ("off screen", off),
+    ] {
+        let count = targets.iter().filter(|(w, _)| w == &window).count();
+        assert_eq!(count, 1, "{kind}");
+    }
+    assert_eq!(targets.len(), 4);
+    assert!(!targets.iter().any(|(w, _)| w == &edge));
+
+    let _lock = desk.h.client.lock_session();
+    desk.h.pump();
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    assert!(world::comp::session_lock::active(&desk.lp));
+    assert!(trickle_targets(&desk.lp).is_empty());
+}
+
+#[test]
+fn offscreen_window_answers_frames_and_close_after_unplug() {
+    use comp_model::{reply::ControlReply, request::WindowOp};
+    use frames::draw::present::callbacks;
+    use std::time::{Duration, Instant};
+    use world::window::draw::occlude;
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (3840, 0).into());
+    let (surface, xdg, toplevel) = desk.h.mapped_toplevel(320, 200);
+    let handle = desk.h.handle_of(&surface);
+    let window = desk.harness_window(&handle);
+    let record = desk.h.record(&handle).unwrap();
+    let close = WindowOp::Close {
+        id: record.id().0,
+        generation: record.generation(),
+    };
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(window.clone(), (4000, 100), false);
+    // A disconnected output never replaces its last draw vote.
+    occlude::record::record(
+        "right",
+        None,
+        &occlude::Visible {
+            drawn: vec![window.clone()],
+            on_pane: vec![window.clone()],
+            ..Default::default()
+        },
+        [window.uuid().unwrap()],
+    );
+    desk.lp.inner.unmap_output_everywhere(&right);
+    assert_eq!(desk.at(&window), (4000, 100));
+    assert_eq!(desk.geometry(&desk.output).size.w, 3840);
+
+    // No damage or redraw. The client's UI only acts on a frame boundary.
+    for frame in 1..=2 {
+        let start = Instant::now();
+        desk.h.client.request_frame(&surface);
+        desk.h.pump();
+        std::mem::swap(
+            &mut desk.lp.inner.comp.registry,
+            &mut desk.h.wire.inner.comp.registry,
+        );
+        callbacks::trickle(&desk.lp);
+        if frame == 2 {
+            let reply = policy_host::control::window(&mut desk.lp, &close);
+            assert!(matches!(reply, Some(ControlReply::Body(_))));
+        }
+        // Only a hang guard: a loaded machine may answer late, never early.
+        let until = start + Duration::from_secs(4);
+        while desk.h.client.state.frame_callbacks < frame {
+            let now = Instant::now();
+            assert!(now < until, "offscreen frame {frame} never arrived");
+            desk._event_loop
+                .dispatch(Some(until - now), &mut desk.lp)
+                .unwrap();
+            desk.h.client.read();
+        }
+        std::mem::swap(
+            &mut desk.lp.inner.comp.registry,
+            &mut desk.h.wire.inner.comp.registry,
+        );
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(desk.h.client.state.frame_callbacks, frame);
+    }
+    assert_eq!(
+        desk.h.client.state.close_requests,
+        [testkit::client::protocol_id(&toplevel)]
+    );
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    desk.h.pump();
+    assert!(desk.h.record(&handle).is_none());
 }
 
 #[test]

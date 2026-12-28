@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -17,6 +17,10 @@ fn complete(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
     done
 }
 fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
+    timed_runtime(Default::default())
+}
+
+fn timed_runtime(timers: viu::timers::Timers) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let runtime = Runtime::with_services(
@@ -27,7 +31,7 @@ fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
         None,
         viu::runtime::Services {
             application_roots: Some(root.path().to_owned()),
-            timers: Some(Default::default()),
+            timers: Some(timers),
             ..Default::default()
         },
     );
@@ -106,6 +110,54 @@ end
         if !expected.is_empty() {
             assert!(body["quoted"].as_str().unwrap().contains(&expected[7..]));
         }
+    }
+}
+
+/// The timer and the window's focus both start a new connect. No worker runs
+/// here, so its own reason in the page's text shows that it was tried.
+#[test]
+fn an_account_waiting_for_its_server_says_so_and_tries_on_the_timer_and_the_focus() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.waiting
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",url:"https://example.test",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  $wire_generations.a=0;$wire_views.a={state:"failed",error:"No answer from https://example.test"}
+  $wire_retry=if $event.args.waiting then {a:10000} else {} end
+  publish_email();reply(0,"{}")
+end
+"#);
+    let (_home, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let mut state = |command: &str, args: serde_json::Value| {
+        runtime.event(command.into(), args).unwrap();
+        complete(&runtime, &rx).model.unwrap()["account_state"].clone()
+    };
+    assert_eq!(
+        state("test.waiting", json!({"waiting":false})),
+        "No answer from https://example.test"
+    );
+    for (command, args) in [
+        (
+            "viu.timer",
+            json!({"timer":"email-connect-a","value":{"kind":"connect","account":"a","generation":0}}),
+        ),
+        ("viu.window.focused", json!({})),
+    ] {
+        assert_eq!(
+            state("test.waiting", json!({"waiting":true})),
+            "No answer from https://example.test. Email keeps trying to connect."
+        );
+        assert_eq!(
+            state(command, args),
+            "Mail worker unavailable. Email keeps trying to connect.",
+            "{command}"
+        );
     }
 }
 
@@ -357,6 +409,127 @@ end
     assert_eq!(reply.body["body"], "Root text");
 }
 
+/// A message whose every field was cleared again closes without a question and
+/// leaves no draft. Anything a person could miss still asks.
+#[test]
+fn a_blank_message_closes_without_a_question_and_leaves_no_draft() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+fn test_draft($key)=path_join(viu_app_dirs("email").state,"drafts/"..$composers[$key].draft_id..".json")
+fn test_open()
+  $key=composer_open({}).body.window
+  $composers[$key].subject="Hello";$composers[$key].revision=1;composer_save($key)
+  $composers[$key].subject="";$composers[$key].revision=2
+  return $key
+end
+on test.blank
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"Kind regards",identities:[]}];$active="a"
+  $out={}
+  $key=test_open();$path=test_draft($key);$out.signature=$composers[$key].body;$out.saved=exists($path)
+  composer_close($key);$out.cleared={open:$composers[$key]!=nil,draft:exists($path)}
+  $key=test_open();$path=test_draft($key);$composers[$key].body=" \n";$composers[$key].to="  "
+  composer_close($key);$out.no_signature={open:$composers[$key]!=nil,draft:exists($path)}
+  for $field in ["to","cc","bcc","subject","body"]
+    $key=test_open();$composers[$key][$field]="x"
+    composer_close($key);$out[$field]=$composers[$key].confirm;composer_close($key,"discard")
+  end
+  $key=test_open();$composers[$key].attachments=["/tmp/report.pdf"]
+  composer_close($key);$out.attachment=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$composers[$key].attempt={submission:"unknown"}
+  composer_close($key);$out.attempt=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$path=test_draft($key);$composers[$key].restored=true;$composers[$key].revision=0
+  composer_close($key);$out.restored_blank={open:$composers[$key]!=nil,draft:exists($path)}
+  $key=test_open();$composers[$key].subject="x";$composers[$key].restored=true;$composers[$key].revision=0
+  composer_close($key);$out.restored=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$path=test_draft($key)
+  $entries=[];composer_reconcile();$out.aside_signature=len($compose_restore)
+  $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
+  $key=test_open();$path=test_draft($key)
+  $entries=[];composer_reconcile();$out.aside={offered:len($compose_restore),draft:exists($path)}
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:nil}]}]
+  $key=composer_open({from:"two@example.test"}).body.window;$composers[$key].revision=1;composer_save($key);$path=test_draft($key)
+  $out.second_signature=$composers[$key].body;composer_close($key);$out.second={open:$composers[$key]!=nil,draft:exists($path)}
+  publish_email();reply(0,json_encode($out))
+end
+"#);
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    runtime.event("test.blank".into(), json!({})).unwrap();
+    let body = complete(&runtime, &rx).reply.unwrap().body;
+    assert_eq!(body["signature"], "\n\n-- \nKind regards\n");
+    assert_eq!(body["saved"], true, "the typed text was autosaved first");
+    let gone = json!({"open":false,"draft":false});
+    assert_eq!(body["cleared"], gone);
+    assert_eq!(body["no_signature"], gone);
+    assert_eq!(body["restored_blank"], gone);
+    for asks in [
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "body",
+        "attachment",
+        "attempt",
+        "restored",
+    ] {
+        assert_eq!(body[asks], true, "{asks} must still ask");
+    }
+    // The account and its signature are gone, so the text that is left is kept.
+    assert_eq!(body["aside_signature"], 1);
+    assert_eq!(body["aside"], json!({"offered":0,"draft":false}));
+    // The signature of the sender that was chosen, not of the first one.
+    assert_eq!(body["second_signature"], "\n\n-- \nSecond\n");
+    assert_eq!(body["second"], gone);
+}
+
+/// The first window stays when its account goes. An autosave that was still
+/// waiting must not bring the removed draft back.
+#[test]
+fn a_blank_first_window_set_aside_is_not_saved_again() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.aside
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  $key=composer_open({}).body.window;$compose_root=$key
+  $path=path_join(viu_app_dirs("email").state,"drafts/"..$composers[$key].draft_id..".json")
+  composer_intent({window:$key,id:"compose-body",action:"edit",value:"Hello"});composer_save($key);$saved=exists($path)
+  composer_intent({window:$key,id:"compose-body",action:"edit",value:""})
+  if $event.args.gone then $entries=[];composer_reconcile() end
+  publish_email();reply(0,json_encode({saved:$saved,parked:$composers[$key].parked==true,draft:exists($path)}))
+end
+"#);
+    for gone in [false, true] {
+        let timers = viu::timers::Timers::default();
+        let (_root, mut runtime, rx) = timed_runtime(timers.clone());
+        runtime.load(program.clone()).unwrap();
+        complete(&runtime, &rx);
+        runtime
+            .event("test.aside".into(), json!({"gone":gone}))
+            .unwrap();
+        let body = complete(&runtime, &rx).reply.unwrap().body;
+        assert_eq!(body, json!({"saved":true,"parked":gone,"draft":!gone}));
+        std::thread::sleep(Duration::from_millis(600));
+        let autosaves = timers
+            .poll()
+            .0
+            .iter()
+            .filter(|due| due["value"]["kind"] == "draft")
+            .count();
+        assert_eq!(autosaves, usize::from(!gone), "account gone: {gone}");
+    }
+}
+
 #[test]
 fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     let bundle = Bundle::load(
@@ -368,7 +541,7 @@ fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     program.source.push_str(r#"
 on test.ready
   $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
-  $wire_views.a={state:"ready",unread:1};$connected=true
+  $wire_views.a={state:"ready",unread:1};$connected=true;$tree_open=["a"]
   $boxes=[{id:"inbox",name:"Inbox",role:"inbox",parentId:nil,totalEmails:1,unreadEmails:1}]
   $mail_emails=[{id:"e1",subject:"Hello",from:[{name:"Example",email:"sender@example.test"}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
   $wire_data.a={boxes:$boxes,emails:$mail_emails};$box="inbox";$rows=gold_rows($mail_emails);$total=1
@@ -583,6 +756,115 @@ end
     assert!(view.geometry.contains_key("compose-error"));
     assert!(view.geometry["compose-body"].bottom() <= view.geometry["compose-footer"].top() + 1.0);
     assert!(view.geometry["compose-error"].bottom() < 701.0);
+}
+
+#[test]
+fn long_emails_open_and_leave_the_window_working() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+on test.long
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:"ready",unread:0};$connected=true;$mode="mail"
+  $message={id:"e1",subject:"Long",from:[{email:"sender@example.test"}]}
+  $message[$event.args.part]=repeat("Zoë wrote a line.\n",$event.args.lines)
+  $reader_markdown=$event.args.markdown
+  publish_email();reply(0,"{}")
+end
+on test.long_fields
+  $long=repeat("🙂 long ",2000);$mode=$event.args.mode;$status=$long
+  $entries=[{id:"a",name:$long,label:$long,user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
+  $wire_views.a={state:$event.args.state,error:$long,unread:0};$connected=true
+  $boxes=[{id:"inbox",name:$long,role:"inbox"}];$box="inbox"
+  $mail_emails=[{id:"e1",subject:$long,from:[{name:$long,email:$long}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
+  $rows=gold_rows($mail_emails);$total=1
+  $message={id:"e1",subject:$long,from:[{name:$long,email:$long}],to:map(range(1,3000),fn($n)={email:"user"..to_string($n).."@example.test"}),text:"Body",
+    attachments:[{partId:"1",blobId:"b",name:$long,type:"image/png",size:1}]}
+  $wire_data.a={boxes:$boxes,emails:$mail_emails,box:"inbox",
+    calendars:[{id:"c",name:$long}],calendar:"c",open_event:"v",
+    events:[{id:"v",title:$long,start:"2026-11-07T08:00:00Z",end:"2026-11-07T09:00:00Z",calendarId:"c",data:{description:$long}}],
+    books:[{id:"k",name:$long}],book:"k",open_contact:"p",
+    contacts:[{id:"p",name:$long,email:$long,phone:$long,company:$long,addressBookId:"k",data:{emails:{x:{address:$long}}}}]}
+  $reader_transfers.a={e1:{"1":{state:"failed",detail:$long}}}
+  $preview_owner={account:"a",generation:$wire_generations.a ?? 0,email:"e1",ticket:nil};$preview_entries={b:{state:"failed",reason:$long}}
+  -- The two search boxes keep what is typed, so they refuse what they cannot show.
+  for $id in ["contact-filter","search-mail"]
+    if surface_intent({id:$id,action:"change",value:$long}).rc!=10 then raise("TEST",$id.." took a long value") end
+  end
+  publish_email();reply(0,"{}")
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let draw = |model: Value, what: &str| {
+        let mut view = viu::gold_frame::mount(&bundle.scene, model)
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    // Whatever a sender, a server or a calendar can write, 18 kB of it.
+    for (mode, state) in [
+        ("mail", "ready"),
+        ("calendar", "ready"),
+        ("contacts", "ready"),
+        ("mail", "failed"),
+    ] {
+        runtime
+            .event(
+                "test.long_fields".into(),
+                json!({"mode":mode,"state":state}),
+            )
+            .unwrap();
+        let model = complete(&runtime, &rx).model.unwrap();
+        assert!(
+            model["values"]["message-subject"]
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
+        draw(model, &format!("long fields, {mode}, {state}"));
+    }
+    // 5 kB, 95 kB and 950 kB (the app holds no text over 1 MiB), as plain text, as
+    // formatted text and as HTML source.
+    for (part, markdown) in [("text", false), ("text", true), ("html", false)] {
+        for lines in [300, 5_000, 50_000] {
+            runtime
+                .event(
+                    "test.long".into(),
+                    json!({"part":part,"markdown":markdown,"lines":lines}),
+                )
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let shown = model["values"]["message-body"].as_str().unwrap();
+            assert!(shown.starts_with("Zoë wrote a line.\n"));
+            assert_eq!(
+                shown.contains("too long to show in full"),
+                lines == 50_000,
+                "{part} with {lines} lines"
+            );
+            draw(model, &format!("{part} with {lines} lines"));
+        }
+    }
 }
 
 #[test]
