@@ -129,9 +129,8 @@ fn move($request)
       end
       -- Other downloads and programs use the disk too, so keep looking.
       if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 and process_alive($pid) then
-        kill($pid,9)
         -- One that has just ended has its answer.
-        if not is_file($told) then return {status:0,error_code:"NO_ROOM",body:""} end
+        if kill($pid,9) and not is_file($told) then return {status:0,error_code:"NO_ROOM",body:""} end
       end
     end
     if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end

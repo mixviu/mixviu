@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: ignore MIX-W2401
 -- Refusals, bare receipts and words other people choose.
 include "chat-group-owner-fixture.mix"
 $pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
