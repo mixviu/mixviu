@@ -5,7 +5,6 @@
 use crate::{
     Store,
     access::{Caller, Identity},
-    history::History,
     service::{COMMANDS, Service, wipe},
 };
 use bus::{BoundedDeliveryEvent, ConnState, SupervisedClient};
@@ -29,11 +28,9 @@ pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(&var)?;
     std::fs::create_dir_all(&etc)?;
     let dir = var.join("secret");
-    let store = Store::load(dir.clone(), etc.join("secret-key"))
+    let store = Store::load(dir, etc.join("secret-key"))
         .map_err(|_| anyhow::anyhow!("private store unavailable"))?;
-    let history = History::new(dir.join("history"), store.state())
-        .map_err(|_| anyhow::anyhow!("audit unavailable"))?;
-    let service = Service::new(store, history);
+    let service = Service::new(store);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

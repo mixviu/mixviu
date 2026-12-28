@@ -5,7 +5,6 @@ use crate::{
     access::{Caller, Identity},
     crypto,
     format::Mode,
-    history::History,
     items,
 };
 use serde_json::{Value, json};
@@ -41,7 +40,7 @@ const ACTIONS: [(&str, &str); 5] = [
 ];
 
 impl Error {
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
             Self::Tampered => "tampered",
@@ -80,16 +79,14 @@ struct Prompt {
 }
 pub struct Service {
     pub store: Store,
-    history: History,
     portal: Option<Identity>,
     prompts: BTreeMap<String, Prompt>,
     pub events: Vec<(String, Value)>,
 }
 impl Service {
-    pub fn new(store: Store, history: History) -> Self {
+    pub fn new(store: Store) -> Self {
         Self {
             store,
-            history,
             portal: None,
             prompts: BTreeMap::new(),
             events: Vec::new(),
@@ -192,7 +189,7 @@ impl Service {
                 self.dismiss(id);
                 Ok(json!({}))
             }
-            "secret.history" => self.history.query(b),
+            "secret.history" => self.store.history.query(b),
             "secret.reset" => {
                 self.store.reset()?;
                 self.expire(None);
@@ -262,7 +259,10 @@ impl Service {
             .principal
             .as_ref()
             .map_or("local", |p| p.node.as_str());
-        if self.history.append(node, "operation", data).is_err() {
+        if self.store.history.append(node, "operation", data).is_err() {
+            if let Ok(mut reply) = result {
+                wipe(&mut reply);
+            }
             return (10, Error::Io.reply());
         }
         match result {

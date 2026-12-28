@@ -6,11 +6,13 @@ use crate::{
     crypto::{self, ITERATIONS, Keys},
     disk::Disk,
     format::{Image, Mode},
+    history::History,
 };
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 pub struct Store {
+    pub(crate) history: History,
     disk: Disk,
     pub(crate) image: Option<Image>,
     pub(crate) open: Option<(Keys, Items)>,
@@ -22,6 +24,7 @@ impl Store {
     pub fn load(dir: PathBuf, key_dir: PathBuf) -> Result<Self> {
         let disk = Disk::new(dir, key_dir)?;
         let mut store = Self {
+            history: History::new(disk.dir.join("history"))?,
             disk,
             image: None,
             open: None,
@@ -38,6 +41,7 @@ impl Store {
                 Err(e) => store.fault = Some(e),
             }
         }
+        store.history.lifecycle("start", store.state())?;
         Ok(store)
     }
     pub fn state(&self) -> &'static str {
@@ -114,7 +118,10 @@ impl Store {
             return Err(Error::Invalid);
         }
         let key = crypto::derive(pass, image.salt, image.rounds).await?;
-        self.verify(&key)
+        let result = self.verify(&key);
+        let outcome = result.as_ref().map_or_else(|e| e.code(), |_| "ok");
+        self.history.lifecycle("secret.unlock", outcome)?;
+        result
     }
     fn unchanged(&self) -> Result<()> {
         if self.disk.read()?.as_deref() != self.image.as_ref().map(|i| i.bytes.as_slice()) {
@@ -190,6 +197,7 @@ impl Store {
         if mode == Mode::Passphrase {
             self.disk.key_remove()?;
         }
+        self.history.lifecycle("change_protection", "ok")?;
         Ok(())
     }
     pub(crate) fn reset(&mut self) -> Result<()> {

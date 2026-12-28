@@ -22,7 +22,7 @@ pub struct History {
     gap: bool,
 }
 impl History {
-    pub fn new(dir: PathBuf, state: &str) -> Result<Self> {
+    pub fn new(dir: PathBuf) -> Result<Self> {
         disk::directory(&dir)?;
         let mut h = Self {
             dir,
@@ -34,12 +34,14 @@ impl History {
             gap: false,
         };
         h.append("local", "gap", json!({"reason":"startup"}))?;
-        h.append(
+        Ok(h)
+    }
+    pub fn lifecycle(&mut self, verb: &'static str, outcome: &'static str) -> Result<()> {
+        self.append(
             "local",
             "operation",
-            json!({"verb":"start","outcome":state,"ids":[],"principal":null}),
-        )?;
-        Ok(h)
+            json!({"verb":verb,"outcome":outcome,"ids":[],"principal":null}),
+        )
     }
     fn files(&self) -> Result<Vec<PathBuf>> {
         let mut files = Vec::new();

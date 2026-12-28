@@ -149,6 +149,9 @@ async fn corruption_is_distinct_and_never_overwritten() {
     );
     assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::Tampered));
     assert_eq!(s.state(), "damaged");
+    let history = s.history.query(&json!({"limit":2})).unwrap();
+    assert_eq!(history["rows"][0]["data"]["outcome"], "wrong_passphrase");
+    assert_eq!(history["rows"][1]["data"]["outcome"], "tampered");
     drop(s);
     bytes.pop();
     fs::write(&file, &bytes).unwrap();

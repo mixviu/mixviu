@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::{
-    Store,
     access::{Caller, Identity},
     disk,
-    history::History,
     service::{COMMANDS, Service},
     tests::*,
 };
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-fn service(dir: &Path, store: Store) -> Service {
-    let history = History::new(dir.join("history"), store.state()).unwrap();
-    Service::new(store, history)
-}
 fn local(from: &str) -> Caller<'_> {
     Caller {
         origin: Some("local"),
@@ -41,12 +34,14 @@ fn call(s: &mut Service, verb: &str, b: Value) -> Value {
 fn history_retention_and_prefs_reset() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let history = dir.join("history");
+    let collection = dir.join("collection");
+    disk::directory(&collection).unwrap();
+    let history = collection.join("history");
     disk::directory(&history).unwrap();
     let stale = history.join("old.jsonl");
     let f = disk::private(&stale, true).unwrap();
     f.set_modified(std::time::UNIX_EPOCH).unwrap();
-    let mut s = service(dir, load(dir));
+    let mut s = Service::new(load(dir));
     assert!(!stale.exists());
     let rows = call(&mut s, "secret.history", json!({}));
     assert_eq!(rows["rows"][0]["data"]["reason"], "prune");
@@ -55,18 +50,25 @@ fn history_retention_and_prefs_reset() {
     let before = std::fs::read(dir.join("collection/login.mx")).unwrap();
     assert_eq!(s.handle(&local("prefs"), "secret.reset", &json!({})).0, 0);
     assert_eq!(s.store.state(), "absent");
-    assert!(std::fs::read_dir(dir.join("collection")).unwrap().any(|entry| {
-        let path = entry.unwrap().path();
-        path.file_name().unwrap().to_string_lossy().starts_with("login.mx.lost-")
-            && std::fs::read(path).unwrap() == before
-    }));
+    assert!(
+        std::fs::read_dir(dir.join("collection"))
+            .unwrap()
+            .any(|entry| {
+                let path = entry.unwrap().path();
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("login.mx.lost-")
+                    && std::fs::read(path).unwrap() == before
+            })
+    );
     assert_ne!(id, create(&mut s.store));
 }
 
 #[test]
 fn reject_origin_principal_missing_from_agents_and_false_delegation() {
     let temp = tempfile::tempdir().unwrap();
-    let mut s = service(temp.path(), load(temp.path()));
+    let mut s = Service::new(load(temp.path()));
     let app = local("app");
     let mut other = local("app");
     other.principal.as_mut().unwrap().uid ^= 1;
@@ -120,7 +122,7 @@ fn reject_origin_principal_missing_from_agents_and_false_delegation() {
 #[test]
 fn crud_locked_reads_exact_replace_actions_and_sentinels() {
     let temp = tempfile::tempdir().unwrap();
-    let mut s = service(temp.path(), load(temp.path()));
+    let mut s = Service::new(load(temp.path()));
     assert_eq!(
         call(&mut s, "secret.search", json!({"attributes":{}})),
         json!({"locked":[],"unlocked":[]})
@@ -206,7 +208,7 @@ async fn prompt_owner_cancel_deadline_and_nonblocking_reads() {
     create(&mut store);
     store.change_protection(Some(pass(1))).await.unwrap();
     store.lock();
-    let mut s = service(dir, store);
+    let mut s = Service::new(store);
     let a = call(&mut s, "secret.unlock", json!({}));
     let b = call(&mut s, "secret.unlock", json!({}));
     assert_ne!(a, b);
@@ -249,7 +251,7 @@ async fn verified_bus_key_file_end_to_end() {
     use bus::native_client::{NodedClient, SupervisedClient, UnixConnectOutcome};
     let broker = test_broker::Broker::start();
     let temp = tempfile::tempdir().unwrap();
-    let service = service(temp.path(), load(temp.path()));
+    let service = Service::new(load(temp.path()));
     let client = Arc::new(
         SupervisedClient::connect_options("secret", &broker.url)
             .verified_unix(broker.options())
@@ -282,6 +284,51 @@ async fn verified_bus_key_file_end_to_end() {
         .await
         .unwrap();
     assert!(items["items"][0]["secret"] == "c3ludGhldGlj");
+    let UnixConnectOutcome::VerifiedUnix(agent) =
+        NodedClient::connect_unix("mcp-100-1234", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("unverified")
+    };
+    let request = json!({"ids":[id]}).to_string();
+    for headers in [
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::from([("from".into(), "portald".into())]),
+    ] {
+        let (rc, answer, _) = agent
+            .client()
+            .call_with_headers_raw("secret", "secret.item.get", &headers, &request)
+            .await
+            .unwrap();
+        assert_eq!(rc, 10);
+        assert!(answer.contains("forbidden") && !answer.contains("c3ludGhldGlj"));
+    }
+    agent.client().close().await;
+    let UnixConnectOutcome::VerifiedUnix(portal) =
+        NodedClient::connect_unix("portald", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("unverified")
+    };
+    let delegated = json!({"ids":[id],"on_behalf_of":{"sender":":1.42"}});
+    let answer = portal
+        .client()
+        .call("secret", "secret.item.get", delegated)
+        .await
+        .unwrap();
+    assert!(answer["items"][0]["secret"] == "c3ludGhldGlj");
+    let history = app
+        .call("secret", "secret.history", json!({"limit":1}))
+        .await
+        .unwrap();
+    let row = &history["rows"][0]["data"];
+    assert_eq!(row["on_behalf_of"]["sender"], ":1.42");
+    assert_eq!(row["principal"]["uid"], disk::uid());
+    assert!(row["principal"]["pid"].is_number());
+    assert!(row["principal"]["connection_id"].is_string());
+    portal.client().close().await;
     app.close().await;
     client.close().await;
     task.await.unwrap().unwrap();
