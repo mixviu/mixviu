@@ -60,8 +60,8 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  -- These four each keep a plain units/sysusers.conf.
-  $services = ["maild","monitord","noded","webd"]
+  -- Include services with plain sysusers snippets and the secret tmpfiles rule.
+  $services = ["maild","monitord","noded","secret","webd"]
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
