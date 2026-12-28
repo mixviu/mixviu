@@ -144,6 +144,15 @@ impl Policy {
     fn load(&mut self, home: &Home, address: &str) -> Result<()> {
         let d = domain(address);
         if !self.0.contains_key(d) {
+            #[cfg(test)]
+            if home
+                .store
+                .groups
+                .fail_policy
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(anyhow!("policy unavailable"));
+            }
             let answer = tokio::runtime::Handle::current().block_on(group(&home.domains, d))?;
             #[cfg(test)]
             home.store.groups.checkpoint("policy", 0);

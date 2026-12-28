@@ -3,6 +3,36 @@
 use super::*;
 
 #[tokio::test]
+async fn repeated_line_shares_one_policy_retry() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    let q = &f.store.groups;
+    let (wait, go) = q.pause_at("before_audience", f.alice);
+    let outage = async {
+        wait.await.unwrap();
+        q.fail_policy.store(true, Relaxed);
+        go.send(()).unwrap();
+    };
+    let add = change(&id, "add", &json!(D));
+    let (line, ()) = tokio::join!(f.send(f.alice, add.clone()), outage);
+    assert_eq!(line["state"], "waiting");
+    for _ in 0..50 {
+        assert_eq!(f.send(f.alice, add.clone()).await, line);
+    }
+    assert_eq!(q.timers.load(Relaxed), 1);
+    q.fail_policy.store(false, Relaxed);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while f.history(f.bob, &id).await.len() != 2 || q.timers.load(Relaxed) != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn duplicate_add_preserves_waiting_copy() {
     let f = Fixture::new().await;
     f.six();

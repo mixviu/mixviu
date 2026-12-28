@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::{mpsc, oneshot};
 
 type Route = (i32, String, String);
@@ -37,6 +37,9 @@ pub(crate) struct Queues {
     pub(crate) passes: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(crate) timers: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) fail_policy: std::sync::atomic::AtomicBool,
+    retrying: Mutex<HashSet<(i32, String)>>,
     active: Mutex<HashMap<Route, mpsc::UnboundedSender<Done>>>,
 }
 
@@ -133,8 +136,9 @@ impl Parcel {
 }
 
 impl Home {
-    fn routes(&self, account: i32, id: &str) -> Result<Vec<String>> {
-        let _lane = self.store.groups.lane(account);
+    // Keep registration and successful removal in the sender lane with
+    // the scan, so a later failure cannot lose its wake as a retry exits.
+    fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
         self.complete(account, id)?;
         Ok(self.store.read_chat(account,|db|db.prepare_cached(
             "SELECT DISTINCT member_key FROM mail_chat_copies WHERE chat_id=?1 AND state='waiting'")
@@ -142,12 +146,13 @@ impl Home {
     }
 
     pub(super) fn wake(&self, account: i32, id: &str) {
-        let home = self.clone();
         let id = id.to_owned();
         // Finish the list before starting the delivery deadline. This is
         // already on a blocking thread which survives a client disconnect.
-        match self.routes(account, &id) {
+        let lane = self.store.groups.lane(account);
+        match self.routes_in_lane(account, &id) {
             Ok(keys) => {
+                drop(lane);
                 let waits: Vec<_> = keys
                     .into_iter()
                     .map(|key| self.start((account, id.clone(), key)))
@@ -162,26 +167,60 @@ impl Home {
                 });
             }
             Err(error) => {
+                let chat = (account, id);
+                if !self
+                    .store
+                    .groups
+                    .retrying
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(chat.clone())
+                {
+                    return;
+                }
+                let home = self.clone();
                 tracing::warn!(%error, "group change will be retried");
-                tokio::spawn(async move {
-                    let mut delay = 1;
-                    loop {
-                        tokio::time::sleep(Duration::from_secs(delay)).await;
-                        let (job, chat) = (home.clone(), id.clone());
-                        match tokio::task::spawn_blocking(move || job.routes(account, &chat)).await
-                        {
-                            Ok(Ok(keys)) => {
-                                for key in keys {
-                                    drop(home.start((account, id.clone(), key)));
-                                }
-                                return;
-                            }
-                            error => tracing::warn!(?error, "group change will be retried"),
-                        }
-                        delay = (2 * delay).min(300);
-                    }
-                });
+                #[cfg(test)]
+                home.store
+                    .groups
+                    .timers
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::spawn(home.retry(chat));
             }
+        }
+    }
+
+    async fn retry(self, chat: (i32, String)) {
+        let mut delay = 1;
+        loop {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            let (job, key) = (self.clone(), chat.clone());
+            let scan = tokio::task::spawn_blocking(move || {
+                let _lane = job.store.groups.lane(key.0);
+                let keys = job.routes_in_lane(key.0, &key.1)?;
+                job.store
+                    .groups
+                    .retrying
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
+                Ok::<_, anyhow::Error>(keys)
+            });
+            match scan.await {
+                Ok(Ok(keys)) => {
+                    #[cfg(test)]
+                    self.store
+                        .groups
+                        .timers
+                        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    for key in keys {
+                        drop(self.start((chat.0, chat.1.clone(), key)));
+                    }
+                    return;
+                }
+                error => tracing::warn!(?error, "group change will be retried"),
+            }
+            delay = (2 * delay).min(300);
         }
     }
 
