@@ -1592,7 +1592,10 @@ mod tests {
         let caller = delivery.caller_metadata().unwrap();
         assert_eq!(caller["uid"], 1000);
         assert_eq!(caller["service"], "dopus");
-        delivery.command.headers.insert("topic".into(), "example-event".into());
+        delivery
+            .command
+            .headers
+            .insert("topic".into(), "example-event".into());
         delivery.command.headers.remove("broker_service");
         assert!(delivery.caller_metadata().unwrap()["service"].is_null());
     }

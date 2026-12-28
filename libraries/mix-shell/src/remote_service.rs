@@ -7,7 +7,10 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -19,8 +22,8 @@ use mix::{
 use remote::{
     AuthSelection, BytePath, CertificateCheck, CertificateIdentity, ConnectOutcome, ConnectRequest,
     CredentialHandle, CredentialKind, CredentialSource, DeleteOutcome, Endpoint, ErrorCode,
-    Listing, MkdirOutcome, PageBudget, PendingConnect, ProviderError, Registry, RenameMode, RenameOutcome,
-    ReviewRequest, Session, SessionRole, Step, TrustBinding, TrustChallenge,
+    Listing, MkdirOutcome, PageBudget, PendingConnect, ProviderError, Registry, RenameMode,
+    RenameOutcome, ReviewRequest, Session, SessionRole, Step, TrustBinding, TrustChallenge,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -79,18 +82,24 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     })).collect::<Vec<_>>();
     let native = Arc::new(Native::new(registry, credentials));
     let reaper = Arc::clone(&native);
-    evaluator.register("remote_reap", sync_ext(move |_| {
-        reaper.reap();
-        Ok(Value::Nil)
-    }));
+    evaluator.register(
+        "remote_reap",
+        sync_ext(move |_| {
+            reaper.reap();
+            Ok(Value::Nil)
+        }),
+    );
     evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(cfg!(test)))));
-    evaluator.register("remote_event_stream", sync_ext(|_| {
-        #[cfg(test)]
-        if std::env::var_os("REMOTED_PROOF_EVENTS").is_some() {
-            return Ok(Value::Bool(true));
-        }
-        Ok(Value::Bool(false))
-    }));
+    evaluator.register(
+        "remote_event_stream",
+        sync_ext(|_| {
+            #[cfg(test)]
+            if std::env::var_os("REMOTED_PROOF_EVENTS").is_some() {
+                return Ok(Value::Bool(true));
+            }
+            Ok(Value::Bool(false))
+        }),
+    );
     register_history(evaluator);
     evaluator.register(
         "remote_providers",
@@ -149,49 +158,64 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
 fn register_history(evaluator: &mut Evaluator) {
     use history::{History, Query};
     let store = RefCell::new(None);
-    evaluator.register("remote_history_store", sync_ext(move |args| {
-        let [Value::String(path), Value::String(command), argument] = args.as_slice() else {
-            return Err(MixError::structured("ARGUMENT", "Invalid history request."));
-        };
-        let argument = value_to_json(argument);
-        let mut store = store.borrow_mut();
-        let history: &mut History = store.get_or_insert_with(|| History::new(path.into(), "remote".into()));
-        let degraded = |_| MixError::structured("HISTORY_DEGRADED", "Remote history storage is unavailable.");
-        let invalid = || MixError::structured("ARGUMENT", "Invalid history filters.");
-        match command.as_str() {
-            "append" => {
-                let seq = history.append(
-                    argument["node"].as_str().ok_or_else(invalid)?,
-                    argument["kind"].as_str().ok_or_else(invalid)?,
-                    argument["ref"].clone(),
-                    argument["data"].clone(),
-                ).map_err(degraded)?;
-                Ok(Value::String(seq.to_string()))
+    evaluator.register(
+        "remote_history_store",
+        sync_ext(move |args| {
+            let [Value::String(path), Value::String(command), argument] = args.as_slice() else {
+                return Err(MixError::structured("ARGUMENT", "Invalid history request."));
+            };
+            let argument = value_to_json(argument);
+            let mut store = store.borrow_mut();
+            let history: &mut History =
+                store.get_or_insert_with(|| History::new(path.into(), "remote".into()));
+            let degraded = |_| {
+                MixError::structured("HISTORY_DEGRADED", "Remote history storage is unavailable.")
+            };
+            let invalid = || MixError::structured("ARGUMENT", "Invalid history filters.");
+            match command.as_str() {
+                "append" => {
+                    let seq = history
+                        .append(
+                            argument["node"].as_str().ok_or_else(invalid)?,
+                            argument["kind"].as_str().ok_or_else(invalid)?,
+                            argument["ref"].clone(),
+                            argument["data"].clone(),
+                        )
+                        .map_err(degraded)?;
+                    Ok(Value::String(seq.to_string()))
+                }
+                "query" => {
+                    let utc = |value: &Json| {
+                        if value.is_null() {
+                            return Ok(None);
+                        }
+                        let value = value
+                            .as_str()
+                            .filter(|s| s.ends_with('Z'))
+                            .ok_or_else(invalid)?;
+                        datetime::DateTime::parse_from_rfc3339(value)
+                            .map(|time| Some(time.with_timezone(&datetime::Utc)))
+                            .map_err(|_| invalid())
+                    };
+                    let query = Query {
+                        after_seq: argument["after_seq"].as_u64().unwrap_or_default(),
+                        since_utc: utc(&argument["since_utc"])?,
+                        until_utc: utc(&argument["until_utc"])?,
+                        limit: argument["limit"].as_u64().map(|limit| limit as usize),
+                    };
+                    let page = history.query(query).map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::InvalidInput {
+                            invalid()
+                        } else {
+                            degraded(error)
+                        }
+                    })?;
+                    Ok(json_to_value(&json!(page)))
+                }
+                _ => Err(invalid()),
             }
-            "query" => {
-                let utc = |value: &Json| {
-                    if value.is_null() {
-                        return Ok(None);
-                    }
-                    let value = value.as_str().filter(|s| s.ends_with('Z')).ok_or_else(invalid)?;
-                    datetime::DateTime::parse_from_rfc3339(value)
-                        .map(|time| Some(time.with_timezone(&datetime::Utc)))
-                        .map_err(|_| invalid())
-                };
-                let query = Query {
-                    after_seq: argument["after_seq"].as_u64().unwrap_or_default(),
-                    since_utc: utc(&argument["since_utc"])?,
-                    until_utc: utc(&argument["until_utc"])?,
-                    limit: argument["limit"].as_u64().map(|limit| limit as usize),
-                };
-                let page = history.query(query).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::InvalidInput { invalid() } else { degraded(error) }
-                })?;
-                Ok(json_to_value(&json!(page)))
-            }
-            _ => Err(invalid()),
-        }
-    }));
+        }),
+    );
 }
 
 #[derive(Deserialize)]
@@ -347,7 +371,11 @@ impl Native {
             } => self.connect(*site, session, challenge, step),
             Request::Answer { challenge, accept } => self.answer(&challenge, accept, step),
             Request::Disconnect { session } => {
-                let slot = self.sessions.lock().unwrap().remove(&session)
+                let slot = self
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .remove(&session)
                     .ok_or(ProviderError::Disconnected)?;
                 slot.closed.store(true, Relaxed);
                 let mut guard = slot.browse.lock().unwrap();
@@ -367,7 +395,10 @@ impl Native {
             } => {
                 self.reap();
                 let slot = self.slot(&session)?;
-                let step = Step { deadline: step.deadline, cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)() };
+                let step = Step {
+                    deadline: step.deadline,
+                    cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)(),
+                };
                 let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
                 let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
                 self.list(browse, path, cursor, next, limit, pane_generation, &step)
@@ -375,43 +406,49 @@ impl Native {
             Request::Stat { session, path } => self.with_session(&session, step, |browse, step| {
                 Ok(json!({"meta": browse.stat(&path, step)?}))
             }),
-            Request::Mkdir { session, path } => self.with_session(&session, step, |browse, step| {
-                if !browse.capabilities_at(&path, step)?.mkdir {
-                    return Err(ProviderError::Unsupported.into());
-                }
-                match browse.mkdir(&path, step)? {
-                    MkdirOutcome::Created => Ok(json!({"created": true})),
-                    MkdirOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
-                }
-            }),
-            Request::Rename { session, from, to } => self.with_session(&session, step, |browse, step| {
-                if !browse.capabilities_at(&to, step)?.no_clobber_rename {
-                    return Err(ProviderError::Unsupported.into());
-                }
-                match browse.rename(&from, &to, RenameMode::NoClobber, step)? {
-                    RenameOutcome::Renamed => Ok(json!({"renamed": true})),
-                    RenameOutcome::TargetExists => Err(ProviderError::Exists.into()),
-                    RenameOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
-                    RenameOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
-                    RenameOutcome::NotFound => Err(ProviderError::NotFound.into()),
-                    RenameOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
-                    RenameOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
-                }
-            }),
-            Request::Delete { session, path } => self.with_session(&session, step, |browse, step| {
-                if !browse.capabilities_at(&path, step)?.delete {
-                    return Err(ProviderError::Permission.into());
-                }
-                match browse.delete(&path, step)? {
-                    DeleteOutcome::Deleted => Ok(json!({"deleted": true})),
-                    DeleteOutcome::NotFound => Err(ProviderError::NotFound.into()),
-                    DeleteOutcome::NotEmpty => Err(ProviderError::NotEmpty.into()),
-                    DeleteOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
-                    DeleteOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
-                    DeleteOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
-                    DeleteOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
-                }
-            }),
+            Request::Mkdir { session, path } => {
+                self.with_session(&session, step, |browse, step| {
+                    if !browse.capabilities_at(&path, step)?.mkdir {
+                        return Err(ProviderError::Unsupported.into());
+                    }
+                    match browse.mkdir(&path, step)? {
+                        MkdirOutcome::Created => Ok(json!({"created": true})),
+                        MkdirOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
+                    }
+                })
+            }
+            Request::Rename { session, from, to } => {
+                self.with_session(&session, step, |browse, step| {
+                    if !browse.capabilities_at(&to, step)?.no_clobber_rename {
+                        return Err(ProviderError::Unsupported.into());
+                    }
+                    match browse.rename(&from, &to, RenameMode::NoClobber, step)? {
+                        RenameOutcome::Renamed => Ok(json!({"renamed": true})),
+                        RenameOutcome::TargetExists => Err(ProviderError::Exists.into()),
+                        RenameOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
+                        RenameOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
+                        RenameOutcome::NotFound => Err(ProviderError::NotFound.into()),
+                        RenameOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
+                        RenameOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
+                    }
+                })
+            }
+            Request::Delete { session, path } => {
+                self.with_session(&session, step, |browse, step| {
+                    if !browse.capabilities_at(&path, step)?.delete {
+                        return Err(ProviderError::Permission.into());
+                    }
+                    match browse.delete(&path, step)? {
+                        DeleteOutcome::Deleted => Ok(json!({"deleted": true})),
+                        DeleteOutcome::NotFound => Err(ProviderError::NotFound.into()),
+                        DeleteOutcome::NotEmpty => Err(ProviderError::NotEmpty.into()),
+                        DeleteOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
+                        DeleteOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
+                        DeleteOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
+                        DeleteOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
+                    }
+                })
+            }
         }
     }
 
@@ -420,10 +457,15 @@ impl Native {
             if let Ok(mut guard) = slot.browse.try_lock()
                 && let Some(browse) = guard.as_mut()
             {
-                browse.listings.retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
+                browse
+                    .listings
+                    .retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
             }
         }
-        self.pending.lock().unwrap().retain(|_, pending| pending.expires > Instant::now());
+        self.pending
+            .lock()
+            .unwrap()
+            .retain(|_, pending| pending.expires > Instant::now());
     }
 
     fn slot(&self, session: &str) -> Result<Arc<SessionSlot>> {
@@ -442,7 +484,10 @@ impl Native {
         action: impl FnOnce(&mut dyn Session, &Step<'_>) -> Result<Json>,
     ) -> Result<Json> {
         let slot = self.slot(id)?;
-        let step = Step { deadline: step.deadline, cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)() };
+        let step = Step {
+            deadline: step.deadline,
+            cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)(),
+        };
         let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
         let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
         step.check()?;
@@ -459,7 +504,10 @@ impl Native {
             id.clone(),
             Arc::new(SessionSlot {
                 closed: AtomicBool::new(false),
-                browse: Mutex::new(Some(Browse { session, listings: HashMap::new() })),
+                browse: Mutex::new(Some(Browse {
+                    session,
+                    listings: HashMap::new(),
+                })),
             }),
         );
         Ok(json!({"session_id": id, "effective_caps": caps}))
@@ -484,8 +532,9 @@ impl Native {
                 },
                 step,
             )?;
-            let old_valid_until = datetime::DateTime::parse_from_rfc3339(pin.valid_until_utc.as_str())
-                .map_err(|_| code(ProviderError::Protocol))?;
+            let old_valid_until =
+                datetime::DateTime::parse_from_rfc3339(pin.valid_until_utc.as_str())
+                    .map_err(|_| code(ProviderError::Protocol))?;
             let old_expired_or_near =
                 old_valid_until.timestamp() <= datetime::Utc::now().timestamp() + 30 * 86_400;
             return Ok(json!({
@@ -701,15 +750,26 @@ mod tests {
     use remote::fake::{FakeCredentialSource, FakeProvider};
     use std::sync::atomic::Ordering::Relaxed;
 
-    fn fixture() -> (Native, Arc<std::sync::atomic::AtomicUsize>) {
+    #[derive(Clone, Default)]
+    struct Credentials(Arc<FakeCredentialSource>);
+
+    impl CredentialSource for Credentials {
+        fn password(
+            &self,
+            handle: &CredentialHandle,
+            step: &Step<'_>,
+        ) -> remote::Result<remote::Secret> {
+            self.0.password(handle, step)
+        }
+    }
+
+    fn fixture() -> (Native, Arc<std::sync::atomic::AtomicUsize>, Credentials) {
         let mut registry = Registry::default();
         let provider = FakeProvider::new("r1");
         let logins = Arc::clone(&provider.login_attempts);
         registry.register(Box::new(provider)).unwrap();
-        (
-            Native::new(registry, Box::<FakeCredentialSource>::default()),
-            logins,
-        )
+        let credentials = Credentials::default();
+        (Native::new(registry, Box::new(credentials.clone())), logins, credentials)
     }
 
     fn dispatch(native: &Native, request: Json) -> Result<Json> {
@@ -742,7 +802,7 @@ mod tests {
 
     #[test]
     fn browse_pages_bind_pane_and_preserve_non_utf8() {
-        let (native, _) = fixture();
+        let (native, _, _) = fixture();
         let waiting = dispatch(
             &native,
             json!({
@@ -816,7 +876,7 @@ mod tests {
 
     #[test]
     fn review_returns_peer_evidence_without_a_session_or_login() {
-        let (native, logins) = fixture();
+        let (native, logins, credentials) = fixture();
         let mut old = FakeProvider::certificate().identity;
         old.fingerprint_sha256 = [7; 32];
         let record = dispatch(
@@ -836,6 +896,7 @@ mod tests {
         );
         assert_eq!(record["details"]["acceptable"], true);
         assert_eq!(logins.load(Relaxed), 0);
+        assert_eq!(credentials.0.reads.load(Relaxed), 0);
         assert!(native.sessions.lock().unwrap().is_empty());
     }
 }
