@@ -203,21 +203,48 @@ impl Home {
             .map_err(|_| anyhow!("account DB lock poisoned"))
     }
 
+    // The sender lane serialises replay. A committed audience needs no
+    // fresh policy answer, even after a crash or a later list change.
+    fn committed(&self, id: &str, actor: &Person, line: &str) -> Result<Option<Audience>> {
+        let row = self
+            .conn()?
+            .query_row(
+                "SELECT revision,recipients FROM chat_group_changes
+                 WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
+                params![id, actor.key, line],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        row.map(|(revision, people)| {
+            Ok(Audience {
+                revision,
+                people: serde_json::from_str(&people)?,
+            })
+        })
+        .transpose()
+    }
+
+    // The line survives permanent deletion. Its item still exists in Trash.
+    fn has_item(&self, account: i32, id: &str, seq: i64) -> mds::Result<bool> {
+        self.store.read_chat(account, |db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_chat_lines l JOIN item b ON b.id=l.item_id
+                 WHERE l.chat_id=?1 AND l.seq=?2)",
+                params![id, seq],
+                |r| r.get(0),
+            )
+            .map_err(sql)
+        })
+    }
+
     fn audience(
         &self,
         id: &str,
         actor: &Person,
         line: &str,
         change: Option<&Change>,
-        apply: bool,
+        apply: Option<i64>,
     ) -> Result<Audience> {
-        // The sender lane serialises replay. A committed audience needs no
-        // fresh policy answer, even after a crash or a later list change.
-        if apply && let Some((revision,people))=self.conn()?.query_row(
-            "SELECT revision,recipients FROM chat_group_changes WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
-            params![id,actor.key,line], |r|Ok((r.get(0)?,r.get::<_,String>(1)?))).optional()? {
-            return Ok(Audience{revision,people:serde_json::from_str(&people)?})
-        }
         let start = matches!(change, Some(Change::Start(_)));
         let mut policy = Policy::default();
         policy.load(self, &actor.email)?;
@@ -240,7 +267,7 @@ impl Home {
                     policy.load(self, &seat.address)?;
                 }
             }
-            let gate = apply.then(|| {
+            let gate = apply.map(|_| {
                 self.store
                     .groups
                     .membership(id)
@@ -340,7 +367,7 @@ impl Home {
             return Err(Refusal::Recipient.into());
         }
         let mut revision = list.revision;
-        if apply && let Some(event) = change {
+        if apply.is_some() && let Some(event) = change {
             revision += 1;
             tx.execute("INSERT INTO chat_groups VALUES(?1,?2) ON CONFLICT(chat_id) DO UPDATE SET revision=excluded.revision",params![id,revision])?;
             tx.execute(
@@ -377,6 +404,13 @@ impl Home {
                     notify.push(m.account)
                 }
             }
+        }
+        // Policy may have waited while the sender deleted the item.
+        // Returning here rolls back the list under the membership gate.
+        if let Some(seq) = apply
+            && !self.has_item(sender.account, id, seq)?
+        {
+            return Err(Refusal::DeletedChange.into());
         }
         tx.commit()?;
         drop(conn);
@@ -510,27 +544,22 @@ impl Home {
         for (seq, sender, line, event) in pending {
             #[cfg(test)]
             self.store.groups.checkpoint("pending", account);
-            // The line survives a permanent delete. Only its item tells us
-            // whether to finish the change, including from Trash.
-            let exists = self.store.read_chat(account, |db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM mail_chat_lines l JOIN item b ON b.id=l.item_id
-                     WHERE l.chat_id=?1 AND l.seq=?2)",
-                    params![id, seq],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(sql)
-            })?;
-            let outcome = if exists {
-                let actor = serde_json::from_str(&sender)?;
+            let actor = serde_json::from_str(&sender)?;
+            let outcome = if let Some(to) = self.committed(id, &actor, &line)? {
+                // Even a deleted line keeps its revision. Missing items
+                // drop at delivery, after the receipt check.
+                Ok(to)
+            } else if self.has_item(account, id, seq)? {
+                #[cfg(test)]
+                self.store.groups.checkpoint("before_audience", account);
                 let change = serde_json::from_str(&event)?;
-                match self.audience(id, &actor, &line, Some(&change), true) {
+                match self.audience(id, &actor, &line, Some(&change), Some(seq)) {
                     Ok(to) => Ok(to),
                     Err(e) if e.is::<Refusal>() => Err(e.to_string()),
                     Err(e) => return Err(e),
                 }
             } else {
-                Err("The line was deleted before the change was made.".to_owned())
+                Err(Refusal::DeletedChange.to_string())
             };
             checkpoint("list");
             self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{

@@ -254,7 +254,7 @@ impl Home {
         if args.text.is_empty() && files.is_empty() && !changing {
             return Err(Refusal::InvalidGroup.into());
         }
-        let to = self.audience(&id, &actor, &line, change.as_ref(), false)?;
+        let to = self.audience(&id, &actor, &line, change.as_ref(), None)?;
         let last=self.store.read_chat(account,|db|db.query_row(
             "SELECT json_extract(i.sender,'$.key') FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
              WHERE i.chat_id=?1 AND NOT l.mine ORDER BY i.seq DESC LIMIT 1",[&id],|r|r.get::<_,String>(0)).optional().map_err(sql))?;

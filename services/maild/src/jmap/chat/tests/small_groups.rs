@@ -512,6 +512,7 @@ async fn trash_delete_discard_and_progress() {
 }
 
 mod fixes;
+mod recovery;
 mod timing;
 mod views;
 
