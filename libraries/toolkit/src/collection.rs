@@ -50,6 +50,14 @@ pub fn sidebar_metrics(ui: &Ui) -> Metrics {
     }
 }
 
+/// Where a sidebar row draws its icon and label. The label may run closer to
+/// the end of the row's shape than the icon sits from its start.
+pub fn sidebar_content(row: Rect, metrics: Metrics) -> Rect {
+    let mut content = row.shrink2(vec2(metrics.pad, 0.0));
+    content.max.x = row.right() - 2.0 * ROW_INSET;
+    content
+}
+
 /// A sidebar icon's colour: the accent, or the row's own ink where the accent
 /// would be hard to see on `panel` or on the selected row.
 pub fn sidebar_icon(ui: &Ui, panel: Color32, selected: bool) -> Color32 {

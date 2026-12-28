@@ -2888,6 +2888,15 @@ impl SceneView {
                             dimension * placement["fraction"].as_f64().unwrap_or(0.2) as f32
                         })
                 });
+                let high = dimension * placement["max_fraction"].as_f64().unwrap_or(0.3) as f32;
+                // The width reported below has to pass admission.
+                let low = if horizontal && placement["resizable"] == true {
+                    dimension * placement["min_fraction"].as_f64().unwrap_or(0.05) as f32
+                } else {
+                    0.0
+                }
+                .max(placement["min_size"].as_f64().unwrap_or(0.0) as f32)
+                .min(high);
                 let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(remaining));
                 let id = egui::Id::unique((key, child));
                 let panel = match edge {
@@ -2905,14 +2914,7 @@ impl SceneView {
                 let panel = if placement["exact"] == true {
                     panel.exact_size(default_size)
                 } else {
-                    let max = placement["max_fraction"].as_f64().unwrap_or(0.3) as f32;
-                    // The width reported below has to pass admission.
-                    let min = if horizontal && placement["resizable"] == true {
-                        (placement["min_fraction"].as_f64().unwrap_or(0.05) as f32).min(max)
-                    } else {
-                        0.0
-                    };
-                    panel.size_range(dimension * min..=dimension * max)
+                    panel.size_range(low..=high)
                 };
                 let panel = if placement["frame"] == "native" {
                     panel
@@ -2924,9 +2926,13 @@ impl SceneView {
                 });
                 if horizontal && placement["resizable"] == true {
                     let fraction = shown.response.rect.width() / area.width().max(1.0);
-                    let moved = (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
-                        .abs()
-                        > 1.0 / area.width().max(1.0);
+                    // A saved width under `min_size` is only shown wider. It is
+                    // not a resize, so the app keeps its own value.
+                    let mut held = placement["fraction"].as_f64().unwrap_or(0.2) as f32;
+                    if placement["min_size"].is_number() {
+                        held = held.max(low / area.width().max(1.0));
+                    }
+                    let moved = (fraction - held).abs() > 1.0 / area.width().max(1.0);
                     self.layout_measured(
                         ui,
                         node,
@@ -3435,6 +3441,7 @@ fn validate_controls(
                         "size",
                         "fraction",
                         "minimum_window_width",
+                        "min_size",
                         "min_fraction",
                         "max_fraction",
                     ] {

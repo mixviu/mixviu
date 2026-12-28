@@ -748,6 +748,45 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
 }
 
 #[test]
+fn a_panel_under_its_least_size_is_shown_wider_and_not_reported() {
+    let source = json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.12,"resizable":true,"panel":true,"min_fraction":0.1,"max_fraction":0.3,"min_size":140},"body":{"edge":"fill","panel":true}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});
+    let mut view = SceneView::new(&scene(source)).unwrap();
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut observed = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+        out.textures_delta.clear();
+        observed
+    };
+    for _ in 0..4 {
+        assert!(frame(Vec::new()).is_empty(), "a held width is not a resize");
+    }
+    let at = |x: f32| egui::pos2(x, 200.0);
+    let press = |x: f32| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // The edge is at 140 points, not at the saved 96, so a drag starts there.
+    frame(vec![egui::Event::PointerMoved(at(140.0))]);
+    frame(vec![press(140.0)]);
+    let mut sent = frame(vec![egui::Event::PointerMoved(at(200.0))]);
+    sent.extend(frame(Vec::new()));
+    let last = sent.last().expect("a drag past the least size is reported");
+    let fraction = last.body["value"]["fraction"].as_f64().unwrap();
+    assert!((fraction - 0.25).abs() < 0.01, "sent {fraction}");
+}
+
+#[test]
 fn a_resized_pane_reports_its_size_once() {
     // An egui panel shrinks to its contents, so the resized one holds a dock,
     // which fills its width.

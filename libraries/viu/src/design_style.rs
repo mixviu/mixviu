@@ -73,6 +73,8 @@ mod s7_preflight {
                 }
                 // The danger mark seed was added after the frozen S7 inventory.
                 assert!(snapshot.remove("palette.desktop.danger.mark").is_some());
+                // So was the panel behind a sidebar list.
+                assert!(snapshot.remove("palette.sidebar").is_some());
                 assert_house_colours("viu", scheme, mode, snapshot);
             }
         }

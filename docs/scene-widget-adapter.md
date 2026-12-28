@@ -124,7 +124,9 @@ are zero-based character positions, with an exclusive end.
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
 admission. When `max_fraction` is set, an edge keeps to it whether `size` or
-`fraction` gives its size. A bottom edge with `size: "content"` and
+`fraction` gives its size. A `panel` edge can also have a `min_size` in points,
+up to its `max_fraction`; a smaller saved `fraction` is shown at that size and
+isn't reported as a resize. A bottom edge with `size: "content"` and
 `measure: true` is as high as its content, up to `max_fraction` of the dock;
 `separator: false` leaves out its line.
 `split` owns a divider, bounded ratio and double-click reset. Numeric
