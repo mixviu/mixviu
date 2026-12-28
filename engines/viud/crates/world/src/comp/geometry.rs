@@ -1064,7 +1064,8 @@ fn refresh_floating_titles(
     comp.deferred_titlebars = deferred;
     let moved = !moves.is_empty();
     for (window, to) in moves {
-        space.map_element(window, to, false);
+        // Keep the stacking order: `map_element` would raise the window.
+        space.relocate_element(&window, to);
     }
     moved
 }

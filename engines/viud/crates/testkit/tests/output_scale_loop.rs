@@ -297,6 +297,19 @@ fn docked_bar_moves_a_float_once_at_fractional_scale() {
 }
 
 #[test]
+fn docked_bar_keeps_the_stacking_order() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let below = desk.window((300, 4), (420, 560));
+    let above = desk.window((400, 200), (420, 560));
+    desk.pinned();
+    assert!(desk.reserve("top", 40));
+    assert_eq!(desk.at(&below), (300, 40));
+    let space = &desk.lp.inner.host_space().state;
+    let order: Vec<_> = space.elements().cloned().collect();
+    assert!(order == [below, above]);
+}
+
+#[test]
 fn docked_bar_only_moves_a_newly_covered_title_axis() {
     let mut desk = Desk::new(100, Transform::Normal);
     let low = desk.window((44, 2100), (340, 200));
