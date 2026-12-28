@@ -377,8 +377,8 @@ end
     async fn retirement_dispatches_ready_terminal_before_progress() {
         let workers = Arc::new(Workers::default());
         let registrar = WorkerRegistrar(Arc::downgrade(&workers));
-        let worker = registrar.register().unwrap();
         let finishing = registrar.register().unwrap();
+        let worker = registrar.register().unwrap();
         assert!(worker.progress(json!(1)));
         assert!(finishing.progress(json!(2)));
         assert!(finishing.finish(json!({"done": true})));

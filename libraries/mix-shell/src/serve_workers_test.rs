@@ -74,6 +74,13 @@ on proof.ping
   append_file("pings", $generation .. chr(10))
   reply(0, json_encode({generation: $generation}))
 end
+on proof.inflight async
+  append_file("trace", "inflight" .. chr(10))
+  while not is_file("release-inflight")
+    sleep(0.02)
+  end
+  reply(0, json_encode({generation: $generation}))
+end
 on worker.progress
   append_file("progress", $generation .. ":" .. $event.args.data.mode .. ":" .. $event.args.data.tick .. chr(10))
 end
@@ -374,6 +381,32 @@ async fn reload_answers_requests_queued_during_prep_and_terminal_sleep() {
     }
     assert_eq!(fixture.read("pings"), before + "reloaded\nreloaded\n");
     assert_eq!(fixture.read("terminal"), "boot:fence\n");
+    let stop = fixture.signal(libc::SIGTERM);
+    fixture.exited(stop, CALL_LIMIT).await;
+}
+
+#[tokio::test]
+async fn old_inflight_request_can_reply_during_candidate_preparation() {
+    let mut fixture = Fixture::start().await;
+    let candidate = format!(
+        "{SOURCE}\nappend_file(\"trace\", \"preparing\" .. chr(10))\nwhile not is_file(\"release-candidate\")\n  sleep(0.02)\nend\n"
+    );
+    std::fs::write(fixture.path("service.mix"), candidate).unwrap();
+    let reload = async {
+        fixture.until("trace", "inflight").await;
+        fixture.call("RELOAD", json!({})).await.unwrap();
+        fixture.until("trace", "preparing").await;
+        std::fs::write(fixture.path("release-inflight"), "").unwrap();
+    };
+    let (reply, ()) = tokio::join!(fixture.call("proof.inflight", json!({})), reload);
+    assert_eq!(reply.unwrap(), json!({"generation": "boot"}));
+    assert!(!fixture.read("trace").contains("committed"));
+    std::fs::write(fixture.path("release-candidate"), "").unwrap();
+    fixture.until("trace", "committed").await;
+    assert_eq!(
+        fixture.call("proof.ping", json!({})).await.unwrap(),
+        json!({"generation": "reloaded"})
+    );
     let stop = fixture.signal(libc::SIGTERM);
     fixture.exited(stop, CALL_LIMIT).await;
 }
