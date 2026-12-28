@@ -193,8 +193,8 @@ on workshop.intent
   elif $a.id=="body" then
     if $state.call==nil and byte_length($a.value)<=65536 then $state.body=$a.value end
   elif $a.id=="services-tree" then
-    $event.command=if $a.action=="expand" then "workshop.expand" else "workshop.select_row" end;$event.args=$a.value
-    $out=handle($state,$event);$state=$out.state
+    $command=if $a.action=="expand" then "workshop.expand" else "workshop.select_row" end
+    $out=handle($state,merge($event,{command:$command,args:$a.value}));$state=$out.state
   elif $a.id=="traffic-toggle" then $state.dock_open=not $state.dock_open
   elif $a.id=="traffic-side" then $state.dock_side=if $model.effective_dock($state)=="right" then "bottom" else "right" end
   elif $a.id=="traffic-pause" then $state.traffic_paused=$a.value
@@ -339,6 +339,8 @@ on workshop.notice
   $state=$controller.notice($state,$event)
   $dirty=true
 end
+-- lint: ignore MIX-W2401
+include "agent-gap.mix"
 on workshop.mesh
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state,[])
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end

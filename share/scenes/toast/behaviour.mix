@@ -271,7 +271,7 @@ on toast.arm_end
 end
 
 -- Pointer and keyboard button activation share these handlers; no default key.
-fn press($index, $now = time())
+fn press($index, $now = time(), $input = "bus")
   if $state.shown_id < 1 or $index >= len($state.actions) then
     return $r.failure("not_shown", "no button " .. to_string($index) .. " is showing")
   end
@@ -302,23 +302,23 @@ fn press($index, $now = time())
   -- No press may re-arm or answer these buttons while the RPC yields.
   $state.shown_id = 0
   $state.actions = []
-  $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
+  $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id, viu_input: $input})
   schedule()
   if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
 end
 
 on toast.press0 async
-  $r.respond(press(0))
+  $r.respond(press(0, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press1 async
-  $r.respond(press(1))
+  $r.respond(press(1, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press2 async
-  $r.respond(press(2))
+  $r.respond(press(2, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press3 async
-  $r.respond(press(3))
+  $r.respond(press(3, time(), $r.scene_input($ctx, $event)))
 end
 
 on toast.dismiss async

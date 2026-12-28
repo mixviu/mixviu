@@ -2,10 +2,11 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! BUS-013 Unix WebSocket endpoint, sharing Axum's HTTP/WS stack.
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use axum::extract::connect_info::Connected;
@@ -14,28 +15,41 @@ use bus::native_session::TransportIdentity;
 use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Clone)]
-pub(crate) struct UnixPeer(pub Option<TransportIdentity>);
+pub(crate) struct UnixPeer {
+    pub transport: Option<TransportIdentity>,
+    pub pidfd: Option<Arc<OwnedFd>>,
+}
 
 impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
     fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
-        // Called immediately after accept, before HTTP parsing. Linux
-        // SO_PEERCRED is a connect-time snapshot, never refreshed after setuid.
-        match stream.io().peer_cred() {
+        Self::at_accept(stream.io())
+    }
+}
+
+impl UnixPeer {
+    pub(crate) fn at_accept(stream: &UnixStream) -> Self {
+        // Before HTTP parsing. Linux SO_PEERCRED is a connect-time snapshot,
+        // never refreshed after setuid.
+        let transport = match stream.peer_cred() {
             Err(error) => {
                 tracing::error!(%error, "Unix SO_PEERCRED failed; refusing upgrade");
-                Self(None)
+                None
             }
             Ok(cred) => match cred.pid().and_then(|pid| u32::try_from(pid).ok()) {
                 None => {
                     tracing::error!("Unix SO_PEERCRED has no usable PID; refusing upgrade");
-                    Self(None)
+                    None
                 }
-                Some(peer_pid) => Self(Some(TransportIdentity::LocalUnix {
+                Some(peer_pid) => Some(TransportIdentity::LocalUnix {
                     uid: cred.uid(),
                     gid: cred.gid(),
                     peer_pid,
-                })),
+                }),
             },
+        };
+        Self {
+            transport,
+            pidfd: bus::unit_peer::peer_pidfd(stream).ok().map(Arc::new),
         }
     }
 }

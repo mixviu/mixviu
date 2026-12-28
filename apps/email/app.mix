@@ -35,7 +35,7 @@ fn publish_email()
   $chosen=filter($boxes,fn($b)=$b.id==$box)
   $m.mailboxes={id:"mailboxes",kind:"combo",label:"Mailbox",initial:if len($chosen)>0 then $chosen[0].choice ?? $chosen[0].name else "Select mailbox" end,properties:{choices:concat(["Select mailbox"],map($boxes,fn($b)=$b.choice ?? $b.name))}}
   $m.values.view=$view;$m.mail_hidden=$view!="Mail";$m.compose_hidden=$view!="Compose"
-  $m.values["reader-body"]=if $message!=nil then $message.text ?? $message.html ?? "" else "" end
+  $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
@@ -63,6 +63,12 @@ fn begin_mail($op,$data)
   $owner=$serial+1;$a=merge($data,{op:$op,entry:entry(),account:if $session!=nil then $session.account else nil end})
   send "viu-local" "jobs.start" id="email-work" owner=$owner path=$path source=read_file($path) command="job.run" args=$a
   if $rc!=0 then raise("JOB","Mail worker unavailable") end
+end
+-- The server sets no limit on a body. A control refuses a value that is too big
+-- for it, and with that every later change of the window.
+fn reader_shown($text)
+  if length($text)<=200000 then return $text end
+  return substr($text,0,200000).."\n\n[This text is too long to show in full.]"
 end
 fn reader_text($m)
   return "Subject: "..substr($m.subject ?? "",0,120).."\nFrom: "..substr(json_encode($m.from),0,120)
@@ -256,7 +262,7 @@ fn apply_email($id,$origin)
     return composer_open($a)
   elif $id=="view.attachments_inline" then $attachments_inline=not $attachments_inline
   elif contains(["view.next_account","view.previous_account"],$id) then
-    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_account($entries[$at].id)
+    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_address($entries[$at].id)
   elif starts_with($id,"view.theme.") or starts_with($id,"view.mode") or starts_with($id,"view.style.") or starts_with($id,"view.decorations.") or starts_with($id,"view.captions.") then
     $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
     $parts=split($id,".");$value=$parts[len($parts)-1]
@@ -349,6 +355,10 @@ on viu.timer
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
   end
+  if $a.kind=="connect" then
+    if wire_retry($a.account,$a.generation) then publish_email() end
+    return
+  end
   if $a.kind=="suggest" then
     -- Handler bodies share the module scope: a local named $c would replace
     -- $c=require("core.mix") and fault every later publish (2026-11-27).
@@ -370,6 +380,7 @@ end
 on viu.window.focused
   if $event.args.window==nil and not $fixture then push_rearm(time()) end
   if $event.args.window!=nil then composer_focus($event.args.window) end
+  if len(keys($wire_retry))>0 then wire_retry_now();publish_email() end
 end
 on viu.files.dropped
   mail_drop($event.args);publish_email()
@@ -450,7 +461,7 @@ on email.account.connect
   $r=wire_start("email.account.connect",$event.args,nil,"connect");reply($r.rc,json_encode(if $r.rc==0 then {id:$event.args.id} else $r.body end))
 end
 on email.account.select
-  $r=surface_account($event.args.id);publish_email();reply($r.rc,json_encode($r.body))
+  $r=surface_address($event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.mailbox.select
   $r=surface_mailbox($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))

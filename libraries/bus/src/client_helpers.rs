@@ -465,7 +465,7 @@ pub async fn resolve_unix_endpoint(
         .endpoint_candidates()
         .map_err(ConnectError::Protocol)?;
     resolve_endpoint(candidates, options.endpoint_is_pinned(), || async {
-        if options.discover_by_ping {
+        if options.discover_by_ping && options.tcp_allowed() {
             discover_endpoint(tcp_url).await
         } else {
             None
@@ -489,7 +489,7 @@ where
         .endpoint_candidates()
         .map_err(ConnectError::Protocol)?;
     let mut tried = candidates.clone();
-    let mut ping_available = options.discover_by_ping;
+    let mut ping_available = options.discover_by_ping && options.tcp_allowed();
     let mut retried = false;
     loop {
         let mut ping_used = false;

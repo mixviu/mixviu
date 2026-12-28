@@ -277,6 +277,14 @@ end
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
   $mail_receipt=json_parse(read_file($receipt))
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
+  -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
+  $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
+  for $action in ["next","prev","replace","replace-all"]
+    verify(deep_eq($ui.ced_ui_intent($finding,{id:"find-bar",action:$action}),$finding),"An empty Find field leaves "..$action.." without effect")
+  end
+  $finding.find.pattern="word"
+  $found=filter($ui.ced_ui_intent($finding,{id:"find-bar",action:"prev"}).queue,fn($j)=$j.kind=="find")
+  verify(len($found)==1 and $found[0].payload.query.pattern=="word" and $found[0].payload.query.kind=="prev","Previous searches for the pattern")
 finally
   run_argv_must(["rm","-r","--",$dir])
 end

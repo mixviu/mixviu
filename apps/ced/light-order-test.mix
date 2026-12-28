@@ -1,0 +1,117 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Previously two presses raced on one revision and a quit before the delta
+-- wrote the old choice. Exercise both orders of delivery and the save on quit.
+$app=dirname(realpath(script_path()))
+$light=require("light.mix")
+$session=require("session.mix")
+$actions=require("actions.mix")
+$core=require("core.mix")
+$key="ced.editor.light"
+fn check($ok,$message)
+  if not $ok then raise("LIGHT_ORDER",$message) end
+end
+fn delivery($s,$revision,$value)
+  return $light.accepted($s,{confirmed:true,lost:false,binding:{instance:"example",profile:"default"},incarnation:"test",revision:$revision,values:{"ced.editor.light":$value,"state.imported.ced_light":{state:"completed"}}})
+end
+fn receipt($job,$revision)
+  return {rc:0,body:{status:"changed",receipt:{operation_id:$job.payload.request.operation_id,incarnation:"test",revision:$revision,outcome:"changed"}}}
+end
+fn press($s) = $actions.toggle_text_light($s,nil)
+fn finish($s,$job,$revision)
+  $s.running=delete($s.running,$job.id)
+  return $light.completed($s,$job,receipt($job,$revision))
+end
+
+$initial={serial:0,queue:[],running:{},tabs:[],restore:{},active:0,mail:{},look:{values:{}},waits:{},startup_done:true}
+$saved=merge($session.empty_session(),{text_light:false,recent:["one"]})
+$start=delivery($session.restore_session($initial,{value:$saved}),"1",false)
+for $early in [false,true]
+  $s=press($start)
+  $first=$s.queue[0];$s.running[$first.id]=$first;$s.queue=[]
+  if $early then $s=delivery($s,"2",true) end
+  $s=press($s)
+  check(len($s.queue)==0 and $core.quit_pending($s),"only one write while the first reply is outstanding")
+  $s=finish($s,$first,"2")
+  $second=$s.queue[0];$request=$second.payload.request
+  check(len($s.queue)==1 and $request.expected_revision=="2" and $request.operation_id!=$first.payload.request.operation_id,"follow-up uses a fresh operation and confirmed fence")
+  check($request.changes[$key]==false and $actions.text_light($s)==$early,"second press wins without changing display ahead of delivery")
+  $s.queue=[]
+  $s=finish($s,$second,"3")
+  if not $early then $s=delivery($s,"2",true) end
+  check($session.session_value($s).text_light==false and $s.light_scope.current.revision=="3","late first delta cannot regress rollback or the edit fence")
+  $s=delivery($s,"3",false)
+  check(not $actions.text_light($s) and not $core.quit_pending($s),"both presses settle")
+end
+
+$s=press(press(press($start)))
+check(len($s.queue)==1,"queued writes also coalesce")
+$first=$s.queue[0];$s.queue=[]
+$s=finish($s,$first,"2")
+check(len($s.queue)==0 and $session.session_value($s).text_light,"three presses need only the first write")
+$s=press($s)
+check($s.queue[0].payload.request.expected_revision=="2" and not $s.queue[0].payload.request.changes[$key],"press after reply but before delta uses the receipt")
+$s=finish(delivery($start,"3",false),$first,"2")
+check(not $session.session_value($s).text_light and $s.light_scope.current.revision=="3","an older receipt cannot undo a Prefs edit")
+
+-- If the load job is still running, the receipt must survive until restore.
+$s=press(delivery($initial,"1",false))
+$job=$s.queue[0];$s.queue=[]
+$s.running.load={kind:"session-load",payload:{}}
+$s=finish($s,$job,"2")
+check($core.quit_pending($s),"wait for the session path")
+$s.running={}
+$s=$session.restore_session($s,{value:$saved})
+check($session.session_value($s).text_light and not $core.quit_pending($s),"late load keeps the confirmed rollback value")
+
+-- Run the real quit and pump order with standalone file and Bus bindings.
+$dir=path_join(env("TMPDIR","/tmp"),"ced-light-quit-"..uuid())
+mkdir($dir)
+try
+  $source=read_file(path_join($app,"session.mix"))
+  $source=replace_must($source,"viu_atomic_replace(","test_replace(")
+  write_file(path_join($dir,"session.mix"),$source.."\nfn test_replace($path,$body,$limit) = write_file($path,$body)\n")
+  $source=read_file(path_join($app,"core.mix"))
+  $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')
+  $source=replace_must($source,'require("bus.mix")','{check_calls:fn($s)=$s}')
+  $source=replace_must($source,'require("mail.mix")','require('..json_encode(path_join($app,"mail.mix"))..')')
+  write_file(path_join($dir,"core.mix"),$source)
+  $owner=require(path_join($dir,"core.mix"))
+  $file=path_join($dir,"session.json")
+  for $restoring in [false,true]
+    $s=press($start)
+    $s.session_path=$file
+    if $restoring then
+      $s.restore={"1":{path:"one"}}
+      $s.session_seen.tabs=[{path:"one",caret:9,first_line:1}]
+    end
+    $original=$s.session_seen
+    write_file($file,json_encode($original))
+    $job=$s.queue[0];$s.running[$job.id]=$job;$s.queue=[]
+    $s=$owner.pump($owner.begin_exit($s))
+    check(not $s.window_close and deep_eq(json_parse(read_file($file)),$original),"quit waits and never exports an unconfirmed choice")
+    $s=$owner.pump(finish($s,$job,"2"))
+    check($s.window_close and deep_eq(json_parse(read_file($file)),merge($original,{text_light:true})),"quit exports only the committed choice before any delta")
+  end
+
+  -- Bus callers wait for their own write, even when the second is deferred.
+  $source=read_file(path_join($app,"light.mix"))
+  $source=replace_must($source,'"../../libraries/', '"'..$app..'/../../libraries/')
+  write_file(path_join($dir,"light.mix"),$source)
+  write_file(path_join($dir,"bus.mix"),'fn finish_call($s,$token,$rc,$body)
+    $s.answers[$token]=$rc
+    $s.waits=delete($s.waits,$token)
+    return $s
+  end')
+  $calls=require(path_join($dir,"light.mix"))
+  $s=merge($start,{waits:{first:{},second:{}},answers:{}})
+  $s=$calls.toggle($calls.toggle($s,"first"),"second")
+  $job=$s.queue[0];$s.queue=[]
+  $s=$calls.completed($s,$job,receipt($job,"2"))
+  check(deep_eq($s.answers,{first:0}) and $s.queue[0].payload.call=="second","second receipt stays pending")
+  $job=$s.queue[0];$s.queue=[]
+  $s=$calls.completed($s,$job,receipt($job,"3"))
+  check(deep_eq($s.answers,{first:0,second:0}),"both Bus callers succeed")
+finally
+  run_argv_must(["rm","-r","--",$dir])
+end
+print("Ced toggle, receipt and quit order PASS")

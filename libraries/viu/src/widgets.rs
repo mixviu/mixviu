@@ -444,45 +444,8 @@ impl Widget {
             return Ok(self.combo_width(ui) + 2.0 * ui.spacing().button_padding.x);
         }
         if self.kind == "menubar" && self.properties["style"] == "gold" {
-            let c = toolkit::chrome::Chrome::of(ui.ctx());
-            let form = toolkit::menu::form(ui.ctx());
-            if form["hosted"] == true {
-                return Ok(0.0);
-            }
-            let width = if form["effective"] == "bar" {
-                self.value(model)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|menu| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                menu["label"].as_str().unwrap_or("").into(),
-                                toolkit::chrome::Chrome::menu_font(ui.style()),
-                                c.palette.text,
-                            )
-                            .size()
-                            .x
-                            + 2.0 * c.metrics.menu_title_padding.x
-                    })
-                    .sum()
-            } else {
-                c.style.icon_button as f32
-            };
-            let mark = if crate::window_frame::client_of(ui.ctx())
-                && self.properties["header_icon"].is_string()
-            {
-                c.metrics.mark + c.metrics.mark_gap
-            } else {
-                0.0
-            };
-            return Ok(width
-                + mark
-                + if c.menu_side != design::MenuSide::Center {
-                    c.metrics.title_bar_margin
-                } else {
-                    0.0
-                });
+            let form = toolkit::menu::effective(ui.ctx());
+            return Ok(self.gold_menu_width(ui, model, form));
         }
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             if self.properties["hostable"] == false {
@@ -625,9 +588,45 @@ impl Widget {
             })
     }
 
+    fn gold_menu_width(&self, ui: &egui::Ui, model: &Value, form: design::MenuStyle) -> f32 {
+        let c = toolkit::chrome::Chrome::of(ui.ctx());
+        let width = match form {
+            design::MenuStyle::Titlebar => return 0.0,
+            // The menu button is a plain icon button, not a title bar control.
+            design::MenuStyle::Button => {
+                toolkit::button::IconButton::side_of(ui.ctx(), Default::default())
+            }
+            design::MenuStyle::Bar => crate::native_menu::row_width(
+                ui,
+                self.value(model)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|menu| menu["label"].as_str().unwrap_or("")),
+            ),
+        };
+        let mark = if crate::window_frame::client_of(ui.ctx())
+            && self.properties["header_icon"].is_string()
+        {
+            c.metrics.mark + c.metrics.mark_gap
+        } else {
+            0.0
+        };
+        let pad = if c.menu_side != design::MenuSide::Center {
+            c.metrics.title_bar_margin
+        } else {
+            0.0
+        };
+        width + mark + pad
+    }
+
     /// The native header keeps its standard tail while optional actions give
     /// up room. Measure that tail with the current theme, just like its icons.
     pub fn minimum_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
+        if self.kind == "menubar" && self.properties["style"] == "gold" {
+            let compact = self.gold_menu_width(ui, model, design::MenuStyle::Button);
+            return Ok(self.intrinsic_width(ui, model)?.min(compact));
+        }
         if self.kind == "command-bar"
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
@@ -2483,7 +2482,7 @@ impl Widgets {
                         )
                     } else if widget.properties["style"] == "selectable" {
                         let response = toolkit::selectable(ui, checked, widget.text("text"));
-                        if response.clicked() {
+                        if toolkit::toggle::flipped(&response) {
                             checked = !checked;
                         }
                         response
@@ -2494,7 +2493,7 @@ impl Widgets {
                         ))
                     }
                 };
-                if r.changed() || r.clicked() {
+                if checked != value.as_bool().unwrap_or(false) {
                     changed = Some(json!(checked));
                 }
                 r
@@ -2743,7 +2742,7 @@ impl Widgets {
                             metrics,
                             column == 0,
                         );
-                        if header.clicked() {
+                        if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
                                 id: id.clone(),
                                 action: "sort".into(),
@@ -2790,7 +2789,7 @@ impl Widgets {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
-                    if header.clicked() {
+                    if toolkit::toggle::flipped(&header) {
                         events.push(Intent {
                             id: id.clone(),
                             action: "expand".into(),
@@ -2929,7 +2928,7 @@ impl Widgets {
                 if open {
                     ui.small(widget.text("body"));
                 }
-                if r.clicked() {
+                if toolkit::toggle::flipped(&r) {
                     open = !open;
                     changed = Some(json!(open));
                 }
@@ -2965,24 +2964,29 @@ impl Widgets {
                     changed = Some(json!(true));
                 }
                 if value.as_bool() == Some(true) {
-                    egui::Window::new(widget.text("title"))
-                        .id(Id::unique(id))
-                        .collapsible(false)
-                        .resizable(false)
-                        .show(ui.ctx(), |ui| {
-                            ui.label(widget.text("body"));
-                            for choice in ["Accept", "Cancel"] {
-                                let r = ui.button(choice);
-                                self.remember(ui, &format!("{id}.{choice}"), &r);
-                                if r.clicked() {
-                                    events.push(Intent {
-                                        id: id.clone(),
-                                        action: choice.to_lowercase(),
-                                        value: Value::Null,
-                                    });
-                                }
-                            }
+                    use toolkit::dialog::{Choice, Dialog, Role};
+                    let choices = [("Accept", Role::Default), ("Cancel", Role::Cancel)];
+                    let shown = Dialog::new(Id::unique(id), widget.text("title"))
+                        .enabled(ui.is_enabled())
+                        .buttons(choices.map(|(name, role)| Choice::new(name, role)).into())
+                        .show(ui.ctx(), |ui| ui.label(widget.text("body")));
+                    for (at, rect) in shown.buttons {
+                        self.geometry
+                            .insert(format!("{id}.{}", choices[at].0), rect);
+                    }
+                    for (at, button) in shown.button_ids {
+                        if self.focus.as_ref() == Some(&format!("{id}.{}", choices[at].0)) {
+                            ui.memory_mut(|m| m.request_focus(button));
+                            self.focus = None;
+                        }
+                    }
+                    if let Some(at) = shown.chosen {
+                        events.push(Intent {
+                            id: id.clone(),
+                            action: choices[at].0.to_lowercase(),
+                            value: Value::Null,
                         });
+                    }
                 }
                 r
             }
@@ -3092,18 +3096,17 @@ impl Widgets {
                 }
             }
             "toolbar" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for item in widget.properties["items"].as_array().into_iter().flatten() {
                         if let Some(icon) = item["icon"]
                             .as_str()
                             .and_then(crate::icons::Icon::from_name)
                         {
-                            let r = crate::icons::button(
+                            let r = crate::icons::button_in_wrapped_row(
                                 ui,
                                 icon,
                                 item["text"].as_str().unwrap_or(""),
                                 16.0,
-                                None,
                                 item["enabled"] == true,
                                 value == &item["id"],
                             );
