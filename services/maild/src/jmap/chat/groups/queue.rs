@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::atomic::Ordering::Relaxed;
-use std::collections::{HashMap, HashSet};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 type Route = (i32, String, String);
 type Done = oneshot::Sender<()>;
@@ -42,7 +42,7 @@ pub(crate) struct Queues {
     pub(crate) timers: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(crate) fail_policy: std::sync::atomic::AtomicBool,
-    retrying: Mutex<HashSet<(i32, String)>>,
+    retrying: Mutex<HashMap<(i32, String), Arc<Notify>>>,
     // A handoff during a pass can be behind its cursor. Remember it
     // until the sweep decides whether to sleep again or exit.
     sweeping: Mutex<HashMap<i32, bool>>,
@@ -150,9 +150,21 @@ impl Home {
     // the scan, so a later failure cannot lose its wake as a retry exits.
     fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
         self.complete(account, id)?;
-        Ok(self.store.read_chat(account,|db|db.prepare_cached(
+        let keys = self.store.read_chat(account,|db|db.prepare_cached(
             "SELECT DISTINCT member_key FROM mail_chat_copies WHERE chat_id=?1 AND state='waiting'")
-            .map_err(sql)?.query_map([id],|r|r.get(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<String>>>().map_err(sql))?)
+            .map_err(sql)?.query_map([id],|r|r.get(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<String>>>().map_err(sql))?;
+        let queues = &self.store.groups;
+        if let Some(cancel) = queues
+            .retrying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(account, id.to_owned()))
+        {
+            cancel.notify_one();
+            #[cfg(test)]
+            queues.timers.fetch_sub(1, Relaxed);
+        }
+        Ok(keys)
     }
 
     pub(super) fn wake(&self, account: i32, id: &str) {
@@ -178,16 +190,18 @@ impl Home {
             }
             Err(error) => {
                 let chat = (account, id);
-                if !self
+                let mut retrying = self
                     .store
                     .groups
                     .retrying
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(chat.clone())
-                {
+                    .unwrap_or_else(PoisonError::into_inner);
+                let std::collections::hash_map::Entry::Vacant(slot) = retrying.entry(chat.clone())
+                else {
                     return;
-                }
+                };
+                let cancel = Arc::new(Notify::new());
+                slot.insert(cancel.clone());
                 let home = self.clone();
                 tracing::warn!(%error, "group change will be retried");
                 #[cfg(test)]
@@ -195,34 +209,37 @@ impl Home {
                     .groups
                     .timers
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tokio::spawn(home.retry(chat));
+                tokio::spawn(home.retry(chat, cancel));
             }
         }
     }
 
-    async fn retry(self, chat: (i32, String)) {
+    async fn retry(self, chat: (i32, String), cancel: Arc<Notify>) {
         let mut delay = 1;
         loop {
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            tokio::select! {
+                () = cancel.notified() => return,
+                () = tokio::time::sleep(Duration::from_secs(delay)) => {}
+            }
             let (job, key) = (self.clone(), chat.clone());
+            let token = cancel.clone();
             let scan = tokio::task::spawn_blocking(move || {
                 let _lane = job.store.groups.lane(key.0);
-                let keys = job.routes_in_lane(key.0, &key.1)?;
-                job.store
+                if !job
+                    .store
                     .groups
                     .retrying
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
-                Ok::<_, anyhow::Error>(keys)
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &token))
+                {
+                    return Ok(Vec::new());
+                }
+                job.routes_in_lane(key.0, &key.1)
             });
             match scan.await {
                 Ok(Ok(keys)) => {
-                    #[cfg(test)]
-                    self.store
-                        .groups
-                        .timers
-                        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                     for key in keys {
                         drop(self.start((chat.0, chat.1.clone(), key)));
                     }

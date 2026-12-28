@@ -218,3 +218,45 @@ fn two_hundred_routes_restart_in_one_sweep() {
         drain_backlog(&f, &chats).await;
     });
 }
+
+async fn failed_add(f: &Fixture, id: &Value, address: &str) -> Value {
+    let q = &f.store.groups;
+    let (reached, resume) = q.pause_at("before_audience", f.alice);
+    let request = change(id, "add", &json!(address));
+    let (line, ()) = tokio::join!(f.send(f.alice, request.clone()), async {
+        reached.await.unwrap();
+        q.fail_policy.store(true, Relaxed);
+        resume.send(()).unwrap();
+    });
+    assert_eq!(line["state"], "waiting");
+    assert_eq!(q.timers.load(Relaxed), 1);
+    request
+}
+
+#[tokio::test]
+async fn successful_wake_resets_the_next_retry_to_one_second() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    tokio::time::pause();
+    let q = &f.store.groups;
+    let first = failed_add(&f, &id, D).await;
+    let (reached, resume) = q.pause_at("before_audience", f.alice);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    reached.await.unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(f.send(f.alice, first.clone()).await["state"], "waiting");
+    q.fail_policy.store(false, Relaxed);
+    assert_eq!(f.send(f.alice, first).await["state"], "delivered");
+    assert_eq!(q.timers.load(Relaxed), 0);
+    failed_add(&f, &id, E).await;
+    q.fail_policy.store(false, Relaxed);
+    let reads = q.passes.load(Relaxed);
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert_eq!(q.passes.load(Relaxed), reads);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let metrics = tokio::runtime::Handle::current().metrics();
+    until(|| metrics.num_alive_tasks() == 0).await;
+    assert_eq!(q.timers.load(Relaxed), 0);
+    assert_eq!(f.history(f.bob, &id).await.len(), 3);
+}
