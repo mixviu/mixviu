@@ -268,6 +268,13 @@ open_chat([line(1),line(2)])
 $s.panes[$s.active].loaded=false
 $s.panes[$s.active].note="Couldn’t load the chat."
 check("old lines are there",$scene.model($s).notice.initial,"Couldn’t refresh the chat.")
+-- Also when the person can't be reached: a match that didn't come, over the lines from before.
+open_chat([line(1),line(2,"waiting",why("away"))],false)
+go({kind:"open",account:"a",chatId:"c",matchSeq:1})
+check("the match is asked for",current().running.purpose,"around")
+answer({error_code:"CHAT_TRANSPORT"},10)
+$m=$scene.model($s)
+check("the match didn’t come",[$m.notice.initial,$m.show_blocked],["Couldn’t refresh the chat. beta is away. Try again later or write an email.",false])
 -- A new chat has no details either, but there the server has said that it can’t reach the person.
 $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})

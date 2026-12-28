@@ -217,11 +217,10 @@ fn model($state)
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
   -- What came of a Discard, or of the page, is said nowhere else.
-  $shown=$p.loaded or len($p.lines ?? [])>0
-  if $reason!="" and $p.gone!=true and not $shown and $p.note=="Couldn’t load the chat." then $reason=$p.note.." "..$reason end
+  -- With lines on the screen, what failed is no more than a refresh.
+  $note=if $p.note=="Couldn’t load the chat." and ($p.loaded or len($p.lines ?? [])>0) then "Couldn’t refresh the chat." else $p.note ?? "" end
+  if $reason!="" and $p.gone!=true and not $p.loaded and contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$note) then $reason=$note.." "..$reason end
   if $reason!="" and $p.gone!=true and contains(["The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
-  -- What fails while the page is there is no more than a refresh.
-  $note=if $shown and $p.note=="Couldn’t load the chat." then "Couldn’t refresh the chat." else $p.note ?? "" end
   $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim($note.." "..$reasons.note($p)) end
   if $people then
     $notice=$p.people_note ?? ""
