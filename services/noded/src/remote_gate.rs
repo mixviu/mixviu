@@ -102,11 +102,21 @@ fn sensitive(command: &str) -> bool {
             .any(|segment| SEGMENTS.contains(&segment))
 }
 
-pub(super) fn standing_command(command: &str) -> bool {
+// Chat between two maild. Exact names: a new one is a decision of its own.
+const MAILD_PEER: &[&str] = &[
+    "maild.peer.hello",
+    "maild.peer.line",
+    "maild.peer.person",
+    "maild.peer.withdraw",
+];
+
+pub(super) fn standing_command(service: &str, command: &str) -> bool {
     !command.starts_with("noded.")
         && !command.ends_with(".history")
         && !commands::execute(command)
-        && (!sensitive(command) || command.starts_with("settings.mirror."))
+        && (!sensitive(command)
+            || command.starts_with("settings.mirror.")
+            || (service == "maild" && MAILD_PEER.contains(&command)))
 }
 
 pub(super) fn transport(context: &PeerContext) -> MeshTransport {

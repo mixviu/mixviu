@@ -259,7 +259,7 @@ impl Store {
                     && grant
                         .commands
                         .iter()
-                        .all(|name| super::remote_gate::standing_command(name)),
+                        .all(|name| super::remote_gate::standing_command(&grant.service, name)),
                 "invalid standing allow"
             );
             grant.transport = grant.transport.or_else(|| default_transport(&grant.node));
@@ -559,6 +559,48 @@ mod tests {
         assert_eq!(store.list().len(), MAX_GRANTS);
         assert!(store.grant(grant.clone(), "root".into()).is_err());
         assert!(Store::open(&directory.0, &vec![grant; MAX_GRANTS + 1], default).is_err());
+    }
+
+    #[test]
+    fn standing_allows_for_maild_cover_only_calls_between_peers() {
+        let open = |service: &str, commands: &[&str], change: serde_json::Value| {
+            let mut value = json!({
+                "node":"alpha","account":"maild","service":service,"commands":commands,"note":"chat"
+            });
+            for (key, field) in change.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            let grant: Grant = serde_json::from_value(value).unwrap();
+            let directory = TestDir::new();
+            Store::open(&directory.0, &[grant], |_| Some(MeshTransport::WsD2))
+        };
+        let peer = [
+            "maild.peer.hello",
+            "maild.peer.line",
+            "maild.peer.person",
+            "maild.peer.withdraw",
+        ];
+        assert_eq!(open("maild", &peer, json!({})).unwrap().list().len(), 1);
+        for command in [
+            "maild.submit",
+            "maild.accounts.lookup",
+            "maild.peer",
+            "maild.peer.",
+            "maild.peer.lines",
+            "maild.peer.line.more",
+            "maild.peer.history",
+            "Maild.peer.line",
+        ] {
+            assert!(open("maild", &[command], json!({})).is_err(), "{command}");
+            assert!(
+                open("maild", &["maild.peer.line", command], json!({})).is_err(),
+                "{command} beside an allowed one"
+            );
+        }
+        assert!(open("probe", &peer, json!({})).is_err());
+        assert!(open("maild", &peer, json!({"account":"*"})).is_err());
+        assert!(open("maild", &peer, json!({"agent":"allow"})).is_err());
+        assert!(open("maild", &peer, json!({"note":""})).is_err());
     }
 
     #[test]
