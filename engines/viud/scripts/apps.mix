@@ -336,6 +336,7 @@ fn open_local_file($request)
   if has_key($request, "activation_token") and not $a.token_valid($request.activation_token) then
     return file_open_error("invalid_request", "The activation token is invalid.", "Omit it or supply at most 256 printable ASCII bytes.")
   end
+  $marked = false
   try
     $path = realpath($request.path)
     if $path == nil then
@@ -349,14 +350,19 @@ fn open_local_file($request)
       return file_open_error("unsupported_file", "Only regular files and directories can be opened.", "Choose a regular file or directory.")
     end
     $type = $a.open_file_type($path, $st, $request.source == "user")
+    -- Is the execute bit the only reason for a refusal?
+    if $type == nil then $marked = $a.open_file_type($path, merge($st, {perm: 0}), false) != nil end
   catch $why
     return file_open_error("unreadable", "The file or directory could not be read.", "Check read permissions and that the path still resolves to a UTF-8 name.")
   end
   if $type == nil then
     if $request.source == "user" then
-      return file_open_error("program_refused", "Opening a file never runs a program.", "Choose a document to open.")
+      return file_open_error("program_refused", "This file is a program or has binary content, so it was not opened.", "Choose a document to open.")
     end
-    return file_open_error("program_refused", "Programs, scripts, desktop launchers and files marked executable cannot be opened in strict mode.", "Some disks mark every file executable. Check the file before opening it yourself.")
+    if $marked then
+      return file_open_error("program_refused", "Files marked executable cannot be opened in strict mode.", "Some disks mark every file executable. Check the file before opening it yourself.")
+    end
+    return file_open_error("program_refused", "Programs, scripts and desktop launchers cannot be opened in strict mode.", "Check the file before opening it yourself.")
   end
   $mime = $type.mime
   $id = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), true)

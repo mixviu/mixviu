@@ -788,7 +788,10 @@ fn open_file_type($path, $st, $user)
   $data = not contains(["application/octet-stream", "application/x-zerosize"], $type.mime) and (starts_with($type.mime, "image/") or not contains($types, "text/plain"))
   if not $script and $data then return {mime: $type.mime, text: contains($types, "text/plain")} end
   -- Coerce text by content, including a script with a misleading extension.
-  return $control ? nil : {mime: "text/plain", text: true}
+  -- Logs hold colour codes and sources form feeds: only a NUL, or control
+  -- characters in a file of no known type, make it binary.
+  $opaque = re_match($text, "\\x00") or ($control and $type.mime == "application/octet-stream")
+  return $opaque ? nil : {mime: "text/plain", text: true}
 end
 
 -- Local per-user MRU state, separate from the operator history rows. Saves
