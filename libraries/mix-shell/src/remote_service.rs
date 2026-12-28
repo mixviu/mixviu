@@ -126,7 +126,7 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Connect {
-        site: Site,
+        site: Box<Site>,
         session: String,
         challenge: String,
     },
@@ -270,7 +270,7 @@ impl Native {
                 site,
                 session,
                 challenge,
-            } => self.connect(site, session, challenge, step),
+            } => self.connect(*site, session, challenge, step),
             Request::Answer { challenge, accept } => self.answer(&challenge, accept, step),
             Request::Disconnect { session } => {
                 let slot = self.slot(&session)?;
@@ -544,7 +544,7 @@ impl Native {
                 return Err(ErrorCode::Busy);
             }
             self.snapshots
-                .fetch_update(Relaxed, Relaxed, |count| (count < 16).then_some(count + 1))
+                .try_update(Relaxed, Relaxed, |count| (count < 16).then_some(count + 1))
                 .map_err(|_| ErrorCode::Busy)?;
             let listing = match browse.session.list(&path, step) {
                 Ok(listing) => listing,
