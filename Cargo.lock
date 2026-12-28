@@ -8798,6 +8798,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote"
+version = "0.1.2"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "render-gles"
 version = "0.1.2"
 dependencies = [
