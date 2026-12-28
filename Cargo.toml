@@ -195,7 +195,7 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["gles", "par
 egui-wgpu = { version = "=0.37.0", default-features = false }
 bindgen = "=0.71.1"
 bitflags = "=2.13.2"
-cc = "=1.14.0"
+cc = "=1.15.0"
 crossbeam-channel = "=0.5.17"
 drm-ffi = "=0.9.1"
 gbm = "=0.18.0"
