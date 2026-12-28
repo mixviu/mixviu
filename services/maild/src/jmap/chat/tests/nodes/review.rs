@@ -882,3 +882,38 @@ async fn an_unreadable_setting_is_no_answer_for_an_away_node() -> Result<()> {
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_change_during_the_identity_read_is_not_missed() -> Result<()> {
+    let (mut a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.mail.stop();
+    a.send("a", &say(&id, "waiting")).await?;
+    until(async || Ok(a.nodes().await?["awaySince"].is_number())).await?;
+    a.mail.stop();
+    a.db().execute(
+        "UPDATE chat_nodes SET away_since=away_since-86401000 WHERE node='beta'",
+        [],
+    )?;
+    // With no identity to read, the watch has already asked beta.
+    fs::write(a.root.join("identity-unreadable"), "")?;
+    a.start("").await?;
+    rule(&a, "other").await?;
+    fs::remove_file(a.root.join("identity-unreadable"))?;
+    fs::write(a.root.join("identity-slow"), "")?;
+    // This change makes the watch wait on the identity.
+    rule(&a, "mesh").await?;
+    sleep(Duration::from_millis(300)).await;
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    rule(&a, "mesh").await?;
+    // Beta comes back while the setting can't be read, and is turned away.
+    b.start("").await?;
+    until(async || Ok(b.nodes().await?["reason"] == "later")).await?;
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}
