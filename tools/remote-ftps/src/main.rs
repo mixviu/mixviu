@@ -671,7 +671,13 @@ impl Session {
                 }
             }
             "NOOP" => self.reply("200 OK")?,
-            _ if self.transfer.is_some() => self.reply("450 Transfer in progress")?,
+            _ if self
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| !transfer.completion_sent) =>
+            {
+                self.reply("450 Transfer in progress")?
+            }
             "EPSV" if arg.eq_ignore_ascii_case(b"ALL") => {
                 self.extended_only = true;
                 self.listener = None;
@@ -832,9 +838,9 @@ fn tls_config(
             .load_private_key(key.into())
             .map_err(io::Error::other)?;
         let key = CertifiedKey::new(chain, signing_key);
-        Ok(Arc::new(builder.with_cert_resolver(Arc::new(
-            SingleCertAndKey::from(key),
-        ))))
+        Ok(Arc::new(
+            builder.with_cert_resolver(Arc::new(SingleCertAndKey::from(key))),
+        ))
     } else {
         builder
             .with_single_cert(chain, key.into())

@@ -6,11 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     net::{Ipv4Addr, TcpListener},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::OpenOptionsExt,
-        process::CommandExt,
-    },
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -28,6 +24,7 @@ use rustix::process::{Pid, Signal, getgid, getuid, kill_process_group};
 const USER: &str = "fixture";
 const PASSWORD: &[u8] = b"synthetic-proftpd-fixture-93681a";
 const CONTENT: &[u8] = b"FTPS\r\n\x00\xff fixture bytes\n";
+const ORIGINAL: &[u8] = b"previous target";
 
 struct Credentials(&'static [u8]);
 
@@ -58,7 +55,9 @@ impl Drop for Foreground {
 }
 
 fn output(cmd: &mut Command, description: &str) -> String {
-    let result = cmd.output().unwrap_or_else(|error| panic!("{description}: {error}"));
+    let result = cmd
+        .output()
+        .unwrap_or_else(|error| panic!("{description}: {error}"));
     assert!(result.status.success(), "{description} failed");
     String::from_utf8(result.stdout).unwrap()
 }
@@ -71,7 +70,9 @@ fn password_hash() -> String {
         .spawn()
         .expect("start openssl passwd");
     let mut input = child.stdin.take().unwrap();
-    let write = input.write_all(PASSWORD).and_then(|()| input.write_all(b"\n"));
+    let write = input
+        .write_all(PASSWORD)
+        .and_then(|()| input.write_all(b"\n"));
     drop(input);
     let result = child.wait_with_output().expect("reap openssl passwd");
     write.expect("write synthetic password to openssl");
@@ -114,7 +115,10 @@ fn server_config(program: &Path, work: &Path, data: &Path) -> String {
     );
     let keypair = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     fs::write(work.join("server.pem"), keypair.cert.pem()).unwrap();
-    write_private(&work.join("server.key"), keypair.key_pair.serialize_pem().as_bytes());
+    write_private(
+        &work.join("server.key"),
+        keypair.key_pair.serialize_pem().as_bytes(),
+    );
     let directory = work.display();
     let user = user.trim();
     let group = group.trim();
@@ -219,28 +223,45 @@ fn explicit_ftps_against_proftpd() {
         println!("ProFTPD provider test skipped: REMOTE_FTPS_PROFTPD is unset");
         return;
     };
-    assert!(program.is_absolute() && program.is_file(), "REMOTE_FTPS_PROFTPD must name an existing absolute program path");
+    assert!(
+        program.is_absolute() && program.is_file(),
+        "REMOTE_FTPS_PROFTPD must name an existing absolute program path"
+    );
     let work = tempfile::tempdir().unwrap();
     let data = work.path().join("data");
     fs::create_dir(&data).unwrap();
     fs::create_dir(data.join("directory")).unwrap();
     let odd_names = [b"with space".as_slice(), b"non-ascii-\xe9", b"iac-\xff"];
-    for name in odd_names.into_iter().chain([b"file".as_slice()]) {
+    for name in odd_names {
         fs::write(data.join(std::ffi::OsStr::from_bytes(name)), CONTENT).unwrap();
     }
+    fs::write(data.join("file"), ORIGINAL).unwrap();
     let config = server_config(&program, work.path(), &data);
     let (_child, port) = start(&program, work.path(), &config);
-    let endpoint = Endpoint { host: "127.0.0.1".to_owned(), port, user: USER.to_owned() };
+    let endpoint = Endpoint {
+        host: "127.0.0.1".to_owned(),
+        port,
+        user: USER.to_owned(),
+    };
     let provider = FtpsProvider::default();
     let request = ConnectRequest {
         endpoint: &endpoint,
         role: SessionRole::Transfer,
-        auth: &AuthSelection { kind: CredentialKind::Password, profile_ref: None },
+        auth: &AuthSelection {
+            kind: CredentialKind::Password,
+            profile_ref: None,
+        },
         credential: Some(&CredentialHandle("proftpd-fixture".into())),
         trust: None,
     };
-    let ask = || match provider.connect(&request, &Credentials(PASSWORD), &step()).unwrap() {
-        ConnectOutcome::Waiting { challenge: TrustChallenge::CertificatePin(check), pending } => {
+    let ask = || match provider
+        .connect(&request, &Credentials(PASSWORD), &step())
+        .unwrap()
+    {
+        ConnectOutcome::Waiting {
+            challenge: TrustChallenge::CertificatePin(check),
+            pending,
+        } => {
             assert!(check.acceptable() && check.names_match_host);
             pending
         }
@@ -250,10 +271,15 @@ fn explicit_ftps_against_proftpd() {
         ask().accept(&Credentials(b"wrong-synthetic-password"), &step()),
         Err(ProviderError::AuthFailed)
     ));
-    let mut session = ask().accept(&Credentials(PASSWORD), &step()).expect("accept and log in");
+    let mut session = ask()
+        .accept(&Credentials(PASSWORD), &step())
+        .expect("accept and log in");
 
     let path = |name| byte_path(&data.join(name));
-    let budget = PageBudget { entries: 1, encoded_bytes: 512 };
+    let budget = PageBudget {
+        entries: 1,
+        encoded_bytes: 512,
+    };
     let mut listing = session.list(&byte_path(&data), &step()).unwrap();
     let mut seen = BTreeSet::new();
     loop {
@@ -274,17 +300,36 @@ fn explicit_ftps_against_proftpd() {
         let path = byte_path(&data.join(std::ffi::OsStr::from_bytes(name)));
         let meta = session.stat(&path, &step()).unwrap();
         assert_eq!(meta.kind, Some(EntryType::File));
-        assert_eq!(meta.size, Some(CONTENT.len() as u64));
+        let size = if name == b"file" {
+            ORIGINAL.len()
+        } else {
+            CONTENT.len()
+        };
+        assert_eq!(meta.size, Some(size as u64));
     }
-    assert_eq!(session.stat(&path("directory"), &step()).unwrap().kind, Some(EntryType::Directory));
-    assert_eq!(session.stat(&path("missing"), &step()), Err(ProviderError::NotFound));
-    assert_eq!(session.mkdir(&path("new-directory"), &step()), Ok(MkdirOutcome::Created));
+    assert_eq!(
+        session.stat(&path("directory"), &step()).unwrap().kind,
+        Some(EntryType::Directory)
+    );
+    assert_eq!(
+        session.stat(&path("missing"), &step()),
+        Err(ProviderError::NotFound)
+    );
+    assert_eq!(
+        session.mkdir(&path("new-directory"), &step()),
+        Ok(MkdirOutcome::Created)
+    );
 
     let staged = path("upload.part");
     let mut upload = CONTENT;
-    let completed = session.write_temporary(&staged, &mut upload, &step()).unwrap();
+    let completed = session
+        .write_temporary(&staged, &mut upload, &step())
+        .unwrap();
     assert_eq!(completed.confirmed_size, CONTENT.len() as u64);
-    for (extent, expected) in [(ReadExtent::Full, CONTENT), (ReadExtent::OffsetToEof(4), &CONTENT[4..])] {
+    for (extent, expected) in [
+        (ReadExtent::Full, CONTENT),
+        (ReadExtent::OffsetToEof(4), &CONTENT[4..]),
+    ] {
         let mut bytes = Vec::new();
         let completed = session.read(&staged, extent, &mut bytes, &step()).unwrap();
         assert_eq!(completed.bytes, expected.len() as u64);
@@ -294,12 +339,24 @@ fn explicit_ftps_against_proftpd() {
         session.rename(&staged, &path("file"), RenameMode::Plain, &step()),
         Ok(RenameOutcome::Refused)
     );
-    assert_eq!(fs::read(data.join("file")).unwrap(), CONTENT);
+    assert_eq!(fs::read(data.join("file")).unwrap(), ORIGINAL);
     let renamed = path("new-directory/upload");
-    assert_eq!(session.rename(&staged, &renamed, RenameMode::Plain, &step()), Ok(RenameOutcome::Renamed));
-    assert_eq!(session.delete(&path("new-directory"), &step()), Ok(DeleteOutcome::Refused));
-    assert_eq!(session.delete(&renamed, &step()), Ok(DeleteOutcome::Deleted));
-    assert_eq!(session.delete(&path("new-directory"), &step()), Ok(DeleteOutcome::Deleted));
+    assert_eq!(
+        session.rename(&staged, &renamed, RenameMode::Plain, &step()),
+        Ok(RenameOutcome::Renamed)
+    );
+    assert_eq!(
+        session.delete(&path("new-directory"), &step()),
+        Ok(DeleteOutcome::Refused)
+    );
+    assert_eq!(
+        session.delete(&renamed, &step()),
+        Ok(DeleteOutcome::Deleted)
+    );
+    assert_eq!(
+        session.delete(&path("new-directory"), &step()),
+        Ok(DeleteOutcome::Deleted)
+    );
     session.close(&step()).unwrap();
     println!("ProFTPD provider test passed with default data session reuse");
 }

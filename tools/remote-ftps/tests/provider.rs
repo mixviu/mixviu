@@ -569,29 +569,38 @@ fn budget_and_refusal_cannot_prove_absence() {
 
 #[test]
 fn plain_list_cannot_prove_a_dot_name_absent() {
-    let fixture = Fixture::start(
-        &["--no-mlsd", "--hide-list-dot", "--status=RNFR:550"],
-        None,
-    );
+    let fixture = Fixture::start(&["--no-mlsd", "--hide-list-dot", "--status=RNFR:550"], None);
     fs::write(fixture.data(".hidden"), FILE).unwrap();
     let mut session = fixture.session();
     let hidden = path(b"/.hidden");
-    assert_eq!(session.stat(&hidden, &step()), Err(ProviderError::RemoteRefused));
+    assert_eq!(
+        session.stat(&hidden, &step()),
+        Err(ProviderError::RemoteRefused)
+    );
     assert_eq!(session.delete(&hidden, &step()), Ok(DeleteOutcome::Refused));
     assert_eq!(
         session.rename(&hidden, &path(b"/moved"), RenameMode::Plain, &step()),
         Ok(RenameOutcome::Refused)
     );
     assert_eq!(fs::read(fixture.data(".hidden")).unwrap(), FILE);
-    assert_eq!(session.stat(&path(b"/absent"), &step()), Err(ProviderError::NotFound));
+    assert_eq!(
+        session.stat(&path(b"/absent"), &step()),
+        Err(ProviderError::NotFound)
+    );
     assert!(!fixture.events().contains("DELE"));
     assert!(!fixture.events().contains("RNTO"));
 
     let fixture = Fixture::start(&["--refuse=MLST", "--hide-list-dot"], None);
     fs::write(fixture.data(".hidden"), FILE).unwrap();
     let mut session = fixture.session();
-    assert_eq!(session.stat(&hidden, &step()).unwrap().size, Some(FILE.len() as u64));
-    assert_eq!(session.stat(&path(b"/.absent"), &step()), Err(ProviderError::NotFound));
+    assert_eq!(
+        session.stat(&hidden, &step()).unwrap().size,
+        Some(FILE.len() as u64)
+    );
+    assert_eq!(
+        session.stat(&path(b"/.absent"), &step()),
+        Err(ProviderError::NotFound)
+    );
 }
 
 #[test]
@@ -599,7 +608,9 @@ fn plaintext_reply_after_auth_is_rejected_before_user() {
     let fixture = Fixture::start(&["--inject-auth-reply"], None);
     let credentials = Credentials::ordinary();
     assert_eq!(
-        fixture.connect(&fixture.provider(), &credentials, None, &step()).err(),
+        fixture
+            .connect(&fixture.provider(), &credentials, None, &step())
+            .err(),
         Some(ProviderError::Protocol)
     );
     assert_eq!(credentials.calls(), 0);
@@ -614,7 +625,9 @@ fn tls12_and_tls13_reject_the_wrong_handshake_key_even_with_a_pin() {
         let credentials = Credentials::ordinary();
         for binding in [None, Some(&pin)] {
             assert_eq!(
-                fixture.connect(&fixture.provider(), &credentials, binding, &step()).err(),
+                fixture
+                    .connect(&fixture.provider(), &credentials, binding, &step())
+                    .err(),
                 Some(ProviderError::ProtectionRequired),
                 "{flag}"
             );
@@ -630,7 +643,9 @@ fn resumed_data_rechecks_an_expired_pin() {
     let pin = TrustBinding::CertificatePin(fixture.pin("valid"));
     let credentials = Credentials::ordinary();
     let mut session = connected(
-        fixture.connect(&FtpsProvider::default(), &credentials, Some(&pin), &step()).unwrap()
+        fixture
+            .connect(&FtpsProvider::default(), &credentials, Some(&pin), &step())
+            .unwrap(),
     );
     let wait = fixture.expiry.unwrap() + time::Duration::SECOND - time::OffsetDateTime::now_utc();
     thread::sleep(Duration::try_from(wait).unwrap_or_default());
@@ -646,14 +661,24 @@ fn fixture_observes_control_close_on_question_review_and_drop() {
     let fixture = Fixture::start(&[], None);
     let credentials = Credentials::ordinary();
     let (check, pending) = waiting(
-        fixture.connect(&FtpsProvider::default(), &credentials, None, &step()).unwrap()
+        fixture
+            .connect(&FtpsProvider::default(), &credentials, None, &step())
+            .unwrap(),
     );
     // Check while the pending continuation still exists.
     fixture.wait_for_event("CONTROL EOF", 1);
     drop(pending);
-    fixture.provider().review(&ReviewRequest {
-        host: &fixture.endpoint.host, port: fixture.endpoint.port, pin: &check.identity,
-    }, &step()).unwrap();
+    fixture
+        .provider()
+        .review(
+            &ReviewRequest {
+                host: &fixture.endpoint.host,
+                port: fixture.endpoint.port,
+                pin: &check.identity,
+            },
+            &step(),
+        )
+        .unwrap();
     fixture.wait_for_event("CONTROL EOF", 2);
     assert_eq!(credentials.calls(), 0);
 
@@ -663,21 +688,30 @@ fn fixture_observes_control_close_on_question_review_and_drop() {
     let list = session.list(&path(b"/"), &step()).unwrap();
     drop(list);
     fixture.wait_for_event("CONTROL EOF", 4);
-    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
+    assert_eq!(
+        session.stat(&path(b"/file"), &step()),
+        Err(ProviderError::Disconnected)
+    );
 }
 
 #[test]
 fn early_226_does_not_complete_an_upload_with_the_data_side_open() {
     let fixture = Fixture::start(&["--hold-upload-open"], None);
     let mut session = fixture.session();
-    let deadline = Step { deadline: Instant::now() + Duration::from_millis(750), cancelled: &|| false };
+    let deadline = Step {
+        deadline: Instant::now() + Duration::from_millis(750),
+        cancelled: &|| false,
+    };
     assert_eq!(
         session.write_temporary(&path(b"/staged.part"), &mut &FILE[..], &deadline),
         Err(ProviderError::Timeout)
     );
     fixture.wait_for_event("226 WHILE DATA OPEN", 1);
     assert_eq!(fs::read(fixture.data("staged.part")).unwrap(), FILE);
-    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
+    assert_eq!(
+        session.stat(&path(b"/file"), &step()),
+        Err(ProviderError::Disconnected)
+    );
 }
 
 #[test]
@@ -685,15 +719,26 @@ fn data_handshake_stops_on_cancel() {
     let fixture = Fixture::start(&["--stall-data-handshake"], None);
     let mut session = fixture.session();
     let cancelled = cancel_after(|| fixture.events().contains("DATA HANDSHAKE STALLED"));
-    let active_step = Step { cancelled: &cancelled, ..step() };
+    let active_step = Step {
+        cancelled: &cancelled,
+        ..step()
+    };
     let start = Instant::now();
     assert_eq!(
-        session.read(&path(b"/file"), ReadExtent::Full, &mut Vec::new(), &active_step),
+        session.read(
+            &path(b"/file"),
+            ReadExtent::Full,
+            &mut Vec::new(),
+            &active_step
+        ),
         Err(ProviderError::Cancelled)
     );
     assert!(start.elapsed() < Duration::from_secs(1));
     fixture.wait_for_event("CONTROL EOF", 1);
-    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
+    assert_eq!(
+        session.stat(&path(b"/file"), &step()),
+        Err(ProviderError::Disconnected)
+    );
 }
 
 #[test]

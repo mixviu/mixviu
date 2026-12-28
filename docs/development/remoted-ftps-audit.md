@@ -6,7 +6,7 @@ Suppaftp 13.1.0 was rejected because its transfer finaliser reports 226 and 250 
 
 The remote library now owns a bounded byte codec and a blocking, sliced socket transport. It uses the workspace’s rustls, ring and public root store. It carries the exact FTP reply through transfer completion, keeps a private TLS session cache per control connection for data resumption, and writes PASS from a wipeable buffer. The FTP client emits no command or reply logging.
 
-ProFTPD reads control commands through a Telnet line reader. The codec doubles outbound IAC there and leaves data-channel names untouched. The 64 MiB LIST fallback selects the exact directory with CWD, sends no LIST argument and fails closed on unrecognised Unix listing records or ambiguous links. A private leaf needs a valid self-signature or a supplied issuer whose key verifies the leaf signature. Cancellation closes an interrupted transfer and requires reconnect. The OS resolver runs with at most eight outstanding lookups, and callers wait in step-budgeted slices. [ProFTPD Telnet control reader](https://fossies.org/linux/proftpd/src/netio.c).
+ProFTPD reads control commands through a Telnet line reader. The codec doubles outbound IAC there and leaves data-channel names untouched. MLSD and LIST each have a 64 MiB limit. The Unix LIST fallback selects the exact directory with CWD and no LIST argument. It fails closed on unrecognised records or ambiguous links, and can miss dot names. A private leaf needs a valid self-signature or a supplied issuer whose key verifies the leaf signature. Cancellation closes an interrupted transfer and requires reconnect. [ProFTPD Telnet control reader](https://fossies.org/linux/proftpd/src/netio.c).
 
 ## Client interop with ProFTPD
 
