@@ -266,12 +266,10 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
 fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
     use std::io::ErrorKind::{InvalidInput, IsADirectory};
     if matches!(e.kind(), InvalidInput | IsADirectory) {
-        return bad_path(format!("{shown} {e}"))
-            .with("path", shown)
-            .with(
-                "hint",
-                "Only regular files open in the editor. Choose a regular file.",
-            );
+        return bad_path(format!("{shown} {e}")).with("path", shown).with(
+            "hint",
+            "Only regular files open in the editor. Choose a regular file.",
+        );
     }
     io_error(&format!("reading {shown}"), e).with("path", shown)
 }
