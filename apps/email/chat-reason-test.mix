@@ -164,6 +164,20 @@ check("a failed one is not asked for again and again",current().running,nil)
 $s=$refused
 event(line(5,"waiting",why("away")))
 check("no read while it still waits",current().running,nil)
+-- An old place in the chat: the named line can be newer than the page.
+$s=$refused
+$s.panes[$s.active].detached=true
+$s.panes[$s.active].lower=0
+$s.panes[$s.active].upper=3
+event(line(5))
+check("newer than an old place",(current().running ?? {}).purpose,"meta")
+-- What came of a Discard stays next to the reason, and a chat that is gone says only that.
+open_chat([line(1),line(2,"waiting",why("notAllowed"))],false)
+$s.panes[$s.active].note="The line may have arrived."
+check("Discard’s answer stays",$scene.model($s).notice.initial,"The line may have arrived. "..$sentence)
+go({kind:"event",account:"a",chatId:"c",what:"chat",seq:2})
+answer({chatId:"c",pages:[],meta:{list:[]}})
+check("the chat is gone",$scene.model($s).notice.initial,"This chat is no longer available.")
 $s=$refused
 event(line(5,"waiting",why("notAllowed")))
 check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
