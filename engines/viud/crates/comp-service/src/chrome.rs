@@ -12,18 +12,18 @@ use std::sync::{
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static TARGETS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
-/// Names that became targets since the worker last looked. A target that left
-/// and returned in between leaves the set as it was, so only this shows it.
-/// Lock order: `TARGETS`, then this.
+/// The targets that arrived since the worker last looked. One that left and
+/// returned in between leaves `TARGETS` as it was, so only this shows it. It
+/// holds no name that is no target, however long the worker is busy. Lock
+/// order: `TARGETS`, then this.
 static ARRIVED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 static TARGETS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn targets(targets: BTreeSet<String>) {
     let mut current = TARGETS.lock().unwrap();
     if *current != targets {
-        ARRIVED
-            .lock()
-            .unwrap()
-            .extend(targets.difference(&current).cloned());
+        let mut arrived = ARRIVED.lock().unwrap();
+        arrived.retain(|name| targets.contains(name));
+        arrived.extend(targets.difference(&current).cloned());
         *current = targets;
         TARGETS_CHANGED.notify_one();
     }
@@ -447,9 +447,7 @@ pub(crate) async fn run(
                         // the roster is the one of its last notice: a new
                         // target that is present has its bar read, one that
                         // left is forgotten, and noded is asked nothing.
-                        for target in arrived
-                            .iter()
-                            .filter(|name| current.contains(*name) && services.contains(*name))
+                        for target in arrived.iter().filter(|name| services.contains(*name))
                         {
                             bars_dirty.insert(target.clone());
                             presentation_retry = None;
@@ -522,7 +520,12 @@ pub(crate) async fn run(
                             }
                         }
                     } else if let Some(service) = event.header("broker_service")
-                        && event.topic() == Some(format!("{service}.ui.titlebar.changed").as_str()) && services.contains(service) {
+                        && event.topic() == Some(format!("{service}.ui.titlebar.changed").as_str())
+                        && services.contains(service)
+                        // Without a window there is nothing to read, and the
+                        // retry would run for as long as the service stays.
+                        && TARGETS.lock().unwrap().contains(service)
+                    {
                         bars_dirty.insert(service.to_owned());
                         presentation_retry = None;
                         presentation_delay = std::time::Duration::from_secs(1);
@@ -1396,6 +1399,33 @@ mod tests {
             2,
             "a target that returned is read once"
         );
+    }
+    #[tokio::test]
+    async fn arrivals_hold_no_name_that_is_no_target() {
+        let _guard = IDLE_LOCK.lock().await;
+        targets(BTreeSet::new());
+        for name in ["one", "two", "three"] {
+            targets(BTreeSet::from([name.into()]));
+            assert_eq!(*ARRIVED.lock().unwrap(), BTreeSet::from([name.into()]));
+        }
+        targets(BTreeSet::new());
+        assert!(ARRIVED.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn a_change_of_a_service_without_a_window_owes_nothing() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        targets(BTreeSet::new());
+        let mut change = hint(json!({}), false);
+        change.headers = BTreeMap::from([
+            ("topic".into(), "example-app.ui.titlebar.changed".into()),
+            ("broker_service".into(), "example-app".into()),
+            ("broker_origin".into(), "local".into()),
+        ]);
+        desk.hints.send(change).await.unwrap();
+        // A worker that still owes a read never settles.
+        desk.settle().await;
+        assert_eq!(desk.app.count("example-app.ui.titlebar.form"), 1);
     }
     #[tokio::test]
     async fn notice_field_absent_target_that_returns_unseen_is_read_again() {
