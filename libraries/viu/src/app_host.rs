@@ -2044,9 +2044,7 @@ impl Host {
             self.tick_rests = false;
         }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
-            if self.ready
-                && (shown || Instant::now() >= self.next_tick)
-                && self.inflight.is_empty()
+            if self.ready && (shown || Instant::now() >= self.next_tick) && self.inflight.is_empty()
             {
                 self.tick_hidden = hidden;
                 self.dispatch(
