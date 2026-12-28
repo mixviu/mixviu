@@ -658,7 +658,10 @@ impl ChangeBus {
             let mut published = self.published.lock().unwrap_or_else(|p| p.into_inner());
             let mut again = Vec::new();
             for name in names(new) {
-                if published.get(name).is_some_and(|before| ids.get(name) != Some(before)) {
+                if published
+                    .get(name)
+                    .is_some_and(|before| ids.get(name) != Some(before))
+                {
                     again.push(name.to_owned());
                 }
             }
@@ -672,7 +675,10 @@ impl ChangeBus {
             old,
             new,
             cause,
-            &[("reregistered", Json::Array(again.into_iter().map(Json::String).collect()))],
+            &[(
+                "reregistered",
+                Json::Array(again.into_iter().map(Json::String).collect()),
+            )],
         );
         self.publish_event(&path, old, new, cause, event).await;
     }
