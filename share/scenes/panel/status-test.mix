@@ -177,6 +177,30 @@ print("PASS notification count folds deltas, recovers a gap once and ignores ros
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/fold.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   if not $out.ok then raise("TEST", "panel window probe failed: " .. json_encode($out)) end
+
+  -- The shipped registry handlers against a recorded noded, compositor, tray
+  -- and apps: a notice with `reregistered` reads only what arrived or is
+  -- listed and asks noded nothing; without the field, or after a gap, the
+  -- roster is read again and every present service with it.
+  $registry = "\n$lib = " .. json_encode(realpath($dir .. "/../lib")) .. "\n" .. read_file($dir .. "/tests/lib/registry-fold.mix") ..
+    "\nfn empty_icons()" .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\nregistry_setup()" ..
+    "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
+    "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
+    "\nfn fetch_tray()" .. before(after($source, "fn fetch_tray()"), "\non tray.retry async") ..
+    "\nfn service_seen(" .. before(after($source, "fn service_seen("), "\nfn read_notifications()") ..
+    "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") ..
+    "\nfn registered()" .. replace_must(before(after($source, "fn registered()"), "\non registry.retry async"), "task_start(", "asked(") ..
+    "\nfn queue_registry()" .. replace(replace_must(before(after($source, "fn queue_registry()"), "\non \"settingsd.desktop.keys.default.time\""), "task_start(", "asked("), "on registry.resync async", "fn registry_resync(\$event)") ..
+    "\nfn services_changed(" .. before(after($source, "fn services_changed("), "\nfn notification_service_changed(") ..
+    "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
+    "\nfn gap(" .. before(after($source, "fn gap("), "\non props.changed") ..
+    "\nfn registry_props(\$event)\n" .. before(after($source, "on props.changed\n"), "\non workspace.changed") ..
+    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}) = registry_props({headers: merge({topic: \$NODED .. \".props.changed\"}, \$headers), args: \$a}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}})})\n"
+  write_file($tmp .. "/registry.mix", $registry)
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/registry.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  if not $out.ok then raise("TEST", "panel registry probe failed: " .. json_encode($out)) end
+  print("PASS panel reads a service again only when it arrived or is listed, and asks noded nothing without a gap")
 finally
   remove_dir($tmp)
 end

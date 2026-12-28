@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Fixture for ../../status-test.mix, which appends the shipped panel's
+-- registry functions and handlers and calls registry_cases with them. A
+-- recorded noded, compositor, tray and apps answer; no Bus and no desktop.
+-- The includer sets $lib first and calls registry_setup once $state exists.
+-- lint: globals lib state
+$COMP = "comp"
+$APPS = "apps"
+$TRAY = "tray"
+$NOTIFY = "notify"
+$NODED = "noded"
+$ICON_THEME = ""
+$runtime = require($lib .. "/runtime.mix")
+$m = require($lib .. "/models.mix")
+$p = require($lib .. "/data.mix")
+$t = require($lib .. "/taskbar.mix")
+$notifications = require($lib .. "/notify-cache.mix")
+$roster = ["apps", "comp", "noded", "tray"]
+$requests = []
+-- The shipped functions the includer appends, reached by name only here.
+$embed = {}
+fn answer($target, $command, $args)
+  push($requests, $target .. " " .. $command)
+  if $command == "comp.windows.list" then return {ok: true, rc: 0, value: {windows: []}} end
+  if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: {count: 1, current: 1, list: []}} end
+  if $command == "tray.list" then return {ok: true, rc: 0, value: {items: [{icon_name: "example-app"}]}} end
+  if $command == "noded.props.get" then return {ok: true, rc: 0, value: {services: {registered: $roster}}} end
+  if starts_with($command, "apps.") then return {ok: true, rc: 0, value: {id: "example", name: "Example", path: "/icons/example.svg"}} end
+  return {ok: true, rc: 0, value: {}}
+end
+$r = {call: fn($target, $command, $args) = answer($target, $command, $args),
+  arrived: fn($a, $name) = $runtime.arrived($a, $name), event_args: fn($event) = $runtime.event_args($event),
+  read_clock: fn($clock) = $clock, PANEL_CLOCK: merge($runtime.PANEL_CLOCK, {h24: true})}
+$ctx = {loader: "scenes", name: "panel", generation: 1, citizen: "probe", host: "shell"}
+fn registry_setup()
+  $state.ready = true
+  $state.notify = $notifications.empty()
+  $state.tasks_scope = "all"
+  $state.tray = [{icon_name: "example-app"}]
+end
+
+-- A rebuild would resolve the icons; nothing else here draws.
+fn schedule()
+  $embed.resolve()
+end
+-- The shipped handlers reach the task service through these.
+fn asked($name, $body)
+  $embed.resync()
+end
+fn start_confirm() end
+fn notification_event($event) end
+fn resync() raise("REGISTRY_FOLD", "a compositor gap must not reach the registry cases") end
+
+fn check($ok, $what)
+  if not $ok then raise("PANEL_REGISTRY", $what .. ": " .. json_encode({requests: $requests, services: $state.services, tray_rejected: $state.tray_rejected})) end
+end
+fn counted($prefix)
+  return len(filter($requests, fn($request) = starts_with($request, $prefix)))
+end
+-- {comp, noded, tray, apps} requests since the last look.
+fn traffic()
+  $out = {comp: counted("comp "), noded: counted("noded "), tray: counted("tray "), apps: counted("apps ")}
+  $requests = []
+  return $out
+end
+fn expect($what, $comp, $noded, $tray, $apps)
+  $seen = traffic()
+  check(deep_eq($seen, {comp: $comp, noded: $noded, tray: $tray, apps: $apps}), $what)
+end
+
+-- $props: the shipped props.changed handler. $refresh: refresh_registry.
+-- $notice: the handler with a noded delivery built from its arguments.
+fn registry_cases($props, $refresh, $notice, $embedded)
+  global $embed
+  $embed = $embedded
+  -- A roster read: one watch, one read, then every present service again.
+  $refresh()
+  check(deep_eq(slice($requests, 0, 2), ["noded noded.props.watch", "noded noded.props.get"]), "a roster read asks noded for a watch and the roster")
+  check(deep_eq($state.services, $roster), "the roster is the one noded returned")
+  -- The icons resolve from cold here, as after any start or gap.
+  $cold = counted("apps ")
+  check($cold > 0, "a cold rebuild resolves icons")
+  expect("a roster read fetches every present service", 3, 2, 1, $cold)
+
+  -- Listed: comp, tray and apps registered again inside noded's cap, so
+  -- `old` and `new` read alike. Only they are read again, and noded is not
+  -- asked at all.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: ["apps", "comp", "tray"]})
+  expect("a listed service is read again, from the roster in the notice", 3, 0, 1, $cold)
+  check(deep_eq($state.services, $roster), "the roster comes from new")
+
+  -- `[]` with an unrelated name: nothing is read and nobody is asked.
+  $notice({path: "services.registered", old: $roster, new: concat($roster, ["other"]), reregistered: []})
+  expect("an unrelated registration sends nothing", 0, 0, 0, 0)
+  check(contains($state.services, "other"), "the roster still follows new")
+
+  -- A listed compositor alone leaves the tray and the icons alone.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: ["comp"]})
+  expect("only the listed compositor is read again", 3, 0, 0, 0)
+
+  -- No field (an older noded): the roster is read again and every present
+  -- service with it, as before.
+  $notice({path: "services.registered", old: $roster, new: $roster})
+  expect("without the field the roster is read again", 3, 2, 1, $cold)
+
+  -- A gap reads the roster again whatever the field says.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: []}, {gap: "true"})
+  expect("a gap reads the roster again", 3, 2, 1, $cold)
+
+  -- Arrival is judged against the panel's own roster: `old` says the tray
+  -- was there, but the panel never saw it, so its rejection ends here.
+  $state.services = filter($roster, fn($name) = $name != $TRAY)
+  $state.tray_rejected = true
+  $requests = []
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: []})
+  expect("a service that arrived is read again", 0, 0, 1, 0)
+  check(not $state.tray_rejected, "an arrival is fresh evidence against a rejected call")
+
+  -- Leaving drops the tray and sends nothing.
+  $notice({path: "services.registered", old: $roster, new: filter($roster, fn($name) = $name != $TRAY), reregistered: []})
+  expect("a departure sends nothing", 0, 0, 0, 0)
+  check(len($state.tray) == 0 and not contains($state.services, $TRAY), "the tray is dropped")
+end
