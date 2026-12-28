@@ -623,10 +623,7 @@ mod tests {
         let asks = || {
             let choosers = crate::header_controls::choosers(&ctx, child);
             let mut choosers = choosers.lock().unwrap();
-            assert_eq!(
-                crate::header_controls::ask(&mut choosers, id, &form),
-                None
-            );
+            assert_eq!(crate::header_controls::ask(&mut choosers, id, &form), None);
             choosers.pending()
         };
         assert_eq!(asks(), 1);

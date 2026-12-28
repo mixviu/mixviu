@@ -76,7 +76,10 @@ fn an_opening_is_asked_once_and_a_new_one_replaces_it() {
         assert_eq!(ask(&mut choosers, id, &form(next.clone())), None);
         assert_eq!(choosers.forms.len(), 1);
         assert!(choosers.forms[&id].handle.is_some(), "not asked for {next}");
-        assert_eq!(choosers.forms[&id].asked, json!([next["instance"], next["mode"]]));
+        assert_eq!(
+            choosers.forms[&id].asked,
+            json!([next["instance"], next["mode"]])
+        );
     }
 
     // A refused request is reported once, not on every frame.
