@@ -126,9 +126,17 @@ fn upload(
 }
 
 fn ordinary(control: &mut BufReader<Tls>, config: Arc<ClientConfig>) -> io::Result<()> {
+    command(control, "STRU F", "200")?;
+    command(control, "MODE S", "200")?;
+    command(control, "OPTS UTF8 ON", "200")?;
     command(control, "MKD folder", "257")?;
     command(control, "CWD folder", "250")?;
-    upload(control, config.clone(), b"0123 old tail", true)?;
+    upload(
+        control,
+        config.clone(),
+        b"0123 an old tail longer than the restarted file",
+        true,
+    )?;
     command(control, "REST 4", "350")?;
     upload(control, config.clone(), &CONTENT[4..], false)?;
 
@@ -154,8 +162,13 @@ fn ordinary(control: &mut BufReader<Tls>, config: Arc<ClientConfig>) -> io::Resu
         String::from_utf8_lossy(&download(control, config.clone(), "MLSD", true)?).contains(&facts)
     );
     assert!(
-        String::from_utf8_lossy(&download(control, config, "LIST", false)?).contains(" sample\r\n")
+        String::from_utf8_lossy(&download(control, config.clone(), "LIST", false)?)
+            .contains(" sample\r\n")
     );
+    command(control, "TYPE A", "200")?;
+    command(control, "EPSV ALL", "200")?;
+    command(control, "PASV", "501")?;
+    assert_eq!(download(control, config, "RETR sample", true)?, CONTENT);
     command(control, "RNFR sample", "350")?;
     command(control, "RNTO renamed", "250")?;
     command(control, "SIZE sample", "550")?;

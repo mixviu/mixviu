@@ -262,6 +262,7 @@ struct Session {
     pbsz: bool,
     protected: bool,
     binary: bool,
+    extended_only: bool,
     restart: u64,
 }
 
@@ -282,6 +283,7 @@ impl Session {
             pbsz: false,
             protected: false,
             binary: false,
+            extended_only: false,
             restart: 0,
         })
     }
@@ -383,7 +385,7 @@ impl Session {
             ),
             "SIZE" if path.is_file() => self.reply(&format!("213 {}", path.metadata()?.len())),
             "MDTM" => self.reply(&format!("213 {}", stamp(&path.metadata()?)?)),
-            "RETR" | "STOR" if self.binary => {
+            "RETR" | "STOR" => {
                 let offset = std::mem::take(&mut self.restart);
                 let transfer = if command == "RETR" {
                     DataCommand::Read { offset }
@@ -474,16 +476,29 @@ impl Session {
             }
             "NOOP" => self.reply("200 OK")?,
             _ if self.transfer.is_some() => self.reply("450 Transfer in progress")?,
-            "EPSV" | "PASV" => self.passive(command == "EPSV")?,
+            "EPSV" if arg.eq_ignore_ascii_case("ALL") => {
+                self.extended_only = true;
+                self.listener = None;
+                self.reply("200 EPSV ALL accepted")?;
+            }
+            "PASV" | "PORT" | "EPRT" if self.extended_only => {
+                self.reply("501 Only EPSV is allowed after EPSV ALL")?;
+            }
+            "EPSV" if matches!(arg, "" | "1") => self.passive(true)?,
+            "PASV" if arg.is_empty() => self.passive(false)?,
             "SYST" => self.reply("215 UNIX Type: L8")?,
             "PWD" => {
                 let directory = self.directory.to_string_lossy().replace('"', "\"\"");
                 self.reply(&format!("257 \"/{directory}\""))?;
             }
-            "TYPE" if arg == "I" => {
-                self.binary = true;
-                self.reply("200 Binary type")?;
+            "TYPE" if matches!(arg, "A" | "I") => {
+                self.binary = arg == "I";
+                self.restart = 0;
+                self.reply("200 Type accepted")?;
             }
+            "STRU" if arg == "F" => self.reply("200 File structure")?,
+            "MODE" if arg == "S" => self.reply("200 Stream mode")?,
+            "OPTS" if arg.eq_ignore_ascii_case("UTF8 ON") => self.reply("200 UTF8 enabled")?,
             "REST" if self.binary => match arg.parse() {
                 Ok(offset) => {
                     self.restart = offset;
@@ -600,7 +615,10 @@ fn main() -> io::Result<()> {
         faults,
     });
     let listener = TcpListener::bind((LOOPBACK, 0))?;
-    fs::write(ready, listener.local_addr()?.port().to_string())?;
+    let mut ready_tmp = ready.clone().into_os_string();
+    ready_tmp.push(".tmp");
+    fs::write(&ready_tmp, listener.local_addr()?.port().to_string())?;
+    fs::rename(ready_tmp, ready)?;
     for connection in listener.incoming() {
         let tcp = connection?;
         let fixture = fixture.clone();

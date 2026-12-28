@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $dir = args()[0]
+$process = require("remote_process.mix")
 $server = realpath("target/debug/remote-ftps-fixture")
 $check = realpath("target/debug/remote-ftps-check")
 $certs = $dir .. "/certs"
@@ -32,12 +33,23 @@ fn exercise($case, $switches)
   $child = spawn(concat([$server, $dir, $ready], $switches),
     {die_with_parent: true, stderr: {file: $log}})
   try
+    $port = nil
     for $i = 1 to 100
-      if is_file($ready) and trim(read_file($ready)) != "" then break end
+      if not process_alive($child) then break end
+      $text = trim($process.log_text($ready))
+      if re_match($text, "^[0-9]{1,5}$") then
+        $candidate = to_number($text)
+        if $candidate > 0 and $candidate <= 65535 then
+          $port = $text
+          break
+        end
+      end
       sleep(0.02)
     end
-    if not is_file($ready) then raise("FTPS_FIXTURE", "server never published a port") end
-    $result = run_argv([$check, $dir, trim(read_file($ready)), $case], {timeout: 10, stderr: "stdout"})
+    if $port == nil then
+      raise("FTPS_FIXTURE", "server never published a valid port in " .. $ready)
+    end
+    $result = run_argv([$check, $dir, $port, $case], {timeout: 10, stderr: "stdout"})
     if not $result.ok then raise("FTPS_FIXTURE", $result.stdout) end
     print("FTPS " .. $case .. ": pass")
   catch $error
@@ -45,7 +57,7 @@ fn exercise($case, $switches)
     print(read_file($log))
     raise("FTPS_FIXTURE", to_string($error))
   finally
-    $stopped = kill($child, 15)
+    $process.stop($child)
   end
 end
 
@@ -65,8 +77,6 @@ fn real_daemon()
     end
     $load_tls = "ModulePath /usr/lib/proftpd\nLoadModule mod_tls.c\n"
   end
-  $listener = tcp_listen("127.0.0.1", 0)
-  $port = tcp_local_addr($listener).port
   $id = trim(run_argv_must(["id", "-u"]))
   $gid = trim(run_argv_must(["id", "-g"]))
   $user = trim(run_argv_must(["id", "-un"]))
@@ -77,32 +87,37 @@ fn real_daemon()
   chmod($dir .. "/passwd", 0o600)
   run_argv_must(["openssl", "rand", "-out", $dir .. "/data/resume", "262144"])
   $config = $dir .. "/proftpd.conf"
-  write_file($config, $load_tls .. join([
+  $log = $dir .. "/proftpd.log"
+  $system_log = $dir .. "/proftpd.system.log"
+  $settings = $load_tls .. join([
     "ServerName \"FTPS fixture\"", "ServerType standalone", "DefaultAddress 127.0.0.1",
-    "SocketBindTight on", "UseIPv6 off", "Port " .. $port, "UseReverseDNS off",
+    "SocketBindTight on", "UseIPv6 off", "UseReverseDNS off",
     "User " .. $user, "Group " .. $group, "AuthOrder mod_auth_file.c",
     "RequireValidShell off", "UseFtpUsers off", "AuthUserFile " .. $dir .. "/passwd",
     "WtmpLog off", "PidFile " .. $dir .. "/proftpd.pid", "ScoreboardFile " .. $dir .. "/scoreboard",
-    "SystemLog " .. $dir .. "/proftpd.system.log", "TransferLog none",
+    "SystemLog " .. $system_log, "TransferLog none",
     "AllowRetrieveRestart on", "TLSEngine on", "TLSRequired on",
     "TLSECCertificateFile " .. $certs .. "/valid.pem",
     "TLSECCertificateKeyFile " .. $certs .. "/valid.pem.key",
     "TLSOptions NoSessionReuseRequired", ""
-  ], "\n"))
-  tcp_close($listener)
-  $log = $dir .. "/proftpd.log"
-  $child = spawn([$daemon, "-n", "-c", $config], {die_with_parent: true, stderr: {file: $log}})
+  ], "\n")
+  $child = nil
   try
-    for $i = 1 to 100
-      if contains(read_file($log), "standalone mode STARTUP") then break end
-      sleep(0.02)
+    for $attempt = 1 to 5
+      $port = $process.fresh_port()
+      write_file($config, "Port " .. $port .. "\n" .. $settings)
+      write_file($system_log, "")
+      $run = $process.listen([$daemon, "-n", "-c", $config], $log, $system_log, "standalone mode STARTUP")
+      $child = $run.pid
+      if $child != nil then break end
     end
+    if $child == nil then raise("PROFTPD_FIXTURE", "could not bind after five ports") end
     $output = $dir .. "/partial"
     $curl = ["curl", "-qfsS", "--noproxy", "*", "--ssl-reqd", "--cacert", $certs .. "/ca.pem",
       "--resolve", "fixture.example:" .. $port .. ":127.0.0.1",
       "--user", "fixture:" .. $password, "--output", $output,
       "ftp://fixture.example:" .. $port .. "/resume"]
-    $cut = run_argv(concat($curl, ["--limit-rate", "4k", "--max-time", "1"]), {timeout: 3})
+    $cut = run_argv(concat($curl, ["--limit-rate", "4k", "--max-time", "4"]), {timeout: 7})
     if $cut.exit_code != 28 or not is_file($output) then
       raise("PROFTPD_FIXTURE", "expected a partial download: " .. $cut.stderr)
     end
@@ -113,11 +128,11 @@ fn real_daemon()
     print("ProFTPD reconnect: pass (" .. trim(run_argv_must([$daemon, "-v"])) .. ")")
   catch $error
     print("ProFTPD reconnect: fail")
-    print(read_file($log))
-    if is_file($dir .. "/proftpd.system.log") then print(read_file($dir .. "/proftpd.system.log")) end
+    print($process.log_text($log))
+    print($process.log_text($system_log))
     raise("PROFTPD_FIXTURE", to_string($error))
   finally
-    $stopped = kill($child, 15)
+    if $child != nil then $process.stop($child) end
   end
 end
 
