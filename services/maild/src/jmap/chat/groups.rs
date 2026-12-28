@@ -306,6 +306,11 @@ impl Home {
             }
             .into());
         }
+        if let Some(Change::Add(add)) = change
+            && list.active().any(|s| add.iter().any(|p| p.key == s.key))
+        {
+            return Err(Refusal::InvalidGroup.into());
+        }
         let before = list.revision;
         let mut people = Vec::new();
         for s in &mut list.seats {

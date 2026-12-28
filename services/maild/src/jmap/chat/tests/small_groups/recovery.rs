@@ -3,6 +3,49 @@
 use super::*;
 
 #[tokio::test]
+async fn duplicate_add_preserves_waiting_copy() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = filled(&f).await;
+    let line = say(&id, "waiting");
+    assert_eq!(f.send(f.alice, line.clone()).await["state"], "waiting");
+    for add in [json!([BOB]), json!([D, BOB])] {
+        let mut args = say(&id, "");
+        args["add"] = add;
+        assert_eq!(
+            f.refuse(f.alice, args).await["description"],
+            Refusal::InvalidGroup.to_string()
+        );
+    }
+    let row = f.group_row(f.alice, &id).await;
+    assert_eq!(row["members"].as_array().unwrap().len(), 3);
+    assert_eq!(f.history(f.bob, &id).await.len(), 1);
+    f.update_quota(f.bob, 0);
+    assert_eq!(f.send(f.alice, line).await["state"], "delivered");
+    assert_eq!(f.history(f.bob, &id).await[1]["text"], "waiting");
+}
+
+#[tokio::test]
+async fn concurrent_add_has_one_replayable_winner() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    let (wait, go) = f.store.groups.pause_at("before_audience", f.alice);
+    let winner = change(&id, "add", &json!(D));
+    let race = async {
+        wait.await.unwrap();
+        let sent = f.send(f.bob, winner.clone()).await;
+        go.send(()).unwrap();
+        sent
+    };
+    let (lost, won) = tokio::join!(f.send(f.alice, change(&id, "add", &json!(D))), race);
+    assert_eq!(lost["state"], "failed");
+    assert_eq!(lost["reason"], Refusal::InvalidGroup.to_string());
+    assert_eq!(won["state"], "delivered");
+    assert_eq!(f.send(f.bob, winner).await, won);
+}
+
+#[tokio::test]
 async fn delete_before_audience_stops_add_and_remove() {
     let f = Fixture::new().await;
     f.six();
