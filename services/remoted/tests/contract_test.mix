@@ -21,6 +21,13 @@ $query = {session_id: "one", location: {scheme: "r1", site_id: "one", path: {b64
 check($contract.matches_args($query, $stat, $defs), "stat accepts a byte path")
 $query.location.path.utf8 = "/also"
 check(not $contract.matches_args($query, $stat, $defs), "two path forms are refused")
+$add = filter($rows, fn($row) = $row.id == "queue.add")[0].schema
+$pair = {source: {scheme: "r1", site_id: "one", path: {utf8: "/fixture"}},
+  destination: {scheme: "file", path: {utf8: "/home/user/fixture"}}}
+$add_args = {request_id: "00000000-0000-0000-0000-000000000001", kind: "copy", entries: [$pair]}
+check($contract.matches_args($add_args, $add, {}), "queue schema supports one local and one remote operand")
+$add_args.entries[0].destination.site_id = "foreign"
+check(not $contract.matches_args($add_args, $add, {}), "a local queue operand cannot carry a site authority")
 
 $desktop = {assurance: "local-unix", uid: 1000, service: "dopus"}
 check($policy.allowed("stat", $desktop, 1000), "verified session client browses")

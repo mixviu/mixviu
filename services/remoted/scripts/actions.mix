@@ -40,7 +40,10 @@ fn discovery()
   $browse_keys = ["session_id", "location", "pane_generation"]
   $answer = {request_id: $request, challenge_id: $text, decision: {enum: ["accept", "refuse"]}}
   $answer_args = merge($request_arg, {challenge_id: "Active question handle", decision: "Accept or refuse"})
-  $entries = object({source: {oneOf: [$local, $remote]}, destination: {oneOf: [$local, $remote]}}, ["source", "destination"])
+  $queue_remote = object({scheme: merge($text, {not: {const: "file"}}), site_id: $text, path: $path},
+    ["scheme", "site_id", "path"])
+  $entries = object({source: {oneOf: [$local, $queue_remote]}, destination: {oneOf: [$local, $queue_remote]}},
+    ["source", "destination"])
   $rows = [
     row("providers", "Registered providers", "query", {}, [], {}),
     row("sites.list", "Saved sites", "query", $page, ["cursor", "limit"], $page_args),
@@ -85,6 +88,7 @@ fn schema_type($value, $kind)
 end
 
 fn matches_args($value, $spec, $defs)
+  if $spec.not != nil and matches_args($value, $spec.not, $defs) then return false end
   if $spec["$" .. "ref"] != nil then return matches_args($value, $defs.location, $defs) end
   if $spec.oneOf != nil then
     return len(filter($spec.oneOf, fn($variant) = matches_args($value, $variant, $defs))) == 1
