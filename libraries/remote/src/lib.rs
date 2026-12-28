@@ -15,6 +15,7 @@ use remote::fake::FakeProvider;
 )]
 
 mod error;
+pub mod ftps;
 mod path;
 mod provider;
 mod trust;
