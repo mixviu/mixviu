@@ -954,7 +954,7 @@ fn close_places_keeps_a_personal_title_bar_choice() {
     args["remember"] = json!(false);
     let reply = bus.call(SERVICE, "comp.window.decorations", args);
     assert_eq!(reply["title_bar"], "hidden", "{reply}");
-    client.destroy_window();
+    client.commit_then_destroy();
     let saved = remembered_after_close(&bus, &[&row["id"]]);
     assert_eq!(saved["apps"][app][0]["title_bar"], false, "{saved}");
 }
@@ -970,7 +970,7 @@ fn close_places_fullscreen_saves_the_floating_restore_place() {
     client.allow_resize();
     let live = move_for_close(&bus, &window_truth(&bus)[0], 320);
     let reply = bus.call(SERVICE, "comp.window.fullscreen", target(&live));
-    assert_eq!(reply["changed"], true, "{reply}");
+    assert_eq!(reply["fullscreen"], true, "{reply}");
     assert_ne!(window_truth(&bus)[0]["x"], live["x"]);
     client.destroy_window();
     let saved = remembered_after_close(&bus, &[&live["id"]]);

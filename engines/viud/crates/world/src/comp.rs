@@ -242,7 +242,11 @@ pub fn place_row(
             .filter(|g| g.w > 0 && g.h > 0)
             .map(|g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}))
     } else {
-        let size = crate::camera::transform::translate::slot::size_of(window).unwrap_or(size);
+        // An automatic slot follows client geometry. At close only the caller
+        // still has that geometry, including any inset from the buffer edge.
+        let size = crate::camera::transform::translate::slot::decided_size(window)
+            .filter(|s| s.w > 0 && s.h > 0)
+            .unwrap_or(size);
         let (location, size) = window.fullscreen().map_or((location, size), |restore| {
             (restore.restore_loc, restore.restore_size)
         });
