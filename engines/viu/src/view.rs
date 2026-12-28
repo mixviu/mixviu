@@ -661,20 +661,23 @@ impl SceneUi {
         drawn
     }
 
-    /// Which instance keys' local state a new revision overrides: a field
-    /// or toggle whose authored `value` changed, and every list row instance.
+    /// Which local state a new revision overrides: a field or toggle whose
+    /// authored `value` changed, every list row instance, and the place of a
+    /// scrolling area whose `scroll_key` changed.
     fn forget_overridden(&mut self, next: &Content) {
         let previous = &self.content.tree;
-        let changed = |id: &str| {
-            next.tree.nodes.get(id).and_then(|n| n.ports.get("value"))
-                != previous.nodes.get(id).and_then(|n| n.ports.get("value"))
+        let differs = |id: &str, port: &str| {
+            next.tree.nodes.get(id).and_then(|n| n.ports.get(port))
+                != previous.nodes.get(id).and_then(|n| n.ports.get(port))
         };
+        let changed = |id: &str| differs(id, "value");
         let node_of = |key: &str| key.rsplit('/').next().unwrap_or_default().to_owned();
         let row_changed = |key: &str| key.contains('#');
         self.edits
             .retain(|key, _| !row_changed(key) && !changed(&node_of(key)));
         self.toggles
             .retain(|key, _| !row_changed(key) && !changed(&node_of(key)));
+        self.scroll.retain(|id, _| !differs(id, "scroll_key"));
     }
 }
 
@@ -732,12 +735,9 @@ impl SceneUi {
         paint::paint(self, ui, emit, readback);
     }
 
-    pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {
+    pub(crate) fn fit_layout(&self, ctx: &egui::Context, width: f32) -> SceneLayout {
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
         self.layout_at(ctx, bounds)
-            .nodes
-            .get("root")
-            .map_or(0.0, egui::Rect::height)
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
@@ -753,21 +753,13 @@ impl SceneUi {
         }
         let styles = self.text_styles();
         let scroll = toolkit::style::scroll_style(&self.theme().style());
-        let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
-            let font = paint::font(size, mono, bold);
-            ctx.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
-                    .size()
-            })
-        };
         let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
-            &measure,
+            flex::Measurer(ctx),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {

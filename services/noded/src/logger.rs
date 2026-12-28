@@ -1014,6 +1014,35 @@ mod tests {
     }
 
     #[test]
+    fn secret_payload_never_enters_logger_history() {
+        let tmp = Temp::new();
+        let now = at("2026-11-29T00:00:00Z");
+        let mut history =
+            History::open(&tmp.0, "example".into(), HistoryConfig::default(), now).unwrap();
+        let event = serde_json::from_value(json!({
+            "seq": 1, "ts": "2026-11-29T00:00:00Z", "direction": "local",
+            "outcome": "delivered", "message_type": "request", "from": "example",
+            "to": "secret", "command": "secret.item.create", "size": 123, "dropped_count": 0,
+            "payload": {"body":{"label":"sentinel-a","attributes":{"x":"sentinel-b"},"secret":"sentinel-c"}}
+        })).unwrap();
+        history.event(event, now).unwrap();
+        let response = serde_json::from_value(json!({
+            "seq": 2, "ts": "2026-11-29T00:00:00Z", "direction": "local",
+            "outcome": "delivered", "message_type": "response", "from": "secret",
+            "to": "example", "command": "secret.item.get", "size": 123, "dropped_count": 0,
+            "payload": {"body":{"items":[{"secret":"sentinel-response"}]}}
+        }))
+        .unwrap();
+        history.event(response, now).unwrap();
+        history.flush().unwrap();
+        let output = std::fs::read_to_string(tmp.0.join("bus.jsonl")).unwrap();
+        assert!(output.contains("secret.item.create"));
+        assert!(output.contains("secret.item.get"));
+        assert!(output.contains("response"));
+        assert!(!output.contains("sentinel-"));
+    }
+
+    #[test]
     fn registration_refusal_persists_only_owner_metadata() {
         let tmp = Temp::new();
         let now = at("2026-11-29T00:00:00Z");
