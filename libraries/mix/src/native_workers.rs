@@ -196,13 +196,18 @@ impl Workers {
     }
 
     /// One consumer, shared by the normal pump and its native-only drain.
-    /// During retirement, None means all terminal handlers have completed.
-    pub(crate) async fn next(self: &Arc<Self>) -> Option<(IncomingEvent, Option<TerminalDelivery>)> {
+    /// With `until_empty`, None wakes the pump to recheck source liveness
+    /// after the last terminal handler finishes.
+    pub(crate) async fn next(
+        self: &Arc<Self>,
+        until_empty: bool,
+    ) -> Option<(IncomingEvent, Option<TerminalDelivery>)> {
         loop {
+            tokio::task::consume_budget().await;
             let ready = self.ready.notified();
             {
                 let mut pending = self.pending.lock().unwrap();
-                if pending.stopping && pending.slots.is_empty() {
+                if until_empty && pending.slots.is_empty() {
                     return None;
                 }
                 let id = pending
@@ -263,5 +268,82 @@ impl Drop for TerminalDelivery {
             queue.pending.lock().unwrap().slots.remove(&self.id);
             queue.ready.notify_one();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evaluator::{Evaluator, ReservedOutcome, ServeRuntime};
+    use std::{rc::Rc, time::Duration};
+
+    struct Service;
+
+    impl ServeRuntime for Service {
+        fn handle_reserved(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &[(&str, Option<&str>)],
+            _: bool,
+        ) -> Option<ReservedOutcome> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn live_worker_keeps_pump_open_without_a_bus_receiver() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut eval = Evaluator::new();
+                assert!(eval.worker_registrar().is_none());
+                eval.set_serve_runtime(Rc::new(Service));
+                eval.execute_script_source(
+                    r#"
+$result = nil
+on worker.terminal
+  global $result
+  $result = $event.args.data.answer
+end
+"#,
+                )
+                .await
+                .unwrap();
+                let worker = eval.worker_registrar().unwrap().register().unwrap();
+                let finish = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    assert!(worker.finish(json!({"answer": 42})));
+                });
+                tokio::time::timeout(Duration::from_secs(2), eval.run_event_pump())
+                    .await
+                    .expect("pump did not stop after the last worker terminal")
+                    .unwrap();
+                finish.await.unwrap();
+                assert!(matches!(
+                    eval.get_global("result"),
+                    Some(crate::value::Value::Number(42.0))
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn registrations_reserve_slots_until_terminal_delivery() {
+        let workers = Arc::new(Workers::default());
+        let registrar = WorkerRegistrar(Arc::downgrade(&workers));
+        let mut senders: Vec<_> = (0..MAX_WORKERS).map(|_| registrar.register().unwrap()).collect();
+        assert!(registrar.register().is_err());
+        assert!(senders.pop().unwrap().finish(json!({"done": true})));
+        assert!(registrar.register().is_err());
+        let (event, delivery) = workers.next(true).await.unwrap();
+        assert_eq!(event.command, TERMINAL);
+        assert!(registrar.register().is_err());
+        drop(delivery);
+        assert!(registrar.register().is_ok());
+        workers.retire();
+        assert!(registrar.register().is_err());
+        assert!(senders[0].is_cancelled());
+        assert!(!senders.pop().unwrap().finish(json!({"late": true})));
     }
 }

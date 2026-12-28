@@ -27,6 +27,14 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
+#[cfg(feature = "native-workers")]
+use crate::native_workers::is_worker_event as is_native_worker_event;
+
+#[cfg(not(feature = "native-workers"))]
+fn is_native_worker_event(_: &str) -> bool {
+    false
+}
+
 impl Evaluator {
     // Its own frame: locals here would otherwise grow every nested call's
     // stack use, and a debug test thread has only 2 MiB.
@@ -6401,7 +6409,7 @@ impl Evaluator {
                 while tokio::time::Instant::now() < deadline {
                     tokio::select! {
                         biased;
-                        record = workers.next() => {
+                        record = workers.next(true) => {
                             let Some((event, terminal)) = record else { break };
                             self.dispatch_worker_event(event, terminal).await?;
                         }
@@ -6941,10 +6949,13 @@ impl Evaluator {
         }
         let (handler, mut available) = {
             let g = self.globals.borrow();
+            let serving = g.serve_runtime.is_some();
             let available: Vec<String> = g
                 .handlers
                 .iter()
-                .filter(|(_, entries)| !entries.is_empty())
+                .filter(|(name, entries)| {
+                    !entries.is_empty() && !(serving && is_native_worker_event(name))
+                })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();
             (g.bus_handler.clone(), available)
@@ -7032,8 +7043,7 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
-        #[cfg(feature = "native-workers")]
-        if crate::native_workers::is_worker_event(&event.command)
+        if is_native_worker_event(&event.command)
             && self.globals.borrow().serve_runtime.is_some()
         {
             self.refuse_unknown_command(&event).await;
@@ -7279,15 +7289,7 @@ impl Evaluator {
                 globals
                     .handlers
                     .iter()
-                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
-                    .filter(|(name, _)| {
-                        #[cfg(feature = "native-workers")]
-                        if crate::native_workers::is_worker_event(name) {
-                            return false;
-                        }
-                        let _ = name;
-                        true
-                    })
+                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK && !is_native_worker_event(name))
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
                         // declares it a query.
@@ -7406,7 +7408,7 @@ impl Evaluator {
                 record = async {
                     #[cfg(feature = "native-workers")]
                     if let Some(workers) = &workers {
-                        return workers.next().await;
+                        return workers.next(workers.is_live()).await;
                     }
                     std::future::pending().await
                 } => {
@@ -7471,7 +7473,7 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
-                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
+                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK && !is_native_worker_event(cmd))
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());

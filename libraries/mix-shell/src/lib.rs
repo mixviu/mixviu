@@ -48,7 +48,12 @@ mod script_meta;
 pub mod script_worker;
 #[cfg(feature = "serve")]
 mod serve_runtime;
-#[cfg(all(test, feature = "serve", feature = "service-builtins", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "serve",
+    feature = "service-builtins",
+    target_os = "linux"
+))]
 mod serve_workers_test;
 #[cfg(feature = "serve")]
 pub use serve_runtime::MixServeRuntime;
@@ -531,8 +536,7 @@ const SIGTERM_BACKSTOP_GRACE: std::time::Duration = std::time::Duration::from_se
 #[cfg(all(unix, feature = "serve"))]
 static SERVE_SIGNALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(all(unix, feature = "serve"))]
-static SIGQUIT_RECEIVED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static SIGQUIT_RECEIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // The evaluator consumes its cooperative flag before returning an error.
 // Keep the actual CLI signal separate from both that flag and error prose.

@@ -49,6 +49,7 @@ pub(super) fn register(eval: &mut Evaluator) {
                     let accepted = worker.finish(json!({"mode": mode}));
                     std::fs::write("late", accepted.to_string()).unwrap();
                 } else if mode == "stall" {
+                    std::fs::write("cancelling", "stall").unwrap();
                     thread::sleep(Duration::from_secs(60));
                 } else {
                     thread::sleep(Duration::from_millis(100));
@@ -161,7 +162,9 @@ impl Fixture {
     }
 
     async fn worker(&self, mode: &str) {
-        self.call("proof.start", json!({"mode": mode})).await.unwrap();
+        self.call("proof.start", json!({"mode": mode}))
+            .await
+            .unwrap();
         self.until("progress", &format!(":{mode}:")).await;
     }
 
@@ -180,14 +183,23 @@ impl Fixture {
             if data.contains(marker) {
                 return;
             }
-            assert!(Instant::now() < deadline, "{file} missing {marker:?}: {data:?}\n{}", self.read("stderr"));
+            assert!(
+                Instant::now() < deadline,
+                "{file} missing {marker:?}: {data:?}\n{}",
+                self.read("stderr")
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
     fn signal(&self, signal: libc::c_int) -> Instant {
         let start = Instant::now();
-        assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0, "{}", Error::last_os_error());
+        assert_eq!(
+            unsafe { libc::kill(self.child.id() as libc::pid_t, signal) },
+            0,
+            "{}",
+            Error::last_os_error()
+        );
         start
     }
 
@@ -231,7 +243,10 @@ async fn signals_deliver_both_terminal_records_before_exit() {
         let stop = fixture.signal(signal);
         let elapsed = fixture.exited(stop, CALL_LIMIT).await;
         let records = fixture.read("terminal");
-        assert!(records.contains("boot:transfer\n") && records.contains("boot:publication\n"), "{records:?}");
+        assert!(
+            records.contains("boot:transfer\n") && records.contains("boot:publication\n"),
+            "{records:?}"
+        );
         assert_eq!(records.lines().count(), 2);
         println!("signal {signal}, two workers: {elapsed:?}");
     }
@@ -241,7 +256,11 @@ async fn signals_deliver_both_terminal_records_before_exit() {
 async fn uncooperative_worker_cannot_extend_stop() {
     let mut fixture = Fixture::start().await;
     fixture.worker("stall").await;
+    let before = fixture.read("pings");
     let stop = fixture.signal(libc::SIGTERM);
+    fixture.until("cancelling", "stall").await;
+    assert!(fixture.call("proof.ping", json!({})).await.is_err());
+    assert_eq!(fixture.read("pings"), before);
     let elapsed = fixture.exited(stop, Duration::from_secs(7)).await;
     assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
     assert!(fixture.read("terminal").is_empty());
@@ -255,7 +274,8 @@ async fn reload_drains_old_generation_and_fences_late_records() {
     fixture.worker("ignore").await;
     // The sleep is a Bus dispatch point during ordinary script execution.
     // Exercise the admission fence while the candidate is still preparing.
-    let candidate = format!(r#"
+    let candidate = format!(
+        r#"
 {SOURCE}
 try
   proof_worker("candidate")
@@ -265,7 +285,8 @@ catch $message, $error
 end
 append_file("trace", "preparing" .. chr(10))
 sleep(0.5)
-"#);
+"#
+    );
     std::fs::write(fixture.path("service.mix"), candidate).unwrap();
     let start = Instant::now();
     fixture.call("RELOAD", json!({})).await.unwrap();
@@ -275,14 +296,20 @@ sleep(0.5)
     assert_eq!(fixture.read("pings"), before);
     fixture.until("terminal", "boot:transfer").await;
     fixture.until("trace", "committed").await;
-    println!("reload with one worker exceeding the drain deadline: {:?}", start.elapsed());
+    println!(
+        "reload with one worker exceeding the drain deadline: {:?}",
+        start.elapsed()
+    );
     fixture.worker("publication").await;
     fixture.until("progress", "reloaded:publication").await;
     fixture.until("late", "false").await;
     assert_eq!(fixture.read("terminal"), "boot:transfer\n");
     let stop = fixture.signal(libc::SIGTERM);
     fixture.exited(stop, CALL_LIMIT).await;
-    assert_eq!(fixture.read("terminal"), "boot:transfer\nreloaded:publication\n");
+    assert_eq!(
+        fixture.read("terminal"),
+        "boot:transfer\nreloaded:publication\n"
+    );
 }
 
 #[tokio::test]
