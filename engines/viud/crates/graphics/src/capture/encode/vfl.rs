@@ -80,7 +80,8 @@ impl VideoEncoder {
         if encoder != "vfl" {
             return Err("available encoder: vfl".into());
         }
-        Self::start_worker(width, height, fps, path, max_bytes, std::thread::Builder::new(), || {})
+        let builder = std::thread::Builder::new();
+        Self::start_worker(width, height, fps, path, max_bytes, builder, || {})
     }
     fn start_worker(
         width: u32,
@@ -164,8 +165,9 @@ impl VideoEncoder {
             }
             result
         };
-        let join = builder.name("viud-vfl".into()).spawn(write)
-            .map_err(|e| format!("busy: cannot start VFL writer ({e}), retry with a new request_id"))?;
+        let join = builder.name("viud-vfl".into()).spawn(write).map_err(|e| {
+            format!("busy: cannot start VFL writer ({e}), retry with a new request_id")
+        })?;
         Ok(Self {
             tx: Some(tx),
             join: Some(join),
@@ -312,7 +314,8 @@ mod tests {
     fn writer_thread_start_returns_error() {
         let builder = std::thread::Builder::new().stack_size(1 << 60);
         let error = VideoEncoder::start_worker(2, 2, 30, None, None, builder, || {})
-            .err().unwrap();
+            .err()
+            .unwrap();
         assert!(error.contains("VFL writer") && error.contains("retry"));
     }
 
@@ -366,7 +369,8 @@ mod tests {
     #[test]
     fn bounded_queue_reports_dropped_tail_and_never_waits() {
         let (release, blocked) = std::sync::mpsc::channel();
-        let encoder = VideoEncoder::start_worker(2, 2, 30, None, None, std::thread::Builder::new(), move || {
+        let builder = std::thread::Builder::new();
+        let encoder = VideoEncoder::start_worker(2, 2, 30, None, None, builder, move || {
             blocked
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();

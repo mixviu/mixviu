@@ -174,6 +174,12 @@ pub fn take_events() -> Vec<Value> {
     EVENTS.with_borrow_mut(std::mem::take)
 }
 fn refused(error: &str) -> ControlReply {
+    if let Some(message) = error.strip_prefix("busy: ") {
+        return ControlReply::refused(
+            "busy",
+            json!({"message":message,"hint":"Retry comp.record.start with a new request_id"}),
+        );
+    }
     ControlReply::refused("record_failed", json!({"message":error}))
 }
 fn empty_status(state: &str, error: Option<&str>) -> Value {
@@ -1716,8 +1722,12 @@ mod tests {
         let root = std::env::temp_dir().join(recorder::bus::private_token().unwrap());
         std::fs::create_dir(&root).unwrap();
         let session = drain_fixture("interrupted", &root);
-        session.borrow_mut().recording.as_mut().unwrap().finaliser_builder =
-            Some(std::thread::Builder::new().stack_size(1 << 60));
+        session
+            .borrow_mut()
+            .recording
+            .as_mut()
+            .unwrap()
+            .finaliser_builder = Some(std::thread::Builder::new().stack_size(1 << 60));
         CURRENT.set(Some(session.clone()));
         let got = Rc::new(RefCell::new(Value::Null));
         let reply = got.clone();
@@ -1743,6 +1753,18 @@ mod tests {
         assert!(!root.join("interrupted.vfl").exists());
         let next = start_output(&mut lp, start_request(&root.join("next.vfl"), json!({})));
         assert!(!Rc::ptr_eq(&next, &session));
+        let mut s = next.borrow_mut();
+        let mut r = Recording::new(s.id.clone(), s.path.clone(), 2, 2, 30, "vfl".into()).unwrap();
+        r.frame(Some((2, 2, vec![1; 12].into(), 0))).unwrap();
+        s.recording = Some(r);
+        answer_start(&mut s);
+        assert_eq!(s.last_state.get(), "recording");
+        assert!(stop_stream(&mut s, false));
+        while !finish_recording(&mut s) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(root.join("next.vfl/complete.json").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -118,7 +118,8 @@ impl ReencodeJob {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-        let job = Self::start_with_progress(&mut cmd, output, total_us, std::thread::Builder::new())?;
+        let job =
+            Self::start_with_progress(&mut cmd, output, total_us, std::thread::Builder::new())?;
         info!("reencode: started {codec:?} → {}", job.output.display());
         Some(job)
     }
@@ -148,13 +149,19 @@ impl ReencodeJob {
                 }
             }
         };
-        let join = builder.name("viud-progress".into()).spawn(read_progress)
+        let join = builder
+            .name("viud-progress".into())
+            .spawn(read_progress)
             .map_err(|e| warn!("reencode: cannot start progress reader ({e}), use lossless save"))
             .ok()?;
         let mut child = child_spawn::spawn_awaited(cmd)
             .map_err(|e| warn!("reencode: ffmpeg spawn failed: {e}"))
             .ok()?;
-        if !child.stdout.take().is_some_and(|stdout| tx.send(stdout).is_ok()) {
+        if !child
+            .stdout
+            .take()
+            .is_some_and(|stdout| tx.send(stdout).is_ok())
+        {
             let _ = child.kill();
             let _ = child.wait();
             return None;
@@ -256,7 +263,8 @@ pub fn reencode_detached(
     cfr: bool,
     render_node: String,
 ) {
-    start_detached(temp, target, codec, cfr, render_node, std::thread::Builder::new());
+    let builder = std::thread::Builder::new();
+    start_detached(temp, target, codec, cfr, render_node, builder);
 }
 
 fn start_detached(
@@ -287,7 +295,11 @@ fn start_detached(
     };
     if let Err(e) = builder.name("viud-reencode".into()).spawn(encode) {
         let (temp, target) = fallback;
-        warn!("Cannot start re-encode ({e}), saving lossless to {}. If saving fails, recover {}", target.display(), temp.display());
+        warn!(
+            "Cannot start re-encode ({e}), saving lossless to {}. If saving fails, recover {}",
+            target.display(),
+            temp.display()
+        );
         save_fallback(&temp, &target);
     }
 }
@@ -309,7 +321,9 @@ fn detached_thread_start_saves_lossless() {
     let temp = root.join("input");
     let target = root.join("output");
     std::fs::write(&temp, b"original").unwrap();
-    start_detached(temp, target.clone(), OptimizedCodec::H264, false, String::new(), std::thread::Builder::new().stack_size(1 << 60));
+    let builder = std::thread::Builder::new().stack_size(1 << 60);
+    let codec = OptimizedCodec::H264;
+    start_detached(temp, target.clone(), codec, false, String::new(), builder);
     assert_eq!(std::fs::read(target).unwrap(), b"original");
     std::fs::remove_dir_all(root).unwrap();
 }

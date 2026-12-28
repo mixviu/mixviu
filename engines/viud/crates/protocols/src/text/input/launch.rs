@@ -43,7 +43,11 @@ pub fn launch(configured: Option<Ime>) {
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(if log.is_some() { Stdio::piped() } else { Stdio::null() });
+        .stderr(if log.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     let spawned = child_spawn::spawn_detached(&mut cmd);
     let mut child = match spawned {
         Ok(c) => c,
@@ -63,7 +67,9 @@ pub fn launch(configured: Option<Ime>) {
     }
 }
 
-fn start_log(builder: std::thread::Builder) -> Option<std::sync::mpsc::Sender<std::process::ChildStderr>> {
+fn start_log(
+    builder: std::thread::Builder,
+) -> Option<std::sync::mpsc::Sender<std::process::ChildStderr>> {
     let (tx, rx) = std::sync::mpsc::channel::<std::process::ChildStderr>();
     let log = move || {
         let Ok(stderr) = rx.recv() else { return };

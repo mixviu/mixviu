@@ -557,7 +557,9 @@ impl Recording {
             Err(e) => {
                 // Drop closes the writer without waiting on disk. The disconnected
                 // reply lets poll report the recovery paths even for a discard.
-                let message = format!("busy: cannot start recording finaliser ({e}), keep the files at recovery_path");
+                let message = format!(
+                    "busy: cannot start recording finaliser ({e}), keep the files at recovery_path"
+                );
                 self.error = Some(match self.error.take() {
                     Some(previous) => format!("{previous}. {message}"),
                     None => message,
