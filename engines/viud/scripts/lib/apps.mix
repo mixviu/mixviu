@@ -774,7 +774,9 @@ fn open_file_type($path, $st, $user)
   $programs = ["application/x-executable", "text/x-script", "application/x-shellscript", "application/x-sh", "text/x-shellscript", "text/x-python", "application/x-python", "application/x-perl", "text/x-ruby", "application/x-ruby", "text/javascript", "application/javascript", "text/x-lua", "application/x-powershell", "text/x-mix"]
   $desktop = contains($types, "application/x-desktop") or ends_with(lower($path), ".desktop") or re_match($text, "(?m)^\\[Desktop Entry\\]")
   $exec_bit = floor($st.perm / 64) % 2 == 1 or floor($st.perm / 8) % 2 == 1 or $st.perm % 2 == 1
-  $script = $desktop or bytes_starts_with($sample, "#!") or any($types, fn($mime) = contains($programs, $mime))
+  -- The database derives JSON from JavaScript, but JSON is data.
+  $json = contains($types, "application/json") or $type.mime == "application/json5"
+  $script = $desktop or bytes_starts_with($sample, "#!") or (not $json and any($types, fn($mime) = contains($programs, $mime)))
   if not ($script or $exec_bit) then
     return $type.mime == "application/x-zerosize" ? {mime: "text/plain", text: true} : {mime: $type.mime, text: contains($types, "text/plain")}
   end

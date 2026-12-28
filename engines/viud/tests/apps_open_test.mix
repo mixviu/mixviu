@@ -154,8 +154,8 @@ try
   fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
   fixture("data/applications/declared.desktop", "[Desktop Entry]\nType=Application\nName=Declared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\nMimeType=application/x-open-data;\n")
   fixture("data/applications/a-terminal.desktop", "[Desktop Entry]\nType=Application\nName=Terminal file handler\nTerminal=true\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %F\nMimeType=application/x-open-data;\n")
-  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:text/csv:*.csv\n50:application/x-open-data:*.unhandled\n")
-  fixture("data/mime/subclasses", "text/x-shellscript application/x-executable\ntext/csv text/plain\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
+  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:text/csv:*.csv\n50:application/json:*.json\n50:application/geo+json:*.geojson\n50:text/javascript:*.js\n50:application/x-open-data:*.unhandled\n")
+  fixture("data/mime/subclasses", "text/x-shellscript application/x-executable\ntext/csv text/plain\napplication/geo+json application/json\napplication/json application/json5\napplication/json5 text/javascript\ntext/javascript application/typescript\napplication/typescript application/x-executable\ntext/javascript text/plain\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
   fixture("config/mimeapps.list", "[Default Applications]\nx-scheme-handler/mailto=embedded.desktop;\n")
   $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIX")
   $terminal = $a.parse_entry($tmp .. "/data/applications/terminal.desktop", "terminal", "", "MIX")
@@ -295,6 +295,16 @@ try
   fixture("documents/table.csv", "a,b\n1,2\n")
   file_open($tmp .. "/documents/table.csv", "text/csv")
   file_open($tmp .. "/documents/table.csv", "text/csv", "user")
+  -- JSON descends from JavaScript in the MIME database. It is data all the same.
+  fixture("documents/data.json", "{}\n")
+  fixture("documents/map.geojson", "{}\n")
+  fixture("documents/page.js", "x()\n")
+  for $source in [nil, "user"]
+    file_open($tmp .. "/documents/data.json", "application/json", $source)
+    file_open($tmp .. "/documents/map.geojson", "application/geo+json", $source)
+  end
+  file_refusal({path: $tmp .. "/documents/page.js"}, "PROGRAM_REFUSED")
+  file_open($tmp .. "/documents/page.js", "text/plain", "user")
   -- Content decides, whatever the name says.
   fixture("documents/launcher.txt", "# a comment\n[Desktop Entry]\nExec=true\n")
   file_open($tmp .. "/documents/launcher.txt", "text/plain", "user")
