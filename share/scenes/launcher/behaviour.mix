@@ -55,9 +55,10 @@ fn collect()
   $rel = $r.call($REL, "releases.list", {})
   -- releasesd answers one request at a time: during a check or an update the
   -- last good catalogue stands in, so the list never empties under the user.
-  if $rel.ok and type($rel.value) == "list" then $state.catalogue = $rel.value end
+  $good = $rel.ok and type($rel.value) == "list"
+  if $good then $state.catalogue = $rel.value end
   $catalogue = $state.catalogue
-  $note = $rel.ok ? "" : "App catalogue unavailable: releasesd is not answering"
+  $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   for $e in $entries
@@ -88,7 +89,7 @@ fn updatable($tab)
 end
 
 fn update_all_label()
-  if $state.batch != nil then return "Updating " .. $state.batch.n .. " of " .. $state.batch.total end
+  if $state.batch != nil then return $state.batch.tab == $state.tab ? "Updating " .. $state.batch.n .. " of " .. $state.batch.total : "" end
   $n = len(updatable($state.tab))
   return if $n == 0 then "" else "Update all (" .. $n .. ")" end
 end
@@ -97,9 +98,16 @@ fn chip($on)
   return {background: $on ? "panel.selected" : "panel.raised", bold: $on, color: $on ? "panel.selected-foreground" : "panel.foreground"}
 end
 
+-- Browsing lists apps with an update first; both parts keep their recency
+-- order. A search stays by recency alone, because Enter starts its first row.
+fn listed_entries()
+  if $state.query != "" then return $state.entries end
+  return concat(filter($state.entries, fn($e) = $e.update != nil), filter($state.entries, fn($e) = $e.update == nil))
+end
+
 fn model()
   $rows = []
-  for $e in $state.entries
+  for $e in listed_entries()
     if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
@@ -181,10 +189,21 @@ fn check_updates()
   $code = $rc
   $body = $result
   $state.checking = false
-  $clean = $code == 0 and type($body) == "list" and not any($body, fn($row) = starts_with($row.status ?? "", "error:"))
+  -- Every app asked about needs a readable row; anything else retries soon.
+  $clean = $code == 0 and all($payload.apps, fn($app) = release_row($body, $app, "status") != nil and not starts_with(release_row($body, $app, "status").status, "error:"))
   $state.check_due = monotonic() + ($clean ? 21600 : 600)
   schedule()
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
+end
+
+-- The row for $app whose $field is text, or nil: a reply is never trusted to
+-- have the right shape, since a fault here would leave the panel busy.
+fn release_row($body, $app, $field)
+  if type($body) != "list" then return nil end
+  for $row in $body
+    if type($row) == "map" and $row.app == $app and type($row[$field]) == "string" then return $row end
+  end
+  return nil
 end
 
 -- Long releasesd calls (install, update) answer when done; progress arrives
@@ -203,16 +222,17 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   send $REL $command body=json_encode($payload) timeout=1800
   $code = $rc
   $body = $result
-  -- releases.update answers rc 0 with a row per app; a failure is in its row.
-  if $op == "update" and $code == 0 and type($body) == "list" then
-    $bad = filter($body, fn($row) = $row.app == $app and $row.action == "failed")
-    if len($bad) > 0 then
-      $code = 15
-      $body = {message: $bad[0].error}
-    end
-  end
   $state.busy = ""
   $state.phase = ""
+  -- releases.update answers rc 0 with a row per app, and the row says whether
+  -- it worked. No row for this app is a failure too.
+  if $op == "update" and $code == 0 then
+    $row = release_row($body, $app, "action")
+    if $row == nil or not contains(["installed", "already current"], $row.action) then
+      $code = 15
+      $body = {message: $row == nil ? "releasesd sent no result for it" : to_string($row.error ?? $row.action)}
+    end
+  end
   $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
   $state.errors[$app] = $code == 0 ? nil : $state.result
   schedule()
@@ -243,7 +263,7 @@ fn update_all($tab)
   $n = 0
   for $item in $todo
     $n = $n + 1
-    $state.batch = {n: $n, total: len($todo)}
+    $state.batch = {n: $n, total: len($todo), tab: $tab}
     $out = releases_op("update", $item.app, nil, true)
     if not $out.ok then push($failed, $item.title) end
   end
