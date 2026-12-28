@@ -10491,7 +10491,7 @@ pub(crate) mod tests {
 
     #[test]
     fn secret_caller_cannot_forge_or_omit_registered_from() {
-        for caller in ["mcp-123-1234", "mcp-s-example-1234", "portald"] {
+        for caller in ["mcp-123-1234", "mcp-s-example-1234", "portald-secrets"] {
             for claimed in [None, Some("other")] {
                 let mut msg = BusMessage::new()
                     .with_header("to", "secret")

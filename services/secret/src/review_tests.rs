@@ -577,7 +577,7 @@ fn open_store_refuses_unprivileged_reset_and_hides_agent_labels() {
     let id = create(&mut s.store);
     let before = fs::read(root.join("collection/login.mx")).unwrap();
     let key = fs::read(root.join("keys/login.key")).unwrap();
-    for name in ["app", "mcp-123-abcd", "portald"] {
+    for name in ["app", "mcp-123-abcd", "portald", "portald-secrets"] {
         assert_eq!(
             s.handle(&local(name), "secret.reset", &json!({})).1["error"],
             "forbidden"

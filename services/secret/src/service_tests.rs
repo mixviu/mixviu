@@ -173,7 +173,9 @@ fn reject_origin_principal_missing_from_agents_and_false_delegation() {
     let delegated = json!({"on_behalf_of":{"sender":":1.23","app":"sentinel-app"}});
     assert_eq!(s.handle(&app, "secret.props.get", &delegated).0, 10);
     assert_eq!(s.handle(&app, "secret.reset", &json!({})).0, 10);
-    let mut portal = local("portald");
+    let (_, reply) = s.handle(&local("portald"), "secret.props.get", &delegated);
+    assert_eq!(reply["error"], "forbidden");
+    let mut portal = local("portald-secrets");
     assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 0);
     portal.principal.as_mut().unwrap().connection = [3; 16];
     assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 0);
@@ -385,7 +387,7 @@ async fn verified_bus_key_file_end_to_end() {
     let request = json!({"ids":[id]}).to_string();
     for headers in [
         std::collections::BTreeMap::new(),
-        std::collections::BTreeMap::from([("from".into(), "portald".into())]),
+        std::collections::BTreeMap::from([("from".into(), "portald-secrets".into())]),
     ] {
         let (rc, answer, _) = agent
             .client()
@@ -397,7 +399,7 @@ async fn verified_bus_key_file_end_to_end() {
     }
     agent.client().close().await;
     let UnixConnectOutcome::VerifiedUnix(portal) =
-        NodedClient::connect_unix("portald", &broker.url, &broker.options(), None)
+        NodedClient::connect_unix("portald-secrets", &broker.url, &broker.options(), None)
             .await
             .unwrap()
     else {
@@ -416,7 +418,7 @@ async fn verified_bus_key_file_end_to_end() {
         .unwrap();
     let row = &history["rows"][0]["data"];
     assert_eq!(row["on_behalf_of"]["sender"], ":1.42");
-    assert_eq!(row["principal"]["from"], "portald");
+    assert_eq!(row["principal"]["from"], "portald-secrets");
     assert_eq!(row["principal"]["uid"], disk::uid());
     assert!(row["principal"]["pid"].is_number());
     assert!(row["principal"]["connection_id"].is_string());

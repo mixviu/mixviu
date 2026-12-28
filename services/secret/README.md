@@ -1,6 +1,6 @@
 # secret
 
-The optional user unit `secret@.service` runs `mixd run secret`. It is disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
+The optional system unit `secret@.service` runs `mixd run secret` as the desk user. The installer renders `User=mix` for that account. The session environment file is required so the service uses the session's store and key paths. The unit stays disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
 
 ## What is protected
 
@@ -35,7 +35,7 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 
 Only `prefs` may call `secret.reset`. It moves the collection and any key aside as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. After an interrupted reset, first use reuses a valid key left at `login.key`.
 
-Only a verified local caller registered as `portald` can supply top-level `on_behalf_of`, including after a restart. The numeric D-Bus unique name in `sender` is audit information and grants no authority. Free-form app hints are ignored. Prompts belong to the connection and delegated sender that requested them. Each such caller can have eight open, with a service limit of 128. Disconnect dismissals are published after reconnection.
+Only a verified local caller registered as `portald-secrets` can supply top-level `on_behalf_of`, including after a restart. Delegation from `portald` is refused. The numeric D-Bus unique name in `sender` is audit information and grants no authority. Free-form app hints are ignored. Prompts belong to the connection and delegated sender that requested them. Each such caller can have eight open, with a service limit of 128. Disconnect dismissals are published after reconnection.
 
 Follow `secret.props.changed` for state snapshots, `secret.changed` for kind and IDs, and `secret.prompt.done` for prompt, dismissed and unlocked. Only this service can publish those topics. A full publisher queue drops events and retains the newest pending props. Refresh with `props.get` after a gap.
 

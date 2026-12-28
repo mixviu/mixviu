@@ -47,7 +47,7 @@ impl Caller<'_> {
         let Some(delegation) = body.get("on_behalf_of") else {
             return Ok(None);
         };
-        if self.from != "portald" {
+        if self.from != "portald-secrets" {
             return Err(Error::Forbidden);
         }
         // A D-Bus unique sender is the audit identity. Never pass arbitrary

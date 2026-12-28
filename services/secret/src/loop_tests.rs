@@ -137,14 +137,14 @@ async fn prompt_limits_and_disconnect_dismissals_after_reconnect() {
         for _ in 0..8 {
             assert_eq!(
                 service
-                    .handle(&local("portald"), "secret.unlock", &request)
+                    .handle(&local("portald-secrets"), "secret.unlock", &request)
                     .0,
                 0
             );
         }
         assert_eq!(
             service
-                .handle(&local("portald"), "secret.unlock", &request)
+                .handle(&local("portald-secrets"), "secret.unlock", &request)
                 .1["error"],
             "busy"
         );

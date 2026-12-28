@@ -79,6 +79,23 @@ pub fn create(s: &mut Store) -> String {
         .into()
 }
 #[test]
+fn system_unit_requires_desk_user_session_paths_and_unlimited_retries() {
+    let unit = include_str!("../units/secret@.service");
+    let (dependencies, service) = unit.split_once("[Service]").unwrap();
+    assert!(dependencies.lines().any(|l| l == "StartLimitIntervalSec=0"));
+    for directive in [
+        "User=mix",
+        "EnvironmentFile=@{etc}/session/%i.env",
+        "Restart=on-failure",
+        "RestartSec=1",
+        "RestartSteps=5",
+        "RestartMaxDelaySec=15",
+    ] {
+        assert!(service.lines().any(|l| l == directive), "{directive}");
+    }
+}
+
+#[test]
 fn first_use_restart_lock_and_missing_key() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
