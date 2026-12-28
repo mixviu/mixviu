@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod layout;
+mod links;
 mod osd;
 #[cfg(test)]
 mod startup_tests;
@@ -2134,6 +2135,7 @@ impl Host {
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
+        links::install(ui.ctx(), &self.bus);
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
@@ -2221,7 +2223,19 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
-            error_line(ui, &self.error);
+            let link_notice = links::notice(ui.ctx());
+            if !link_notice.is_empty() && !self.error.is_empty() {
+                error_line(ui, &format!("{link_notice}\n{}", self.error));
+            } else {
+                error_line(
+                    ui,
+                    if link_notice.is_empty() {
+                        &self.error
+                    } else {
+                        link_notice
+                    },
+                );
+            }
             let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());

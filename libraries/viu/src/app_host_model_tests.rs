@@ -30,6 +30,21 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
         &mut || host.bus.client().is_some() && apps.client().is_some(),
         "Bus endpoints did not register",
     );
+    let next_open = |url: &str| {
+        let mut request = None;
+        wait(
+            &mut || {
+                request = apps.requests.try_recv().ok();
+                request.is_some()
+            },
+            "The host did not send apps.open",
+        );
+        let request = request.unwrap();
+        assert_eq!(request.command, "apps.open");
+        assert_eq!(request.from, "link-test");
+        assert_eq!(request.args, json!({"uri": url}));
+        request
+    };
 
     const URL: &str = "https://example.invalid/document?value=private";
     const REFUSAL: &str = "No app is set up to open web links.";
@@ -78,20 +93,9 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     )
     .drop_without_applying_deltas();
     let clicked = frame(vec![click(false)], false, &[]);
-    let mut request = None;
-    wait(
-        &mut || {
-            request = apps.requests.try_recv().ok();
-            request.is_some()
-        },
-        "Markdown click did not send apps.open",
-    );
+    let request = next_open(URL);
     assert!(clicked.platform_output.commands.is_empty());
     clicked.drop_without_applying_deltas();
-    let request = request.unwrap();
-    assert_eq!(request.command, "apps.open");
-    assert_eq!(request.from, "link-test");
-    assert_eq!(request.args, json!({"uri": URL}));
     request
         .reply
         .send((14, json!({"error": "not_found", "message": URL})))
@@ -102,14 +106,14 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
             matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains(needle))
         })
     };
+    let check_notice = |output: egui::FullOutput, message: &str| {
+        let visible = contains(&output, message);
+        assert!(!contains(&output, URL));
+        output.drop_without_applying_deltas();
+        visible
+    };
     wait(
-        &mut || {
-            let output = frame(vec![], false, &[]);
-            let visible = contains(&output, REFUSAL);
-            assert!(!contains(&output, URL));
-            output.drop_without_applying_deltas();
-            visible
-        },
+        &mut || check_notice(frame(vec![], false, &[]), REFUSAL),
         "refusal did not reach the window",
     );
     let blocked = frame(
@@ -122,6 +126,22 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     let hidden = frame(vec![], true, &[]);
     assert!(hidden.platform_output.commands.is_empty());
     hidden.drop_without_applying_deltas();
+
+    // Use a different URI so a delayed duplicate of the click or a request
+    // from either intervening frame fails the next request's assertion.
+    let unanswered = "https://example.invalid/unanswered";
+    frame(vec![], false, &[unanswered]).drop_without_applying_deltas();
+    let held_reply = next_open(unanswered).reply;
+    wait(
+        &mut || {
+            check_notice(
+                frame(vec![], false, &[]),
+                "The app service did not answer.",
+            )
+        },
+        "missing reply did not reach the window",
+    );
+    drop(held_reply);
     assert!(apps.requests.try_recv().is_err());
 }
 
