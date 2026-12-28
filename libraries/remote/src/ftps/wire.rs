@@ -266,7 +266,8 @@ impl Wire {
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         Self::flush(&self.tcp, tls, step, &mut false)?;
-                        Self::receive(&self.tcp, tls, step).map_err(HandshakeError::into_provider)?;
+                        Self::receive(&self.tcp, tls, step)
+                            .map_err(HandshakeError::into_provider)?;
                     }
                     Err(_) => return Err(ProviderError::Io),
                 }

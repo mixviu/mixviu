@@ -230,7 +230,10 @@ fn explicit_ftps_against_proftpd() {
     let work = tempfile::tempdir().unwrap();
     let result = std::panic::catch_unwind(|| exercise(&program, work.path()));
     if let Err(panic) = result {
-        eprintln!("ProFTPD TLS log:\n{}", fs::read_to_string(work.path().join("tls.log")).unwrap_or_default());
+        eprintln!(
+            "ProFTPD TLS log:\n{}",
+            fs::read_to_string(work.path().join("tls.log")).unwrap_or_default()
+        );
         std::panic::resume_unwind(panic);
     }
 }
@@ -332,7 +335,9 @@ fn exercise(program: &Path, work: &Path) {
     let second = path("second.part");
     for destination in [&staged, &second] {
         let mut upload = CONTENT;
-        let completed = session.write_temporary(destination, &mut upload, &step()).unwrap();
+        let completed = session
+            .write_temporary(destination, &mut upload, &step())
+            .unwrap();
         assert_eq!(completed.confirmed_size, CONTENT.len() as u64);
     }
     for (extent, expected) in [

@@ -165,7 +165,9 @@ impl PendingConnect for Pending {
             self.version,
         )?;
         let mut control = Control::open(&endpoint.host, endpoint.port, tls, step)?;
-        control.handshake(step).map_err(HandshakeError::into_provider)?;
+        control
+            .handshake(step)
+            .map_err(HandshakeError::into_provider)?;
         identity.trust = Some(TrustBinding::CertificatePin(self.pin));
         login(control, identity, credentials, step)
     }

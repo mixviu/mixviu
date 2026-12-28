@@ -924,7 +924,12 @@ fn main() -> io::Result<()> {
     let alternate = if changed_control {
         Some(tls_config(&work, "changed", None, false)?)
     } else if reject_both_versions {
-        Some(tls_config(&work, certificate, Some(&rustls::version::TLS12), false)?)
+        Some(tls_config(
+            &work,
+            certificate,
+            Some(&rustls::version::TLS12),
+            false,
+        )?)
     } else if let Some(version) = bad_handshake {
         Some(tls_config(&work, certificate, Some(version), true)?)
     } else {
@@ -961,11 +966,12 @@ fn main() -> io::Result<()> {
     fs::rename(ready_tmp, ready)?;
     // The TLS 1.3 signature fixture allows one valid probe, after the
     // initial TLS 1.2 attempt has received a version alert.
-    let switch_after = if bad_handshake.is_some_and(|version| std::ptr::eq(version, &rustls::version::TLS13)) {
-        2
-    } else {
-        1
-    };
+    let switch_after =
+        if bad_handshake.is_some_and(|version| std::ptr::eq(version, &rustls::version::TLS13)) {
+            2
+        } else {
+            1
+        };
     for (index, connection) in listener.incoming().enumerate() {
         let tcp = connection?;
         let fixture = fixture.clone();

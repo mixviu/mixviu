@@ -20,10 +20,12 @@ The provider offers TLS 1.2 first, which can resume the same session repeatedly.
 It retries the control handshake once with TLS 1.3 only on a protocol-version
 alert. All data handshakes retain the version selected for that control session.
 
-PR 4a needs the opt-in client test in `tools/remote-ftps/tests/proftpd.rs` run
-against ProFTPD with its default data session reuse requirement. The coordinator
-provides the absolute binary path in `REMOTE_FTPS_PROFTPD`. With the variable
-unset, the test prints a skip and passes.
+The opt-in client test passed against ProFTPD 1.3.9g with default data session
+reuse. It completed at least six data transfers on one control session, including
+listing, confirmed uploads, a full download and offset reads. The test takes an
+absolute binary path in `REMOTE_FTPS_PROFTPD`, runs as an ordinary user and
+prints the private daemon's TLS log on failure. With the variable unset, it
+prints a skip and passes.
 
 ## Queue PR ProFTPD runs
 
