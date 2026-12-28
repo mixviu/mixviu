@@ -103,7 +103,8 @@ A line is marked read when the turn that took it is over.
 - `agentmail.start {address}`, `agentmail.bind {address, session}`
 - `agentmail.pause {address?}`: lines wait, and the agent can't send. Without an
   address, all of them.
-- `agentmail.resume {address}`: what is unread is offered again.
+- `agentmail.resume {address}`: what is unread is offered again. After a turn that failed that is all
+  of its chat since then, also lines the agent has answered in the meantime.
 - `agentmail.status`, and `agentmail.history {address?, limit?}` for 30 days. The
   history holds what happened and when, never a line's text.
 
