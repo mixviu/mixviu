@@ -461,8 +461,8 @@ pub(crate) async fn run(
                             // noded that sends `reregistered` says itself which
                             // names registered again, so a new target need not
                             // read the registry.
-                            if registered && !gap {
-                                noticed = again.is_some();
+                            if registered || gap {
+                                noticed = !gap && again.is_some();
                             }
                             // With the field, no gap and no read owed, the
                             // roster is the notice's `new` and noded is asked
@@ -471,7 +471,7 @@ pub(crate) async fn run(
                             // comp itself remembers, never the notice's `old`. A
                             // gap, an older noded, a read already owed, the first
                             // read and a reconnect read as before. `incarnations`
-                            // stays as the last read left it, so the next full
+                            // only loses the names that left, so the next full
                             // read still sees a restart the notice named.
                             let applied = (!gap && !registry_dirty && registered)
                                 .then_some(again)
@@ -488,6 +488,9 @@ pub(crate) async fn run(
                                 }
                                 services = names;
                                 bars_dirty.retain(|name| services.contains(name));
+                                // A full read must find a target that left new,
+                                // or it would not read its bar again.
+                                incarnations.retain(|name, _| services.contains(name));
                             } else if registered || gap {
                                 registry_dirty = true;
                                 registry_retry = None;
