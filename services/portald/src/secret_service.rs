@@ -351,14 +351,11 @@ impl Face {
         } else {
             let mut gone = sender.gone.subscribe();
             let mut stalled = self.stalled.subscribe();
-            if *stalled.borrow_and_update() {
-                return Err(Error::Stalled);
-            }
             tokio::select! {
                 biased;
                 _ = stopping.wait_for(|value| *value) => return Err(Error::unavailable()),
                 _ = gone.wait_for(|value| *value) => return Err(Error::unavailable()),
-                _ = stalled.changed() => return Err(Error::Stalled),
+                _ = stalled.wait_for(|value| *value) => return Err(Error::Stalled),
                 slots = async {
                     // The departure may predate registration of this queue.
                     self.ready(who, conn).await?;

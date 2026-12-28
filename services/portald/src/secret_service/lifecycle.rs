@@ -249,18 +249,12 @@ async fn refresh(
                     old != state || last.checked_add(1) != Some(generation)
                 })
             {
-                let paths: Paths = face
-                    .objects
-                    .lock()
-                    .await
-                    .items
-                    .iter()
-                    .map(|id| item_path(id))
-                    .collect();
-                for path in paths {
+                let objects = face.objects.lock().await;
+                for id in &objects.items {
+                    item_signal(conn, "ItemChanged", id).await?;
                     changed(
                         conn,
-                        path.as_str(),
+                        item_path(id).as_str(),
                         ITEM,
                         &["Label", "Attributes", "Locked", "Created", "Modified"],
                     )

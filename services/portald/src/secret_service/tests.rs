@@ -745,6 +745,25 @@ async fn queued_calls_wait_for_capacity_and_wake_on_stall_departure_and_stop() {
 }
 
 #[tokio::test]
+async fn a_queued_call_keeps_waiting_after_the_stall_clears() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let who = f.client.unique_name().unwrap().as_str();
+    let mut slots = Vec::new();
+    for _ in 0..CALLS_PER_SENDER {
+        slots.push(f.face.call_slot(who, &f.server).await.unwrap());
+    }
+    let mut wait = Box::pin(f.face.call_slot(who, &f.server));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    f.face.mark_stalled();
+    f.face.stalled.send_replace(false);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    slots.pop();
+    timeout(TIMEOUT, wait).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn mutations_have_a_fifteen_second_rpc_limit_and_twenty_second_reply_limit() {
     let Some(mut f) = Fixture::new().await else {
         return;
@@ -880,6 +899,8 @@ async fn comparison_announces_a_served_item_and_changed_announces_an_unknown_ite
         .await;
     for stream in [&mut left, &mut right] {
         item_event(stream, "ItemCreated", B).await;
+        item_event(stream, "ItemChanged", A).await;
+        item_event(stream, "ItemChanged", B).await;
     }
 
     // A late live create and a subsequent comparison must agree it was sent.
@@ -908,8 +929,8 @@ async fn failed_live_create_compares_again_and_sends_only_the_missing_alias() {
     f.start_with_item().await;
     let login = proxy(&f.client, LOGIN.to_owned(), COLLECTION).await;
     let default = proxy(&f.client, DEFAULT.to_owned(), COLLECTION).await;
-    let mut left = login.receive_all_signals().await.unwrap();
-    let mut right = default.receive_all_signals().await.unwrap();
+    let mut left = login.receive_signal("ItemCreated").await.unwrap();
+    let mut right = default.receive_signal("ItemCreated").await.unwrap();
     let (entered, release) = f.pause(DEFAULT);
     f.publish("secret.changed", json!({"kind":"created","ids":[B]}))
         .await;
@@ -1186,11 +1207,15 @@ async fn blocked_comparison_leaves_prompt_deadlines_and_departures_live() {
 }
 
 #[tokio::test]
-async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
+async fn a_delivery_gap_cancels_the_pending_prompt_and_signals_item_changed_on_both_aliases() {
     let Some(mut f) = Fixture::with_loop(true).await else {
         return;
     };
     f.start_with_item().await;
+    let login = proxy(&f.client, LOGIN.to_owned(), COLLECTION).await;
+    let default = proxy(&f.client, DEFAULT.to_owned(), COLLECTION).await;
+    let mut left = login.receive_signal("ItemChanged").await.unwrap();
+    let mut right = default.receive_signal("ItemChanged").await.unwrap();
     let unlock = tokio::spawn(unlock(f.service().await));
     let cmd = f.request("secret.unlock").await;
     f.answer(&cmd, json!({"prompt":A})).await;
@@ -1222,8 +1247,16 @@ async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
     f.publish("secret.prompt.done", json!({"prompt":A,"dismissed":true}))
         .await;
     completed_once(&mut signals).await;
-    while let Ok(cmd) = f.requests.try_recv() {
-        assert_eq!(cmd.command, "secret.search");
-        f.answer(&cmd, json!({"unlocked":[A],"locked":[]})).await;
+    for stream in [&mut left, &mut right] {
+        let event = item_event(stream, "ItemChanged", A);
+        tokio::pin!(event);
+        loop {
+            tokio::select! {
+                () = &mut event => break,
+                cmd = f.request("secret.search") => {
+                    f.answer(&cmd, json!({"unlocked":[A],"locked":[]})).await;
+                }
+            }
+        }
     }
 }

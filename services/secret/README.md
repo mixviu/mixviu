@@ -20,7 +20,7 @@ check and reports `broker_unit_binding: false`, even inside a system unit.
 
 The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
-Fresh desk installs create `<Etc>/secret-key` as `mix:mix` with mode `0700`; the packaged tmpfiles template provides the same rule.
+On fresh and upgraded desks, the unit runs tmpfiles before startup to create a missing `<Etc>/secret-key` as `mix:mix` with mode `0700`, and the store reports any resulting fault itself.
 
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
 
