@@ -10,23 +10,24 @@ fn exercise($tmp, $test, $env)
         write_file($tmp .. "/" .. $name,read_file($name))
     end
     $peer = "services/maild/src/jmap/chat/groups/peer.rs"
-    fn probe($file,$start,$end)
+    fn probe($file,$marker,$end)
         $source = read_file($file)
-        $offset = index_of($source,$start)
+        $offset = index_of($source,$marker)
+        $prefix = split(slice($source,0,$offset),"#[cfg(test)]")
         $tail = slice($source,$offset)
-        return slice($tail,0,index_of($tail,$end))
+        return "#[cfg(test)]" .. $prefix[len($prefix)-1] .. slice($tail,0,index_of($tail,$end))
     end
     fn splice($tmp,$file,$anchor,$insert)
         $path = $tmp .. "/" .. $file
         write_file($path,replace(read_file($path),$anchor,$insert .. $anchor))
     end
     splice($tmp,$peer,"let client = self.bus.client();",
-        probe($peer,"#[cfg(test)]\n                if std::env::var_os(\"MAILD_TEST_ROOT\")","let client = self.bus.client();"))
+        probe($peer,"join(\"identity-unreadable\")","let client = self.bus.client();"))
     splice($tmp,$peer,"if command == \"maild.peer.person\" {",
-        probe($peer,"#[cfg(test)]\n        let answer = if command == \"maild.peer.line\"","if command == \"maild.peer.person\" {"))
+        probe($peer,"join(\"line-reply\")","if command == \"maild.peer.person\" {"))
     $send = "services/maild/src/jmap/chat/groups/peer/send.rs"
     splice($tmp,$send,"let target = format!(\"maild.{node}\");",
-        probe($send,"#[cfg(test)]\n            if let Some(root)","let rule = self.rule();"))
+        probe($send,"join(\"trace-calls\")","let rule = self.rule();"))
     $file = $tmp .. "/services/maild/src/props/chat_neighbours.rs"
     $anchor = "let result = match self.store.get(&RecordKey::singleton(name())).await"
     $start = "let result = if std::env::var_os(\"MAILD_TEST_ROOT\").is_some_and(|root| std::path::Path::new(&root).join(\"settings-unreadable\").exists()) { Err(anyhow::anyhow!(\"fixture read error\")) } else { match self.store.get(&RecordKey::singleton(name())).await"

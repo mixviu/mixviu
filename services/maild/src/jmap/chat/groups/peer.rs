@@ -239,11 +239,19 @@ impl Session {
                 _ => "",
             };
             let node = node.to_owned();
-            let command = command.to_owned();
+            let command = match command.as_str() {
+                "maild.peer.person" => "maild.peer.person",
+                "maild.peer.line" => "maild.peer.line",
+                "maild.peer.hello" => "maild.peer.hello",
+                "maild.peer.withdraw" => "maild.peer.withdraw",
+                "maild.nodes" => "maild.nodes",
+                "maild.history" => "maild.history",
+                _ => "maild.peer.unknown",
+            };
             let reason = answer["error"].as_str().or(answer["to"][0]["reason"].as_str())
                 .unwrap_or("invalid").to_owned();
             let home = self.home.clone();
-            let _ = tokio::task::spawn_blocking(move || home.history(&node, &command, &reason)).await;
+            let _ = tokio::task::spawn_blocking(move || home.history(&node, command, &reason)).await;
         }
         crate::blob_lane::bounded_response(self.bus.client().respond(
             cmd.command(),
@@ -254,6 +262,17 @@ impl Session {
     }
 
     async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
+        if matches!(cmd.command().command.as_str(), "maild.peer.line" | "maild.peer.person")
+            && let Caller::Remote(peer) = cmd.caller()
+        {
+            let now = now_ms();
+            let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
+            calls.retain(|_, (start, _)| *start > now - 60_000);
+            if calls.len() >= 1024 && !calls.contains_key(&peer.node) { return Err("rate"); }
+            let (_, used) = calls.entry(peer.node.clone()).or_insert((now, 0));
+            if *used >= 600 { return Err("rate"); }
+            *used += 1;
+        }
         let rule = self.home.rule();
         if rule.unreadable {
             return Err("later");
@@ -284,14 +303,6 @@ impl Session {
             || peer.kind != Some(RemoteKind::Intent)
         {
             return Err("allow");
-        }
-        if matches!(cmd.command().command.as_str(), "maild.peer.line" | "maild.peer.person") {
-            let now = now_ms();
-            let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
-            calls.retain(|node, (start, _)| *start > now - 60_000 && rule.neighbours.contains(node));
-            let (_, used) = calls.entry(peer.node.clone()).or_insert((now, 0));
-            if *used >= 600 { return Err("rate"); }
-            *used += 1;
         }
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
         if body["v"] != 1 || body["kind"] != "pair" {
