@@ -269,15 +269,27 @@ impl Home {
         )?;
         let slot = reserve(&self.db, account, now)?;
         checkpoint("checked");
-        let filed=self.store.file_line(account,sender.quota,&chat,&line,&message,&[],true,|db,seq|{
-            stamp.write(db,&chat.id,seq,account)?;
-            enqueue(db,&chat.id,seq,&to)?;
-            db.execute("INSERT INTO mail_chat_attempts(chat_id,seq,member_key,reason)
+        let filed = self.store.file_line(
+            account,
+            sender.quota,
+            &chat,
+            &line,
+            &message,
+            &[],
+            true,
+            |db, seq| {
+                stamp.write(db, &chat.id, seq, account)?;
+                enqueue(db, &chat.id, seq, &to)?;
+                db.execute(
+                    "INSERT INTO mail_chat_attempts(chat_id,seq,member_key,reason)
                 SELECT chat_id,seq,member_key,CASE state WHEN 'dropped' THEN 'queueFull' ELSE ?3 END
                 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",
-                params![chat.id,seq,if away {"away"} else {"queued"}]).map_err(sql)?;
-            Ok(())
-        });
+                    params![chat.id, seq, if away { "away" } else { "queued" }],
+                )
+                .map_err(sql)?;
+                Ok(())
+            },
+        );
         if let Err(e) = filed {
             self.conn()?.execute(
                 "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
