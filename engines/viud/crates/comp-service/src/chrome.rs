@@ -1283,6 +1283,25 @@ mod tests {
         desk.assert_calls(1, 1);
         assert_eq!(late.count("late-app.ui.titlebar.form"), 1);
     }
+    #[tokio::test]
+    async fn notice_field_restart_is_seen_again_by_the_next_full_read() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // The target registered again: a new registration at the broker, and
+        // a notice that lists it.
+        desk.app.client.shutdown().await;
+        desk.app = idle_bus::Service::start(&desk.broker, "example-app").await;
+        desk.notice(&DESK, &["example-app"]).await;
+        desk.app.wait("example-app.ui.titlebar.form", 1).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1);
+        // A gap reads the registry, and the new registration is seen there
+        // too: the bar is read once more, never missed.
+        desk.hints.send(hint(json!({"gap":true}), false)).await.unwrap();
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2);
+    }
 
     #[test]
     fn titlebar_routes_keep_application_viewport_contracts() {
