@@ -211,13 +211,14 @@ fn model($state)
     else "" end
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
-  $reason=if not $has_pane or $p.available or not $p.loaded then "" else $why end
+  -- The details come before the page. A chat between two needs no more to know why it can’t be reached.
+  $reason=if not $has_pane or $p.available or (not $p.loaded and ($p.meta==nil or $p.group)) then "" else $why end
   if ($p.group and $p.loaded and not $p.available) or $p.gone==true then $reason=$why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
-  -- What came of a Discard is said nowhere else.
-  if $reason!="" and contains(["The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
+  -- What came of a Discard, or of the page, is said nowhere else.
+  if $reason!="" and $p.gone!=true and contains(["Couldn’t load the chat.","The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
   $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim(($p.note ?? "").." "..$reasons.note($p)) end
   if $people then
     $notice=$p.people_note ?? ""

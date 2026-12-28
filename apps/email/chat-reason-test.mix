@@ -117,7 +117,9 @@ $sentence="beta doesn’t accept chat from this desk. Its operator has to allow 
 open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed"))])
 check("the sentence",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
 event(line(2))
-check("it stays while another line waits",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
+check("one has arrived, so it goes",$scene.model($s).show_notice,false)
+event(line(3,"waiting",why("notAllowed")))
+check("refused again after that",$scene.model($s).notice.initial,$sentence)
 event(line(3))
 check("it goes",$scene.model($s).show_notice,false)
 -- maild tries only the oldest waiting line, and shows the later ones with its reason.
@@ -200,6 +202,26 @@ answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",r
 answer({chatId:"c",lines:[line(1),line(2,"failed",why("gone"))],lastSeq:2,more:false})
 check("it has failed since",[$scene.model($s).notice.initial,title("line-2")],
   ["You can’t reach this person by chat.","You · Not sent: this person can’t be reached any more"])
+-- The first one arrives: the next has not been tried yet, so nobody knows why it would wait.
+for $news in [line(2),line(2,"failed",why("gone"))]
+  open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed"))])
+  event($news)
+  check("the first is "..$news.state,[title("line-3"),$scene.model($s).show_notice],["You · Waiting",false])
+  event(line(3,"waiting",why("away")))
+  check("and then the next is tried",title("line-3"),"You · Waiting: beta is away")
+end
+-- A later one that goes changes nothing for the others.
+open_chat([line(1),line(2,"waiting",why("away")),line(3,"waiting",why("away")),line(4,"waiting",why("away"))])
+event(line(3,"failed",why("tooLarge")))
+check("a later one fails",[title("line-2"),title("line-4")],["You · Waiting: beta is away","You · Waiting: beta is away"])
+-- The details know why before the page is there, and also when it can’t be loaded.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+check("nothing is known yet",$scene.model($s).show_notice,false)
+answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+check("before the page",[$scene.model($s).notice.initial,$scene.model($s).show_blocked],["beta is away. Try again later or write an email.",false])
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("without the page",$scene.model($s).notice.initial,"Couldn’t load the chat. beta is away. Try again later or write an email.")
 -- A Discard brings new details as well.
 open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting")])
 go({kind:"discard"})
