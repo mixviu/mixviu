@@ -98,15 +98,22 @@ impl Home {
         if !self.rule().neighbours.contains(node) {
             return;
         }
+        let since = self.conn().ok().and_then(|db| db.query_row(
+            "SELECT away_since FROM chat_nodes WHERE node=?1", [node], |r| r.get::<_, Option<i64>>(0),
+        ).optional().ok().flatten().flatten());
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
         let clock = clocks.entry(node.into()).or_default();
         if clock.timer.is_some() {
             return;
         }
         let now = now_ms();
-        let since = clock.since.get_or_insert(now);
+        let since = clock.since.get_or_insert(since.unwrap_or(now));
         let cap = if now - *since >= 86_400_000 { 3600 } else { 300 };
-        let delay = (clock.delay * 2).clamp(1, cap);
+        let delay = if clock.delay == 0 && cap == 3600 {
+            cap
+        } else {
+            (clock.delay * 2).clamp(1, cap)
+        };
         clock.delay = delay;
         clock.due = now + (delay as i64) * 1000;
         let cancel = Arc::new(Notify::new());
