@@ -57,6 +57,10 @@ indexd = { path = "../../services/indexd", optional = true }
 mimalloc.workspace = true
 
 [dev-dependencies]
+bus = { workspace = true, features = ["native"] }
+libc.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
 serde_json.workspace = true
 media-frame = { path = "../../libraries/media/frame" }
 paths = { path = "../../libraries/paths" }

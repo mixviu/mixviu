@@ -6481,10 +6481,12 @@ name = "mixd"
 version = "0.1.2"
 dependencies = [
  "blobd",
+ "bus",
  "dnsd",
  "editd",
  "hostd",
  "indexd",
+ "libc",
  "maild",
  "media-frame",
  "media-vfl",
@@ -6497,6 +6499,8 @@ dependencies = [
  "secret",
  "serde_json",
  "settingsd",
+ "tempfile",
+ "tokio",
  "webd",
 ]
 
