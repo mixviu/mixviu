@@ -463,7 +463,9 @@ pub fn emit() {
             println!("cargo:rerun-if-changed={c}/{}", reff.trim());
         }
     }
-    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    if stamped {
+        println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    }
 }
 
 /// Cargo's `PROFILE` is `debug` for the dev and test profiles and those that
