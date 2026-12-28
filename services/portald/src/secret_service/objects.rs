@@ -247,7 +247,10 @@ impl Face {
         objects.cipher(who, path)?;
         #[cfg(test)]
         self.checkpoint("session closing").await;
-        conn.object_server().remove::<interfaces::SessionObject, _>(path).await.map_err(internal)?;
+        match conn.object_server().remove::<interfaces::SessionObject, _>(path).await {
+            Ok(_) | Err(zbus::Error::InterfaceNotFound) => {}
+            Err(error) => return Err(internal(error)),
+        }
         objects.sessions.remove(path);
         Ok(())
     }

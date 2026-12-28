@@ -27,6 +27,7 @@ struct Fixture {
     face: Arc<Face>,
     server: Connection,
     client: Connection,
+    address: String,
     store: Arc<SupervisedClient>,
     requests: mpsc::UnboundedReceiver<IncomingCommand>,
     listener: JoinHandle<()>,
@@ -95,7 +96,7 @@ impl Fixture {
             face.owned.store(true, Ordering::Release);
             None
         };
-        Some(Self { face, server, client, store, requests, listener, lifecycle, _broker: broker, _daemon: daemon })
+        Some(Self { face, server, client, address: address.to_owned(), store, requests, listener, lifecycle, _broker: broker, _daemon: daemon })
     }
 
     fn pause(&self, step: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<bool>) {
@@ -120,7 +121,7 @@ impl Fixture {
     }
 
     async fn open(&self) -> OwnedObjectPath {
-        open(self.service().await.await).await.unwrap()
+        open(self.service().await).await.unwrap()
     }
 
     async fn publish(&self, topic: &str, body: Value) {
@@ -190,7 +191,8 @@ async fn completed_once(signals: &mut zbus::proxy::SignalStream<'_>) {
 #[tokio::test]
 async fn timed_out_export_finishes_and_a_half_export_can_be_repeated() {
     let Some(mut f) = Fixture::new().await else { return };
-    let server = f.server.object_server();
+    let connection = f.server.clone();
+    let server = connection.object_server();
     let half = item_path(B);
     server.at(&half, Item { face: f.face.clone(), id: B.to_owned() }).await.unwrap();
     server.remove::<zbus::fdo::Properties, _>(&half).await.unwrap();
@@ -471,6 +473,37 @@ async fn blocked_comparison_coalesces_marks_and_leaves_prompt_events_live() {
     let merged = f.request("secret.search").await;
     f.answer(&merged, json!({"unlocked":[A],"locked":[]})).await;
     assert!(timeout(Duration::from_millis(250), f.requests.recv()).await.is_err());
+}
+
+#[tokio::test]
+async fn blocked_comparison_leaves_prompt_deadlines_and_departures_live() {
+    let Some(mut f) = Fixture::with_loop(true).await else { return };
+    f.start_with_item().await;
+    let departing = zbus::connection::Builder::address(f.address.as_str()).unwrap().build().await.unwrap();
+    for (client, id) in [(f.client.clone(), A), (departing.clone(), B)] {
+        let call = tokio::spawn(unlock(proxy(&client, ROOT.to_owned(), SERVICE).await));
+        let cmd = f.request("secret.unlock").await;
+        f.answer(&cmd, json!({"prompt":id})).await;
+        assert_eq!(call.await.unwrap().unwrap(), prompt_path(id));
+    }
+
+    let prompt = proxy(&f.client, prompt_path(A).to_string(), PROMPT).await;
+    let mut signals = prompt.receive_signal("Completed").await.unwrap();
+    f.publish("secret.props.changed", json!({"generation":1})).await;
+    let held = f.request("secret.search").await;
+    f.face.objects.lock().await.prompts.get_mut(A).unwrap().deadline = Instant::now();
+    departing.close().await.unwrap();
+    timeout(Duration::from_secs(1), async {
+        let mut cancelled = BTreeSet::new();
+        for _ in 0..2 {
+            let cmd = f.request("secret.prompt.cancel").await;
+            cancelled.insert(serde_json::from_str::<Value>(&cmd.body).unwrap()["prompt"].as_str().unwrap().to_owned());
+            f.answer(&cmd, json!({})).await;
+        }
+        assert_eq!(cancelled, BTreeSet::from([A.to_owned(), B.to_owned()]));
+        completed_once(&mut signals).await;
+    }).await.unwrap();
+    f.answer(&held, json!({"unlocked":[A],"locked":[]})).await;
 }
 
 #[tokio::test]
