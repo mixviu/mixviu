@@ -103,7 +103,9 @@ A line is marked read when the turn that took it is over.
 - `agentmail.start {address}`, `agentmail.bind {address, session}`
 - `agentmail.pause {address?}`: lines wait, and the agent can't send. Without an
   address, all of them.
-- `agentmail.resume {address}`: what is unread is offered again. After a turn that failed that is all
+- `agentmail.resume {address}`: what is unread is offered again. While a turn of a paused mailbox is
+  still running it refuses with `BUSY`: that turn's end could mark lines read that nobody has
+  answered. `agentmail.status` says `open: 0` when it is over. After a turn that failed that is all
   of its chat since then, also lines that came while that turn ran and that the agent has answered
   since. The agent takes each as not answered, so a person may get such an answer twice; no line is
   left out.

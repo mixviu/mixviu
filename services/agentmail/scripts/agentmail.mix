@@ -510,6 +510,10 @@ on agentmail.resume desc "{address}: offer what is unread again"
   if not for_operator() then return end
   $address = bound()
   if $address == nil then return end
+  if not $R.may_resume($S.a[$address]) then
+    refuse("BUSY", "its agent is still in a turn that began before the pause ended", {hint: "agentmail.resume {address} again when agentmail.status says open: 0, or agentmail.start {address} if its session has ended"})
+    return
+  end
   $S.a[$address].paused = nil
   $S.a[$address].failed = {}
   $S.a[$address].told = {}
@@ -565,7 +569,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   $a = $S.a[$me.address]
   if $a.paused == "asked" then
-    refuse("PAUSED", "this mailbox is paused by its operator")
+    refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: you are woken with these lines again when the pause is over, and then you can send.")
     return
   end
   -- Two waits can be open: the second fires while the turn of the first still goes
@@ -598,7 +602,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     $S.a[$me.address].sent[$turn].by[$goal].warned_line = $b.line_id
     save()
     note("held", $me.address)
-    refuse("ALREADY_ANSWERED", "You were given these lines before, and you answered then. Send again only if something is still missing.", {your_line: $was.text})
+    refuse("ALREADY_ANSWERED", "An earlier try of this turn wrote to them already: your_line is what it wrote. Send again if something in these lines is not answered by that.", {your_line: $was.text})
     return
   end
   $line = {lineId: $b.line_id, text: $b.text}

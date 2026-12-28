@@ -93,6 +93,11 @@ fn next_wake($persons, $address, $fresh, $left)
   return {lines: $lines, left: len($fresh) - len($lines), person: $person}
 end
 
+-- A paused mailbox goes on when none of its turns is still running. A turn that ends well
+-- marks its chats read, and with them the lines that a failed turn left there or that
+-- the agent could not answer during the pause.
+fn may_resume($a) = $a.paused == nil or len(keys($a.sent)) == 0
+
 -- The highest line of each chat.
 fn marks($lines)
   $out = {}

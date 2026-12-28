@@ -97,5 +97,10 @@ check("a person always wakes", $w.hold == nil and $w.person == true)
 $m = $R.marks([line("a", "x", {seq: 4}), line("a", "x", {seq: 2}), line("a", "x", {chat: "c2", seq: 7})])
 check("the highest line of each chat", $m.c1 == 4 and $m.c2 == 7)
 
+-- Going on after a pause
+check("goes on when no turn is running", $R.may_resume({paused: "asked", sent: {}}) and $R.may_resume({paused: "failed", sent: {}}))
+check("waits for a running turn", not $R.may_resume({paused: "asked", sent: {w1: {marks: {c1: 6}}}}) and not $R.may_resume({paused: "failed", sent: {w1: {marks: {c1: 6}}}}))
+check("isn't paused: only more wakes", $R.may_resume({paused: nil, sent: {w1: {marks: {c1: 6}}}}))
+
 print(to_string($n - $bad) .. "/" .. to_string($n) .. " passed")
 exit(if $bad == 0 then 0 else 1 end)
