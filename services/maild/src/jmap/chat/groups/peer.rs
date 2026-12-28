@@ -13,6 +13,32 @@ use tokio::sync::OnceCell;
 mod send;
 mod retry;
 
+pub(in crate::jmap::chat) async fn lookup(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,sender:Member,address:String)->Result<Value>{
+    let home=Home{db:db.conn.clone(),store:store.clone(),domains:domains.clone()};
+    tokio::task::spawn_blocking(move||{
+        match home.find_person(&sender,&address,None) {
+            Ok(p)=>Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key)?})),
+            Err(e)=>match e.downcast_ref::<Refusal>(){
+                Some(Refusal::Peer(code,node))=>Ok(json!({"available":false,"chatId":null,"reason":{"code":code,"node":node}})),
+                Some(_)=>Ok(json!({"available":false,"chatId":null})),
+                None=>Err(e)
+            }
+        }
+    }).await?
+}
+
+pub(crate) fn reason(db:&Connection,id:&str,seq:i64,row:&mut Value)->mds::Result<bool>{
+    let Some(key)=db.query_row("SELECT peer_key FROM mail_chats WHERE chat_id=?1 AND instr(peer_key,'@')>0",[id],|r|r.get::<_,String>(0)).optional().map_err(sql)? else{return Ok(false)};
+    let code=db.query_row("SELECT CASE a.reason WHEN 'queued' THEN coalesce((
+        SELECT h.reason FROM mail_chat_attempts h JOIN mail_chat_copies q USING(chat_id,seq,member_key)
+        WHERE h.chat_id=a.chat_id AND h.seq<=a.seq AND q.state='waiting' ORDER BY h.seq LIMIT 1
+        ),a.reason) ELSE a.reason END FROM mail_chat_attempts a WHERE a.chat_id=?1 AND a.seq=?2",params![id,seq],|r|r.get::<_,String>(0)).optional().map_err(sql)?;
+    if let Some(code)=code {
+        row["reason"]=json!({"code":code,"node":domain(&key).split('.').next()});
+    }
+    Ok(true)
+}
+
 #[derive(Default)]
 pub(crate) struct Peers {
     session: RwLock<Weak<Session>>,

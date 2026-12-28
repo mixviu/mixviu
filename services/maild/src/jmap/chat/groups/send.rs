@@ -154,7 +154,9 @@ impl Home {
                 let mut answer = json!({
                     "id":item,"chatId":id,"seq":seq,"state":state,"lineId":line
                 });
-                decorate(db, id, seq, &mut answer, &members)?;
+                if !peer::reason(db,id,seq,&mut answer)? {
+                    decorate(db, id, seq, &mut answer, &members)?;
+                }
                 Ok(Some(answer))
             })?
             .ok_or_else(|| anyhow!("missing group line"))
