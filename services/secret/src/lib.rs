@@ -21,6 +21,7 @@ pub enum Error {
     Tampered,
     WrongPassphrase,
     KeyMissing,
+    Changed,
     Unsafe,
     Busy,
     Io,

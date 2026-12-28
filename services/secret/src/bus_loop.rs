@@ -186,6 +186,8 @@ pub(crate) async fn serve_with(
                     wipe(&mut value);
                     if service.store.fatal() {
                         service.store.lock();
+                        service.expire(None);
+                        outbox.drain(&mut service, &tx);
                         let _ = timeout(TIMEOUT, client.respond(&cmd, rc, &reply)).await;
                         anyhow::bail!("storage durability failure");
                     }

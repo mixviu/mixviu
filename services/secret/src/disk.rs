@@ -37,7 +37,11 @@ pub fn private(path: &Path, create: bool) -> Result<File> {
         .create(create)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+        .open(path)
+        .map_err(|e| match e.kind() {
+            ErrorKind::PermissionDenied => Error::Unsafe,
+            _ => Error::Io,
+        })?;
     let m = f.metadata()?;
     if !m.is_file() || m.uid() != uid() || m.mode() & 0o7777 != 0o600 || m.nlink() != 1 {
         return Err(Error::Unsafe);
@@ -64,6 +68,7 @@ fn discard_temp(temp: &Path) -> Result<()> {
 thread_local! {
     pub static FAIL_SYNC_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static FAIL_MOVE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FAIL_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn sync_rename(path: &Path) -> Result<()> {
     #[cfg(test)]
@@ -175,11 +180,8 @@ impl Disk {
         let guard = private(&dir.join(".lock"), true)?;
         guard.try_lock().map_err(|_| Error::Busy)?;
         discard_temp(&dir.join("login.mx.pending"))?;
-        discard_temp(&dir.join("login.pending"))?;
         if key_dir.exists() && directory(&key_dir).is_ok() {
-            for name in ["login.key.pending", "login.pending"] {
-                let _ = discard_temp(&key_dir.join(name));
-            }
+            let _ = discard_temp(&key_dir.join("login.key.pending"));
         }
         Ok(Self {
             guard,
@@ -198,6 +200,10 @@ impl Disk {
         if !present(&path)? {
             return Ok(None);
         }
+        #[cfg(test)]
+        if FAIL_READ.with(|v| v.get()) {
+            return Err(Error::Io);
+        }
         let mut bytes = Vec::new();
         private(&path, false)?
             .take(MAX as u64 + 1)
@@ -215,7 +221,10 @@ impl Disk {
             f.read_exact(key.as_mut())?;
             Ok(key)
         };
-        read().map_err(|_| Error::KeyMissing)
+        read().map_err(|e| match e {
+            Error::Unsafe => Error::Unsafe,
+            _ => Error::KeyMissing,
+        })
     }
     pub fn initial_key(&self) -> Result<Key> {
         directory(&self.key_dir)?;
@@ -251,6 +260,28 @@ impl Disk {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+    pub fn old_keys(&self) -> usize {
+        if !self
+            .key_dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid())
+        {
+            return 0;
+        }
+        let Ok(entries) = fs::read_dir(&self.key_dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b"login.key.lost-")
+                    && entry.file_type().is_ok_and(|t| t.is_file())
+            })
+            .count()
     }
     pub fn retire_key(&self) -> Result<()> {
         if self.key_present()? {

@@ -28,6 +28,88 @@ pub(crate) fn archived_stamp(root: &Path) -> String {
 }
 
 #[test]
+fn startup_faults_refuse_writes_and_unlock_reloads_both_files() {
+    for (name, state) in [
+        ("keys/login.key", "unsafe_permissions"),
+        ("collection/login.mx", "unsafe_permissions"),
+        ("collection/login.mx", "io"),
+        ("collection/login.mx", "damaged"),
+        ("keys/login.key", "key_missing"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = create(&mut load(root));
+        let file = root.join(name);
+        let saved = fs::read(&file).unwrap();
+        let mode = |bits| fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+        match state {
+            "unsafe_permissions" => mode(0o640),
+            "io" => disk::FAIL_READ.with(|v| v.set(true)),
+            _ => fs::write(&file, [0; 32]).unwrap(),
+        }
+        let mut s = Service::new(load(root));
+        let snapshot = || {
+            (
+                fs::read(root.join("collection/login.mx")).unwrap(),
+                fs::read(root.join("keys/login.key")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        assert_eq!(call(&mut s, "secret.props.get", json!({}))["state"], state);
+        for verb in ["secret.item.create", "secret.item.get", "secret.unlock"] {
+            let code = if state == "damaged" { "tampered" } else { state };
+            let (_, reply) = s.handle(&local("app"), verb, &body());
+            assert_eq!(reply["error"], code);
+            if state == "unsafe_permissions" {
+                let hint = reply["hint"].as_str().unwrap();
+                assert!(hint.contains("0600") && hint.contains("0700"));
+                assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            }
+        }
+        assert!(snapshot() == before);
+        disk::FAIL_READ.with(|v| v.set(false));
+        mode(0o600);
+        fs::write(&file, saved).unwrap();
+        let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+        assert_eq!(reply["unlocked"], json!([id]));
+        assert!(s.store.items().unwrap().contains_key(&id));
+    }
+}
+
+#[tokio::test]
+async fn unlock_uses_restored_mode_and_passphrase_retries_real_fault() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = load(root);
+    let id = create(&mut store);
+    let login = root.join("collection/login.mx");
+    let first = fs::read(&login).unwrap();
+    store.change_protection(Some(pass(1))).await.unwrap();
+    let backup = fs::read(&login).unwrap();
+    drop(store);
+    fs::write(&login, first).unwrap();
+    let mut s = Service::new(load(root));
+    assert_eq!(s.store.state(), "key_missing");
+    assert_eq!(
+        s.store.unlock_passphrase(pass(1)).await,
+        Err(Error::KeyMissing)
+    );
+    fs::write(&login, &backup).unwrap();
+    let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+    assert!(reply["prompt"].is_string());
+    drop(s);
+    fs::set_permissions(&login, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut s = load(root);
+    assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::Unsafe));
+    fs::set_permissions(&login, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&login, []).unwrap();
+    assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::Tampered));
+    fs::write(&login, backup).unwrap();
+    s.unlock_passphrase(pass(1)).await.unwrap();
+    assert!(s.items().unwrap().contains_key(&id));
+}
+
+#[test]
 fn unsafe_key_directory_is_distinct_and_recoverable() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -104,6 +186,7 @@ async fn retirement_sync_failure_is_fatal_and_reports_commit() {
             check();
         }
         assert!(s.fatal() && s.open.is_none());
+        assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::DirectorySync));
         assert!(!dir.join("keys/login.key").exists());
         drop(s);
         let mut s = load(dir);
@@ -371,16 +454,32 @@ async fn obsolete_key_cleanup_retries_after_successful_unlock() {
     s.change_protection(Some(pass(1))).await.unwrap();
     check();
     assert!(key.exists());
+    let mut service = Service::new(s);
+    let props = call(&mut service, "secret.props.get", json!({}));
+    assert_eq!(props["old_keys"], 0);
+    assert_eq!(props["key_move"], "refused");
     disk::FAIL_MOVE_AT.with(|n| n.set(1));
-    drop(s);
+    drop(service);
     let mut s = load(root);
     s.unlock_passphrase(pass(1)).await.unwrap();
     check();
     assert!(key.exists() && s.items().unwrap().contains_key(&id));
+    assert!(s.move_refused);
     s.lock();
     s.unlock_passphrase(pass(1)).await.unwrap();
     check();
     assert!(!key.exists());
+    let mut service = Service::new(s);
+    let props = call(&mut service, "secret.props.get", json!({}));
+    assert_eq!(props["old_keys"], 1);
+    assert_eq!(props["key_move"], "ok");
+    let name = root.join("keys/login.key.lost-42");
+    symlink(root.join("collection/login.mx"), &name).unwrap();
+    service.store.reset().unwrap();
+    create(&mut service.store);
+    service.store.reset().unwrap();
+    let props = call(&mut service, "secret.props.get", json!({}));
+    assert_eq!(props["old_keys"], 2);
 }
 
 #[test]
@@ -422,22 +521,25 @@ fn startup_discards_pending_key_only() {
     let id = create(&mut load(root));
     let pending = root.join("keys/login.key.pending");
     disk::private(&pending, true).unwrap();
+    let other = ["keys", "collection"].map(|d| root.join(d).join("login.pending"));
+    for file in &other {
+        disk::private(file, true).unwrap();
+    }
     assert!(load(root).items().unwrap().contains_key(&id));
     assert!(!pending.exists());
+    assert!(other.iter().all(|p| p.exists()));
 }
 
 #[test]
 fn external_store_or_key_change_refuses_write_without_overwrite() {
-    for (path, expected) in [
-        ("collection/login.mx", Error::Tampered),
-        ("keys/login.key", Error::KeyMissing),
-    ] {
+    for path in ["collection/login.mx", "keys/login.key"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let mut s = load(root);
-        create(&mut s);
+        let mut s = Service::new(load(root));
+        let id = create(&mut s.store);
         let path = root.join(path);
-        let mut bytes = fs::read(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut bytes = original.clone();
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&path, bytes).unwrap();
         let snapshot = || {
@@ -448,12 +550,15 @@ fn external_store_or_key_change_refuses_write_without_overwrite() {
         };
         let before = snapshot();
         let check = key_check(root);
-        assert_eq!(
-            items::mutate(&mut s, "secret.item.create", &body()).unwrap_err(),
-            expected
-        );
+        let (_, reply) = s.handle(&local("app"), "secret.item.create", &body());
+        assert_eq!(reply["error"], "changed");
+        assert!(reply["hint"].as_str().unwrap().contains("secret.unlock"));
+        assert_eq!(s.store.state(), "changed");
         check();
-        assert!(s.open.is_none() && snapshot() == before);
+        assert!(s.store.open.is_none() && snapshot() == before);
+        fs::write(path, original).unwrap();
+        let reply = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+        assert_eq!(reply["unlocked"], json!([id]));
     }
 }
 

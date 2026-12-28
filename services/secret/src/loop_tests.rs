@@ -72,6 +72,9 @@ async fn stalled_publisher_drops_events_keeps_latest_props_and_allows_reads() {
         assert_eq!(rc, 10);
         assert!(error.contains("directory_sync"));
         assert!(task.await.unwrap().is_err());
+        let (topic, props) = rx.try_recv().unwrap();
+        assert_eq!(topic, "secret.props.changed");
+        assert_eq!(props["state"], "directory_sync");
         check();
     })
     .await

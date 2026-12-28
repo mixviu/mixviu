@@ -46,6 +46,7 @@ impl Error {
             Self::Tampered => "tampered",
             Self::WrongPassphrase => "wrong_passphrase",
             Self::KeyMissing => "key_missing",
+            Self::Changed => "changed",
             Self::Unsafe => "unsafe_permissions",
             Self::Busy => "busy",
             Self::Io => "io",
@@ -70,7 +71,8 @@ impl Error {
             Self::Unsafe => {
                 "Check ownership and permissions. Use 0700 for directories and 0600 for files."
             }
-            Self::Tampered => "Restore a verified backup of this collection.",
+            Self::Changed => "Check the changed files. Call secret.unlock to read them again.",
+            Self::Tampered => "Restore a verified backup and call secret.unlock.",
             Self::Locked => "Call secret.unlock first.",
             Self::Forbidden => {
                 "Use a registered local application connection with the same user ID."
@@ -108,7 +110,8 @@ impl Service {
     }
     fn props(&self) -> Value {
         json!({"state":self.store.state(),"protection":self.store.mode().name(),
-            "history":self.store.history.status(),
+            "history":self.store.history.status(), "old_keys":self.store.old_keys,
+            "key_move":if self.store.move_refused {"refused"} else {"ok"},
             "item_count":self.store.image.as_ref().map_or(0,|i|i.table.len()),"generation":self.store.generation()})
     }
     fn dismiss(&mut self, id: &str) {
@@ -134,6 +137,7 @@ impl Service {
         self.prompts.values().map(|p| p.deadline).min()
     }
     fn unlock(&mut self, owner: &Identity, sender: Option<Value>, b: &Value) -> Result<Value> {
+        self.store.retry_fault()?;
         let table = self.store.table()?;
         if b.get("ids").is_some()
             && items::ids(b)?
@@ -183,7 +187,15 @@ impl Service {
         agent: bool,
     ) -> Result<Value> {
         match verb {
-            "secret.props.get" => Ok(self.props()),
+            "secret.item.get" | "secret.item.create" | "secret.item.set" | "secret.item.delete"
+                if agent =>
+            {
+                Err(Error::Forbidden)
+            }
+            "secret.props.get" => {
+                self.store.count_keys();
+                Ok(self.props())
+            }
             "secret.search" => items::search(&self.store, b),
             "secret.item.info" => items::info(&self.store, b, agent),
             "secret.item.get" => items::get(&self.store, b),
@@ -212,11 +224,18 @@ impl Service {
                 self.dismiss(id);
                 Ok(json!({}))
             }
-            "secret.history" => Ok(self
-                .store
-                .history
-                .query(b)
-                .unwrap_or_else(|_| json!({"rows":[],"history":"degraded"}))),
+            "secret.history" => {
+                for field in ["since", "until"] {
+                    if b.get(field).is_some() {
+                        items::string(b, field)?;
+                    }
+                }
+                Ok(self
+                    .store
+                    .history
+                    .query(b)
+                    .unwrap_or_else(|_| json!({"rows":[],"history":"degraded"})))
+            }
             "secret.reset" => {
                 self.store.reset()?;
                 self.expire(None);

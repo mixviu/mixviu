@@ -113,7 +113,7 @@ fn first_use_restart_lock_and_missing_key() {
     drop(s);
     let saved = fs::read(&key).unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
-    assert_eq!(load(root).state(), "key_missing");
+    assert_eq!(load(root).state(), "unsafe_permissions");
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&key, [0; 32]).unwrap();
     assert_eq!(load(root).state(), "key_missing");
@@ -128,10 +128,7 @@ fn first_use_restart_lock_and_missing_key() {
     s.unlock_key().unwrap();
     drop(s);
     fs::set_permissions(&login, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(
-        Store::load(root.join("collection"), root.join("keys")),
-        Err(Error::Unsafe)
-    ));
+    assert_eq!(load(root).state(), "unsafe_permissions");
 }
 
 #[tokio::test]

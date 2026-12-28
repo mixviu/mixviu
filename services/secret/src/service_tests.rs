@@ -31,6 +31,73 @@ pub(super) fn call(s: &mut Service, verb: &str, b: Value) -> Value {
     v
 }
 #[test]
+fn agents_cannot_mutate_directly_or_through_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Service::new(load(tmp.path()));
+    let id = create(&mut s.store);
+    for name in ["mcp-123-abcd", "mcp-s-example-abcd"] {
+        let agent = local(name);
+        for (action, params) in [
+            ("create", body()),
+            ("set", json!({"id":id,"label":"updated"})),
+            ("delete", json!({"ids":[id]})),
+        ] {
+            let verb = format!("secret.item.{action}");
+            let request = json!({"id":action,"params":params});
+            for (command, args) in [(verb.as_str(), &params), ("secret.execute", &request)] {
+                let (rc, reply) = s.handle(&agent, command, args);
+                assert_eq!(rc, 10);
+                assert_eq!(reply["error"], "forbidden");
+            }
+        }
+        for (verb, args) in [
+            ("secret.lock", json!({})),
+            ("secret.search", json!({"attributes":{}})),
+            ("secret.unlock", json!({})),
+            ("secret.item.info", json!({"id":id})),
+            ("secret.history", json!({})),
+        ] {
+            assert_eq!(s.handle(&agent, verb, &args).0, 0);
+        }
+    }
+    assert_eq!(s.store.generation(), 1);
+    assert!(s.store.items().unwrap().contains_key(&id));
+}
+
+#[test]
+fn set_content_type_alone_persists_and_validates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Service::new(load(tmp.path()));
+    let id = create(&mut s.store);
+    let invalid = json!({"id":id,"content_type":false});
+    let (_, reply) = s.handle(&local("app"), "secret.item.set", &invalid);
+    assert_eq!(reply["error"], "invalid");
+    let update = json!({"id":id,"content_type":"application/octet-stream"});
+    call(&mut s, "secret.item.set", update.clone());
+    call(&mut s, "secret.item.set", update);
+    assert_eq!(s.store.generation(), 2);
+    drop(s);
+    let mut s = Service::new(load(tmp.path()));
+    let reply = call(&mut s, "secret.item.get", json!({"ids":[id]}));
+    assert!(reply["items"][0]["content_type"] == "application/octet-stream");
+    assert!(reply["items"][0]["secret"] == body()["secret"]);
+}
+
+#[test]
+fn history_requires_string_bounds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Service::new(load(tmp.path()));
+    for field in ["since", "until"] {
+        for value in [json!(0), json!(null), json!({})] {
+            let request = json!({(field):value});
+            let (_, reply) = s.handle(&local("app"), "secret.history", &request);
+            assert_eq!(reply["error"], "invalid");
+        }
+    }
+    call(&mut s, "secret.history", json!({"since":"","until":"9999"}));
+}
+
+#[test]
 fn history_retention_and_prefs_reset() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

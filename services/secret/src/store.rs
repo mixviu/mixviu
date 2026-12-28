@@ -17,6 +17,8 @@ pub struct Store {
     pub(crate) image: Option<Image>,
     pub(crate) open: Option<(Keys, Items)>,
     fault: Option<Error>,
+    pub(crate) move_refused: bool,
+    pub(crate) old_keys: usize,
 }
 impl Store {
     /// The parent directories must already exist. No Bus registration occurs
@@ -25,30 +27,44 @@ impl Store {
         let disk = Disk::new(dir, key_dir)?;
         let mut store = Self {
             history: History::new(disk.dir.join("history")),
+            old_keys: disk.old_keys(),
+            move_refused: false,
             disk,
             image: None,
             open: None,
             fault: None,
         };
-        if let Some(bytes) = store.disk.read()? {
-            match Image::parse(bytes) {
-                Ok(image) => {
-                    store.image = Some(image);
-                    if store.mode() == Mode::KeyFile {
-                        let _ = store.unlock_key();
-                    }
-                }
-                Err(e) => store.fault = Some(e),
-            }
-        }
+        let _ = store.reload();
         store.history.lifecycle("start", store.state());
         Ok(store)
     }
+    // Keep the process lock and audit trail across recovery. Never use a
+    // previous table or protection mode to interpret the replacement file.
+    fn reload(&mut self) -> Result<()> {
+        self.lock();
+        self.image = None;
+        self.fault = None;
+        self.image = self
+            .disk
+            .read()
+            .and_then(|bytes| bytes.map(Image::parse).transpose())
+            .inspect_err(|e| self.fault = Some(*e))?;
+        if self.mode() == Mode::KeyFile {
+            self.open_key()?;
+        }
+        Ok(())
+    }
+    pub(crate) fn retry_fault(&mut self) -> Result<()> {
+        match self.fault {
+            Some(e) if self.fatal() => Err(e),
+            Some(_) => self.reload(),
+            None => Ok(()),
+        }
+    }
     pub fn state(&self) -> &'static str {
         match (self.fault, &self.image, &self.open) {
-            (Some(Error::KeyMissing), _, _) => "key_missing",
-            (Some(Error::Unsafe), _, _) => "unsafe_permissions",
-            (Some(_), _, _) => "damaged",
+            (Some(Error::Tampered), _, _) => "damaged",
+            (Some(e), _, _) => e.code(),
             (_, None, _) => "absent",
             (_, _, None) => "locked",
             _ => "unlocked",
@@ -64,8 +80,10 @@ impl Store {
         self.open = None;
     }
     pub(crate) fn table(&self) -> Result<Option<&Table>> {
-        if self.fault == Some(Error::Tampered) {
-            return Err(Error::Tampered);
+        if let Some(e) = self.fault
+            && e != Error::KeyMissing
+        {
+            return Err(e);
         }
         Ok(self.image.as_ref().map(|i| &i.table))
     }
@@ -82,7 +100,7 @@ impl Store {
                 self.open = Some(open);
                 self.fault = None;
                 if image.mode == Mode::Passphrase {
-                    let _ = self.written(self.disk.retire_key());
+                    let _ = self.retire_key();
                     if let Some(error) = self.fault {
                         return Err(error);
                     }
@@ -98,11 +116,10 @@ impl Store {
         }
     }
     pub fn unlock_key(&mut self) -> Result<()> {
-        if let Some(e) = self.fault
-            && !matches!(e, Error::KeyMissing | Error::Unsafe)
-        {
-            return Err(e);
-        }
+        self.retry_fault()?;
+        self.open_key()
+    }
+    fn open_key(&mut self) -> Result<()> {
         if self.mode() != Mode::KeyFile {
             return Err(Error::Invalid);
         }
@@ -116,9 +133,7 @@ impl Store {
         self.verify(&key)
     }
     pub async fn unlock_passphrase(&mut self, pass: Zeroizing<Vec<u8>>) -> Result<()> {
-        if self.fault.is_some() {
-            return Err(Error::Tampered);
-        }
+        self.retry_fault()?;
         let image = self.image.as_ref().ok_or(Error::Locked)?;
         if self.open.is_some() || image.mode != Mode::Passphrase {
             return Err(Error::Invalid);
@@ -129,9 +144,9 @@ impl Store {
         self.history.lifecycle("secret.unlock", outcome);
         result
     }
-    fn unchanged(&self) -> Result<()> {
+    fn check_files(&self) -> Result<()> {
         if self.disk.read()?.as_deref() != self.image.as_ref().map(|i| i.bytes.as_slice()) {
-            return Err(Error::Tampered);
+            return Err(Error::Changed);
         }
         if let Some(image) = &self.image
             && image.mode == Mode::KeyFile
@@ -139,6 +154,26 @@ impl Store {
             image.unwrap_master(&self.disk.key_read()?)?;
         }
         Ok(())
+    }
+    fn unchanged(&mut self) -> Result<()> {
+        self.check_files()
+            .map_err(|e| match e {
+                Error::KeyMissing => Error::Changed,
+                _ => e,
+            })
+            .inspect_err(|e| {
+                self.lock();
+                self.fault = Some(*e);
+            })
+    }
+    pub(crate) fn count_keys(&mut self) {
+        self.old_keys = self.disk.old_keys();
+    }
+    fn retire_key(&mut self) -> Result<()> {
+        let result = self.written(self.disk.retire_key());
+        self.move_refused = result.is_err() && !self.fatal();
+        self.count_keys();
+        result
     }
     pub(crate) fn fatal(&self) -> bool {
         matches!(
@@ -157,11 +192,7 @@ impl Store {
         if let Some(e) = self.fault {
             return Err(e);
         }
-        if let Err(e) = self.unchanged() {
-            self.lock();
-            self.fault = Some(e);
-            return Err(e);
-        }
+        self.unchanged()?;
         if let (Some(image), Some((keys, _))) = (&self.image, &self.open) {
             let next = image.update(keys, &table, &items)?;
             self.written(self.disk.save(&next.bytes, true))?;
@@ -205,7 +236,7 @@ impl Store {
         let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
         self.unchanged()?;
         if mode == Mode::KeyFile {
-            self.written(self.disk.retire_key())?;
+            self.retire_key()?;
             self.written(self.disk.key_write(&kek))?;
         }
         self.written(self.disk.save(&next.bytes, true))?;
@@ -214,7 +245,7 @@ impl Store {
         if mode == Mode::Passphrase {
             // The new image is committed. Latch a fatal sync failure without
             // inviting a retry of the protection change.
-            let _ = self.written(self.disk.retire_key());
+            let _ = self.retire_key();
         }
         self.history.lifecycle("change_protection", "ok");
         Ok(())
@@ -226,7 +257,10 @@ impl Store {
         if self.fatal() {
             return Err(self.fault.unwrap());
         }
-        self.written(self.disk.reset(self.mode() == Mode::KeyFile))?;
+        let result = self.written(self.disk.reset(self.mode() == Mode::KeyFile));
+        self.count_keys();
+        result?;
+        self.move_refused = false;
         self.lock();
         self.image = None;
         self.fault = None;

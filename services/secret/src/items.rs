@@ -146,6 +146,9 @@ pub fn mutate(store: &mut Store, verb: &str, b: &Value) -> Result<(Value, Option
             if b.get("secret").is_some() {
                 item.secret = secret(b)?
             }
+            if b.get("content_type").is_some() {
+                item.content_type = Zeroizing::new(string(b, "content_type")?.into())
+            }
             if b.get("attributes").is_some() {
                 table.insert(id.into(), attributes(b)?);
             }

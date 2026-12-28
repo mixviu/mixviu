@@ -41,9 +41,7 @@ impl Caller<'_> {
         if self.origin != Some("local") || self.from.is_empty() || p.uid != disk::uid() {
             return Err(Error::Forbidden);
         }
-        if (verb == "secret.item.get" && self.from.starts_with("mcp-"))
-            || (verb == "secret.reset" && self.from != "prefs")
-        {
+        if verb == "secret.reset" && self.from != "prefs" {
             return Err(Error::Forbidden);
         }
         let Some(delegation) = body.get("on_behalf_of") else {

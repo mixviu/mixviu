@@ -8,7 +8,7 @@ use bus::native_client::{
 use serde_json::json;
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Child, Command},
     time::{Duration, Instant},
@@ -109,16 +109,17 @@ async fn hardened_secret_survives_restart_on_real_noded() {
     let agent = connect(dir, "mcp-100-abcd", &mut broker).await;
     let app = app.client();
     let mut id = None;
-    for _ in 0..2 {
+    let login = dir.join("var/secret/login.mx");
+    for expected in ["absent", "unlocked", "unsafe_permissions"] {
+        if expected == "unsafe_permissions" {
+            fs::set_permissions(&login, fs::Permissions::from_mode(0o640)).unwrap();
+        }
         let mut service = start(binary, &["run", "secret"]);
         let until = Instant::now() + Duration::from_secs(12);
         loop {
             assert!(service.0.try_wait().unwrap().is_none(), "secret exited");
             if let Ok(props) = app.call("secret", "secret.props.get", json!({})).await {
-                assert_eq!(
-                    props["state"],
-                    if id.is_none() { "absent" } else { "unlocked" }
-                );
+                assert_eq!(props["state"], expected);
                 break;
             }
             assert!(Instant::now() < until, "secret did not register");
@@ -134,6 +135,13 @@ async fn hardened_secret_survives_restart_on_real_noded() {
             id = Some(created["id"].as_str().unwrap().to_owned());
         }
         let batch = json!({"ids":[id]});
+        if expected == "unsafe_permissions" {
+            assert_eq!(login.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            fs::set_permissions(&login, fs::Permissions::from_mode(0o600)).unwrap();
+            app.call("secret", "secret.unlock", batch.clone())
+                .await
+                .unwrap();
+        }
         let reply = app
             .call("secret", "secret.item.get", batch.clone())
             .await

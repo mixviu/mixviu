@@ -4,7 +4,7 @@ The optional user unit `secret@.service` runs `mixd run secret`. It is disabled 
 
 ## What is protected
 
-The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key causes `key_missing` and stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). Incorrect key directory permissions give `unsafe_permissions`. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
+The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
 **Without a passphrase anyone who can read the user's files, or a backup containing both files, can read the secrets. A backup of a key-file store without the matching key file cannot be opened.** Restore the matching key and call `secret.unlock` if the state is `key_missing`. Never replace the key to repair a missing one.
 
@@ -12,7 +12,7 @@ An unlocked store can enable, change or disable passphrase protection through th
 
 The clear table contains opaque random item IDs and attributes, including account names. They are readable on disk and in backups. Locked answers are unverified until unlock authenticates the exact table and header. Labels, values, content types and times are encrypted. The service refuses a damaged store and does not repair or overwrite it. A whole-file rollback by someone with write access is possible.
 
-Any local app running as the user can read or change an unlocked collection. The broker sets the sender. Names starting with `mcp-` cannot call `secret.item.get`, and actions never return values. **An agent with a shell under the same uid can still read an unlocked store.** Real isolation requires a separate security boundary. Callers are responsible for protecting returned bytes and transport buffers.
+Local apps running as the user generally have read and write access to an unlocked collection. The broker sets the sender. Callers whose names start with `mcp-` receive `forbidden` for item get, create, set and delete, including through `execute`. They can search, get item info with an empty label, lock, unlock and query history. **An agent with a shell under the same uid can still read or change an unlocked store.** Real isolation requires a separate security boundary. Callers are responsible for protecting returned bytes and transport buffers.
 
 ## Bus contract
 
@@ -20,12 +20,12 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 
 | Command | Input and result |
 |---|---|
-| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count and generation. |
+| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count, generation, old_keys and key_move. |
 | `search` | Supply attributes. Subset equality gives locked and unlocked ID arrays. |
 | `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Callers starting with `mcp-` always receive an empty label. Times are Unix seconds. |
 | `item.get` | Supply ids for an items array of id, secret and content_type. Repeated IDs count once. |
 | `item.create` | Supply label, attributes, secret and content_type. Optional replace matches the full attribute set. Returns id. |
-| `item.set` | Supply id and any of label, attributes and secret. |
+| `item.set` | Supply id and any of label, attributes, secret and content_type. |
 | `item.delete` | Supply ids. The batch is atomic and repeated IDs count once. |
 | `unlock` | Optional ids. Returns all unlocked IDs or a prompt ID. |
 | `prompt.show`, `prompt.cancel` | Supply prompt. Show returns prompt_unavailable. Cancel, lock, disconnect, shutdown and the 120-second deadline dismiss outstanding prompts. |
@@ -41,9 +41,47 @@ Follow `secret.props.changed` for state snapshots, `secret.changed` for kind and
 
 History under `<Var>/secret/history` retains operator metadata for up to 30 days in 1 MiB segments within 8 MiB. The principal includes the broker's registered caller name in `from`, limited to 128 UTF-8 bytes. History records gaps at startup, after pruning and when writing resumes after an outage. During a write failure, history is `degraded`. Reads and committed changes keep their normal results.
 
+### States and errors
+
+Read `state` first. When the service cannot parse a collection, the default protection and zero counts for items and generation do not establish that the store is empty. After fixing a recoverable fault, call `secret.unlock`. It reads the collection again, checks its current protection and uses the key file or returns a prompt. An absent store unlocks successfully with an empty list.
+
+| State | Meaning |
+|---|---|
+| `absent` | No collection file exists. The first create can initialise it. |
+| `locked` | The collection is loaded with no decrypted items in memory. |
+| `unlocked` | The collection has been authenticated and its items are available. |
+| `key_missing` | The key is missing, unreadable, the wrong length or does not open this collection. Restore the matching key. |
+| `unsafe_permissions` | The collection, key or key directory failed a privacy check. Check ownership and modes. |
+| `io` | The service could not read the collection. Check storage access. |
+| `changed` | A write detected a different collection or key. The service refused the write and locked the store. Check both files before unlocking. |
+| `damaged` | The file failed parsing or body authentication. Restore a verified backup. |
+| `crypto` | A cryptographic operation failed while opening the store. |
+| `directory_sync` | A rename could not be confirmed durable. The service stops. |
+| `reset_incomplete` | Only the first reset move succeeded. The service stops. |
+
+| Error code | Meaning |
+|---|---|
+| `invalid` | An argument, type, size or protection choice is invalid. History bounds must be strings. |
+| `forbidden` | The caller, delegation or requested action is disallowed. |
+| `not_found` | The requested item, prompt or collection for reset does not exist. |
+| `locked` | This operation needs an open store. |
+| `prompt_unavailable` | Interactive unlock is pending implementation. Cancel the prompt or allow it to expire. |
+| `busy` | A lock or destination is taken or a prompt limit was reached. |
+| `unsafe_permissions` | A privacy check failed. Use the current user's private regular files (0600, one link) and directories (0700). |
+| `key_missing` | No usable matching key file was available. |
+| `changed` | The on-disk store or key changed before a write. Call `secret.unlock` to read the files again. |
+| `wrong_passphrase` | The supplied passphrase could not open the master key in the library API. |
+| `tampered` | The stored format or authenticated contents failed verification. The state is `damaged`. |
+| `io` | A storage operation failed. |
+| `crypto` | Random generation, key derivation or encryption failed. |
+| `directory_sync` | A directory sync failed after a rename. Check both files after restart before retrying. |
+| `reset_incomplete` | The second reset move failed. Check the live and archived files after restart. |
+
 ## Storage
 
 ### Archived keys
+
+`old_keys` counts visible regular files named `login.key.lost-*` in the key directory. It excludes symbolic links. `key_move` is `refused` if the last attempt to move an obsolete key aside failed and the key remains in place. It starts at `ok` and returns to `ok` after successful cleanup or reset. The service retries cleanup at the next successful passphrase unlock.
 
 **The service never deletes a key.** When you turn on a passphrase, the old key stays on disk under `<Etc>/secret-key/login.key.lost-*`. It can open only copies made before that change. It cannot open the current store.
 
