@@ -13,6 +13,7 @@ const CHILD:&str="jmap::chat::tests::nodes::server";
 mod failures;
 mod checks;
 mod timing;
+mod random;
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 #[ignore="child process of the node tests"]
@@ -127,9 +128,13 @@ impl Node {
     }
 
     async fn start(&mut self,point:&str)->Result<()>{
+        self.start_with(&std::env::current_exe()?,point).await
+    }
+
+    async fn start_with(&mut self,exe:&Path,point:&str)->Result<()>{
         self.mail.stop();
         for name in ["ready","paused"] {let _=fs::remove_file(self.root.join(name));}
-        self.mail.0=Some(self.command(&std::env::current_exe()?).args(["--ignored","--exact",CHILD,"--nocapture"])
+        self.mail.0=Some(self.command(exe).args(["--ignored","--exact",CHILD,"--nocapture"])
             .env("CHAT_FIXTURE",self.name).env("MAILD_TEST_ROOT",&self.root).env("MAILD_TEST_STOP",point).spawn()?);
         let until=Instant::now()+Duration::from_secs(15);
         loop {

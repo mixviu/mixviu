@@ -3,7 +3,7 @@
 use super::*;
 
 impl Node {
-    fn db(&self)->Connection{Connection::open(self.root.join("mail.db")).unwrap()}
+    pub(super) fn db(&self)->Connection{Connection::open(self.root.join("mail.db")).unwrap()}
 
     async fn paused(&mut self,point:&str)->Result<()> {
         let until=Instant::now()+Duration::from_secs(10);
@@ -25,7 +25,7 @@ impl Node {
         }
     }
 
-    async fn discard(&self,id:&Value,line:&Value)->Result<Value>{
+    pub(super) async fn discard(&self,id:&Value,line:&Value)->Result<Value>{
         let id=id.as_str().unwrap();
         Ok(self.api("a","Chat/set",json!({"update":{(id):{"discard":line["lineId"]}}})).await?["updated"][id]["discard"].clone())
     }

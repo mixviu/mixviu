@@ -7,4 +7,16 @@ $bin = realpath("target/" .. $profile .. "/noded")
 $filter = args()[1] ?? ""
 $test = concat(["cargo","test","--locked","-p","maild","--lib"],$flags)
 $test = concat($test, ["jmap::chat::tests::nodes::" .. $filter,"--","--ignored","--nocapture","--skip","nodes::server"])
-run_argv_must($test,{env:{MIX_TEST_NATIVE_MAIL_NODED:$bin},stdout:"inherit",stderr:"inherit",timeout:2400})
+$env = {MIX_TEST_NATIVE_MAIL_NODED:$bin}
+if $filter == "rollback" then
+    $scratch = trim(run_argv_must(["mktemp","-d"]))
+    try
+        $old = require("rollback.mix")
+        $env.MIX_TEST_OLD_MAILD = $old.build($scratch)
+        run_argv_must($test,{env:$env,stdout:"inherit",stderr:"inherit",timeout:2400})
+    finally
+        remove_dir($scratch)
+    end
+else
+    run_argv_must($test,{env:$env,stdout:"inherit",stderr:"inherit",timeout:2400})
+end
