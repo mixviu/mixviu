@@ -313,9 +313,10 @@ owns scrolling. Scrolling and horizontal lists retain their existing row
 sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 
 A scrolling column that stays on screen keeps its place when the model
-changes. Give it a `scroll_key` when some changes put other contents in it: a
-new key starts at the top. The launcher uses its tab and search text. In an
-application window the key also names the place that is saved and restored.
+changes, unless its `scroll_key` changes too. Set one when some changes put
+other contents in the column. In a panel any new key starts at the top; the
+launcher's is its tab and search text. In an application window the key also
+names the place that is saved and restored.
 
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native

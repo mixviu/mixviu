@@ -4204,6 +4204,56 @@ fn a_new_scroll_key_starts_the_column_at_its_top() {
 }
 
 #[test]
+fn a_held_scroll_thumb_goes_on_from_the_top_after_a_new_scroll_key() {
+    let keyed = |key: &str| {
+        let source = scroll_column_source(100.0).replace(
+            "scroll: true,",
+            &format!("scroll: true, scroll_key: \"{key}\","),
+        );
+        content(&source, None, false)
+    };
+    let mut scene = SceneUi::new(keyed("a"));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let draw = |scene: &mut SceneUi, events| {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(&mut scene, vec![]);
+    let area = scene.layout.lists["pane"].clone();
+    let style = toolkit::style::scroll_style(&scene.theme().style());
+    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false));
+    let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
+    let at = |y: f32| bar.thumb.center() + egui::vec2(0.0, y);
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(0.0))]);
+    draw(&mut scene, vec![button(at(0.0), true)]);
+    for y in [8.0, 20.0] {
+        draw(&mut scene, vec![egui::Event::PointerMoved(at(y))]);
+    }
+    assert!((scene.scrolled("pane") - 20.0 * scale).abs() < 0.01);
+
+    scene.update(SceneMessage::Replace(keyed("b")));
+    draw(&mut scene, vec![]);
+    assert_eq!(scene.scrolled("pane"), 0.0, "the new contents start at the top");
+    draw(&mut scene, vec![]);
+    assert_eq!(scene.scrolled("pane"), 0.0, "and stay there under a still hand");
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(25.0))]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+    draw(&mut scene, vec![button(at(25.0), false)]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+}
+
+#[test]
 fn a_launcher_search_or_tab_starts_at_the_first_match() {
     let source = include_str!("../../../../share/scenes/launcher/scene.mix");
     let launcher = |tab: &str, query: &str, status: &str| {
