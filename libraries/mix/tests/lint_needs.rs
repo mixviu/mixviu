@@ -3,9 +3,7 @@
 //! What each function may touch (`mix lint --needs`) and the file's
 //! `-- lint: needs` declaration (MIX-W2320).
 
-use mix::analyzer::{
-    AnalyzerConfig, Diagnostic, FunctionNeeds, NeedsCache, NeedsKind, analyze,
-};
+use mix::analyzer::{AnalyzerConfig, Diagnostic, FunctionNeeds, NeedsCache, NeedsKind, analyze};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
 use std::path::{Path, PathBuf};
@@ -369,11 +367,7 @@ fn a_lambda_nobody_calls_here_is_listed_on_its_own() {
 fn a_parameter_shadows_a_function_of_its_name() {
     let src = "fn save() = write_file(\"a\", \"b\")\nfn f($save) = save()\nfn g()\n  $save = save()\n  return $save\nend\n";
     assert_eq!(of(src, "fn f"), "fs-write ?");
-    assert_eq!(
-        of(src, "fn g"),
-        "fs-write",
-        "its own result is no function"
-    );
+    assert_eq!(of(src, "fn g"), "fs-write", "its own result is no function");
 }
 
 #[test]
@@ -727,7 +721,10 @@ fn an_interpolated_call_has_its_own_lookup() {
 
 #[test]
 fn a_top_level_interpolation_finds_no_variable() {
-    let dir = tree("interp", &[("files.mix", "fn load() = read_file(\"data\")\n")]);
+    let dir = tree(
+        "interp",
+        &[("files.mix", "fn load() = read_file(\"data\")\n")],
+    );
     let file = dir.join("main.mix");
     let src = "-- lint: needs none\n$lib = require(\"files.mix\")\n$read_file = $lib.load\nprint(\"${read_file() ?? 42}\")\n";
     let (found, diagnostics) = run(src, file.to_str().unwrap(), &AnalyzerConfig::default());
@@ -1037,8 +1034,8 @@ fn a_sourced_file_may_define_a_prelude_name() {
         assert_eq!(pick(&sourcing, title), "?", "{title}");
     }
     let total = sourcing.iter().find(|n| n.title() == "fn total").unwrap();
-    let why = total.describe();
-    assert!(why.contains("a sourced file may define"), "{why}");
+    let why = total.unknown.as_ref().unwrap().why;
+    assert_eq!(why, "calls a name a sourced file may define");
 }
 
 #[test]
