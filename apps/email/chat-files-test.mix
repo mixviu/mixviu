@@ -165,7 +165,7 @@ try
   -- the file goes all the same.
   $victim=path_join($root,"victim-of-a-path-with-36-letters.at")
   write_file($victim,"")
-  for $odd_part in [7,nil,"../victim-of-a-path-with-36-letters",repeat("a",35).."/"]
+  for $odd_part in [7,nil,"../victim-of-a-path-with-36-letters",repeat("a",35).."/",repeat("a",36),repeat("-",36),repeat("a",200000)]
     equal($files.progress_path($odd_part),nil)
     $files.forget_progress($odd_part)
     equal($files.execute($entry,$session,"chat.file.add",{path:$source,part:$odd_part}).rc,0)
