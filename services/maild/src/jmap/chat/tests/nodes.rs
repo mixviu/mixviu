@@ -111,14 +111,18 @@ impl Node {
     fn client(&self)->&NodedClient{self.admin.as_ref().unwrap().client()}
 
     async fn broker(&mut self)->Result<()>{
+        self.broker_with("enforce",true).await
+    }
+
+    async fn broker_with(&mut self,mode:&str,allow:bool)->Result<()>{
         self.broker.stop();
         let bin=PathBuf::from(std::env::var("MIX_TEST_NATIVE_MAIL_NODED")?);
         self.broker.0=Some(self.command(&bin).args(["serve","--no-monitor","--no-log"]).spawn()?);
         self.admin=Some(self.connect("operator").await?);
         let status=self.client().call("noded","noded.remote.status",json!({})).await?;
         assert_eq!(status["admission"],"enforce");
-        assert_eq!(status["remote_policy"],"enforce");
-        if status["runtime_allows"].as_array().unwrap().is_empty(){
+        assert_eq!(status["remote_policy"],mode);
+        if allow && status["runtime_allows"].as_array().unwrap().is_empty(){
             self.client().call("noded","noded.allow.grant",json!({
                 "node":self.other,"account":login(),"service":"maild","transport":"ws-d2","agent":"deny",
                 "commands":["maild.peer.line","maild.peer.hello","maild.peer.person","maild.peer.withdraw"],"seconds":3600

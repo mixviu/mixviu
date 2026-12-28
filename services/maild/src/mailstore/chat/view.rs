@@ -136,7 +136,7 @@ pub(super) fn chat_row(
         .query_row([id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get(1)?,
+                r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get(4)?,

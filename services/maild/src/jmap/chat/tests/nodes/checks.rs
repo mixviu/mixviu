@@ -17,6 +17,74 @@ const LINE:&str="maild.peer.line";
 const HELLO:&str="maild.peer.hello";
 const PERSON:&str="maild.peer.person";
 
+async fn revoke(node:&Node)->Result<()>{
+    let rules=node.client().call("noded","noded.allow.list",json!({})).await?;
+    for rule in rules.as_array().unwrap(){
+        node.client().call("noded","noded.allow.revoke",json!({"id":rule["id"]})).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="two loopback brokers"]
+async fn enforcement()->Result<()>{
+    let (mut a,mut b,_root)=pair().await?;
+    let hello=json!({"v":1,"kind":"pair"});
+    a.mail.stop();
+    let sender=a.connect("maild").await?;
+    let to="maild.beta";
+    revoke(&b).await?;
+    refused_call(&sender,to,HELLO,hello.clone(),"remote_not_allowed").await;
+    b.client().call("noded","noded.allow.grant",json!({
+        "node":"alpha","account":"other","service":"maild","commands":[HELLO],"transport":"ws-d2","seconds":600
+    })).await?;
+    refused_call(&sender,to,HELLO,hello.clone(),"remote_not_allowed").await;
+    revoke(&b).await?;
+    for mode in ["observe","enforce"] {
+        b.mail.stop();
+        b.broker.stop();
+        let path=b.root.join("etc/node.conf.mix");
+        let mut config:Value=serde_json::from_slice(&fs::read(&path)?)?;
+        config["noded"]["remote_policy"]=json!(mode);
+        if mode=="enforce" {
+            config["noded"]["remote"]=json!({"trusted":[{"node":"alpha","account":login(),"transport":"ws-d2","sensitive":true,"note":"fixture"}]});
+        }
+        fs::write(path,config.to_string())?;
+        b.broker_with(mode,mode=="observe").await?;
+        b.start("").await?;
+        let until=Instant::now()+Duration::from_secs(15);
+        let expected=if mode=="observe"{"policy"}else{"allow"};
+        loop{
+            let reply=sender.client().call(to,HELLO,hello.clone()).await.unwrap_err().to_string();
+            if reply==expected {break;}
+            anyhow::ensure!(Instant::now()<until,"{mode}: {reply}");
+            sleep(Duration::from_millis(100)).await;
+        }
+        revoke(&b).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="two loopback brokers"]
+async fn one_sided_policy()->Result<()>{
+    let (a,b,_root)=pair().await?;
+    for (sender,receiver,who,to) in [(&a,&b,"a",B),(&b,&a,"b",A)]{
+        let id=sender.send(who,&start(to,"first")).await?["chatId"].clone();
+        receiver.neighbours(json!([])).await?;
+        let before=Instant::now();
+        let line=sender.send(who,&start(to,"refused")).await?;
+        assert_eq!(line["reason"],json!({"node":receiver.name,"code":"notAllowed"}));
+        assert!(before.elapsed()<Duration::from_secs(1));
+        receiver.neighbours(json!([sender.name])).await?;
+        sender.send(who,&start(to,"allowed")).await?;
+        sender.drained().await?;
+        let lines=sender.lines(who,&id).await?;
+        assert_eq!(lines.as_array().unwrap().last().unwrap()["state"],"delivered");
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor="multi_thread")]
 #[ignore="two loopback brokers"]
 async fn peer_checks()->Result<()> {
