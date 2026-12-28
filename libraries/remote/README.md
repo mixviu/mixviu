@@ -27,6 +27,8 @@ SFTP opens a managed OpenSSH subsystem session. Its credential-free enrolment
 child waits for the authorised host-key answer. OpenSSH writes known_hosts
 and verifies the peer on the separate strict working connection. The binding
 carries OpenSSH options and the accepted key's type and fingerprint for display.
+A session relying on an existing OpenSSH entry without a remoted enrolment
+record reports its resolved endpoint and an absent trust binding.
 The session owns the SFTP requests and negotiated limits. READ offsets fit
 the same native sink API. The rename capabilities reflect the semantics
 verified for that session, including any negotiated replacement extension.
