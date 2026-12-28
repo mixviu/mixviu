@@ -2752,18 +2752,17 @@ impl Widgets {
                 }
             }
             "toolbar" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for item in widget.properties["items"].as_array().into_iter().flatten() {
                         if let Some(icon) = item["icon"]
                             .as_str()
                             .and_then(crate::icons::Icon::from_name)
                         {
-                            let r = crate::icons::button(
+                            let r = crate::icons::button_in_wrapped_row(
                                 ui,
                                 icon,
                                 item["text"].as_str().unwrap_or(""),
                                 16.0,
-                                None,
                                 item["enabled"] == true,
                                 value == &item["id"],
                             );
