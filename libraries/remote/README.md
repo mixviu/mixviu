@@ -3,8 +3,9 @@
 `remote` defines the native I/O boundary for `remoted`. A provider registers a
 scheme and supported authentication kinds. The resulting session reports its
 effective capabilities, with a separate path-specific check. Each step takes
-an absolute deadline and cancellation check. Providers use the remaining
-budget for blocking I/O and keep native reply text out of typed errors.
+an absolute deadline and cancellation check. Providers slice network waits
+into at most 50 ms and check the step on each wake. Native reply text stays
+inside the provider.
 
 List handles pull pages from a single enumeration. The service owns the
 cursor, caller binding, expiry and envelope budget. Byte paths and names use
@@ -12,21 +13,28 @@ the UTF-8 or padded Base64 union. This implementation bounds decoded byte
 strings at 4096 bytes and rejects a trailing slash on a canonical non-root
 path. Only `NOT_FOUND` establishes absence.
 
-FTPS opens a control channel with explicit TLS, then uses its own metadata
-and data-channel operations. It can suspend connect on a certificate-pin
-challenge before login. Certificate review uses a probe-only request,
-closes the control channel and returns replacement evidence. Binary REST
-fits offset-to-EOF reads. Ordinary FTPS uses plain rename and reports no
-atomic no-clobber capability.
+FTPS opens a control channel with explicit TLS. A matching pin with valid
+signature and dates, or a successful unpinned public CA and name check,
+permits login. The provider reads the password once from the native source
+after that check. A pin challenge can suspend login. Certificate review
+takes the resolved pin and returns the fresh check after closing the
+connection. The service owns the old/new comparison and its wire mapping.
+Binary REST fits offset-to-EOF reads. Ordinary FTPS uses plain rename and
+reports no atomic no-clobber capability.
 
 SFTP opens a managed OpenSSH subsystem session. Host-key enrolment suspends
 connect before authentication, with a continuation for the checked peer.
+Login requires a match to the supplied known_hosts binding or a key that
+OpenSSH already trusts when no binding is supplied.
 The session owns the SFTP requests and negotiated limits. READ offsets fit
 the same native sink API. The rename capabilities reflect the semantics
 verified for that session, including any negotiated replacement extension.
 
 File bytes flow through native sources and sinks. Only typed completion
-evidence reaches the service. Queue downloads can use a file sink directly.
+evidence reaches the service, including the confirmed server size of a
+completed temporary upload. Lost rename and delete replies produce an
+unknown outcome for the service to settle. Queue downloads can use a file sink directly.
 The chooser and cache can supply their own native sink after blobd pinning
-is available. The fake provider is compiled exclusively in the crate's test
-binary.
+is available. The fake is available to this crate's tests and to consumers
+that enable `test-support` in a dev-dependency. Product dependencies use
+the default feature set.
