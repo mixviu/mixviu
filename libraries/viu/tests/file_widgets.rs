@@ -487,6 +487,8 @@ fn native_drag_to_a_folder_in_the_same_table_reaches_the_folder_before_backgroun
     let ctx = egui::Context::default();
     let mut widgets = Widgets::default();
     let mut value = table(3);
+    value["rows"][1]["drag_paths"] = json!(["/one"]);
+    value["rows"][2]["drag_paths"] = json!(["/two"]);
     value["selected_keys"] = json!(["item-1", "item-2"]);
     value["focused_key"] = json!("item-1");
     let w = Widget::new("items", "tree-table", "", value).with_properties(json!({"height":320}));

@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod file_drag;
 mod layout;
 mod osd;
 #[cfg(test)]
@@ -70,6 +71,7 @@ struct Host {
     paste_waits: std::collections::VecDeque<String>,
     paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
+    file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
     selection_waits: BTreeMap<u64, SelectionWait>,
     platform_results: std::collections::VecDeque<Value>,
@@ -854,12 +856,7 @@ impl eframe::App for Host {
                 .map(|f| f.path().to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             if !paths.is_empty() {
-                self.dispatch(
-                    "viu.files.dropped".into(),
-                    json!({"paths":paths}),
-                    BTreeMap::new(),
-                    None,
-                );
+                self.files_dropped(paths);
             }
         }
         if raw.events.contains(&egui::Event::WindowFocused(true)) {
@@ -901,6 +898,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        self.file_drag_events();
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -962,8 +960,10 @@ impl Host {
                     .event(format!("{}.macros.finished", self.app), body);
             }
         }
+        let receiver = self.runtime.file_receiver();
+        self.windows.listen_for_drops(ctx, receiver);
         while self.runtime.has_capacity() {
-            let Some((key, event)) = self.windows.take_one() else {
+            let Some((key, event)) = self.windows.next_event(ctx, receiver) else {
                 break;
             };
             match self.runtime.event(event.command, event.body) {
@@ -2428,6 +2428,10 @@ impl Host {
                 );
             }
         }
+        self.bind_file_drag(ui.ctx());
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+        }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
             ui.ctx().content_rect(),
@@ -2901,6 +2905,7 @@ fn create_with_theme(
         paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
+        file_drag: None,
         selection_sequence: 0,
         selection_waits: BTreeMap::new(),
         platform_results: Default::default(),
@@ -4264,6 +4269,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod drag_test;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {
@@ -4312,6 +4318,10 @@ mod tests {
 
     impl HostedApp {
         fn dopus() -> Self {
+            Self::dopus_with_handler(false)
+        }
+
+        fn dopus_with_handler(receive: bool) -> Self {
             let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
             let left = fixture.path().join("left");
             let right = fixture.path().join("right");
@@ -4328,7 +4338,13 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
+            if receive {
+                bundle.program.source.push_str(
+                    "\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n",
+                );
+            }
+            Self::new(bundle, fixture)
         }
 
         fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {

@@ -328,6 +328,12 @@ for $action in $contract.actions
 end
 $row_cache=dp_publish($state,$contract,$row_cache)
 end
+on viu.files.drag_ended
+  if not $state.busy and not $state.form.open then
+    $state.info=if $event.args.result=="dropped" then "Dropped "..$core.dp_count(len($event.args.paths)) else "Drag cancelled" end
+    $row_cache=dp_publish($state,$contract,$row_cache)
+  end
+end
 on viu.frame.intent
   dp_request({command:"dopus.execute",origin:$event.args.value.origin ?? "menu",args:{id:$event.args.value.command,params:{}}})
 end
@@ -435,6 +441,7 @@ on dopus.info
 end
 fn dp_describe()
   $description=$contract.describe
+  $description.events=["viu.files.drag_ended"]
   $description.version=viu_context().version
   if $state.headless then $description.commands=filter($description.commands,fn($id)=not starts_with($id,"dopus.ui.") and not starts_with($id,"dopus.window")) end
   return $description
