@@ -120,7 +120,10 @@ fn a_box_answers_to_the_caption_that_names_it() {
         let answer = request(&ctx, id, "ui.tree", &args).unwrap();
         let nodes = answer.body["nodes"].as_array().unwrap().iter();
         nodes
-            .map(|n| (n["role"].clone(), n["value"].clone()))
+            .map(|n| {
+                assert_eq!(n["label"], label);
+                (n["role"].clone(), n["value"].clone())
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(
