@@ -572,6 +572,66 @@ fn scale_pinned(desk: &mut Desk, scales: &[(&str, u32)]) -> bool {
     output_scale::apply(&mut desk.lp, scales).0
 }
 
+/// A client window whose title bar viud draws, at `at`, with the height of
+/// that title bar. Make it before `pinned`: the client's own registry serves
+/// the round trips.
+fn titled(desk: &mut Desk, at: (i32, i32)) -> (Window, i32) {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let (surface, _, _) = desk.h.mapped_toplevel(340, 200);
+    let window = desk.harness_window(&desk.h.handle_of(&surface));
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(window.clone(), at, false);
+    window
+        .toplevel()
+        .unwrap()
+        .with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    window.toplevel().unwrap().send_configure();
+    desk.h.roundtrip();
+    desk.h.client.commit(&surface);
+    desk.h.roundtrip();
+    let top = decor::window::placement_extents(&window).unwrap().top.ceil() as i32;
+    (window, top)
+}
+
+#[test]
+fn a_window_whose_title_bar_the_bar_hides_entirely_moves_until_it_shows_again() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    // The frame hangs 8 over the top edge: of the title bar, `top - 8` show.
+    let (over, top) = titled(&mut desk, (500, 100));
+    assert!(top > 8, "the title bar is {top}");
+    desk.put(&over, (500, top - 8));
+    // Over the left edge on purpose, its title bar below any bar here.
+    let (left, _) = titled(&mut desk, (-80, 300));
+    desk.pinned();
+    let (small, big) = (top - 10, top + 10);
+    // A bar that leaves 2 of the overhang's title bar showing: both stay.
+    assert!(!desk.reserve("top", small));
+    assert_eq!(desk.at(&over), (500, top - 8));
+    assert_eq!(desk.at(&left), (-80, 300));
+    // One that hides the last of it: the window moves until all of it shows.
+    assert!(desk.reserve("top", big));
+    assert_eq!(desk.at(&over), (500, big + top));
+    assert_eq!(desk.at(&left), (-80, 300));
+
+    // The same from full screen: the frame hung over the edge before it went.
+    let mut desk = Desk::new(100, Transform::Normal);
+    let (over, top) = titled(&mut desk, (500, 100));
+    desk.put(&over, (500, top - 8));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &over, true));
+    desk.reserve("top", top + 10);
+    assert!(fullscreen(&mut desk, &over, false));
+    assert_eq!(desk.at(&over), (500, 2 * top + 10));
+}
+
 #[test]
 fn a_window_that_leaves_full_screen_after_its_output_changed_or_went_away_lands_as_before_and_clear() {
     // Zoomed meanwhile: as on `main`, the place is carried into the new size.

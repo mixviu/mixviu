@@ -412,6 +412,34 @@ fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
     }
 }
 
+/// A place saved at the top of the screen, as `comp.windows.snapshot` writes
+/// it, opens clear of a bar that docked since: the place is applied against
+/// today's usable area.
+#[test]
+fn a_saved_place_opens_clear_of_a_bar_docked_since_it_was_saved() {
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.name();
+    h.wire.inner.comp.reserved.insert(
+        output,
+        world::comp::usable::Reserved {
+            top: 40,
+            ..Default::default()
+        },
+    );
+    policy_host::remember::restore_fields(
+        &mut h.wire.inner.comp,
+        &json!({"example.term": [{"open_at_shutdown": true, "workspace": 1,
+            "float_geometry": {"x": 500, "y": 4, "w": 340, "h": 200}}]}),
+        &json!(null),
+    );
+    let (_, window) = open(&mut h, "example.term");
+    let host = &h.wire.inner;
+    assert_eq!(
+        host.space.state.element_location(&window),
+        Some((500, 40).into())
+    );
+}
+
 #[test]
 fn a_choice_wins_over_app_memory_and_is_saved_even_where_viud_draws_no_frame() {
     let app = "example.title-bar-memory";
