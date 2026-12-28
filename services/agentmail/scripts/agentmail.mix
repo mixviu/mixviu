@@ -487,7 +487,7 @@ on agentmail.pause desc "{address?}: its lines wait; without an address, all"
   if not for_operator() then return end
   if body().address != nil and bound() == nil then return end
   for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
-    if $S.a[$address].paused == nil then $S.a[$address].paused = "asked" end
+    $S.a[$address].paused = "asked"
     note("paused", $address, {why: "asked"})
   end
   save()
@@ -523,7 +523,7 @@ on agentmail.status desc "each mailbox: its session, whether it is paused, and t
 end
 on agentmail.history desc "{address?, limit?}: what happened, newest first, without text"
   $limit = min(max(1, body().limit ?? 50), 500)
-  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [body().address, body().address, $limit])
+  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, body().address, body().address, $limit])
   reply(0, json_encode({rows: map($rows, fn($r) = {seq: $r.seq, at: $r.at, address: $r.address, what: $r.what, detail: json_parse($r.detail ?? "{}")})}))
 end
 
@@ -555,24 +555,25 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     refuse("PAUSED", "this mailbox is paused by its operator")
     return
   end
-  -- Two waits can be open with lines of this chat: the second fires while the turn
-  -- of the first still goes on. Turns run in order, so the oldest is the one now.
+  -- Two waits can be open: the second fires while the turn of the first still goes
+  -- on. Turns run in order, so the oldest is the one that writes now.
   $turn = nil
   for each $k in keys($a.sent)
-    $mark = $a.sent[$k].marks[$b.chat ?? ""]
-    if $mark != nil and ($turn == nil or $mark < $a.sent[$turn].marks[$b.chat]) then $turn = $k end
+    if $turn == nil or $a.sent[$k].at < $a.sent[$turn].at then $turn = $k end
   end
-  $was = if $turn != nil then $a.sent[$turn].by[$b.chat] else nil end
+  $goal = if $b.chat != nil then $b.chat elif type($b.to) == "list" then "to " .. lower(join(sort($b.to), " ")) else "to " .. lower(to_string($b.to)) end
+  $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
   if $was != nil and $was.who != $me.who and $S.synced[$me.address] != true then
     -- Perhaps that turn is over and its event was missed. Not an answer: the tool
     -- asks again, and by then agentd has said.
     reply(10, json_encode({message: "one moment"}))
     return
   end
-  if $was != nil and $was.who != $me.who and ($was.warned == nil or $was.warned == $b.line_id) then
+  if $was != nil and $was.who != $me.who and ($was.warned != $me.who or $was.warned_line == $b.line_id) then
     -- An earlier try of this turn has answered, then failed. The same line again is
     -- the tool asking twice because it had no reply: it gets the same one.
-    $S.a[$me.address].sent[$turn].by[$b.chat].warned = $b.line_id
+    $S.a[$me.address].sent[$turn].by[$goal].warned = $me.who
+    $S.a[$me.address].sent[$turn].by[$goal].warned_line = $b.line_id
     save()
     note("held", $me.address)
     refuse("ALREADY_ANSWERED", "You were given these lines before, and you answered then. Send again only if something is still missing.", {your_line: $was.text})
@@ -587,7 +588,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   -- On disk before it is sent: this process may end between the two.
   if $turn != nil then
-    $S.a[$me.address].sent[$turn].by[$b.chat] = {who: $me.who, text: slice($b.text, 0, 1000)}
+    $S.a[$me.address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text, 0, 1000)}
     save()
   end
   $r = nil
@@ -598,8 +599,8 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     return
   end
   if $r.refused != nil then
-    if $turn != nil and $was == nil then $S.a[$me.address].sent[$turn].by = delete($S.a[$me.address].sent[$turn].by, $b.chat) end
-    if $turn != nil and $was != nil then $S.a[$me.address].sent[$turn].by[$b.chat] = $was end
+    if $turn != nil and $was == nil then $S.a[$me.address].sent[$turn].by = delete($S.a[$me.address].sent[$turn].by, $goal) end
+    if $turn != nil and $was != nil then $S.a[$me.address].sent[$turn].by[$goal] = $was end
     save()
     note("refused", $me.address, {why: $r.refused})
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, "the line was not sent: " .. to_string($r.why ?? $r.refused))
