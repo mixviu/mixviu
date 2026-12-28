@@ -147,8 +147,25 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     let host = &mut after.wire.inner;
     assert_eq!(host.comp.placement(left), place(TileSlot::Left));
     assert_eq!(host.comp.placement(right), place(TileSlot::Right));
-    assert_eq!(host.comp.float_geometry(left), Some(left_float));
-    assert_eq!(host.comp.float_geometry(right), Some(right_float));
+    // The place comes back as it was; the area it is measured against is the
+    // new output's, so the record as a whole is not the old one.
+    let place_of = |id| {
+        host.comp
+            .float_geometry(id)
+            .map(|saved| (saved.location, saved.size, saved.output))
+    };
+    assert_eq!(
+        place_of(left),
+        Some((left_float.location, left_float.size, left_float.output))
+    );
+    assert_eq!(
+        place_of(right),
+        Some((right_float.location, right_float.size, right_float.output))
+    );
+    assert_eq!(
+        host.comp.float_geometry(left).map(|saved| saved.usable),
+        Some(host.space.state.output_geometry(&host.output))
+    );
     geometry::refresh_usable(
         &mut host.comp,
         &mut host.space.state,
