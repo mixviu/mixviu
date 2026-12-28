@@ -721,6 +721,31 @@ fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
 }
 
 #[test]
+fn a_confirmation_is_centred_with_one_row_of_buttons_and_answers_keys() {
+    for (key, answer) in [(Key::Enter, "accept"), (Key::Escape, "cancel")] {
+        let mut h = fixture("gold", "", Value::Null, choices());
+        let mut confirm = Widget::new("confirm", "dialog", "", json!(true));
+        confirm.properties = json!({"text":"Open confirmation…","title":"Confirm","body":"Go on?"});
+        h.state_mut().widget = confirm;
+        h.run_steps(4);
+        let accept = h.state().widgets.geometry["confirm.Accept"];
+        let cancel = h.state().widgets.geometry["confirm.Cancel"];
+        assert_eq!(accept.center().y, cancel.center().y, "one row");
+        let title = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Confirm")
+            .rect();
+        let middle = (title.left() + accept.max.x.max(cancel.max.x)) / 2.0;
+        assert!((middle - 400.0).abs() < 2.0, "{title:?} {accept:?}");
+        assert!(title.top() > 100.0, "clear of the title bar: {title:?}");
+        h.state_mut().events.clear();
+        h.key_press(key);
+        h.run_steps(2);
+        let said: Vec<_> = h.state().events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(said, [answer]);
+    }
+}
+
+#[test]
 fn destructive_choices_never_accept_enter_but_can_be_clicked() {
     for list in [false, true] {
         let mut h = fixture(
