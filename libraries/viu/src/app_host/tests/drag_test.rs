@@ -103,9 +103,30 @@ fn dopus_drag_to_another_wayland_client() {
     }]);
     app.frame(vec![egui::Event::PointerMoved(pos + egui::vec2(20., 0.))]);
     assert!(app.ctx.input(|i| i.pointer.primary_down()));
+    // Hold the evaluator so delivery faces a full mailbox on the first pump.
+    let (resume, blocked) = mpsc::channel();
+    let (entered, started) = mpsc::channel();
+    let noop = "test.noop".to_owned();
+    let runtime = &mut app.host.runtime;
+    runtime.native_event(noop.clone(), Default::default(), Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = blocked.recv_timeout(Duration::from_secs(5));
+        Box::new(())
+    })).unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    while runtime.has_capacity() {
+        runtime.notify(noop.clone(), Default::default()).unwrap();
+    }
     app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
     assert!(!app.ctx.input(|i| i.pointer.primary_down()));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    app.host.file_drag_events();
+    resume.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !app.host.runtime.has_capacity() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
     app.settle();
     assert_eq!(app.host.model["info"], "Dropped 1 item(s)");
     app.host.file_drag = None;
