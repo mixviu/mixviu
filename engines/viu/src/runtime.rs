@@ -478,7 +478,10 @@ impl State {
                     None => registered && contains(&body["old"]),
                 };
                 self.roster = Some(roster_of(&body["new"]));
-                (was_present, present && (!was_present || again.iter().any(|name| name == comp)))
+                (
+                    was_present,
+                    present && (!was_present || again.iter().any(|name| name == comp)),
+                )
             }
             None => {
                 self.forget_roster();
@@ -4314,14 +4317,7 @@ mod idle_tests {
     #[tokio::test]
     async fn shell_reregistered_absent_resends_modes() {
         // An older noded: every notice reads the compositor again, as before.
-        recovery_hint(
-            "noded",
-            REGISTRY,
-            registry_notice(None, true),
-            false,
-            true,
-        )
-        .await;
+        recovery_hint("noded", REGISTRY, registry_notice(None, true), false, true).await;
     }
     #[tokio::test]
     async fn shell_reregistered_gap_resends_modes() {
