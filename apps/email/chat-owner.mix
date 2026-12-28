@@ -389,7 +389,7 @@ fn chat_owner_info()
     $info.members=($pane.meta ?? {}).members ?? []
     $info.left=$pane.left==true
     $info.parentId=if $pane.id==nil then $pane.parentId else ($pane.parent ?? {}).id end
-    $message=if ($pane.people_note ?? "")!="" then $pane.people_note else $pane.note ?? "" end
+    $message=(if $pane.people==true then $pane.people_note else $pane.note end) ?? ""
     if $message!="" then $info.message=$message end
     $info.copies=map(filter($pane.lines,fn($line)=$line.mine and $line.copies!=nil),
       fn($line)={seq:$line.seq,lineId:$line.lineId,state:$line.state,copies:$line.copies})
@@ -447,7 +447,9 @@ fn chat_owner_membership($command,$args,$p)
   end
   if type($args.id)!="string" or $args.id!=$p.id or $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Name the selected account and open chat.") end
   if $command=="email.chat.add" and $p.meta.kind=="pair" then
-    chat_owner_update({kind:"new",account:$active,to:$owned_groups.member_addresses($p.meta),topic:$owned_groups.clean($p.topic),parentId:$p.id})
+    if $args.email!=nil and type($args.email)!="string" then return wire_refuse("INVALID_ARGUMENT","Enter one email address.") end
+    $to=join(filter([$owned_groups.member_addresses($p.meta),$args.email ?? ""],fn($part)=$part!=""),", ")
+    chat_owner_update({kind:"new",account:$active,to:$to,topic:$owned_groups.clean($p.topic),parentId:$p.id})
     return {rc:0,body:{form:true}}
   end
   if not $owned_groups.can_change($p) then return wire_refuse("DISABLED","Open a group and finish any pending change.") end

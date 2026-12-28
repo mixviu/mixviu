@@ -45,12 +45,16 @@ fn short_name($m)
   if grapheme_count($name)>40 then return grapheme_substr($name,0,39).."…" end
   return $name
 end
+-- For comparing only: joiners belong in many names, so they stay on screen.
+fn looks_like($name)
+  return lower(re_replace($name,"\\p{Cf}",""))
+end
 fn person($m,$members)
   $name=short_name($m)
   $email=clean($m.email)
   if $name=="" then return $email end
   -- Not to be taken for one of my own rows, "You · Delivered".
-  if re_match(lower($name),"^you\\b") or contains($name,"·") or any($members,fn($other)=$other.email!=$m.email and lower(short_name($other))==lower($name)) then
+  if re_match(looks_like($name),"^you\\b") or contains($name,"·") or any($members,fn($other)=$other.email!=$m.email and looks_like(short_name($other))==looks_like($name)) then
     return $name.." ("..$email..")"
   end
   return $name
@@ -78,6 +82,7 @@ fn tell($p,$note)
   if $p.people==true then $p.people_note=$note else $p.note=$note end
   return $p
 end
+-- Who a change is about, kept with the request: the list may be newer than the answer.
 fn asked($p,$target)
   if $target.add!=nil then return {add:map($target.add,fn($email)={id:$email,email:$email,name:nil})} end
   return {remove:map(filter($p.meta.members,fn($m)=contains($target.remove,$m.id)),fn($m)={id:$m.id,email:$m.email,name:$m.name})}
@@ -146,7 +151,7 @@ fn change($p,$e,$now)
     $target.remove=[$who.id]
   else return $p end
   $p.pending={lineId:$e.lineId,mine:true,text:"",files:[],state:"waiting",target:$target,at_ms:$now,
-    membership:true,leaving:($who ?? {}).me==true}
+    membership:true,change:asked($p,$target),leaving:($who ?? {}).me==true}
   $p.mutation="send"
   $p.note=""
   return $p
@@ -173,6 +178,7 @@ end
 fn delivery($line,$members,$fallback)
   if $line.reason!=nil then return "The change wasn’t made" end
   $c=$line.copies
+  if $line.event!=nil and ($c ?? {}).of==0 then return "Nobody else is here" end
   if $c==nil or $c.of==0 then return $fallback end
   if $c.delivered==$c.of then return "Delivered" end
   $parts=["Delivered to "..to_string($c.delivered).." of "..to_string($c.of)]

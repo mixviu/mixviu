@@ -438,7 +438,10 @@ fn sent($p,$body)
   $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
     $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
   $shape.need($p.id==nil or $p.id==$body.chatId)
-  $leaving=$p.pending.leaving==true and $body.state!="failed"
+  -- A reason means the change wasn’t made. Without one, a failed line only
+  -- means there was nobody to tell, as when the last person leaves.
+  $made=$body.reason==nil
+  $leaving=$p.pending.leaving==true and $made
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
   $p.sent_files=nil
@@ -450,11 +453,12 @@ fn sent($p,$body)
     $shape.group_fields($line,true)
   end
   -- maild’s receipt doesn’t say who came or went, but the request does.
-  if $change and $line.event==nil and $line.state!="failed" then
-    $line=merge($line,{from:$p.self,event:$groups.asked($p,$p.pending.target)})
+  if not $made then $line.reason=$body.reason end
+  if $change and $line.event==nil and $made then
+    $line=merge($line,{from:$p.self,event:$p.pending.change})
   end
   if $change then
-    if $line.state=="failed" then $p=$groups.tell($p,"The change didn’t go through. Check the list and try again.")
+    if not $made then $p=$groups.tell($p,"The change didn’t go through. Check the list and try again.")
     elif $p.pending.target.add!=nil then $p.add_text="" end
   end
   $p=exact($p,$line.seq,$line)
@@ -564,6 +568,20 @@ fn answer($p,$e)
   end
 end
 
+-- A refused first line goes with the person to the addresses they chose instead.
+fn carry($s,$from)
+  $old=$s.panes[$from ?? ""]
+  $slot=$s.active
+  if $old==nil or $from==$slot or $old.id!=nil or $old.pending!=nil then return $s end
+  $s.panes[$slot].draft=join(filter([$old.draft,$s.panes[$slot].draft],fn($part)=$part!=""),"\n")
+  $s.panes[$slot].files=concat($old.files,$s.panes[$slot].files)
+  $s.panes=delete($s.panes,$from)
+  $s.redirects[$from]=$slot
+  for $name in keys($s.provisional)
+    if $s.provisional[$name]==$from then $s.provisional=delete($s.provisional,$name) end
+  end
+  return $s
+end
 fn form_step($s,$e,$effects)
   $form=$s.form
   if $e.kind=="new" then
@@ -612,6 +630,7 @@ fn form_step($s,$e,$effects)
           end
           $s.active=$slot
           $s.form=nil
+          $s=carry($s,$form.refused)
         end
       elif not $r.available then
         $s.form.note="You can’t reach this person by chat."
@@ -625,6 +644,7 @@ fn form_step($s,$e,$effects)
           $prior.id=$r.chatId
           $s=bind_pane($s,$early,$prior).state
         end
+        $s=carry($s,$form.refused)
       else
         $to=trim($form.to)
         $topic=if trim($form.topic)=="" then "" else $form.topic end
@@ -638,6 +658,7 @@ fn form_step($s,$e,$effects)
         end
         $s.active=$slot
         $s.form=nil
+        $s=carry($s,$form.refused)
       end
     end
   end
@@ -897,7 +918,7 @@ fn update_pane($s,$e,$now)
       if $p.start_note!=nil then
         if $slot==$s.active and $s.form==nil then
           $s.serial=$s.serial+1
-          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note}
+          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
         else
           $p.note=$p.start_note
         end
