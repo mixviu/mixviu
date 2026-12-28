@@ -79,7 +79,12 @@ impl Home {
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
-        self.contact(node, None, answer.as_ref().err().copied());
+        // An unreadable setting ends a call before any was made. The node's
+        // state stays as it was, so an away node keeps the hour of its timer;
+        // below, the timer runs again.
+        if !self.rule().unreadable {
+            self.contact(node, None, answer.as_ref().err().copied());
+        }
         if let Err(code) = &answer {
             self.history(node, command, code);
         }
