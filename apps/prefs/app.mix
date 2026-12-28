@@ -807,6 +807,10 @@ on viu.job.completed
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       -- Edits belong to the binding where the user made them.
       if len(keys($state.queue_changes))+len(keys($state.inflight_changes))>0 then $state.store_error=$nav.text_for("store-retargeted") end
+      -- An account that the accepted values still hold was never removed: its
+      -- absence from the other binding must not forget its password.
+      if ($state.email.removed ?? nil)!=nil and $email.account($state,$state.email.removed.id)!=nil then $state.email.removed=nil end
+      $state.email.added=nil
       $state.queue_changes={};$state.inflight_changes={};$state.values={};$state.revision=nil
       $state.displays.recovery=nil
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
