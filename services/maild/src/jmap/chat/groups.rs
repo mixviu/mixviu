@@ -183,6 +183,7 @@ impl Home {
 }
 
 mod queue;
+pub(super) use queue::handover;
 pub(crate) use queue::{Queues,resume};
 mod send;
 pub(super) use send::create;
@@ -275,4 +276,32 @@ impl Home {
         }
         Ok(())
     }
+}
+
+pub(super) fn discard(conn:&Mutex<Connection>,store:&SqliteMailStore,account:i32,id:&str,
+    patch:&crate::mailstore::chat::ChatPatch,line:&str)
+    ->Result<std::result::Result<Option<&'static str>,crate::mailstore::chat::PatchError>>{
+    use crate::mailstore::chat::PatchError;
+    let Some(keys)=store.read_chat(account,|db|{
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chats WHERE chat_id=?1 AND kind='group')",[id],|r|r.get::<_,bool>(0)).map_err(sql)?{return Ok(None)}
+        let keys=db.prepare_cached("SELECT member_key FROM mail_chat_copies JOIN mail_chat_line_info USING(chat_id,seq)
+             WHERE chat_id=?1 AND sent_id=?2 AND state='waiting' AND request IS NOT NULL").map_err(sql)?
+            .query_map(params![id,line],|r|r.get::<_,String>(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+        Ok(Some(keys))
+    })? else{return Ok(Err(PatchError::NotFound))};
+    let mut received=Vec::new();
+    for key in keys {
+        let (peer,receipt)={
+            let db=conn.lock().map_err(|_|anyhow!("account DB lock poisoned"))?;
+            let sender=member(&db,"id",account)?.ok_or(Refusal::Recipient)?;
+            let Some(peer)=member(&db,"chat_key",&key)? else{
+                if removed(&db,&key)?{continue}
+                return Err(anyhow!("unknown group key"))
+            };
+            (peer,public_id(&sender.key,line))
+        };
+        if store.read_chat(peer.account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
+            params![id,receipt],|r|r.get::<_,bool>(0)).map_err(sql))?{received.push(key)}
+    }
+    store.patch_chat(account,id,patch,None,Some(&received))
 }

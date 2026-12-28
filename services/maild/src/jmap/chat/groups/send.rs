@@ -53,16 +53,29 @@ impl Home {
             if !self.store.read_chat(account,|db|db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE kind='group' AND chat_id=?1)",[id.to_string()],|r|r.get::<_,bool>(0)).map_err(sql))? {return Ok(None)}
         }
-        let id={
+        let (pins,files)=if prior.is_none() {
+            let named=named_files(&value["files"]).ok_or(Refusal::Files)?;
+            if named.is_empty(){(None,Vec::new())} else {
+                let sender=member(&*self.conn()?,"id",account)?.ok_or(Refusal::Recipient)?;
+                let set=self.store.account_set(account)?;
+                let service=self.store.files().ok_or(FileError::Unavailable)?;
+                let (pins,files)=tokio::runtime::Handle::current().block_on(
+                    service.claim(set,files::owner(&sender.key),named))?.ok_or(Refusal::Files)?;
+                (Some(pins),files)
+            }
+        }else{(None,Vec::new())};
+        let id=(||->Result<String>{
             let _lane=send_lane(account);
             if let Some((id,old))=self.prior(account,&line)? {
                 if old!=hash{return Err(Refusal::DifferentRequest.into())}
-                id
+                Ok(id)
             }else{
                 let args:Args=serde_json::from_value(value).map_err(|_|Refusal::InvalidGroup)?;
-                self.file(account,args,&hash,&[])?
+                self.file(account,args,&hash,&files)
             }
-        };
+        })();
+        if let Some(pins)=pins{tokio::runtime::Handle::current().block_on(pins.finish());}
+        let id=id?;
         self.wake(account,&id);
         self.answer(account,&id,&line).map(Some)
     }

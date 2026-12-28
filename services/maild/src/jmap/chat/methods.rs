@@ -222,6 +222,7 @@ async fn set(
         let ms = store.clone();
         let chat_id = id.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let _delivery=patch.discard.map(|_|groups::handover(account).write().unwrap_or_else(PoisonError::into_inner));
             let _lane = patch.discard.map(|_| send_lane(account));
             apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)
         })
@@ -295,7 +296,7 @@ pub(super) fn apply_patch_locked(
     let mut receipt = None;
     if let Some(line_id) = patch.discard {
         let Some(chat) = store.chat(account, id)? else {
-            return Ok(Err(PatchError::NotFound));
+            return groups::discard(db,store,account,id,patch,&line_id.to_string());
         };
         let (sender, peer) = {
             let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -312,7 +313,7 @@ pub(super) fn apply_patch_locked(
             }
         }
     }
-    store.patch_chat(account, id, patch, receipt)
+    store.patch_chat(account, id, patch, receipt,None)
 }
 
 async fn lookup(

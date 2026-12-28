@@ -7,6 +7,14 @@ use tokio::sync::{mpsc,oneshot};
 type Route=(i32,String,String);
 type Done=oneshot::Sender<()>;
 
+// Readers file concurrently. Discard takes the writer before checking
+// receipts and cancelling rows, so no copy can land behind its answer.
+static HANDOVER:[std::sync::RwLock<()>;64]=[const {std::sync::RwLock::new(())};64];
+
+pub(in crate::jmap::chat) fn handover(account:i32)->&'static std::sync::RwLock<()>{
+    &HANDOVER[account as usize % HANDOVER.len()]
+}
+
 #[derive(Default)]
 pub(crate) struct Queues {
     active:Mutex<HashMap<Route,mpsc::UnboundedSender<Done>>>,
@@ -139,7 +147,9 @@ impl Home {
 
     fn drain(&self,route:&Route)->Result<bool>{
         let (account,id,key)=route;
-        while let Some(parcel)=self.oldest(route)?{
+        loop {
+            let _delivery=handover(*account).read().unwrap_or_else(PoisonError::into_inner);
+            let Some(parcel)=self.oldest(route)? else{return Ok(false)};
             let outcome=self.receive(key,&parcel)?;
             let state=match outcome {
                 Outcome::Filed=>None,
@@ -157,7 +167,6 @@ impl Home {
                 progress(db,id,parcel.seq)
             })?;
         }
-        Ok(false)
     }
 
     fn receipt(&self,account:i32,id:&str,line:&str)->Result<bool>{
@@ -203,10 +212,21 @@ impl Home {
         let blob=mds::blob::from_hex(hash).ok_or_else(||anyhow!("bad group message hash"))?;
         let raw=self.store.mds().get_blob(&blob)?;
         if receiver.quota>0 && raw.len() as u64>receiver.quota{return Ok(Outcome::Dropped)}
+        let pins=if p.files.is_empty(){None}else{
+            let service=self.store.files().ok_or(FileError::Unavailable)?;
+            let set=self.store.account_set(receiver.account)?;
+            let handle=tokio::runtime::Handle::current();
+            match handle.block_on(service.take(set,files::owner(key),&p.files)){
+                Ok(pins)=>Some(pins),
+                Err(_) if handle.block_on(service.missing(&p.files))=>return Ok(Outcome::Dropped),
+                Err(e)=>return Err(e.into())
+            }
+        };
         let message=import(blob,&parse(&raw)?,datetime::Utc::now().timestamp_millis());
         let stamp=Stamp{sender:&p.actor,sent_id:&p.sent,parent:p.parent.as_deref(),change:p.event.as_ref(),request:None,revision:Some(rev)};
         let result=self.store.file_line(receiver.account,receiver.quota,&p.chat,&line,&message,&p.files,false,
             |db,seq|stamp.write(db,id,seq,receiver.account));
+        if let Some(pins)=pins{tokio::runtime::Handle::current().block_on(pins.finish());}
         match result{
             Ok(_)=>Ok(Outcome::Filed),
             Err(e) if matches!(e.downcast_ref(),Some(Refusal::OverQuota))=>Ok(Outcome::Later),
