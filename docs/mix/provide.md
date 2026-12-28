@@ -99,7 +99,8 @@ end
 
 - A failed send is an answer too: `{rc: 10, result: "no such key", reply: nil}`,
   or `rc: -3` for a host with no Bus.
-- Anything else, a missing field included, raises `PROVIDE_REPLY`. A `raise`
+- Anything else, a missing field included, raises `PROVIDE_REPLY`, and fails the
+  block even if it is caught, as a refusal does. A `raise`
   in the fake is an error in the test, not a failed send.
 - `timeout=` is taken out before the fake sees the arguments.
 - Lines in an `address` block go to the same fake. So do `publish`, `clip_get`

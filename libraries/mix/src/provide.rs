@@ -366,7 +366,9 @@ pub(crate) fn read_answer(answer: &Value) -> Result<(i32, Value, Value), String>
         return fault("with all three".to_string());
     };
     match rc {
-        Value::Number(n) if n.fract() == 0.0 && n.abs() <= f64::from(i32::MAX) => {
+        Value::Number(n)
+            if n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n) =>
+        {
             Ok((*n as i32, result.clone(), reply.clone()))
         }
         other => fault(format!(
