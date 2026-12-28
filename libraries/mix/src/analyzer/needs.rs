@@ -334,7 +334,12 @@ struct Collector {
 }
 
 /// Record what every unit of a file does. Names stay unresolved.
-fn collect(stmts: &[Stmt], label: Option<String>, dir: Option<PathBuf>, ext: &[String]) -> FileUnits {
+fn collect(
+    stmts: &[Stmt],
+    label: Option<String>,
+    dir: Option<PathBuf>,
+    ext: &[String],
+) -> FileUnits {
     let counts = binding_site_counts(stmts, false);
     let params = every_param_name(stmts);
     // The rule `check_require_calls` uses: one binding in the whole file, no
@@ -800,10 +805,7 @@ impl Collector {
                 for arg in args {
                     self.expr(arg);
                 }
-                self.call_to(
-                    Callee::Value(target_of(callee, lambda)),
-                    label_of(callee),
-                );
+                self.call_to(Callee::Value(target_of(callee, lambda)), label_of(callee));
             }
             Expr::MethodCall {
                 object,
@@ -895,10 +897,7 @@ impl Collector {
                 .get(i)
                 .is_some_and(|declared| is_callback(&declared.kind));
             if runs && !is_plain_literal(arg) {
-                self.call_to(
-                    Callee::Value(target_of(arg, lambdas[i])),
-                    name.to_string(),
-                );
+                self.call_to(Callee::Value(target_of(arg, lambdas[i])), name.to_string());
             }
         }
     }
@@ -1198,7 +1197,10 @@ impl Resolver<'_> {
     /// has run, so all of them count.
     fn functions(&self, name: &str) -> Vec<Node> {
         let ids = self.file.functions.get(name);
-        ids.into_iter().flatten().map(|id| Node::Here(*id)).collect()
+        ids.into_iter()
+            .flatten()
+            .map(|id| Node::Here(*id))
+            .collect()
     }
 
     /// Whether `$name` may hold a function in this unit's own frame or in one
@@ -1237,9 +1239,7 @@ impl Resolver<'_> {
                 // A prelude function is a function like the file's own: only a
                 // callable local comes before it.
                 let prelude = prelude_function_names().contains(name);
-                if self.file.variables.contains(name)
-                    && (!prelude || self.shadowed(unit, name))
-                {
+                if self.file.variables.contains(name) && (!prelude || self.shadowed(unit, name)) {
                     // Inside `address` a variable that holds no function
                     // leaves the call a send.
                     return Landing {

@@ -141,7 +141,10 @@ fn send_forms_are_bus_and_their_operands_count() {
         ("emit \"svc\" cmd", "bus"),
         ("$x = send \"svc\" cmd a=1", "bus"),
         ("address \"svc\"\n  cmd a=1\nend", "bus"),
-        ("return send \"svc\" cmd body=read_file(\"x\")", "fs-read bus"),
+        (
+            "return send \"svc\" cmd body=read_file(\"x\")",
+            "fs-read bus",
+        ),
         ("send env(\"SVC\") cmd", "env bus"),
         ("emit \"svc\" cmd body=read_file($p)", "fs-read bus"),
         ("address \"svc\"\n  cmd a=read_file($p)\nend", "fs-read bus"),
@@ -153,15 +156,24 @@ fn send_forms_are_bus_and_their_operands_count() {
 fn every_expression_position_is_walked() {
     check(&[
         ("if false then write_file($p, $q) end", "fs-write"),
-        ("$x = if read_file($p) == \"\" then 1 else env(\"A\") end", "fs-read env"),
+        (
+            "$x = if read_file($p) == \"\" then 1 else env(\"A\") end",
+            "fs-read env",
+        ),
         ("$x = $p ? read_file($p) : env(\"A\")", "fs-read env"),
         ("$x = {a: [read_file($p)]}", "fs-read"),
         ("$x[read_file($p)] = 1", "fs-read"),
         ("$x = $p[read_file($p)]", "fs-read"),
         ("sh \"true\" && write_file($p, $q)", "fs-write process"),
         ("read_file($p) || write_file($p, $q)", "fs-read fs-write"),
-        ("try\n  read_file($p)\ncatch $e\n  write_file($p, $q)\nfinally\n  env(\"A\")\nend", "fs-read fs-write env"),
-        ("select $p\n  when 1 then\n    read_file($p)\n  otherwise\n    env(\"A\")\nend", "fs-read env"),
+        (
+            "try\n  read_file($p)\ncatch $e\n  write_file($p, $q)\nfinally\n  env(\"A\")\nend",
+            "fs-read fs-write env",
+        ),
+        (
+            "select $p\n  when 1 then\n    read_file($p)\n  otherwise\n    env(\"A\")\nend",
+            "fs-read env",
+        ),
         ("while read_file($p)\n  env(\"A\")\nend", "fs-read env"),
     ]);
     assert_eq!(of("fn f($p = env(\"A\")) = $p\n", "fn f"), "env");
@@ -207,11 +219,20 @@ fn only_the_options_map_engages_an_option_class() {
     check(&[
         // http_get_file writes its target whatever its options say.
         ("http_get_file($p, $q, {append: false})", "fs-write network"),
-        ("http_get_file($p, $q, {append: true})", "fs-read fs-write network"),
+        (
+            "http_get_file($p, $q, {append: true})",
+            "fs-read fs-write network",
+        ),
         ("http_get_file($p, $q)", "fs-write network"),
         ("return http_get($p, {ca_file: \"x\"})", "fs-read network"),
-        ("return http_get($p, {accept: \"x\", ca_file: \"x\"})", "network"),
-        ("return http_get($p, {}, {ca_file: \"x\"})", "fs-read network"),
+        (
+            "return http_get($p, {accept: \"x\", ca_file: \"x\"})",
+            "network",
+        ),
+        (
+            "return http_get($p, {}, {ca_file: \"x\"})",
+            "fs-read network",
+        ),
         // The key sits in the body, which is data.
         ("return http_post($p, {ca_file: \"x\"})", "network"),
         ("return http_post($p, $q, {}, {timeout: 5})", "network"),
@@ -227,7 +248,10 @@ fn options_lint_cannot_read_are_unknown() {
         ("return http_get($p, $q, {timeout: 5})", "network"),
         // Bound once to a literal, so readable too.
         ("$o = {timeout: 5}\nreturn http_get($p, $o)", "network"),
-        ("$o = {ca_file: \"x\"}\nreturn http_get($p, $o)", "fs-read network"),
+        (
+            "$o = {ca_file: \"x\"}\nreturn http_get($p, $o)",
+            "fs-read network",
+        ),
     ]);
 }
 
@@ -255,7 +279,8 @@ fn recursion_ends() {
 
 #[test]
 fn a_bareword_statement_calls_a_function() {
-    let src = "fn save()\n  write_file(\"a\", \"b\")\nend\nfn f()\n  save\nend\nfn g()\n  other\nend\n";
+    let src =
+        "fn save()\n  write_file(\"a\", \"b\")\nend\nfn f()\n  save\nend\nfn g()\n  other\nend\n";
     assert_eq!(of(src, "fn f"), "fs-write");
     assert_eq!(of(src, "fn g"), "", "a word that names nothing is text");
 }
@@ -320,7 +345,11 @@ fn a_lambda_is_charged_where_it_is_called() {
 fn a_lambda_nobody_calls_here_is_listed_on_its_own() {
     let src = "fn make()\n  return fn() = read_file(\"x\")\nend\nfn run_it()\n  $f = make()\n  return $f()\nend\n";
     let found = needs(src);
-    assert_eq!(pick(&found, "fn make"), "", "making a closure reads nothing");
+    assert_eq!(
+        pick(&found, "fn make"),
+        "",
+        "making a closure reads nothing"
+    );
     assert_eq!(pick(&found, "fn run_it"), "?");
     assert_eq!(pick(&found, "fn <lambda>"), "fs-read");
     let lambda = found.iter().find(|n| n.kind == NeedsKind::Lambda).unwrap();
@@ -366,8 +395,14 @@ fn a_nested_module_and_a_cycle_resolve() {
     let dir = tree(
         "nested",
         &[
-            ("lib/a.mix", "$b = require(\"b.mix\")\nfn top($x) = $b.low($x)\n"),
-            ("lib/b.mix", "$a = require(\"a.mix\")\nfn low($x) = read_file($x)\nfn back($x) = $a.top($x)\n"),
+            (
+                "lib/a.mix",
+                "$b = require(\"b.mix\")\nfn top($x) = $b.low($x)\n",
+            ),
+            (
+                "lib/b.mix",
+                "$a = require(\"a.mix\")\nfn low($x) = read_file($x)\nfn back($x) = $a.top($x)\n",
+            ),
         ],
     );
     let found = needs_at(
@@ -383,12 +418,27 @@ fn a_nested_module_and_a_cycle_resolve() {
 fn only_a_single_literal_require_is_followed() {
     let dir = tree("bound", &[("core.mix", CORE)]);
     for (src, why) in [
-        ("$m = require(\"core.mix\")\n$m = require(\"core.mix\")\nfn f() = $m.start(1)\n", "bound twice"),
-        ("$m = require($1)\nfn f() = $m.start(1)\n", "a computed path"),
-        ("$m = require(\"core.mix\")\nfn f($m) = $m.start(1)\n", "a parameter"),
+        (
+            "$m = require(\"core.mix\")\n$m = require(\"core.mix\")\nfn f() = $m.start(1)\n",
+            "bound twice",
+        ),
+        (
+            "$m = require($1)\nfn f() = $m.start(1)\n",
+            "a computed path",
+        ),
+        (
+            "$m = require(\"core.mix\")\nfn f($m) = $m.start(1)\n",
+            "a parameter",
+        ),
         ("fn f() = require(\"core.mix\").start(1)\n", "no variable"),
-        ("$m = require(\"gone.mix\")\nfn f() = $m.start(1)\n", "a missing file"),
-        ("$m = require(\"core.mix\")\nsource \"x.mix\"\nfn f() = $m.start(1)\n", "source may rebind it"),
+        (
+            "$m = require(\"gone.mix\")\nfn f() = $m.start(1)\n",
+            "a missing file",
+        ),
+        (
+            "$m = require(\"core.mix\")\nsource \"x.mix\"\nfn f() = $m.start(1)\n",
+            "source may rebind it",
+        ),
     ] {
         assert_eq!(pick(&needs_at(&dir, src), "fn f"), "?", "{why}");
     }
@@ -430,8 +480,7 @@ fn findings(src: &str) -> Vec<(&'static str, usize, String)> {
         .collect()
 }
 
-const WRITER: &str =
-    "fn load($p) = read_file($p)\nfn save($p, $x)\n  write_file($p, $x)\nend\nfn both($p)\n  save($p, load($p))\nend\n";
+const WRITER: &str = "fn load($p) = read_file($p)\nfn save($p, $x)\n  write_file($p, $x)\nend\nfn both($p)\n  save($p, load($p))\nend\n";
 
 #[test]
 fn no_declaration_no_finding() {
