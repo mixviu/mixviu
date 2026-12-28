@@ -221,3 +221,113 @@ async fn idle_minute() -> Result<()> {
     assert_eq!(first, (a.nodes().await?, b.nodes().await?));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.start("peer-filed").await?;
+    let held = start(B, "held");
+    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-filed"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    // Another person's line is filed while the first is held after its filing.
+    let d = "d@beta.example.com";
+    let other = a.send("c", &start(d, "meanwhile")).await?;
+    let chat = other["chatId"].clone();
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let chats = b.api("d", "Chat/get", json!({})).await?;
+        if chats["list"].as_array().unwrap().len() == 1 {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < until,
+            "the other line waited for the held one"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    b.start("").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    assert_eq!(b.lines("d", &chat).await?[0]["text"], "meanwhile");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn an_answer_that_arrived_is_recorded_while_the_setting_is_unreadable() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    // A line is under way at beta when the setting can't be read.
+    b.start("peer-before-file").await?;
+    let held = json!({"id":id,"lineId":Uuid::new_v4(),"text":"under way"});
+    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-before-file"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    a.neighbours(json!(["beta"])).await?;
+    // Beta goes before the line is filed, so the call really failed.
+    b.start("").await?;
+    let end = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let status = a.nodes().await?;
+        if status["awaySince"].is_number() {
+            break status;
+        }
+        anyhow::ensure!(
+            Instant::now() < end,
+            "the failed call was not recorded: {status}"
+        );
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status["reason"], "away");
+    fs::remove_file(fault)?;
+    a.neighbours(json!(["beta"])).await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_panic_in_one_filing_stops_no_later_line() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    // Before the epoch, the filing of a line panics.
+    fs::write(b.root.join("clock"), "-99999999999999")?;
+    let lost = json!({"id":id,"lineId":Uuid::new_v4(),"text":"interrupted"});
+    assert_eq!(a.send("a", &lost).await?["state"], "waiting");
+    fs::write(b.root.join("clock"), "0")?;
+    a.drained().await?;
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines.as_array().unwrap().len(), 2);
+    assert_eq!(lines[1]["text"], "interrupted");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_poisoned_people_lock_stops_no_line_and_no_first_lookup() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = b.send("b", &start(A, "first")).await?["chatId"].clone();
+    // A line from beta panics while alpha's people lock is held: poisoned.
+    fs::write(a.root.join("panic-people"), "")?;
+    let lost = json!({"id":id,"lineId":Uuid::new_v4(),"text":"interrupted"});
+    assert_eq!(b.send("b", &lost).await?["state"], "waiting");
+    fs::remove_file(a.root.join("panic-people"))?;
+    b.drained().await?;
+    assert_eq!(a.lines("a", &id).await?.as_array().unwrap().len(), 2);
+    // A first lookup on alpha takes the same lock.
+    let lookup = a
+        .api("a", "Chat/lookup", json!({"to":"c@beta.example.com"}))
+        .await?;
+    assert_eq!(lookup["available"], true);
+    let first = a
+        .send("a", &start("c@beta.example.com", "looked up"))
+        .await?;
+    assert_eq!(first["state"], "delivered");
+    Ok(())
+}

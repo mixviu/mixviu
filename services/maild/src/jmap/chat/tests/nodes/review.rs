@@ -737,3 +737,304 @@ async fn another_mail_suffix_ends_no_wait() -> Result<()> {
     assert_eq!(line["reason"]["code"], "removed");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_refusal_is_noted_once_a_minute() -> Result<()> {
+    let (mut a, b, _root) = pair().await?;
+    let noted = |action: &str| -> Result<i64> {
+        Ok(b.db().query_row(
+            "SELECT count(*) FROM chat_peer_history WHERE node='alpha' AND action=?1",
+            [action],
+            |r| r.get(0),
+        )?)
+    };
+    let reachability = noted("reachability")?;
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let withdraw = json!({"v":1,"kind":"pair"});
+    for _ in 0..50 {
+        let refusal = peer
+            .client()
+            .call("maild.beta", WITHDRAW, withdraw.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.to_string(), "update");
+    }
+    assert_eq!(noted(WITHDRAW)?, 1);
+    assert_eq!(noted("reachability")?, reachability);
+    // The next minute notes the same refusal once more.
+    fs::write(b.root.join("clock"), "60000")?;
+    assert!(
+        peer.client()
+            .call("maild.beta", WITHDRAW, withdraw)
+            .await
+            .is_err()
+    );
+    assert_eq!(noted(WITHDRAW)?, 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn two_first_lines_of_one_person_make_one_chat() -> Result<()> {
+    let (mut a, b, _root) = pair().await?;
+    let addr = "c@alpha.example.com";
+    let from = key(&a, addr)?;
+    let to = key(&b, B)?;
+    let id = json!(standing_id(&from, &to));
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let (one, two) = tokio::join!(
+        peer.client()
+            .call("maild.beta", LINE, packet(&from, addr, &to)),
+        peer.client()
+            .call("maild.beta", LINE, packet(&from, addr, &to)),
+    );
+    for answer in [one, two] {
+        assert_eq!(answer?["to"][0]["state"], "filed");
+    }
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    let people: i64 = b.db().query_row(
+        "SELECT count(*) FROM chat_people WHERE full_key=?1",
+        [&from],
+        |r| r.get(0),
+    )?;
+    assert_eq!(people, 1);
+    let chats = b.api("b", "Chat/get", json!({})).await?;
+    assert_eq!(chats["list"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+async fn lines_at(node: &Node, who: &str, id: &Value) -> Result<usize> {
+    Ok(node.lines(who, id).await?.as_array().unwrap().len())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    fs::write(a.root.join("trace-calls"), "")?;
+    b.mail.stop();
+    for i in 1..=121 {
+        fs::write(a.root.join("clock"), (i * 2000).to_string())?;
+        let sent = a.send("a", &say(&id, &i.to_string())).await?;
+        assert_eq!(sent["state"], "waiting");
+    }
+    let calls = a.root.join("calls");
+    let tries = || -> Result<usize> {
+        let log = fs::read_to_string(&calls).unwrap_or_default();
+        Ok(log.lines().filter(|l| *l == LINE).count())
+    };
+    b.start("").await?;
+    // Sixty lines arrive, and the receiver's minute is full.
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 60)).await?;
+    // A few more tries are refused while the wait doubles.
+    until(async || Ok(tries()? >= 64)).await?;
+    fs::write(b.root.join("clock"), "61000")?;
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 118)).await?;
+    // The minute is free again: the lines that arrived end the doubled wait.
+    fs::write(b.root.join("clock"), "122000")?;
+    let begin = Instant::now();
+    let last = until(async || Ok(lines_at(&b, "b", &id).await? == 122)).await;
+    anyhow::ensure!(
+        last.is_ok(),
+        "the last line waited {:?}, calls {}",
+        begin.elapsed(),
+        tries()?
+    );
+    assert!(
+        begin.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begin.elapsed()
+    );
+    a.drained().await?;
+    let lines = b.lines("b", &id).await?;
+    let texts: Vec<_> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec!["first".to_owned()];
+    expected.extend((1..=121).map(|i| i.to_string()));
+    assert_eq!(texts, expected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn an_unreadable_setting_is_no_answer_for_an_away_node() -> Result<()> {
+    let (mut a, mut b, _root, id) = parked_for_an_hour().await?;
+    let before = a.nodes().await?;
+    // The setting can't be read as the hour ends, and the timer runs.
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    rule(&a, "mesh").await?;
+    fs::write(a.root.join("clock"), "3600000")?;
+    assert_eq!(a.send("a", &say(&id, "due")).await?["state"], "waiting");
+    sleep(Duration::from_secs(2)).await;
+    let after = a.nodes().await?;
+    for field in ["awaySince", "reason", "lastAnswer"] {
+        assert_eq!(after[field], before[field], "{after}");
+    }
+    // After a restart the timer still starts at an hour, not at seconds.
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    let calls = a.root.join("calls");
+    let hellos = || {
+        fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains(HELLO)
+    };
+    until(async || Ok(hellos())).await?;
+    fs::remove_file(&calls)?;
+    a.start("").await?;
+    until(async || Ok(hellos())).await?;
+    sleep(Duration::from_secs(5)).await;
+    let log = fs::read_to_string(&calls)?;
+    assert_eq!(log.lines().filter(|l| *l == HELLO).count(), 1, "{log}");
+    b.broker().await?;
+    b.start("").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_change_during_the_identity_read_is_not_missed() -> Result<()> {
+    let (mut a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.mail.stop();
+    a.send("a", &say(&id, "waiting")).await?;
+    until(async || Ok(a.nodes().await?["awaySince"].is_number())).await?;
+    a.mail.stop();
+    a.db().execute(
+        "UPDATE chat_nodes SET away_since=away_since-86401000 WHERE node='beta'",
+        [],
+    )?;
+    // With no identity to read, the watch has already asked beta.
+    fs::write(a.root.join("identity-unreadable"), "")?;
+    a.start("").await?;
+    rule(&a, "other").await?;
+    fs::remove_file(a.root.join("identity-unreadable"))?;
+    fs::write(a.root.join("identity-slow"), "")?;
+    // This change makes the watch wait on the identity.
+    rule(&a, "mesh").await?;
+    sleep(Duration::from_millis(300)).await;
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    rule(&a, "mesh").await?;
+    // Beta comes back while the setting can't be read, and is turned away.
+    b.start("").await?;
+    until(async || Ok(b.nodes().await?["reason"] == "later")).await?;
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn every_change_of_reachability_gets_its_row() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let last = || -> Result<String> {
+        Ok(a.db().query_row(
+            "SELECT reason FROM chat_peer_history WHERE action='reachability'
+             ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    // Away, back and away again within a minute.
+    b.mail.stop();
+    a.send("a", &say(&id, "away")).await?;
+    until(async || Ok(last()? == "away")).await?;
+    b.start("").await?;
+    until(async || Ok(last()? == "online")).await?;
+    b.mail.stop();
+    a.send("a", &say(&id, "away again")).await?;
+    let again = until(async || Ok(last()? == "away")).await;
+    anyhow::ensure!(again.is_ok(), "the last row says {}", last()?);
+    b.start("").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_policy_that_is_not_enforced_is_recorded_as_not_allowed() -> Result<()> {
+    let (mut a, _b, _root) = pair().await?;
+    let path = a.root.join("etc/node.conf.mix");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["noded"]["remote_policy"] = json!("observe");
+    fs::write(&path, config.to_string())?;
+    a.broker_with("observe", false).await?;
+    a.start("").await?;
+    let noted = || -> Result<i64> {
+        Ok(a.db().query_row(
+            "SELECT count(*) FROM chat_peer_history
+             WHERE action='maild.peer.hello' AND reason='notAllowed'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    // The state is stored first, then its row.
+    let said =
+        until(async || Ok(a.nodes().await?["reason"] == "notAllowed" && noted()? > 0)).await;
+    anyhow::ensure!(said.is_ok(), "maild.nodes says {}", a.nodes().await?);
+    assert_eq!(a.nodes().await?["outgoing"], false);
+    assert_eq!(noted()?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_call_cut_by_an_unreadable_setting_is_later_and_records_nothing() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let rows = || -> Result<i64> {
+        Ok(a.db()
+            .query_row("SELECT count(*) FROM chat_peer_history", [], |r| r.get(0))?)
+    };
+    let before = (a.nodes().await?, rows()?);
+    // The call is noted, then waits before its second look at the setting.
+    let fault = a.root.join("settings-unreadable");
+    fs::write(a.root.join("delay-line"), "")?;
+    fs::write(a.root.join("trace-calls"), "")?;
+    let line = say(&id, "cut by the setting");
+    let (sent, set) = tokio::join!(a.send("a", &line), async {
+        until(async || {
+            Ok(fs::read_to_string(a.root.join("calls"))
+                .is_ok_and(|calls| calls.contains("maild.peer.line")))
+        })
+        .await?;
+        fs::write(&fault, "")?;
+        rule(&a, "mesh").await?;
+        Ok::<(), anyhow::Error>(())
+    });
+    set?;
+    assert_eq!(sent?["state"], "waiting");
+    fs::remove_file(a.root.join("delay-line"))?;
+    let heard = until(async || Ok(a.lines("a", &id).await?[1]["reason"]["code"] == "later")).await;
+    anyhow::ensure!(
+        heard.is_ok(),
+        "the line says {}",
+        a.lines("a", &id).await?[1]
+    );
+    let after = a.nodes().await?;
+    for field in ["awaySince", "reason", "lastAnswer", "incoming", "outgoing"] {
+        assert_eq!(after[field], before.0[field], "{after}");
+    }
+    assert_eq!(rows()?, before.1);
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}

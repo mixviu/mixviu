@@ -173,7 +173,7 @@ impl Home {
                     return;
                 }
                 clock.timer = None;
-                if answer == Err("away") || home.rule().unreadable {
+                if matches!(answer, Err("away" | "unreadable")) {
                     Vec::new()
                 } else {
                     clock.routes.drain().collect()
