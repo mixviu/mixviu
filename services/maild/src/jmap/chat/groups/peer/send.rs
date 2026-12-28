@@ -56,15 +56,16 @@ impl Home {
         body["v"] = json!(1);
         body["kind"] = json!("pair");
         tokio::runtime::Handle::current().block_on(async {
-            let local = session.identity().await.ok_or("policy")?;
+            tokio::time::timeout(Duration::from_secs(2), async {
+            let local = session.identity().await.ok_or("away")?;
             if !local.enforce || local.node == node {
                 return Err("notAllowed");
             }
             let target = format!("maild.{node}");
             let request = session.bus.client().call_typed(&target, command, body);
-            match tokio::time::timeout(Duration::from_secs(2), request).await {
-                Ok(Ok(::bus::PortReply::Ok { value, .. })) => Ok(value),
-                Ok(Ok(::bus::PortReply::AppError { message, .. })) => {
+            match request.await {
+                Ok(::bus::PortReply::Ok { value, .. }) => Ok(value),
+                Ok(::bus::PortReply::AppError { message, .. }) => {
                     let message = message.to_ascii_lowercase();
                     Err(if message == "unavailable" {
                         "unavailable"
@@ -92,6 +93,7 @@ impl Home {
                 }
                 _ => Err("away"),
             }
+            }).await.unwrap_or(Err("away"))
         })
     }
 

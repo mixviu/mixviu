@@ -84,7 +84,7 @@ pub(crate) struct Peers {
 pub(crate) struct Session {
     home: Home,
     bus: Arc<VerifiedConnection>,
-    identity: OnceCell<Option<Identity>>,
+    identity: OnceCell<Identity>,
 }
 
 struct Identity {
@@ -141,21 +141,25 @@ impl Session {
 
     async fn identity(&self) -> Option<&Identity> {
         self.identity
-            .get_or_init(|| async {
+            .get_or_try_init(|| async {
+                tokio::time::timeout(Duration::from_secs(2), async {
                 let client = self.bus.client();
                 let (ping, info, account) = tokio::join!(
                     client.call("noded", "noded.ping", Value::Null),
                     client.call("noded", "noded.info", Value::Null),
                     tokio::task::spawn_blocking(account_name)
                 );
+                let ping = ping.ok()?;
+                let policy = ping["meta"]["remote_policy"].as_str().unwrap_or("off");
                 Some(Identity {
                     node: info.ok()?["node"].as_str()?.into(),
                     account: account.ok()??,
-                    enforce: ping.ok()?["meta"]["remote_policy"] == "enforce",
+                    enforce: policy == "enforce",
                 })
+                }).await.ok().flatten().ok_or(())
             })
             .await
-            .as_ref()
+            .ok()
     }
 
     pub(crate) async fn watch(self: Arc<Self>) {
