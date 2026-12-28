@@ -498,6 +498,11 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                         (first.top() - swatch.top()).abs() < 4.0,
                         "{id}: the first line starts beside its swatch: {first:?} {swatch:?}"
                     );
+                    let last = view.geometry[&format!("{id}#colours-badges")];
+                    assert!(
+                        rect.bottom() - last.bottom() > 5.0,
+                        "{id}: space before the next role: {last:?} in {rect:?}"
+                    );
                     for part in ["group", "name", "lch", "badges"] {
                         let text = row[part].as_str().unwrap();
                         if part == "group" && text.is_empty() {
