@@ -106,6 +106,25 @@ $catalogue[0].status="error: offline"
 $state.check_due=0
 check_updates()
 check($state.check_due<monotonic()+700,"a failed check retries within ten minutes")
+check(model().status=="Updated 2 apps","a failed check does not hide the last result")
+$state.result=""
+check(model().status=="Could not check 1 of 2 apps for updates","a check that missed an app says so")
+$state.note="App catalogue unavailable"
+$state.check_due=0
+check_updates()
+check($state.note=="","a check that got its answer ends the note a busy releasesd left")
+$state.note="App catalogue unavailable"
+$calls.release_rc=21
+$state.check_due=0
+check_updates()
+check(model().status=="App catalogue unavailable","a check without an answer leaves the note")
+$state.note=""
+check(model().status=="Could not check for updates","a check without an answer says so")
+$calls.release_rc=0
+$catalogue[0].status="current"
+$state.check_due=0
+check_updates()
+check(model().status=="","a clean check takes the message away")
 $catalogue[0].status="current"
 $catalogue[1].status="current"
 $state.entries=collect().value.entries
