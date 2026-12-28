@@ -167,10 +167,10 @@ fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
 
 /// Closes a refused connection. Nothing more can arrive after the shutdown,
 /// and what is there already is read, so the caller sees the reply and the
-/// end, not a reset. A request larger than one read may still be cut off.
+/// end, not a reset. One read that never waits covers a whole request.
 fn close(mut stream: std::os::unix::net::UnixStream) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
-    let _ = stream.read(&mut [0; 4096]);
+    let _ = stream.read(&mut vec![0; REQUEST_LIMIT]);
 }
 
 async fn connection(stream: UnixStream, host: &Host) -> anyhow::Result<()> {
@@ -385,7 +385,7 @@ mod tests {
 
     /// A request sent before hostd accepts the connection is still unread
     /// when the caller is refused. Each caller must get the reply, not a reset,
-    /// and also those for whom no permit is left.
+    /// and also those for whom no permit is left, whatever the request's size.
     #[tokio::test]
     async fn refused_callers_that_already_sent_get_the_reply() {
         use tokio::io::AsyncWriteExt;
@@ -393,9 +393,18 @@ mod tests {
         let socket = dir.path().join("hostd.sock");
         let bound = listener(&socket).unwrap();
         let mut callers = Vec::new();
-        for _ in 0..PER_UID + REFUSALS * 2 {
+        for caller in 0..PER_UID + REFUSALS * 2 {
             let mut stream = UnixStream::connect(&socket).await.unwrap();
-            stream.write_all(b"{\"command\":\"HELP\"}\0").await.unwrap();
+            // Every other refused caller sends close to the largest request.
+            let pad = if caller >= PER_UID && caller % 2 == 0 {
+                REQUEST_LIMIT - 1024
+            } else {
+                0
+            };
+            let request = json!({"command": "HELP", "pad": "x".repeat(pad)});
+            let mut request = request.to_string().into_bytes();
+            request.push(0);
+            stream.write_all(&request).await.unwrap();
             callers.push(stream);
         }
         tokio::spawn(serve(bound, Host::fixture(dir.path())));
