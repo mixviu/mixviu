@@ -30,6 +30,11 @@ impl Fixture {
             create_account(&self.db, F),
         ]
     }
+    fn carol(&self) -> i32 {
+        let db = self.db.conn.lock().unwrap();
+        db.query_row("SELECT id FROM accounts WHERE email=?1", [C], |r| r.get(0))
+            .unwrap()
+    }
     async fn group_row(&self, a: i32, id: &Value) -> Value {
         self.chat_call(a, "Chat/get", json!({"ids":[id]}))
             .await

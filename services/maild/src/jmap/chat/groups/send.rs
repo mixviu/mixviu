@@ -212,7 +212,10 @@ impl Home {
                         .map_err(sql)
                     })?
                     .ok_or(Refusal::Recipient)?;
-                self.complete(account, &id)?;
+                // Earlier lines go on their way even if this one is refused.
+                for key in self.routes_in_lane(account, &id)? {
+                    drop(self.start((account, id.clone(), key)));
+                }
                 let db = self.conn()?;
                 if changing {
                     let list = List::read(&db, &id)?.ok_or(Refusal::Recipient)?;

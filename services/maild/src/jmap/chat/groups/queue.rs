@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 type Route = (i32, String, String);
-type Done = oneshot::Sender<()>;
+// None is a sweep's nudge: look again, but keep the delay, or sweeps
+// would hold a route in its own task.
+type Done = Option<oneshot::Sender<()>>;
 const SWEEP_SECONDS: u64 = 300;
 
 impl Queues {
@@ -148,7 +150,7 @@ impl Parcel {
 impl Home {
     // Keep registration and successful removal in the sender lane with
     // the scan, so a later failure cannot lose its wake as a retry exits.
-    fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
+    pub(super) fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
         self.complete(account, id)?;
         let keys = self.store.read_chat(account,|db|db.prepare_cached(
             "SELECT DISTINCT member_key FROM mail_chat_copies WHERE chat_id=?1 AND state='waiting'")
@@ -251,7 +253,7 @@ impl Home {
         }
     }
 
-    fn start(&self, route: Route) -> oneshot::Receiver<()> {
+    pub(super) fn start(&self, route: Route) -> oneshot::Receiver<()> {
         let (done, wait) = oneshot::channel();
         let mut active = self
             .store
@@ -265,7 +267,7 @@ impl Home {
             tokio::spawn(async move { home.run(route, rx).await });
             sender
         });
-        let _ = sender.send(done);
+        let _ = sender.send(Some(done));
         wait
     }
 
@@ -356,7 +358,9 @@ impl Home {
         let active = &self.store.groups.active;
         let rx = {
             let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
-            if routes.contains_key(&route) {
+            if let Some(task) = routes.get(&route) {
+                // It may have seen an empty queue already and be about to end.
+                let _ = task.send(None);
                 return false;
             }
             let (sender, rx) = mpsc::unbounded_channel();
@@ -384,10 +388,19 @@ impl Home {
         let mut callers = Vec::new();
         loop {
             while let Ok(done) = rx.try_recv() {
-                callers.push(done)
+                if done.is_some() {
+                    delay = 1;
+                }
+                callers.extend(done);
             }
             let (home, key) = (self.clone(), route.clone());
-            let result = tokio::task::spawn_blocking(move || home.drain(&key)).await;
+            let result = tokio::task::spawn_blocking(move || {
+                let waiting = home.drain(&key);
+                #[cfg(test)]
+                home.store.groups.checkpoint("drained", key.0);
+                waiting
+            })
+            .await;
             let waiting = match result {
                 Ok(Ok(waiting)) => waiting,
                 error => {
@@ -412,7 +425,6 @@ impl Home {
                     }
                     return;
                 }
-                delay = 1;
                 continue;
             }
             #[cfg(test)]
@@ -422,8 +434,10 @@ impl Home {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::select! {
                 Some(done)=rx.recv()=>{
-                    delay=1;
-                    callers.push(done);
+                    if done.is_some() {
+                        delay=1;
+                    }
+                    callers.extend(done);
                 }
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>delay*=2
             }

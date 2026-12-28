@@ -273,3 +273,48 @@ async fn successful_wake_resets_the_next_retry_to_one_second() {
     assert_eq!(q.timers.load(Relaxed), 0);
     assert_eq!(f.history(f.bob, &id).await.len(), 3);
 }
+
+async fn both_have(f: &Fixture, id: &Value, lines: usize) {
+    let started = Instant::now();
+    for account in [f.bob, f.carol()] {
+        while f.history(account, id).await.len() != lines {
+            assert!(started.elapsed() < Duration::from_secs(5), "{account}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sweep_nudges_a_route_that_is_about_to_end() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    let q = &f.store.groups;
+    // One of the two routes has seen its queue empty, but is still active.
+    let (reached, end) = q.pause_at("drained", f.alice);
+    f.send(f.alice, say(&id, "one")).await;
+    reached.await.unwrap();
+    failed_add(&f, &id, D).await;
+    q.fail_policy.store(false, Relaxed);
+    // The sweep makes the change before its own retry does.
+    let pending = vec![(f.alice, id.as_str().unwrap().to_owned())];
+    resume(&f.db, &f.store, &f.domains, pending);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(q.timers.load(Relaxed), 0);
+    end.send(()).unwrap();
+    both_have(&f, &id, 3).await;
+}
+
+#[tokio::test]
+async fn refused_send_still_carries_an_earlier_change() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    failed_add(&f, &id, D).await;
+    let q = &f.store.groups;
+    q.fail_policy.store(false, Relaxed);
+    let refused = f.refuse(f.alice, change(&id, "add", &json!(BOB))).await;
+    assert_eq!(refused["description"], Refusal::InvalidGroup.to_string());
+    assert_eq!(q.timers.load(Relaxed), 0);
+    both_have(&f, &id, 2).await;
+}
