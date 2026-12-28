@@ -115,6 +115,7 @@ fn model()
       else nil end
       push($rows, {id: $e.key, open: $selected and $e.installed, remove: $selected and can_remove($e), tip: $tip,
         update: $e.update != nil ? "Update to " .. $e.update : "",
+        badge_color: $badge == "update" ? "panel.accent" : "panel.foreground",
         cells: [$e.title, $sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
