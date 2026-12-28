@@ -152,6 +152,19 @@ check($store.receipt($db, "fixture-1", "same") == nil, "admission reclaims expir
 check(deep_eq($store.admit($db, "first", "same", {}, []), $ticket), "replay remains available at capacity")
 sqlclose($db)
 
+$db = sqlopen(":memory:", "rwc")
+$store.initialise($db)
+$store.admit($db, "first", "same", $ticket, [$first])
+$store.save($db, $store.get($db, "one"), {state: "removed"}, [])
+sqlexec($db, "DROP INDEX queue_tombstones")
+sqlexec($db, "ALTER TABLE queue_items DROP COLUMN removed_at")
+sqlexec($db, "ALTER TABLE queue_admissions DROP COLUMN admitted_at")
+$store.initialise($db)
+check(deep_eq($store.receipt($db, "first", "same"), $ticket), "upgrade retains earlier admissions")
+check(sqlexec($db, "SELECT removed_at FROM queue_items")[0].removed_at > 0, "upgrade dates earlier tombstones")
+check(sqlexec($db, "SELECT admitted_at FROM queue_admissions")[0].admitted_at > 0, "upgrade dates earlier receipts")
+sqlclose($db)
+
 for $case in [
   ["queued", "pause", false, "paused"], ["retry_wait", "pause", false, "paused"],
   ["running", "pause", true, "pausing"], ["waiting", "pause", false, "paused"],
