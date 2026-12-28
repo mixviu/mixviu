@@ -333,10 +333,10 @@ on panel.test.retry
   $source=$event.args.source
   if $source=="windows" then fetch_windows()
   elif $source=="tray" then fetch_tray()
-  elif $source=="notes" then fetch_notes()
+  elif $source=="notes" then $state.notify=$notifications.invalidate($state.notify); fetch_notes()
   elif $source=="registry" then refresh_registry()
   end
-  reply(0,json_encode({retrying:$state[$source .. "_retrying"],dirty:$state[$source .. "_dirty"],delay:$state[$source .. "_delay"]}))
+  reply(0,json_encode({retrying:$state[$source .. "_retrying"],dirty:$source=="notes" ? $state.notify.dirty : $state[$source .. "_dirty"],delay:$state[$source .. "_delay"]}))
 end
 -- Local fixture observation does not register another Bus client on each
 -- sample. Atomic files are already the harness model/call observation path.
@@ -347,7 +347,7 @@ on panel.test.observe async
       $retry[$source .. "_retrying"]=$state[$source .. "_retrying"]
       $retry[$source .. "_delay"]=$state[$source .. "_delay"]
     end
-    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notes_dirty ?? false,windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
+    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty,notes_count:len(keys($state.notify.rows)),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
     sleep(0.02)
   end
 end
@@ -572,8 +572,14 @@ print(json_encode({rc:$rc,value:$body}))
   end
   reply(0,"[]")
 end
+-- A gap is the one event after which the panel reads the list again; a
+-- notification itself is added to the rows it has.
 on change
-  $_=publish("notify-stub.changed","{}",{command:"notification.created"})
+  $_=publish("notify-stub.changed",json_encode({gap:true}),{command:"notification.created"})
+  reply(0,"{}")
+end
+on record
+  $_=publish("notify-stub.changed",json_encode({id:7}),{command:"notification.created"})
   reply(0,"{}")
 end
 ')
@@ -608,6 +614,10 @@ end
       print("PASS thrown/refused notify reads retry once without registry recovery")
       exit(0)
     end
+    call("notify-stub","record")
+    wait_state("notes_count",1)
+    quiet()
+    check(calls_for("notify.list")==1,"a notification asked for the whole list")
     call("notify-stub","change")
     for $i=1 to 100
       if calls_for("notify.list")==2 then break end
