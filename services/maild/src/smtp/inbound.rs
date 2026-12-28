@@ -501,13 +501,9 @@ pub async fn deliver(
                         return Err(anyhow::anyhow!("outbound spawn_blocking: {e}"));
                     }
                 };
-                let queue_id = crate::smtp::queue::enqueue(
-                    &state.db.conn,
-                    mail_from,
-                    &remote_addrs,
-                    blob_hash,
-                )
-                .await?;
+                let queue_id =
+                    crate::smtp::queue::enqueue(&state.db, mail_from, &remote_addrs, blob_hash)
+                        .await?;
                 // Key values inline in the message: the journald sink
                 // (`tracing_journald`) emits structured fields as journal
                 // FIELDS, invisible in default `journalctl` output.
