@@ -11,7 +11,7 @@ mod history;
 mod items;
 mod service;
 mod store;
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode};
 pub use store::Store;
 pub const COMPONENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,11 +54,26 @@ fn harden() -> Result<()> {
     }
     Ok(())
 }
-pub fn main() -> ExitCode {
+fn broker_unit_requested(args: &[OsString]) -> anyhow::Result<bool> {
+    match args {
+        [] => Ok(false),
+        [flag] if flag == "--require-broker-unit" => Ok(true),
+        _ => anyhow::bail!("usage: mixd run secret [--require-broker-unit]"),
+    }
+}
+
+pub fn main(args: &[OsString]) -> ExitCode {
+    let require_broker_unit = match broker_unit_requested(args) {
+        Ok(required) => required,
+        Err(error) => {
+            eprintln!("secret: {error}");
+            return ExitCode::from(2);
+        }
+    };
     if harden().is_err() {
         return ExitCode::FAILURE;
     }
-    match bus_loop::run() {
+    match bus_loop::run(require_broker_unit) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => {
             eprintln!("secret: cannot start or continue safely");

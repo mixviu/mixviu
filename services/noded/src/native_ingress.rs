@@ -20,25 +20,6 @@ pub(crate) struct UnixPeer {
     pub pidfd: Option<Arc<OwnedFd>>,
 }
 
-/// Linux 6.5. Like hostd, use the socket's original peer, never pidfd_open(pid).
-fn peer_pidfd(stream: &UnixStream) -> Option<OwnedFd> {
-    const SO_PEERPIDFD: libc::c_int = 77;
-    let mut fd: libc::c_int = -1;
-    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: the socket is borrowed and fd has exactly len writable bytes.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_PEERPIDFD,
-            (&raw mut fd).cast(),
-            &mut len,
-        )
-    };
-    // SAFETY: successful SO_PEERPIDFD transfers a fresh descriptor to us.
-    (rc == 0 && fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
 impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
     fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
         Self::at_accept(stream.io())
@@ -68,7 +49,7 @@ impl UnixPeer {
         };
         Self {
             transport,
-            pidfd: peer_pidfd(stream).map(Arc::new),
+            pidfd: bus::unit_peer::peer_pidfd(stream).ok().map(Arc::new),
         }
     }
 }

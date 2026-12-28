@@ -81,6 +81,10 @@ pub fn create(s: &mut Store) -> String {
 #[test]
 fn system_unit_requires_desk_user_session_paths_and_unlimited_retries() {
     let unit = include_str!("../units/secret@.service");
+    assert!(
+        unit.lines()
+            .any(|line| line == "ExecStart=@{prefix}/bin/mixd run secret --require-broker-unit")
+    );
     let (dependencies, service) = unit.split_once("[Service]").unwrap();
     assert!(dependencies.lines().any(|l| l == "StartLimitIntervalSec=0"));
     for directive in [
@@ -93,6 +97,46 @@ fn system_unit_requires_desk_user_session_paths_and_unlimited_retries() {
     ] {
         assert!(service.lines().any(|l| l == directive), "{directive}");
     }
+}
+
+#[test]
+fn broker_unit_flag_requires_an_instanced_system_cgroup_v2_path() {
+    let required = super::broker_unit_requested(&["--require-broker-unit".into()]).unwrap();
+    let system_unit = "/system.slice/system-secret.slice/secret@5.service";
+    for (text, allowed) in [
+        (format!("0::{system_unit}\n"), true),
+        (format!("1:name=systemd:{system_unit}\n"), false),
+        (format!("0::/\n1:name=systemd:{system_unit}\n"), false),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/secret@5.service\n".into(),
+            false,
+        ),
+    ] {
+        let result = crate::bus_loop::broker_unit_requirement(required, || {
+            Ok(bus::unit_peer::system_instance(&text, None))
+        });
+        if allowed {
+            assert_eq!(result.unwrap(), Some("5"), "{text}");
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("caller's cgroup v2 path"),
+                "{text}"
+            );
+        }
+    }
+
+    let required = super::broker_unit_requested(&[]).unwrap();
+    assert_eq!(
+        crate::bus_loop::broker_unit_requirement::<()>(required, || panic!(
+            "unexpected cgroup check"
+        ))
+        .unwrap(),
+        None
+    );
+    assert!(super::broker_unit_requested(&["--require-broker".into()]).is_err());
 }
 
 #[test]
@@ -211,7 +255,8 @@ async fn corruption_is_distinct_and_never_overwritten() {
     drop(s);
     let file = dir.join("collection/login.mx");
     let check = key_check(dir);
-    let mut bytes = fs::read(&file).unwrap();
+    let original = fs::read(&file).unwrap();
+    let mut bytes = original.clone();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&file, &bytes).unwrap();
     let mut s = load(dir);
@@ -226,7 +271,19 @@ async fn corruption_is_distinct_and_never_overwritten() {
     let history = s.history.query(&json!({"limit":2})).unwrap();
     assert_eq!(history["rows"][0]["data"]["outcome"], "wrong_passphrase");
     assert_eq!(history["rows"][1]["data"]["outcome"], "tampered");
-    drop(s);
+    let mut service = crate::service::Service::new(s);
+    let caller = crate::service_tests::local("app");
+    let (_, reply) = service.handle(&caller, "secret.unlock", &json!({}));
+    assert_eq!(reply["error"], "tampered");
+    assert_eq!(service.store.state(), "damaged");
+    assert_eq!(
+        service.store.unlock_passphrase(pass(1)).await,
+        Err(Error::Tampered)
+    );
+    fs::write(&file, original).unwrap();
+    let reply = crate::service_tests::call(&mut service, "secret.unlock", json!({}));
+    assert!(reply["prompt"].is_string());
+    drop(service);
     bytes.pop();
     fs::write(&file, &bytes).unwrap();
     let mut s = load(dir);

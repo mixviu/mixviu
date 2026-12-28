@@ -98,6 +98,19 @@ fn history_requires_string_bounds() {
 }
 
 #[test]
+fn history_limit_requires_an_integer_in_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Service::new(load(tmp.path()));
+    for value in [json!("2"), json!(null), json!(-1), json!(1.5), json!(1001)] {
+        let (_, reply) = s.handle(&local("app"), "secret.history", &json!({"limit":value}));
+        assert_eq!(reply["error"], "invalid");
+    }
+    let reply = call(&mut s, "secret.history", json!({"limit":0}));
+    assert_eq!(reply["rows"], json!([]));
+    assert!(call(&mut s, "secret.history", json!({"limit":1000}))["rows"].is_array());
+}
+
+#[test]
 fn history_retention_and_prefs_reset() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
