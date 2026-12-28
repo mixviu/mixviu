@@ -603,6 +603,36 @@ mod tests {
     }
 
     #[test]
+    fn standing_allow_takes_over_from_its_timed_twin() {
+        let directory = TestDir::new();
+        let mut twin = grant();
+        twin.transport = Some(MeshTransport::WsD2);
+        let caller = OriginAssertion {
+            origin_node: "alpha".into(),
+            broker_epoch: HexBytes([0; 16]),
+            account: AssertedAccount {
+                name: "alice".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
+            session: None,
+            agent: AgentMarker::Unclassified,
+        };
+        let id = |store: &Store| {
+            store
+                .matching(&caller, "probe", "probe.poke", None, MeshTransport::WsD2)
+                .unwrap()
+        };
+        let store = Store::open(&directory.0, &[], |_| None).unwrap();
+        let timed = store.grant(twin.clone(), "root".into()).unwrap();
+        assert_eq!(id(&store), timed.id);
+        drop(store);
+        let store = Store::open(&directory.0, &[twin], |_| None).unwrap();
+        assert_eq!(store.list().len(), 2);
+        assert!(id(&store).starts_with("standing-"));
+    }
+
+    #[test]
     fn removed_member_standing_allow_does_not_return_after_restart() {
         let directory = TestDir::new();
         let standing = [grant()];

@@ -624,6 +624,20 @@ mod tests {
     }
 
     #[test]
+    fn trusted_needs_the_sensitive_mark_for_calls_between_maild() {
+        for (sensitive, expected) in [(false, false), (true, true)] {
+            let mut entry = trusted_entry();
+            entry["sensitive"] = json!(sensitive);
+            let gate = gate(json!({"trusted":[entry]}));
+            for command in MAILD_PEER {
+                let decision = evaluate(&gate, &assertion(), command);
+                assert_eq!(decision.refusal.is_none(), expected, "{command}");
+                assert_eq!(decision.kind, RemoteKind::Intent);
+            }
+        }
+    }
+
+    #[test]
     fn trusted_requires_exact_resolved_caller_and_transport() {
         let gate = gate(json!({"trusted":[trusted_entry()]}));
         for mismatch in ["node", "account", "unresolved", "agent", "transport"] {
