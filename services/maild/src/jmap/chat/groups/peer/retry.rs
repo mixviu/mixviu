@@ -158,10 +158,7 @@ impl Home {
             {
                 return;
             }
-            let mut called = false;
-            let answer = home
-                .exchange(&node, "maild.peer.hello", json!({}), &mut called)
-                .await;
+            let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
             drop(permit);
             let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
@@ -176,7 +173,7 @@ impl Home {
                     return;
                 }
                 clock.timer = None;
-                if answer == Err("away") || !called {
+                if matches!(answer, Err("away" | "unreadable")) {
                     Vec::new()
                 } else {
                     clock.routes.drain().collect()
@@ -184,7 +181,7 @@ impl Home {
             };
             let home = home.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                home.record_answer(&node, "maild.peer.hello", called, &answer);
+                home.record_answer(&node, "maild.peer.hello", &answer);
                 for route in routes {
                     home.signal(route, None);
                 }

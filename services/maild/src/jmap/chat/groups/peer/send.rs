@@ -55,9 +55,8 @@ impl Home {
     ) -> Result<Value, &'static str> {
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
-        let mut called = false;
         let answer = tokio::runtime::Handle::current()
-            .block_on(self.exchange(node, command, body, &mut called))
+            .block_on(self.exchange(node, command, body))
             .and_then(|value| {
                 let valid = match command {
                     "maild.peer.line" => line_answer(&value, &key).is_some(),
@@ -70,22 +69,22 @@ impl Home {
                 };
                 if valid { Ok(value) } else { Err("update") }
             });
-        self.record_answer(node, command, called, &answer);
-        answer
+        self.record_answer(node, command, &answer);
+        // A setting that can't be read says nothing about the node: callers wait.
+        answer.map_err(|code| if code == "unreadable" { "later" } else { code })
     }
 
-    /// `called` says whether a call was made, as `exchange` reports it. Only a
-    /// real answer is recorded, whatever the setting is by now. Without a call
-    /// the node keeps its state, so an away node keeps the hour of its timer,
-    /// and the timer runs again.
+    /// A setting that can't be read ends a call before any was made, and
+    /// nothing is known about the node: its state and the history stay as they
+    /// were, and its timer runs again below. Every other end of a call is
+    /// recorded as it stands, whatever the setting is by now.
     pub(super) fn record_answer(
         &self,
         node: &str,
         command: &str,
-        called: bool,
         answer: &Result<Value, &'static str>,
     ) {
-        if called {
+        if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());
             if let Err(code) = &answer {
                 self.history(node, command, code);
@@ -99,25 +98,24 @@ impl Home {
                 self.history(node, command, reason);
             }
         }
-        if matches!(answer, Err("away")) || !called {
+        if matches!(answer, Err("away" | "unreadable")) {
             self.away(node);
         } else if !matches!(answer, Err("removed")) {
             self.online(node);
         }
     }
 
-    /// `called` says whether a call was made. It is set before the call, so
-    /// that it is still said after a timeout that cut the call under way.
+    /// Ends with `unreadable` when the setting can't be read, before any call.
+    /// `call_peer` turns that into `later` for its callers.
     pub(super) async fn exchange(
         &self,
         node: &str,
         command: &str,
         mut body: Value,
-        called: &mut bool,
     ) -> Result<Value, &'static str> {
         let rule = self.rule();
         if rule.unreadable {
-            return Err("later");
+            return Err("unreadable");
         }
         if !rule.neighbours.contains(node) {
             return Err("removed");
@@ -162,13 +160,12 @@ impl Home {
             }
             let rule = self.rule();
             if rule.unreadable {
-                return Err("later");
+                return Err("unreadable");
             }
             if !rule.neighbours.contains(node) {
                 return Err("removed");
             }
             let target = format!("maild.{node}");
-            *called = true;
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => {
