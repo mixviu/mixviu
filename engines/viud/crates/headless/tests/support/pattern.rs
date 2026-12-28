@@ -515,6 +515,31 @@ impl Pattern {
         self.surface.commit();
         self.conn.flush().unwrap();
     }
+    pub fn inset_geometry(&mut self) {
+        self.geometry_width(180);
+    }
+
+    /// A 200 x 160 buffer whose window starts 10 in and is `width` wide.
+    pub fn geometry_width(&mut self, width: i32) {
+        self.buffer = buffer(&self.shm, &self.queue.handle(), 200, 160, |_, _| 0xff336699);
+        self.xdg.set_window_geometry(10, 10, width, 140);
+        self.commit(true);
+        self.roundtrip();
+    }
+
+    pub fn disconnect(self) {
+        let socket = self.conn.backend().poll_fd().try_clone_to_owned().unwrap();
+        UnixStream::from(socket)
+            .shutdown(std::net::Shutdown::Both)
+            .unwrap();
+    }
+
+    pub fn destroy_toplevel(&mut self) {
+        self._top.destroy();
+        self.xdg.destroy();
+        self.roundtrip();
+    }
+
     pub fn destroy_window(&mut self) {
         self._top.destroy();
         self.xdg.destroy();
