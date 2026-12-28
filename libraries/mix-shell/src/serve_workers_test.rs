@@ -386,7 +386,7 @@ async fn reload_answers_requests_queued_during_prep_and_terminal_sleep() {
 }
 
 #[tokio::test]
-async fn old_inflight_request_can_reply_during_candidate_preparation() {
+async fn sleeping_old_handler_replies_but_takes_no_request_during_preparation() {
     let mut fixture = Fixture::start().await;
     let candidate = format!(
         "{SOURCE}\nappend_file(\"trace\", \"preparing\" .. chr(10))\nwhile not is_file(\"release-candidate\")\n  sleep(0.02)\nend\n"
@@ -396,17 +396,29 @@ async fn old_inflight_request_can_reply_during_candidate_preparation() {
         fixture.until("trace", "inflight").await;
         fixture.call("RELOAD", json!({})).await.unwrap();
         fixture.until("trace", "preparing").await;
+        let before = fixture.read("pings");
+        let request = fixture.call("proof.ping", json!({}));
+        tokio::pin!(request);
+        // The old handler sleeps several times while this request waits.
+        // Its sleeps are plain timers and leave the request in the queue.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut request)
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.read("pings"), before);
         std::fs::write(fixture.path("release-inflight"), "").unwrap();
+        assert_eq!(request.await.unwrap(), json!({"generation": "reloaded"}));
+        assert_eq!(fixture.read("pings"), before + "reloaded\n");
     };
-    let (reply, ()) = tokio::join!(fixture.call("proof.inflight", json!({})), reload);
-    assert_eq!(reply.unwrap(), json!({"generation": "boot"}));
-    assert!(!fixture.read("trace").contains("committed"));
-    std::fs::write(fixture.path("release-candidate"), "").unwrap();
+    let inflight = async {
+        let reply = fixture.call("proof.inflight", json!({})).await.unwrap();
+        assert_eq!(reply, json!({"generation": "boot"}));
+        assert!(!fixture.read("trace").contains("committed"));
+        std::fs::write(fixture.path("release-candidate"), "").unwrap();
+    };
+    tokio::join!(inflight, reload);
     fixture.until("trace", "committed").await;
-    assert_eq!(
-        fixture.call("proof.ping", json!({})).await.unwrap(),
-        json!({"generation": "reloaded"})
-    );
     let stop = fixture.signal(libc::SIGTERM);
     fixture.exited(stop, CALL_LIMIT).await;
 }
