@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copied into the private fixture directory with an absolute Mix shebang.
+$dir = dirname(script_path())
+$challenge_path = path_join($dir, "challenge.json")
+$prompt = args()[0] ?? ""
+$challenge = json_parse(read_file($challenge_path))
+$claimed = true
+try
+  mkdir(path_join($dir, "claimed"), {parents: false})
+catch $error
+  $claimed = false
+end
+$accepted = ($claimed and len(args()) == 1
+  and $prompt == $challenge.prompt
+  and monotonic() <= $challenge.deadline)
+append_file(path_join($dir, "prompts.jsonl"), json_encode({
+  prompt: $prompt, hint: env("SSH_ASKPASS_PROMPT"), display: env("DISPLAY"),
+  accepted: $accepted
+}) .. "\n")
+if not $accepted then exit(1) end
+print("yes")
