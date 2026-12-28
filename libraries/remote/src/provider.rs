@@ -4,14 +4,14 @@
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io::{Read, Write},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Serialize, ser::SerializeStruct};
 
 use crate::{
-    ByteName, BytePath, ByteString, CredentialHandle, ErrorCode, Result, TrustChallenge,
-    TrustHandle, TrustReplacement,
+    ByteName, BytePath, ByteString, CertificateCheck, CertificateIdentity, CredentialHandle,
+    CredentialSource, ProviderError, Result, TrustBinding, TrustChallenge,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -45,14 +45,14 @@ impl Registry {
                     || matches!(byte, b'+' | b'-' | b'.')
             })
         {
-            return Err(ErrorCode::Argument);
+            return Err(ProviderError::Argument);
         }
         match self.0.entry(scheme) {
             Entry::Vacant(slot) => {
                 slot.insert(provider);
                 Ok(())
             }
-            Entry::Occupied(_) => Err(ErrorCode::Conflict),
+            Entry::Occupied(_) => Err(ProviderError::Conflict),
         }
     }
 
@@ -64,11 +64,11 @@ impl Registry {
         self.0
             .get(scheme)
             .map(Box::as_ref)
-            .ok_or(ErrorCode::UnknownScheme)
+            .ok_or(ProviderError::UnknownScheme)
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Capabilities {
     pub read: bool,
     pub write: bool,
@@ -77,17 +77,39 @@ pub struct Capabilities {
     pub atomic_rename: bool,
     pub no_clobber_rename: bool,
     pub download_resume: bool,
-    pub upload_resume: bool,
-    pub random_read: bool,
-    pub range_read: bool,
-    pub server_copy: bool,
-    pub posix_modes: bool,
-    pub posix_ownership: bool,
-    pub symlinks: bool,
-    pub server_checksum: bool,
-    pub locking: bool,
-    pub change_notify: bool,
-    pub connection_sharing: bool,
+}
+
+impl Serialize for Capabilities {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        // These wire keys always report false until the seam has operations
+        // that can act on them. Stat metadata can still describe modes,
+        // ownership and links.
+        const DEFERRED: [&str; 11] = [
+            "upload_resume",
+            "random_read",
+            "range_read",
+            "server_copy",
+            "posix_modes",
+            "posix_ownership",
+            "symlinks",
+            "server_checksum",
+            "locking",
+            "change_notify",
+            "connection_sharing",
+        ];
+        let mut fields = serializer.serialize_struct("Capabilities", 7 + DEFERRED.len())?;
+        fields.serialize_field("read", &self.read)?;
+        fields.serialize_field("write", &self.write)?;
+        fields.serialize_field("mkdir", &self.mkdir)?;
+        fields.serialize_field("delete", &self.delete)?;
+        fields.serialize_field("atomic_rename", &self.atomic_rename)?;
+        fields.serialize_field("no_clobber_rename", &self.no_clobber_rename)?;
+        fields.serialize_field("download_resume", &self.download_resume)?;
+        for key in DEFERRED {
+            fields.serialize_field(key, &false)?;
+        }
+        fields.end()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,14 +143,19 @@ pub struct ConnectRequest<'a> {
     pub role: SessionRole,
     pub auth: &'a AuthSelection,
     pub credential: Option<&'a CredentialHandle>,
-    pub trust: Option<&'a TrustHandle>,
+    pub trust: Option<&'a TrustBinding>,
 }
 
-/// A review can check peer identity and close. It has no login inputs.
+/// A certificate review can check peer identity and close.
+///
+/// ```compile_fail
+/// # use remote::ReviewRequest;
+/// fn password_input(review: &ReviewRequest<'_>) { let _ = review.credential; }
+/// ```
 pub struct ReviewRequest<'a> {
     pub host: &'a str,
     pub port: u16,
-    pub trust: &'a TrustHandle,
+    pub pin: &'a CertificateIdentity,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,7 +165,7 @@ pub struct SessionIdentity {
     pub role: SessionRole,
     pub auth: AuthSelection,
     pub credential: Option<CredentialHandle>,
-    pub trust: Option<TrustHandle>,
+    pub trust: Option<TrustBinding>,
 }
 
 pub struct Step<'a> {
@@ -147,14 +174,25 @@ pub struct Step<'a> {
 }
 
 impl Step<'_> {
+    pub const MAX_NETWORK_WAIT: Duration = Duration::from_millis(50);
+
     pub fn check(&self) -> Result<()> {
         if (self.cancelled)() {
-            return Err(ErrorCode::Cancelled);
+            return Err(ProviderError::Cancelled);
         }
         if Instant::now() >= self.deadline {
-            return Err(ErrorCode::Timeout);
+            return Err(ProviderError::Timeout);
         }
         Ok(())
+    }
+
+    /// Check the step and bound one network wait by 50 ms and the deadline.
+    pub fn network_wait(&self) -> Result<Duration> {
+        self.check()?;
+        Ok(self
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .min(Self::MAX_NETWORK_WAIT))
     }
 }
 
@@ -169,16 +207,43 @@ pub enum ConnectOutcome {
 /// A continuation bound to the checked peer. The service calls accept only
 /// after authorising and consuming the matching, single-use dialog answer.
 /// Refusal and expiry drop the continuation and cannot start login.
+/// Slice every network wait with [`Step::network_wait`] and check the step
+/// again when it wakes. Apply the same trust and password rules as connect
+/// with the newly accepted binding.
 pub trait PendingConnect: Send {
-    fn accept(self: Box<Self>, step: &Step<'_>) -> Result<Box<dyn Session>>;
+    fn accept(
+        self: Box<Self>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<Box<dyn Session>>;
 }
 
+/// Slice every network wait with [`Step::network_wait`] and check the step
+/// again when it wakes. This includes handshake, login and review I/O.
 pub trait Provider: Send + Sync {
     fn descriptor(&self) -> Descriptor;
-    fn connect(&self, request: &ConnectRequest<'_>, step: &Step<'_>) -> Result<ConnectOutcome>;
 
-    /// Probe and close the peer before returning the evidence to the service.
-    fn review(&self, request: &ReviewRequest<'_>, step: &Step<'_>) -> Result<TrustReplacement>;
+    /// With a binding, log in only after the checked peer matches it. FTPS
+    /// also checks the pinned leaf's signature and dates. Without a binding,
+    /// log in only after a public CA and host-name check (FTPS) or OpenSSH
+    /// strict verification against an already trusted host key (SFTP).
+    /// Otherwise return `Waiting` for an eligible enrolment or an error.
+    /// Changed or revoked peers fail closed. Read no password on these paths.
+    ///
+    /// For password login ask the native source exactly once, after the
+    /// certificate check and just before issuing login, then drop the buffer.
+    fn connect(
+        &self,
+        request: &ConnectRequest<'_>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<ConnectOutcome>;
+
+    /// Probe and close the peer before returning its fresh certificate check.
+    /// The service compares with the same resolved pin it passed in, using
+    /// both identities for `names_match_old` and the old expiry at review
+    /// time for `old_expired_or_near`. SSH enrolment has its own flow.
+    fn review(&self, request: &ReviewRequest<'_>, step: &Step<'_>) -> Result<CertificateCheck>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -216,24 +281,56 @@ pub struct ListingEntry {
     pub meta: Metadata,
 }
 
+impl ListingEntry {
+    pub fn encoded_len(&self) -> Result<usize> {
+        serde_json::to_vec(self)
+            .map(|encoded| encoded.len())
+            .map_err(|_| ProviderError::Protocol)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PageBudget {
     pub entries: usize,
-    /// Encoded entries budget, including separators. The service reserves
-    /// space separately for its page envelope and cursor.
+    /// UTF-8 bytes in each compact serde_json ListingEntry, plus one comma
+    /// between entries. Excludes array brackets, envelope and cursor.
     pub encoded_bytes: usize,
 }
 
 #[derive(Debug)]
 pub struct ListingPage {
-    pub entries: Vec<ListingEntry>,
-    pub more: bool,
+    entries: Vec<ListingEntry>,
+    more: bool,
+}
+
+impl ListingPage {
+    pub fn new(entries: Vec<ListingEntry>, more: bool) -> Result<Self> {
+        if more && entries.is_empty() {
+            return Err(ProviderError::Protocol);
+        }
+        Ok(Self { entries, more })
+    }
+
+    pub fn entries(&self) -> &[ListingEntry] {
+        &self.entries
+    }
+
+    pub fn into_entries(self) -> Vec<ListingEntry> {
+        self.entries
+    }
+
+    pub fn more(&self) -> bool {
+        self.more
+    }
 }
 
 /// One enumeration, pulled by the worker under backpressure. The service
 /// owns cursor tokens and attaches this handle to the issuing snapshot.
+/// Slice every network wait with [`Step::network_wait`] and check the step
+/// again when it wakes.
 pub trait Listing: Send {
-    /// An entry that cannot fit an empty page fails with PROTOCOL.
+    /// An entry that cannot fit an empty page fails with PROTOCOL. An error
+    /// ends the enumeration. Later pulls return an empty terminal page.
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage>;
 }
 
@@ -248,6 +345,17 @@ pub enum RenameMode {
 pub enum RenameOutcome {
     Renamed,
     TargetExists,
+    Refused,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeleteOutcome {
+    Deleted,
+    NotFound,
+    NotEmpty,
+    PermissionDenied,
     Refused,
     Unsupported,
     Unknown,
@@ -270,16 +378,39 @@ pub struct ReadCompletion {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteCompletion {
     pub bytes: u64,
-    pub temporary: Metadata,
+    pub confirmed_size: u64,
+    pub mtime_utc: Option<String>,
 }
 
+impl WriteCompletion {
+    /// Build completion evidence from a server size check after upload.
+    pub fn from_confirmed_stat(bytes: u64, temporary: Metadata) -> Result<Self> {
+        let confirmed_size = temporary.size.ok_or(ProviderError::Integrity)?;
+        if confirmed_size != bytes {
+            return Err(ProviderError::Integrity);
+        }
+        Ok(Self {
+            bytes,
+            confirmed_size,
+            mtime_utc: temporary.mtime_utc,
+        })
+    }
+}
+
+/// Slice every network wait with [`Step::network_wait`] and check the step
+/// again when it wakes. This includes data I/O, reply waits and close.
 pub trait Session: Send {
     fn identity(&self) -> &SessionIdentity;
     fn capabilities(&self) -> Capabilities;
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities>;
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>>;
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata>;
+    /// Success confirms creation. On error the directory may exist. Stat
+    /// the exact path to establish its current state before any retry.
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()>;
+    /// `Err` means the rename request was never sent. Once it may have been
+    /// sent, a lost or unclear reply, including cancellation and deadline
+    /// expiry, returns `Ok(RenameOutcome::Unknown)`.
     fn rename(
         &mut self,
         from: &BytePath,
@@ -287,8 +418,11 @@ pub trait Session: Send {
         mode: RenameMode,
         step: &Step<'_>,
     ) -> Result<RenameOutcome>;
-    /// Remove one file, link or empty directory by its exact path.
-    fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()>;
+    /// Remove one file, link or empty directory by its exact path. `Err`
+    /// means the request was never sent. Once it may have been sent, a lost
+    /// or unclear reply, including cancellation and deadline expiry, returns
+    /// `Ok(DeleteOutcome::Unknown)`. Check the path before settling it.
+    fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<DeleteOutcome>;
     fn read(
         &mut self,
         path: &BytePath,
@@ -298,6 +432,8 @@ pub trait Session: Send {
     ) -> Result<ReadCompletion>;
     /// Write to the attempt's recorded temporary name. Publication is a
     /// separate operation after the worker has verified the returned evidence.
+    /// Require protocol completion and a confirmed server size. Missing size
+    /// or a mismatch is `Integrity`.
     fn write_temporary(
         &mut self,
         path: &BytePath,

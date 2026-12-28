@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! In-memory fixture, linked only into this crate's test binary.
+//! In-memory fixture for native provider, service and queue tests.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -10,6 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    thread,
 };
 
 use crate::*;
@@ -18,7 +19,7 @@ use crate::*;
 enum Node {
     Directory,
     File(Vec<u8>),
-    Failure(ErrorCode),
+    Failure(ProviderError),
 }
 
 impl Node {
@@ -36,11 +37,57 @@ impl Node {
     }
 }
 
-pub(crate) struct FakeProvider {
+pub enum FakePeer {
+    Ftps(CertificateCheck),
+    Sftp {
+        known_hosts: Option<KnownHostsRef>,
+        revoked: bool,
+    },
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum FakeReply {
+    #[default]
+    Received,
+    Lost,
+    Blocked,
+}
+
+impl FakeReply {
+    fn wait(self, step: &Step<'_>) -> Result<()> {
+        match self {
+            Self::Received => step.check(),
+            Self::Lost => Err(ProviderError::Disconnected),
+            Self::Blocked => loop {
+                thread::sleep(step.network_wait()?);
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct FakeCredentialSource {
+    pub reads: AtomicUsize,
+}
+
+const PASSWORD: &[u8] = b"fixture password";
+
+impl CredentialSource for FakeCredentialSource {
+    fn password(&self, _: &CredentialHandle, step: &Step<'_>) -> Result<Secret> {
+        step.check()?;
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        Ok(Secret::new(PASSWORD.to_vec()))
+    }
+}
+
+pub struct FakeProvider {
     scheme: &'static str,
     files: Arc<Mutex<BTreeMap<BytePath, Node>>>,
     pub login_attempts: Arc<AtomicUsize>,
     pub listings: Arc<AtomicUsize>,
+    pub peer: FakePeer,
+    pub mutation_reply: FakeReply,
+    pub confirm_upload_size: bool,
 }
 
 impl FakeProvider {
@@ -52,15 +99,34 @@ impl FakeProvider {
                 path(b"/video/\xff"),
                 Node::File(b"fixture file payload".to_vec()),
             ),
-            (path(b"/refused"), Node::Failure(ErrorCode::RemoteRefused)),
-            (path(b"/denied"), Node::Failure(ErrorCode::Permission)),
-            (path(b"/broken"), Node::Failure(ErrorCode::Protocol)),
+            (path(b"/refused"), Node::Failure(ProviderError::RemoteRefused)),
+            (path(b"/denied"), Node::Failure(ProviderError::Permission)),
+            (path(b"/broken"), Node::Failure(ProviderError::Protocol)),
         ]);
         Self {
             scheme,
             files: Arc::new(Mutex::new(files)),
             login_attempts: Arc::new(AtomicUsize::new(0)),
             listings: Arc::new(AtomicUsize::new(0)),
+            peer: FakePeer::Ftps(Self::certificate()),
+            mutation_reply: FakeReply::Received,
+            confirm_upload_size: true,
+        }
+    }
+
+    pub fn certificate() -> CertificateCheck {
+        CertificateCheck {
+            identity: CertificateIdentity {
+                fingerprint_sha256: [2; 32],
+                subject: "files.example.org".into(),
+                names: vec!["files.example.org".into()],
+                valid_from_utc: "2026-01-01T00:00:00Z".into(),
+                valid_until_utc: "2027-01-01T00:00:00Z".into(),
+            },
+            signature_ok: true,
+            dates_ok: true,
+            names_match_host: true,
+            publicly_trusted: false,
         }
     }
 }
@@ -78,41 +144,35 @@ fn parent(path: &BytePath) -> Option<BytePath> {
     BytePath::new(bytes[..slash.max(1)].to_vec()).ok()
 }
 
-fn certificate(octet: u8) -> CertificateIdentity {
-    CertificateIdentity {
-        fingerprint_sha256: [octet; 32],
-        subject: "files.example.org".into(),
-        names: vec!["files.example.org".into()],
-        valid_from_utc: "2026-01-01T00:00:00Z".into(),
-        valid_until_utc: "2027-01-01T00:00:00Z".into(),
-    }
-}
-
-fn new_certificate() -> CertificateCheck {
-    CertificateCheck {
-        identity: certificate(2),
-        signature_ok: true,
-        dates_ok: true,
-        names_match_host: true,
-        publicly_trusted: false,
-    }
-}
-
 impl Provider for FakeProvider {
     fn descriptor(&self) -> Descriptor {
         Descriptor {
             scheme: self.scheme,
             label: "Fixture provider",
             default_port: 21,
-            credential_kinds: &[CredentialKind::Password, CredentialKind::AgentKey],
+            credential_kinds: match self.peer {
+                FakePeer::Ftps(_) => &[CredentialKind::Password],
+                FakePeer::Sftp { .. } => &[CredentialKind::AgentKey, CredentialKind::KeyFile],
+            },
         }
     }
 
-    fn connect(&self, request: &ConnectRequest<'_>, step: &Step<'_>) -> Result<ConnectOutcome> {
+    fn connect(
+        &self,
+        request: &ConnectRequest<'_>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<ConnectOutcome> {
         step.check()?;
-        let session = FakeSession {
+        if !self.descriptor().credential_kinds.contains(&request.auth.kind) {
+            return Err(ProviderError::Unsupported);
+        }
+        let mut session = FakeSession {
             files: Arc::clone(&self.files),
             listings: Arc::clone(&self.listings),
+            login_attempts: Arc::clone(&self.login_attempts),
+            mutation_reply: self.mutation_reply,
+            confirm_upload_size: self.confirm_upload_size,
             identity: SessionIdentity {
                 scheme: self.scheme,
                 endpoint: request.endpoint.clone(),
@@ -122,56 +182,75 @@ impl Provider for FakeProvider {
                 trust: request.trust.cloned(),
             },
         };
-        match request.trust.map(|trust| trust.0.as_str()) {
-            Some("old-pin") => Err(ErrorCode::TrustChanged),
-            Some("current-pin") => {
-                self.login_attempts.fetch_add(1, Ordering::Relaxed);
-                Ok(ConnectOutcome::Connected(Box::new(session)))
-            }
-            _ => {
-                let challenge = match request.auth.kind {
-                    CredentialKind::Password => {
-                        TrustChallenge::CertificatePin(Box::new(new_certificate()))
+        let (challenge, accepted_binding) = match (&self.peer, request.trust) {
+            (FakePeer::Ftps(check), binding) => {
+                if let Some(binding) = binding {
+                    let matches_pin = matches!(
+                        binding, TrustBinding::CertificatePin(pin)
+                            if pin.fingerprint_sha256 == check.identity.fingerprint_sha256
+                    );
+                    if !matches_pin {
+                        return Err(ProviderError::TrustChanged);
                     }
-                    CredentialKind::AgentKey | CredentialKind::KeyFile => TrustChallenge::HostKey {
+                }
+                if !check.acceptable() {
+                    return Err(ProviderError::TrustInvalid);
+                }
+                if binding.is_some() || check.trusted_without_pin() {
+                    return session.login(credentials, step).map(ConnectOutcome::Connected);
+                }
+                (
+                    TrustChallenge::CertificatePin(Box::new(check.clone())),
+                    TrustBinding::CertificatePin(check.identity.clone()),
+                )
+            }
+            (FakePeer::Sftp { revoked: true, .. }, _) => {
+                return Err(ProviderError::TrustRevoked);
+            }
+            (FakePeer::Sftp { known_hosts, .. }, binding) => {
+                if let Some(binding) = binding
+                    && !matches!(binding, TrustBinding::KnownHosts(expected)
+                        if Some(expected) == known_hosts.as_ref())
+                {
+                    return Err(ProviderError::TrustChanged);
+                }
+                if known_hosts.is_some() {
+                    session.identity.trust = known_hosts.clone().map(TrustBinding::KnownHosts);
+                    return session.login(credentials, step).map(ConnectOutcome::Connected);
+                }
+                (
+                    TrustChallenge::HostKey {
                         fingerprint_sha256: [3; 32],
                     },
-                };
-                Ok(ConnectOutcome::Waiting {
-                    challenge,
-                    pending: Box::new(FakePending {
-                        session,
-                        login_attempts: Arc::clone(&self.login_attempts),
-                    }),
-                })
+                    TrustBinding::KnownHosts(KnownHostsRef("fixture-approved".into())),
+                )
             }
-        }
-    }
-
-    fn review(&self, request: &ReviewRequest<'_>, step: &Step<'_>) -> Result<TrustReplacement> {
-        step.check()?;
-        if request.trust.0 != "old-pin" {
-            return Err(ErrorCode::Stale);
-        }
-        Ok(TrustReplacement {
-            old: certificate(1),
-            new: new_certificate(),
-            names_match_old: true,
-            old_expired_or_near: true,
+        };
+        session.identity.trust = Some(accepted_binding);
+        Ok(ConnectOutcome::Waiting {
+            challenge,
+            pending: Box::new(FakePending(session)),
         })
     }
+
+    fn review(&self, _: &ReviewRequest<'_>, step: &Step<'_>) -> Result<CertificateCheck> {
+        step.check()?;
+        match &self.peer {
+            FakePeer::Ftps(check) => Ok(check.clone()),
+            FakePeer::Sftp { .. } => Err(ProviderError::Unsupported),
+        }
+    }
 }
 
-struct FakePending {
-    session: FakeSession,
-    login_attempts: Arc<AtomicUsize>,
-}
+struct FakePending(FakeSession);
 
 impl PendingConnect for FakePending {
-    fn accept(self: Box<Self>, step: &Step<'_>) -> Result<Box<dyn Session>> {
-        step.check()?;
-        self.login_attempts.fetch_add(1, Ordering::Relaxed);
-        Ok(Box::new(self.session))
+    fn accept(
+        self: Box<Self>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<Box<dyn Session>> {
+        self.0.login(credentials, step)
     }
 }
 
@@ -179,28 +258,49 @@ struct FakeSession {
     files: Arc<Mutex<BTreeMap<BytePath, Node>>>,
     identity: SessionIdentity,
     listings: Arc<AtomicUsize>,
+    login_attempts: Arc<AtomicUsize>,
+    mutation_reply: FakeReply,
+    confirm_upload_size: bool,
+}
+
+impl FakeSession {
+    fn login(self, credentials: &dyn CredentialSource, step: &Step<'_>) -> Result<Box<dyn Session>> {
+        step.check()?;
+        if self.identity.auth.kind == CredentialKind::Password {
+            let handle = self.identity.credential.as_ref().ok_or(ProviderError::SecretMissing)?;
+            let password = credentials.password(handle, step)?;
+            step.check()?;
+            self.login_attempts.fetch_add(1, Ordering::Relaxed);
+            if password.expose_bytes() != PASSWORD {
+                return Err(ProviderError::AuthFailed);
+            }
+        } else {
+            self.login_attempts.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(Box::new(self))
+    }
 }
 
 fn lookup<'a>(files: &'a BTreeMap<BytePath, Node>, path: &BytePath) -> Result<&'a Node> {
     match files.get(path) {
         Some(Node::Failure(code)) => Err(*code),
         Some(node) => Ok(node),
-        None => Err(ErrorCode::NotFound),
+        None => Err(ProviderError::NotFound),
     }
 }
 
 fn directory(files: &BTreeMap<BytePath, Node>, path: &BytePath) -> Result<()> {
     match lookup(files, path)? {
         Node::Directory => Ok(()),
-        _ => Err(ErrorCode::Argument),
+        _ => Err(ProviderError::Argument),
     }
 }
 
 fn new_path(files: &BTreeMap<BytePath, Node>, path: &BytePath) -> Result<()> {
-    let parent = parent(path).ok_or(ErrorCode::Argument)?;
+    let parent = parent(path).ok_or(ProviderError::Argument)?;
     directory(files, &parent)?;
     if files.contains_key(path) {
-        return Err(ErrorCode::Exists);
+        return Err(ProviderError::Exists);
     }
     Ok(())
 }
@@ -219,7 +319,6 @@ impl Session for FakeSession {
             atomic_rename: true,
             no_clobber_rename: true,
             download_resume: true,
-            ..Capabilities::default()
         }
     }
 
@@ -247,7 +346,7 @@ impl Session for FakeSession {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(Box::new(FakeListing(entries)))
+        Ok(Box::new(FakeListing(Some(entries))))
     }
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
@@ -260,7 +359,8 @@ impl Session for FakeSession {
         let mut files = self.files.lock().unwrap();
         new_path(&files, path)?;
         files.insert(path.clone(), Node::Directory);
-        Ok(())
+        drop(files);
+        self.mutation_reply.wait(step)
     }
 
     fn rename(
@@ -280,29 +380,37 @@ impl Session for FakeSession {
             _ => return Ok(RenameOutcome::Unsupported),
         }
         match new_path(&files, to) {
-            Err(ErrorCode::Exists) if mode == RenameMode::NoClobber => {
+            Err(ProviderError::Exists) if mode == RenameMode::NoClobber => {
                 return Ok(RenameOutcome::TargetExists);
             }
-            Err(ErrorCode::Exists) if matches!(lookup(&files, to)?, Node::File(_)) => {}
+            Err(ProviderError::Exists) if matches!(lookup(&files, to)?, Node::File(_)) => {}
             result => result?,
         }
         let node = files.remove(from).unwrap();
         files.insert(to.clone(), node);
-        Ok(RenameOutcome::Renamed)
+        drop(files);
+        Ok(match self.mutation_reply.wait(step) {
+            Ok(()) => RenameOutcome::Renamed,
+            Err(_) => RenameOutcome::Unknown,
+        })
     }
 
-    fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()> {
+    fn delete(&mut self, path: &BytePath, step: &Step<'_>) -> Result<DeleteOutcome> {
         step.check()?;
         if path.as_bytes() == b"/" {
-            return Err(ErrorCode::Permission);
+            return Err(ProviderError::Permission);
         }
         let mut files = self.files.lock().unwrap();
         lookup(&files, path)?;
         if files.keys().any(|name| parent(name).as_ref() == Some(path)) {
-            return Err(ErrorCode::NotEmpty);
+            return Err(ProviderError::NotEmpty);
         }
         files.remove(path);
-        Ok(())
+        drop(files);
+        Ok(match self.mutation_reply.wait(step) {
+            Ok(()) => DeleteOutcome::Deleted,
+            Err(_) => DeleteOutcome::Unknown,
+        })
     }
 
     fn read(
@@ -315,16 +423,16 @@ impl Session for FakeSession {
         step.check()?;
         let files = self.files.lock().unwrap();
         let Node::File(bytes) = lookup(&files, path)? else {
-            return Err(ErrorCode::Argument);
+            return Err(ProviderError::Argument);
         };
         let offset = match extent {
             ReadExtent::Full => 0,
             ReadExtent::OffsetToEof(offset) => {
-                usize::try_from(offset).map_err(|_| ErrorCode::Argument)?
+                usize::try_from(offset).map_err(|_| ProviderError::Argument)?
             }
         };
-        let bytes = bytes.get(offset..).ok_or(ErrorCode::Argument)?;
-        sink.write_all(bytes).map_err(|_| ErrorCode::Io)?;
+        let bytes = bytes.get(offset..).ok_or(ProviderError::Argument)?;
+        sink.write_all(bytes).map_err(|_| ProviderError::Io)?;
         Ok(ReadCompletion {
             bytes: bytes.len() as u64,
         })
@@ -338,18 +446,18 @@ impl Session for FakeSession {
     ) -> Result<WriteCompletion> {
         step.check()?;
         let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes).map_err(|_| ErrorCode::Io)?;
+        source.read_to_end(&mut bytes).map_err(|_| ProviderError::Io)?;
         step.check()?;
         let mut files = self.files.lock().unwrap();
         new_path(&files, path)?;
         let count = bytes.len() as u64;
         let node = Node::File(bytes);
-        let temporary = node.metadata()?;
         files.insert(path.clone(), node);
-        Ok(WriteCompletion {
-            bytes: count,
-            temporary,
-        })
+        let mut temporary = lookup(&files, path)?.metadata()?;
+        if !self.confirm_upload_size {
+            temporary.size = None;
+        }
+        WriteCompletion::from_confirmed_stat(count, temporary)
     }
 
     fn close(self: Box<Self>, step: &Step<'_>) -> Result<()> {
@@ -357,33 +465,35 @@ impl Session for FakeSession {
     }
 }
 
-struct FakeListing(VecDeque<ListingEntry>);
+struct FakeListing(Option<VecDeque<ListingEntry>>);
 
 impl Listing for FakeListing {
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage> {
+        let Some(mut remaining) = self.0.take() else {
+            return ListingPage::new(Vec::new(), false);
+        };
         step.check()?;
         if budget.entries == 0 {
-            return Err(ErrorCode::Argument);
+            return Err(ProviderError::Argument);
         }
         let mut entries = Vec::new();
         let mut bytes_left = budget.encoded_bytes;
-        while let Some(entry) = self.0.front() {
+        while let Some(entry) = remaining.front() {
             if entries.len() == budget.entries {
                 break;
             }
-            let cost = serde_json::to_vec(entry).unwrap().len() + usize::from(!entries.is_empty());
+            let cost = entry.encoded_len()? + usize::from(!entries.is_empty());
             if cost > bytes_left {
                 if entries.is_empty() {
-                    return Err(ErrorCode::Protocol);
+                    return Err(ProviderError::Protocol);
                 }
                 break;
             }
-            entries.push(self.0.pop_front().unwrap());
+            entries.push(remaining.pop_front().unwrap());
             bytes_left -= cost;
         }
-        Ok(ListingPage {
-            entries,
-            more: !self.0.is_empty(),
-        })
+        let page = ListingPage::new(entries, !remaining.is_empty())?;
+        self.0 = page.more().then_some(remaining);
+        Ok(page)
     }
 }

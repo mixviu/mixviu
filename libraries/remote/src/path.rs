@@ -4,7 +4,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{ErrorCode, Result};
+use crate::{ProviderError, Result};
 
 /// A bound on decoded byte strings at the native boundary.
 const MAX_BYTES: usize = 4096;
@@ -22,7 +22,7 @@ enum WireBytes<T> {
 impl ByteString {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
         if bytes.len() > MAX_BYTES {
-            return Err(ErrorCode::Argument);
+            return Err(ProviderError::Argument);
         }
         Ok(Self(bytes))
     }
@@ -60,7 +60,7 @@ pub struct BytePath(ByteString);
 
 impl BytePath {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        Self::try_from(ByteString::new(bytes)?).map_err(|_| ErrorCode::Argument)
+        Self::try_from(ByteString::new(bytes)?).map_err(|_| ProviderError::Argument)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -89,7 +89,7 @@ pub struct ByteName(ByteString);
 
 impl ByteName {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        Self::try_from(ByteString::new(bytes)?).map_err(|_| ErrorCode::Argument)
+        Self::try_from(ByteString::new(bytes)?).map_err(|_| ProviderError::Argument)
     }
 
     pub fn as_bytes(&self) -> &[u8] {

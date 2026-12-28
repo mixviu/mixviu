@@ -17,9 +17,11 @@ contract = "none"
 [lints.clippy]
 mod_module_files = "deny"
 
+[features]
+test-support = []
+
 [dependencies]
 base64.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+zeroize.workspace = true

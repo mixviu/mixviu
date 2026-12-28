@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-pub type Result<T> = std::result::Result<T, ErrorCode>;
+/// The native result excludes service-only codes.
+///
+/// ```compile_fail
+/// use remote::{ErrorCode, RenameOutcome, Result};
+/// fn rename() -> Result<RenameOutcome> { Err(ErrorCode::PublicationUncertain) }
+/// ```
+pub type Result<T> = std::result::Result<T, ProviderError>;
 
-/// Fixed failure codes. Providers keep their diagnostics on the native side.
+/// Native failures. Providers keep their diagnostics on the native side.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ErrorCode {
-    UnknownAction,
+pub enum ProviderError {
     Argument,
     UnknownScheme,
-    UrlCredentials,
     PathUnrepresentable,
-    Forbidden,
     Unsupported,
     EdgeMissing,
-    Stale,
-    CursorExpired,
-    Busy,
     Conflict,
     NotFound,
     Exists,
@@ -28,35 +28,59 @@ pub enum ErrorCode {
     SecretUnavailable,
     SecretLocked,
     SecretMissing,
-    TrustRequired,
     TrustChanged,
     TrustRevoked,
-    TrustRefused,
     TrustInvalid,
-    ChallengeExpired,
-    OverwriteRequired,
-    OverwriteRefused,
     Unavailable,
     Timeout,
     Disconnected,
     Protocol,
     ProtectionRequired,
-    WorkerDied,
     Io,
     NoSpace,
     Integrity,
     SourceChanged,
-    PublicationUncertain,
-    SourceDeleteUncertain,
-    RestartUnclean,
     Cancelled,
-    NoResult,
-    HistoryDegraded,
 }
 
-impl ErrorCode {
+impl ProviderError {
     /// Only this code proves that the exact name is absent.
     pub fn proves_absence(self) -> bool {
         self == Self::NotFound
+    }
+}
+
+/// Fixed service codes. Provider failures retain their wire spelling.
+/// All other variants are assigned by the service. In particular it maps
+/// unknown mutation outcomes using its durable intent and settling rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    UnknownAction,
+    UrlCredentials,
+    Forbidden,
+    Stale,
+    CursorExpired,
+    Busy,
+    TrustRequired,
+    TrustRefused,
+    ChallengeExpired,
+    OverwriteRequired,
+    OverwriteRefused,
+    WorkerDied,
+    /// Wire code for publication that needs reconciliation.
+    PublicationUncertain,
+    /// Wire code for source deletion that needs reconciliation.
+    SourceDeleteUncertain,
+    RestartUnclean,
+    NoResult,
+    HistoryDegraded,
+    #[serde(untagged)]
+    Provider(ProviderError),
+}
+
+impl From<ProviderError> for ErrorCode {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
     }
 }
