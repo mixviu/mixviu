@@ -168,7 +168,7 @@ impl History {
             if !metadata.is_file() {
                 continue;
             }
-            let newest = std::mem::replace(&mut newest_file, false);
+            let newest = std::mem::take(&mut newest_file);
             if self.covered_prunes.contains(&path) {
                 continue;
             }
