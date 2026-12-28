@@ -89,11 +89,65 @@ pub fn place_as(
             }
         }
     };
+    if before != next && tile_layout::holds_placement(comp, sid, &next) {
+        if let Placement::Tiled { output: from, .. } = &before
+            && let Some(to) = next.output()
+            && from != to
+            && let Some((_, area)) = target_on(comp, space, sid, window, Some(to))
+        {
+            let floating = comp.float_geometry(sid).map_or_else(
+                || decor::window::content_area(window, default_float(area)),
+                |saved| {
+                    let old = comp.usable.get(&saved.output).copied().unwrap_or(area);
+                    Rectangle::new(remap_float(&saved, old, area), saved.size)
+                },
+            );
+            finish_interactive(comp, sid);
+            let floating = restore_floating_area(comp, space, window, floating);
+            comp.float_geometries.insert(
+                sid,
+                FloatGeometry {
+                    location: floating.loc,
+                    size: floating.size,
+                    output: to.to_owned(),
+                },
+            );
+            comp.set_placement(sid, window, Placement::Floating);
+            apply(space, window, floating, false);
+            let mut reply = placement_reply(comp, sid, generation, true).wire_json();
+            reply["output"] = json!(comp_model::snapshot::output_key(to));
+            reply["reason"] = json!("tile_layout_held");
+            return ControlReply::Body(reply);
+        }
+        return ControlReply::refused(
+            "tile_layout_held",
+            json!({"id": id, "hint": "Use comp.window.place_as with placement floating while the tile minimums conflict. Float an existing tile to make room before retrying."}),
+        );
+    }
     // Cancel an armed drag before applying explicit policy, so releasing its
     // button cannot overwrite this command later in the same dispatch.
     finish_interactive(comp, sid);
     set_placement(comp, space, sid, window, next);
     placement_reply(comp, sid, generation, before != comp.placement(sid))
+}
+
+/// A workspace move relabelled the record before geometry reconciliation.
+pub fn float_held_arrival(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+) -> bool {
+    if !held_workspace_arrival(comp, id) {
+        return false;
+    }
+    finish_interactive(comp, id);
+    set_placement(comp, space, id, window, Placement::Floating);
+    true
+}
+
+pub fn held_workspace_arrival(comp: &CompState, id: SurfaceId) -> bool {
+    tile_layout::held_workspace_arrival(comp, id)
 }
 
 fn placement_reply(
@@ -176,21 +230,16 @@ pub fn tiles_get(
     workspace: Option<u32>,
 ) -> comp_model::reply::ControlReply {
     use comp_model::reply::ControlReply;
-    use comp_model::tiling::SplitRule;
     use serde_json::json;
     let (output, workspace, area) = match tiles_target(comp, space, output, workspace) {
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let spec = comp.tile_spec(&output, workspace);
-    let (x, y) = tile_layout::boundaries(spec.rule, area.size);
-    let (x, y) = match spec.rule {
-        SplitRule::Fraction { fraction } => (fraction, 0.5),
-        SplitRule::Aspect { slot, .. } | SplitRule::Pixels { slot, .. } if slot.horizontal() => {
-            (f64::from(x) / f64::from(area.size.w.max(1)), 0.5)
-        }
-        _ => (0.5, f64::from(y) / f64::from(area.size.h.max(1))),
-    };
+    let key = (output, workspace);
+    let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
+    let layout = comp.tile_clients.get(&key).copied();
+    let (x, y) = tile_layout::split(spec.rule, layout, area.size);
+    let (output, workspace) = key;
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -373,7 +422,10 @@ pub fn snapshot_popup_windows(
     }));
 }
 
-fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
+pub(super) fn stable_output(
+    space: &Space<Window>,
+    bbox: Rectangle<i32, Logical>,
+) -> Option<Output> {
     // Use the gap between the two rectangles on each axis to measure distance.
     let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
         let start = i128::from(start);
@@ -645,7 +697,7 @@ fn placement_area_with_occupancy(
         Placement::Tiled { slot: tile, output } => {
             let area = decor::window::content_area(
                 window,
-                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+                tile_layout::outer_rect(comp, space, id, window, (output, tile), outer, occupancy)?,
             );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
@@ -709,8 +761,8 @@ pub(super) fn float_destination<'a, T>(
         .or_else(|| outputs.first_key_value())
 }
 
-/// Refresh work areas and their maximised or tiled windows. The candidates
-/// must be resolved by the caller across all worlds, not just this Space.
+/// The caller resolves constrained windows across worlds. Ordinary floats
+/// have no placement record, so check the live Space when work areas change.
 pub fn refresh_usable(
     comp: &mut CompState,
     space: &mut Space<Window>,
@@ -728,6 +780,7 @@ pub fn refresh_usable(
         })
         .collect();
     let changed = usable != comp.usable;
+    let moved = refresh_floating_titles(comp, space, &usable, changed);
     if changed {
         // Retire a split on an actual removal. A restored connector that
         // has never appeared in the work-area map may still be discovered.
@@ -751,8 +804,9 @@ pub fn refresh_usable(
     }
     let mut change = GeometryChange {
         usable: changed,
-        windows: false,
+        windows: moved,
     };
+    tile_layout::refresh_clients(comp, space, changed);
     let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
@@ -780,7 +834,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        let Some(content) =
+            placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
         else {
             continue;
         };
@@ -792,16 +847,28 @@ pub fn refresh_usable(
                 })
             },
         );
-        if space.element_location(window) != Some(area.loc)
-            || slot::decided_size(window) != Some(area.size)
+        if space.element_location(window) != Some(content.loc)
+            || slot::decided_size(window) != Some(content.size)
             || maximized != placement.maximized()
         {
-            apply(space, window, area, placement.maximized());
+            if !maximized
+                && matches!(placement, Placement::Tiled { .. })
+                && tile_layout::accepted(comp, *id, window, content.size)
+            {
+                // Accept the rounded buffer without starting another
+                // configure and rounding cycle.
+                slot::set_expected_size(window, content.size);
+                space.map_element(window.clone(), content.loc, false);
+            } else {
+                apply(space, window, content, placement.maximized());
+            }
             change.windows = true;
         }
     }
     comp.tile_specs
         .retain(|(_, index), _| (1..=comp.workspaces.count).contains(index));
+    comp.tile_clients
+        .retain(|key, _| comp.tile_specs.contains_key(key));
     change
 }
 
@@ -839,14 +906,18 @@ fn remap_float(
         .into()
 }
 
-fn fullscreen_owns(window: &Window) -> bool {
+pub(super) fn fullscreen_owns(window: &Window) -> bool {
     window.is_fullscreen()
         || protocols::window::ident::states(window).fullscreen
-        || window.toplevel().is_some_and(|toplevel| {
-            toplevel.with_committed_state(|state| {
-                state.is_some_and(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
-            })
+        || fullscreen_committed(window)
+}
+
+pub(super) fn fullscreen_committed(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_committed_state(|state| {
+            state.is_some_and(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
         })
+    })
 }
 
 pub fn size_hints(window: &Window) -> ((i32, i32), (i32, i32)) {
@@ -993,6 +1064,85 @@ fn keep_grown_titlebar_usable(
     }
 }
 
+fn refresh_floating_titles(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    usable: &BTreeMap<String, Rectangle<i32, Logical>>,
+    changed: bool,
+) -> bool {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+
+    let blocked = |id| comp.hidden_id(id) || comp.interactive.is_some_and(|grab| grab.id == id);
+    if comp.usable.is_empty() || (!changed && comp.deferred_titlebars.keys().all(|&id| blocked(id)))
+    {
+        return false;
+    }
+    let mut deferred = std::collections::HashMap::new();
+    let mut moves = Vec::new();
+    for window in space.elements() {
+        let Some(id) = SurfaceHandle::of_window(window)
+            .and_then(|handle| comp.registry.id_for_handle(&handle))
+        else {
+            continue;
+        };
+        let Some(record) = comp.registry.get(id) else {
+            continue;
+        };
+        if !record.mapped() || !record.role().managed_toplevel() {
+            continue;
+        }
+        if comp.placement(id).constrained() || fullscreen_owns(window) {
+            // It may float again before it returns: keep what it waits for.
+            if let Some(waiting) = comp.deferred_titlebars.get(&id) {
+                deferred.insert(id, waiting.clone());
+            }
+            continue;
+        }
+        let Some(area) = slot::rect(space, window) else {
+            continue;
+        };
+        let Some(output) = stable_output(space, area) else {
+            continue;
+        };
+        let name = output.name();
+        let previous = comp
+            .deferred_titlebars
+            .get(&id)
+            .filter(|(output, _)| *output == name)
+            .map(|(_, bounds)| bounds)
+            .or_else(|| comp.usable.get(&name));
+        let (Some(&old), Some(&new)) = (previous, usable.get(&name)) else {
+            continue;
+        };
+        if old == new {
+            continue;
+        }
+        // Preserve an intentional overhang independently on each axis.
+        let before = keep_titlebar_usable(window, area, old);
+        let mut to = keep_titlebar_usable(window, area, new);
+        if before.x != area.loc.x {
+            to.x = area.loc.x;
+        }
+        if before.y != area.loc.y {
+            to.y = area.loc.y;
+        }
+        if to != area.loc {
+            if blocked(id) {
+                deferred.insert(id, (name, old));
+            } else {
+                moves.push((window.clone(), to));
+            }
+        }
+    }
+    comp.deferred_titlebars = deferred;
+    let moved = !moves.is_empty();
+    for (window, to) in moves {
+        // Keep the stacking order: `map_element` would raise the window.
+        space.relocate_element(&window, to);
+    }
+    moved
+}
+
 fn keep_titlebar_usable(
     window: &Window,
     area: Rectangle<i32, Logical>,
@@ -1103,7 +1253,17 @@ fn apply_grab_step(
     // Before the move, so a tile zone can suppress snapping. The zone depends
     // on the pointer and the outputs, never on where the window is.
     let candidate = sample
-        .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift))
+        .then(|| {
+            super::tiling::armed(
+                comp,
+                space,
+                window,
+                grab.id,
+                pointer,
+                shift,
+                (&drag.placement, start),
+            )
+        })
         .flatten();
     let changed = move_window(comp, space, window, grab, candidate.as_ref());
     let before = drag.preview_rectangle;
@@ -1120,6 +1280,15 @@ fn apply_grab_step(
     let preview_changed = drag.preview_rectangle != before;
     if grab.ended {
         if let Some(armed) = drag.armed {
+            if tile_layout::holds_placement(comp, grab.id, &armed.placement) {
+                if armed.placement == drag.placement {
+                    comp.set_placement(grab.id, window, drag.placement);
+                    apply(space, window, start, false);
+                    restore_saved(comp, grab.id, drag.float_geometry);
+                    return true;
+                }
+                return changed || before.is_some();
+            }
             let saved = if drag.placement == Placement::Floating {
                 drag.start_output.map(|output| FloatGeometry {
                     location: start.loc,

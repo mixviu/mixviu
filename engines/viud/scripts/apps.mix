@@ -1,3 +1,4 @@
+-- host: mixd
 -- version: 0.1.4
 -- apps -- the application-registry citizen: the data foundation for the
 -- desktop launcher and the taskbar's app icons. It scans the freedesktop
@@ -209,7 +210,7 @@ $PLACE_PROPERTIES = {
   all_workspaces: {type: "boolean"}
 }
 
-fn start_app($request, $activation_token = nil)
+fn start_app($request, $activation_token = nil, $file_open = false)
   global $serial
   global $live
   global $last_used
@@ -222,7 +223,7 @@ fn start_app($request, $activation_token = nil)
     $fields = map($flat_fields, fn($key) = $key .. ": " .. data_encode($request[$key]))
     return {rc: 10, body: {error: "invalid_args", hint: "Use place: {" .. join($fields, ", ") .. "}"}}
   end
-  if not $a.start_valid($request) then return $bad end
+  if not $a.start_valid($request, $file_open) then return $bad end
   -- Bus native_session/bootstrap.rs SessionError::rc maps both Forbidden
   -- and ResourceLimit to bus::RC_ERROR (10); error_code distinguishes them.
   if has_key($request, "argv") and (not $allow_argv or not local_origin()) then
@@ -321,10 +322,87 @@ fn handler_request($request)
   return $id == nil ? {rc: 14, body: {error: "not_found"}} : {rc: 0, body: {id: $id}}
 end
 
+fn file_open_error($error, $message, $hint, $rc = 10)
+  return {rc: $rc, body: {error: $error, error_code: upper($error), message: $message, hint: $hint}}
+end
+
+fn open_local_file($request)
+  if not $a.open_path_valid($request.path) then
+    return file_open_error("invalid_path", "Open needs an absolute path of at most 4096 bytes with no NUL.", "Supply the full local filename in path.")
+  end
+  if has_key($request, "source") and not deep_eq($request.source, "user") then
+    return file_open_error("invalid_source", "The only supported source is user.", "Omit source for strict mode.")
+  end
+  if has_key($request, "activation_token") and not $a.token_valid($request.activation_token) then
+    return file_open_error("invalid_request", "The activation token is invalid.", "Omit it or supply at most 256 printable ASCII bytes.")
+  end
+  $marked = false
+  try
+    $path = realpath($request.path)
+    if $path == nil then
+      return file_open_error("not_found", "The file or directory no longer exists.", "Check that the path and any symlink target still exist.", 14)
+    end
+    if not $a.open_path_valid($path) then
+      return file_open_error("invalid_path", "The resolved path exceeds 4096 bytes.", "Move the file to a shorter path.")
+    end
+    $st = stat($path)
+    if not ($st.is_file or $st.is_dir) then
+      return file_open_error("unsupported_file", "Only regular files and directories can be opened.", "Choose a regular file or directory.")
+    end
+    $type = $a.open_file_type($path, $st, $request.source == "user")
+    -- Is the execute bit the only reason for a refusal?
+    if $type == nil then $marked = $a.open_file_type($path, merge($st, {perm: 0}), false) != nil end
+  catch $why
+    return file_open_error("unreadable", "The file or directory could not be read.", "Check read permissions and that the path still resolves to a UTF-8 name.")
+  end
+  if $type == nil then
+    if $request.source == "user" then
+      return file_open_error("program_refused", "This file is a program or has binary content, so it was not opened.", "Choose a document to open.")
+    end
+    if $marked then
+      return file_open_error("program_refused", "Files marked executable cannot be opened in strict mode.", "Some disks mark every file executable. Check the file before opening it yourself.")
+    end
+    return file_open_error("program_refused", "Programs, scripts and desktop launchers cannot be opened in strict mode.", "Check the file before opening it yourself.")
+  end
+  $mime = $type.mime
+  $id = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), true)
+  -- Logs, CSV and some 200 other types are kinds of plain text: without a
+  -- default of their own they use the explicit one for text/plain.
+  if $id == nil and $type.text then $id = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), true) end
+  if $id == nil then
+    $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types ?? [], $mime)), fn($entry) = $entry.id))
+    $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
+    $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
+    $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
+    $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
+    return $r
+  end
+  $r = start_app({id: $id, uris: [$path]}, $request.activation_token, true)
+  if $r.rc != 0 then
+    $r.body.message = $r.body.error == "limit" ? "The application limit has been reached." : "The default application could not be started."
+    $r.body.hint = $r.body.error == "limit" ? "Close an application and retry." : "Check the default application's installation."
+    $r.body.error_code = $r.body.error_code ?? upper($r.body.error)
+  end
+  $r.body.mime = $mime
+  return $r
+end
+
 fn open_request($request)
-  if not local_origin() then return {rc: 10, body: {error: "forbidden", error_code: "FORBIDDEN"}} end
+  if not local_origin() then
+    if has_key($request, "path") then
+      return file_open_error("forbidden", "Files can only be opened from this node.", "Send the request from the local session.")
+    end
+    return {rc: 10, body: {error: "forbidden", error_code: "FORBIDDEN"}}
+  end
+  if type($request) != "map" or has_key($request, "uri") == has_key($request, "path") then
+    return file_open_error("invalid_request", "Supply exactly one of uri or path.", "Use path for a local file or directory.")
+  end
+  if has_key($request, "path") then return open_local_file($request) end
+  if type($request.uri) == "string" and lower(substr($request.uri, 0, 5)) == "file:" then
+    return file_open_error("invalid_request", "Open does not accept file: URIs.", "Use path with an absolute local path.")
+  end
   $scheme = $a.uri_scheme($request.uri)
-  if $scheme == nil or $scheme == "file" then return $a.request_error("invalid_request") end
+  if $scheme == nil then return $a.request_error("invalid_request") end
   if has_key($request, "activation_token") and not $a.token_valid($request.activation_token) then return $a.request_error("invalid_request") end
   if not contains($open_schemes, $scheme) then return {rc: 10, body: {error: "forbidden", error_code: "FORBIDDEN", scheme: $scheme}} end
   $handler = handler_request({scheme: $scheme})
@@ -339,9 +417,14 @@ on apps.handler desc "local-only allowlisted scheme handler lookup {scheme}"
   if $r.rc != 0 then record_row("refused", {reason: $r.body.error}) end
   reply($r.rc, json_encode($r.body))
 end
-on apps.open desc "local-only OpenURI {uri,activation_token?}; response means spawned, never tab opened"
-  $r = open_request(event_args())
-  record_row($r.rc == 0 ? "open" : "refused", merge($r.body, {reason: $r.body.error}))
+on apps.open desc "local-only {uri,activation_token?} or {path,source?,activation_token?}; success means spawned"
+  $request = event_args()
+  $r = open_request($request)
+  $data = merge($r.body, {reason: $r.body.error})
+  if has_key($request, "path") then
+    $data = {mime: $r.body.mime, id: $r.body.id, handle: $r.body.handle, reason: $r.body.error}
+  end
+  record_row($r.rc == 0 ? "open" : "refused", $data)
   reply($r.rc, json_encode($r.body))
 end
 

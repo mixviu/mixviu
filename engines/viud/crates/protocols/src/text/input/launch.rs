@@ -36,12 +36,18 @@ pub fn launch(configured: Option<Ime>) {
 
     // `process_group(0)` → new group with pgid == child pid (covers the IME + any helper it forks).
     // The IME must NOT daemonize (`-d`), or the connecting process is a reparented grandchild.
+    // Only pipe stderr if a reader exists. A closed pipe could kill the IME.
+    let log = start_log(std::thread::Builder::new());
     let mut cmd = command(&ime.exec);
     cmd.args(&ime.args)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(if log.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     let spawned = child_spawn::spawn_detached(&mut cmd);
     let mut child = match spawned {
         Ok(c) => c,
@@ -56,16 +62,36 @@ pub fn launch(configured: Option<Ime>) {
 
     // Detached: std `Child` never kills on drop, and `spawn_detached` registered its exit
     // descriptor with the loop, which collects it. Its stderr surfaces as errors.
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stderr)
-                .lines()
-                .map_while(Result::ok)
-            {
-                error!("ime: {line}");
-            }
-        });
+    if let (Some(log), Some(stderr)) = (log, child.stderr.take()) {
+        let _ = log.send(stderr);
     }
+}
+
+fn start_log(
+    builder: std::thread::Builder,
+) -> Option<std::sync::mpsc::Sender<std::process::ChildStderr>> {
+    let (tx, rx) = std::sync::mpsc::channel::<std::process::ChildStderr>();
+    let log = move || {
+        let Ok(stderr) = rx.recv() else { return };
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            error!("ime: {line}");
+        }
+    };
+    if let Err(e) = builder.name("viud-ime-log".into()).spawn(log) {
+        warn!("ime: cannot start log reader ({e}), continuing without stderr logging");
+        return None;
+    }
+    Some(tx)
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn ime_thread_start_disables_logging() {
+    let builder = std::thread::Builder::new().stack_size(1 << 60);
+    assert!(start_log(builder).is_none());
 }
 
 /// Whether `client` is the launched IME — the ONLY client permitted to bind the input-method /

@@ -124,9 +124,11 @@ fn reopen_late_text($s,$document)
   return queue_job($s,"open",{document:$key,args:{text:$text,language:"text"},late_text:true})
 end
 fn quit_pending($s)
+  -- A toggle can commit before the session path and original tabs arrive.
+  if $s.light_scope!=nil and not $s.session_loaded and any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="session-load") then return true end
   -- A late key makes the placeholder an ordinary tab, but its close still counts.
   $wait=$s.placeholder_exit_wait==true
-  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
+  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish","light-apply"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
 fn begin_exit($s)
   $ced_session=require("session.mix")
@@ -329,16 +331,12 @@ fn publish_ced($s)
   $content_mode=tab_mode($s,$t)
   $editor={id:"editor",kind:"editor",label:"Editing buffer",initial:"",properties:{native_document:true,font_size:max(3,min(144,(($text_pane.size($prefs))+($s.zoom ?? 0))*($look.text_scale ?? 1))),padding:$edge_inset,padding_bottom:$inset,light:$ced_actions.text_light($s),content_mode:$content_mode,soft_wrap:$s.wrap,line_numbers:$s.line_numbers,whitespace:$s.whitespace,remote_carets:$s.remote_carets,read_only:not $has or $t.phase!="live" or ($mail!=nil and ($mail.sending or ($mail.saving and not $mail.parked)))}}
   $model={editor:$editor,window_close:$s.window_close,tabs:{id:"tabs",kind:"tabs",label:"Documents",initial:if $has then to_string($s.active) else "none" end,properties:{labels:$labels,choices:$choices}},values:{editor:if $has then {document:$t.document} else "" end,"open-dialog":{open:$s.open_dialog,title:"Open file",body:"Absolute UTF-8 file path",field:$s.path,instance:$s.dialog_instance ?? 0,choices:[{id:"open",label:"Open",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}}}
-  $model.shortcuts=[];$model.on_shortcut="ced.key"
+  $model.on_shortcut="ced.key"
   $preview=if $has and $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end
   $model.preview_mode=$preview
   $model.preview={id:"preview",kind:"markdown",label:"Markdown preview",initial:"",properties:merge($editor.properties,merge(preview_options(),{preview_mode:$preview}))}
   $model.values.preview=if $has then {document:$t.document} else "" end
-  for $action in $ced_actions.action_rows($s)
-    if not contains(["edit.cut","edit.copy","edit.paste"],$action.id) or len($s.keys[$action.id] ?? [])>0 then
-      for $chord in $action.keys $model.shortcuts=push($model.shortcuts,{chord:$chord,id:$action.id,enabled:$action.enabled,text_scopes:if contains(["file.save","file.send"],$action.id) then ["mail-fields"] else [] end}) end
-    end
-  end
+  $model.shortcuts=$ced_actions.shortcut_rows($s)
   $status=if $has then $t.phase.." · rev "..to_string($t.rev).." · "..$t.language.." · pending "..to_string($t.pending) else $s.status end
   $model=$ced_ui.ced_ui_model($s,$model)
   $local=$s.local_theme ?? {};if $local.decorations!=nil then $window["window.decorations"]=$local.decorations end;if $local.captions!=nil then $window["window.caption_side"]=$local.captions end
