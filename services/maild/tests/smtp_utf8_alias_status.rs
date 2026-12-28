@@ -2519,7 +2519,13 @@ async fn a_mailbox_or_alias_named_like_a_token_gets_its_mail() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (built, _) = fixture(&tmp, None).await?;
     let agent = account(&built, "agent1@example.com").await?;
-    alias(&built, "andrew@example.com", &["agent1@example.com"], Version::zero()).await?;
+    alias(
+        &built,
+        "andrew@example.com",
+        &["agent1@example.com"],
+        Version::zero(),
+    )
+    .await?;
 
     // 70 unknown names use up the 60 that one sender gets in a minute.
     let mut io = BufReader::new(TcpStream::connect(built.smtp_handle.inbound_addrs[0]).await?);
@@ -2535,7 +2541,10 @@ async fn a_mailbox_or_alias_named_like_a_token_gets_its_mail() -> Result<()> {
     command(&mut io, hello, "250").await?;
     assert_eq!(inbox_count(&built, agent)?, 1);
 
-    for (n, to) in ["agent1@example.com", "andrew@example.com"].iter().enumerate() {
+    for (n, to) in ["agent1@example.com", "andrew@example.com"]
+        .iter()
+        .enumerate()
+    {
         command(&mut io, "MAIL FROM:<sender@example.org>", "250").await?;
         command(&mut io, &format!("RCPT TO:<{to}>"), "250").await?;
         command(&mut io, "DATA", "354").await?;
@@ -2578,7 +2587,11 @@ async fn tokens_still_work_and_never_catch_mail_for_another_domain() -> Result<(
     command(&mut io, "DATA", "354").await?;
     command(&mut io, &large_message("alice@example.com"), "250").await?;
     let messages = wait_peer(&built, peer).await??;
-    assert!(messages[0].0.contains("RCPT TO:<andrew@remote.example.net>"));
+    assert!(
+        messages[0]
+            .0
+            .contains("RCPT TO:<andrew@remote.example.net>")
+    );
     assert!(messages[0].1.len() > 256 * 1024);
 
     command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;

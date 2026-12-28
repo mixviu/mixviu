@@ -878,8 +878,18 @@ mod tests {
         let store = VtokenStore::for_tests();
         for active in [true, false] {
             let token = mint(&store, active).await.token;
-            assert!(store.is_issued(&format!("{token}@example.org")).await.unwrap());
-            assert!(!store.is_issued(&format!("{token}@example.net")).await.unwrap());
+            assert!(
+                store
+                    .is_issued(&format!("{token}@example.org"))
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .is_issued(&format!("{token}@example.net"))
+                    .await
+                    .unwrap()
+            );
         }
         for free in ["agent1@example.org", "andrew@example.org", "@example.org"] {
             assert!(!store.is_issued(free).await.unwrap(), "{free}");
