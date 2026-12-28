@@ -147,6 +147,14 @@ check(deep_eq(map(slice($spy.model.rows, 0, 4), fn($n) = $n.id), ["67", "65", "6
 feature_event({headers: {from: "scene-toast"}, args: {id: 3}})
 refresh()
 check($spy.model.rows[0].id == "3", "an old card can be featured again")
+feature_event({headers: {from: "scene-toast"}, args: {id: 68}})
+refresh()
+push($cards, card(68))
+push($cards, card(69))
+shown($cards)
+check(deep_eq(map(slice($spy.model.rows, 0, 3), fn($n) = $n.id), ["69", "68", "67"]), "the card of a toast that comes late does not hide a later one")
+feature_event({headers: {from: "scene-toast"}, args: {id: 3}})
+refresh()
 $panel.visible = false
 refresh()
 $panel.visible = true

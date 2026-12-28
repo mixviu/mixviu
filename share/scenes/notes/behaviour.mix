@@ -63,11 +63,11 @@ fn refresh()
   $window = slice($rows, $offset, $offset + $m.NOTES_PAGE_SIZE + 1)
   $page = slice($window, 0, $m.NOTES_PAGE_SIZE)
   if $visible and $offset == 0 and $state.featured != nil then
+    if $state.featured.newest == nil then $state.featured.newest = $newest end
     $featured = $state.notify.rows[to_string($state.featured.id)]
     if $featured != nil then
       -- It is first in the first page that shows it. Cards that come later go
       -- above it; it stays, however old it is.
-      if $state.featured.newest == nil then $state.featured.newest = $newest end
       $others = filter($page, fn($n) = $n.id != $state.featured.id)
       $page = concat(filter($others, fn($n) = $n.id > $state.featured.newest), [$featured], filter($others, fn($n) = $n.id <= $state.featured.newest))
     end
