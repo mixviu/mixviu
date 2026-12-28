@@ -277,7 +277,10 @@ async fn an_answer_that_arrived_is_recorded_while_the_setting_is_unreadable() ->
         if status["awaySince"].is_number() {
             break status;
         }
-        anyhow::ensure!(Instant::now() < end, "the failed call was not recorded: {status}");
+        anyhow::ensure!(
+            Instant::now() < end,
+            "the failed call was not recorded: {status}"
+        );
         sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(status["reason"], "away");
