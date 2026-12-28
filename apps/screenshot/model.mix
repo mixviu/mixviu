@@ -7,7 +7,7 @@ fn combo($id,$label,$choices,$labels,$width,$enabled)
 end
 fn dialog_form($s)
   $kind=$s.ui.dialog
-  $form={open:$kind!=nil,title:"",body:"",field:nil,choices:[],instance:$s.dialog_serial ?? 0,error:""}
+  $form={open:$kind!=nil and $s.chooser==nil,title:"",body:"",field:nil,choices:[],instance:$s.dialog_serial ?? 0,error:""}
   if $kind==nil then return $form end
   if $kind=="discard" then
     $form.title="Unsaved annotations";$form.body="Save these annotations to Pictures/Screenshots, or discard them?"

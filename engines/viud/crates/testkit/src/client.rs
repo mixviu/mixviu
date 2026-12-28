@@ -156,10 +156,30 @@ pub struct ClientState {
     /// Every `wl_keyboard.key` received after [`TestClient::bind_keyboards`]:
     /// `(evdev key, pressed)`.
     pub keys: Vec<(u32, bool)>,
+    /// Every `wl_keyboard` event but the keymap and repeat info, after
+    /// [`TestClient::bind_keyboards`], and every selection announced, in wire
+    /// order.
+    pub keyboard_log: Vec<KeyboardEvent>,
     /// `(width, height)` of every lock surface configure, acked as it arrives.
     pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Clipboard offers, selections and served pastes ([`crate::clipboard`]).
     pub clipboard: crate::clipboard::ClipboardState,
+}
+
+/// One entry of [`ClientState::keyboard_log`]. Keys are evdev codes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyboardEvent {
+    /// The keys the enter listed as held.
+    Enter(Vec<u32>),
+    Leave,
+    Key(u32, bool),
+    /// The depressed modifier mask.
+    Modifiers(u32),
+    /// A clipboard selection was announced on a bound data device, with an
+    /// offer or with none.
+    Clipboard(bool),
+    /// The same for the primary selection.
+    Primary(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1121,6 +1141,26 @@ impl Dispatch<WlKeyboard, ()> for ClientState {
         if let wl_keyboard::Event::Enter { serial, .. } = &event {
             state.keyboard_enter_serial = Some(*serial);
         }
+        let logged = match &event {
+            wl_keyboard::Event::Enter { keys, .. } => Some(KeyboardEvent::Enter(
+                keys.chunks_exact(4)
+                    .map(|key| u32::from_ne_bytes(key.try_into().unwrap()))
+                    .collect(),
+            )),
+            wl_keyboard::Event::Leave { .. } => Some(KeyboardEvent::Leave),
+            wl_keyboard::Event::Key { key, state, .. } => Some(KeyboardEvent::Key(
+                *key,
+                matches!(
+                    state,
+                    wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)
+                ),
+            )),
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                Some(KeyboardEvent::Modifiers(*mods_depressed))
+            }
+            _ => None,
+        };
+        state.keyboard_log.extend(logged);
         if let wl_keyboard::Event::Key {
             key,
             state: pressed,

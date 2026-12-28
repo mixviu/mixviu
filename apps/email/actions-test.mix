@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What a held key does in Email's main window: it opens a message, form or view once, and steps through accounts.
+$actions=require("actions.mix")
+fn check($ok,$message)
+  if not $ok then raise("EMAIL_ACTIONS",$message) end
+end
+$s={bindings:{},theme_choice:{},accounts:2,composable:true,reading:true,targeted:true,connected:true,calendars:1,books:1}
+$rows=$actions.shortcuts($s)
+$again=map(filter($rows,fn($r)=$r.repeat),fn($r)=$r.id)
+check(deep_eq(sort($again),["mail.delete","mail.junk","mail.not_junk","view.next_account","view.previous_account"]),"Commands a held key repeats: "..json_encode($again))
+for $id in ["mail.compose","mail.reply","mail.forward","mail.flag","file.refresh","calendar.new_event","contacts.new_contact","view.calendar"]
+  $row=filter($rows,fn($r)=$r.id==$id)
+  check(len($row)==1 and $row[0].enabled and $row[0].repeat==false,"A held key runs "..$id.." once")
+end
+$s.bindings={"mail.compose":{shortcut:"Ctrl+M",keys:["Ctrl+M","F9"]},"mail.delete":{shortcut:"Delete",keys:["Delete","F8"]}}
+$keys=filter($actions.shortcuts($s),fn($r)=$r.id=="mail.compose")
+check(deep_eq(map($keys,fn($r)=[$r.shortcut,$r.repeat]),[["Ctrl+M",false],["F9",false]]),"Both of a command's own keys run it once")
+$keys=filter($actions.shortcuts($s),fn($r)=$r.id=="mail.delete")
+check(deep_eq(map($keys,fn($r)=[$r.shortcut,$r.repeat]),[["Delete",true],["F8",true]]),"Both keys of a repeating command repeat it")
+print("email actions: ok")

@@ -304,6 +304,45 @@ fn the_hidden_hint_mirror_follows_each_change() {
     assert!(!window.is_hidden());
 }
 
+#[test]
+fn docked_bar_lifts_a_floating_x11_title_without_resizing() {
+    use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
+    use policy_host::geometry;
+    use smithay::desktop::Window;
+    use surfaces::SurfaceRole;
+    use world::camera::transform::translate::slot;
+
+    let mut h = testkit::Harness::new();
+    let host = &mut h.wire.inner;
+    let surface = window(0x500002);
+    let handle = SurfaceHandle::x11(&surface);
+    host.comp.apply(SurfaceEvent::RoleTaken {
+        handle: handle.clone(),
+        role: SurfaceRole::X11 {
+            override_redirect: false,
+        },
+        parent: None,
+    });
+    let id = host.comp.registry.id_for_handle(&handle).unwrap();
+    host.comp.apply(SurfaceEvent::Placed(handle));
+    assert!(!host.comp.hidden_id(id));
+    let window = Window::new_x11_window(surface);
+    let space = &mut host.space.state;
+    space.map_element(window.clone(), (300, 4), false);
+    slot::set_expected_size(&window, (420, 560).into());
+    geometry::refresh_usable(&mut host.comp, space, &[]);
+    host.comp
+        .reserved
+        .entry(host.output.name())
+        .or_default()
+        .top = 40;
+    geometry::refresh_usable(&mut host.comp, space, &[]);
+    assert_eq!(
+        slot::rect(space, &window),
+        Some(Rectangle::new((300, 40).into(), (420, 560).into()))
+    );
+}
+
 /// A failed X property write still updates smithay's maximised mirror, so
 /// automatic work-area reconciliation does not retry unchanged geometry.
 #[test]

@@ -129,10 +129,10 @@ citizen: gallery
 "colours-reset": {"label":"Reset to default","on_click":"gallery.tint","widget":"button"}
 "colours-write-status": {"text":"= $model.colours.tint.status ?? ''","widget":"text","wrap":true}
 "colours-list": {"fill":true,"max_rows":6,"row":"colours-row","row_height":148,"rows":"= $model.colours.rows ?? []","scroll":false,"widget":"list"}
-"colours-row": {"children":["colours-swatch","colours-value"],"fill":true,"gap":12,"widget":"row"}
+"colours-row": {"children":["colours-swatch","colours-value"],"fill":true,"gap":12,"padding_bottom":"design.space_md","widget":"row"}
 "colours-swatch": {"background":"= $item.hex","children":[],"height":32,"max_width":32,"min_width":32,"widget":"column"}
 "colours-value": {"children":["colours-group","colours-name","colours-lch","colours-badges"],"fill":true,"gap":3,"widget":"column"}
-"colours-group": {"bold":true,"text":"= $item.group","widget":"text","wrap":true}
+"colours-group": {"bold":true,"hidden":"= $item.group == ''","text":"= $item.group","widget":"text","wrap":true}
 "colours-name": {"mono":true,"text":"= $item.name","widget":"text","wrap":true}
 "colours-lch": {"mono":true,"text":"= $item.lch","widget":"text","wrap":true}
 "colours-badges": {"color":"= $item.failed ? 'design.danger' : 'design.ink'","size":12,"text":"= $item.badges","widget":"text","wrap":true}

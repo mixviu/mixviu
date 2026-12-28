@@ -71,6 +71,9 @@ struct Session {
     mail_from: Option<String>,
     smtp_utf8: bool,
     rcpt_to: Vec<String>,
+    /// How many of `rcpt_to` may be tokens ([`super::inbound::may_be_token`]).
+    /// Settled at RCPT, so that DATA does no lookup before its reply.
+    token_rcpts: usize,
     ehlo_host: Option<String>,
     tls_active: bool,
     /// Hostname advertised in the `220` greeting and the `250-<host>`
@@ -115,6 +118,7 @@ impl Session {
             mail_from: None,
             smtp_utf8: false,
             rcpt_to: Vec::new(),
+            token_rcpts: 0,
             ehlo_host: None,
             tls_active,
             negotiated_hostname,
@@ -125,6 +129,7 @@ impl Session {
         self.mail_from = None;
         self.smtp_utf8 = false;
         self.rcpt_to.clear();
+        self.token_rcpts = 0;
     }
 
     fn tls_available(&self) -> bool {
@@ -418,16 +423,10 @@ where
                 // SHED-on-overflow background task. Non-opted-in token senders
                 // never get 451/552 from delivery; oversize is 250+dropped.
                 // (Mixed/normal recipients keep the synchronous path below.)
-                // Flag-aware: when the pre-flight disabled opaque acceptance,
-                // an opaque-shaped recipient is a NORMAL mailbox and must take the
-                // synchronous path (not fire-and-forget accept-drop), so a real
-                // mailbox of the opaque shape is delivered, never silently dropped.
-                let opaque_enabled = session.state.config.opaque_rcpt_enabled;
-                let all_token_shaped = !session.rcpt_to.is_empty()
-                    && session
-                        .rcpt_to
-                        .iter()
-                        .all(|r| crate::vtoken::is_active_token_shaped(r, opaque_enabled));
+                // A mailbox or alias with a token-shaped name was not counted at
+                // RCPT, so its mail takes the synchronous path and gets a real reply.
+                let all_token_shaped =
+                    !session.rcpt_to.is_empty() && session.token_rcpts == session.rcpt_to.len();
                 if all_token_shaped && !ingress.is_local_auth() {
                     let result = super::inbound::token_spf_preflight(
                         &session.state.domains_runtime,
@@ -837,14 +836,23 @@ where
                 let decision = decide_rcpt_to(
                     &session.state.domains_runtime,
                     &session.state.aliases_runtime,
+                    &session.state.vtoken_store,
                     &session.state.db.conn,
                     session.require_auth,
                     args,
-                    session.state.config.opaque_rcpt_enabled,
                 )
                 .await;
                 match decision {
                     RcptDecision::Accept(addr) => {
+                        match super::inbound::may_be_token(&session.state, &addr).await {
+                            Ok(true) => session.token_rcpts += 1,
+                            Ok(false) => {}
+                            Err(error) => {
+                                tracing::warn!(%error, "recipient lookup failed");
+                                write_line(writer, "451 4.3.0 Temporary system error").await?;
+                                continue;
+                            }
+                        }
                         session.rcpt_to.push(addr);
                         write_line(writer, "250 2.1.5 OK").await?;
                     }
@@ -1110,10 +1118,10 @@ enum RcptDecision {
 async fn decide_rcpt_to(
     domains_runtime: &Arc<Runtime>,
     aliases_runtime: &Arc<Runtime>,
+    vtoken_store: &crate::vtoken::VtokenStore,
     db_conn: &Arc<Mutex<Connection>>,
     require_auth: bool,
     to_arg: &str,
-    opaque_rcpt_enabled: bool,
 ) -> RcptDecision {
     let addr = match parse_rcpt_to(to_arg) {
         Some(a) => a,
@@ -1138,14 +1146,6 @@ async fn decide_rcpt_to(
         None => return RcptDecision::PermanentReject("550 5.1.3 Bad recipient address"),
     };
 
-    // Opaque vtoken acceptance. Gated on the startup pre-flight flag so an
-    // opaque-shaped RCPT can never swallow a real mailbox of the same shape; the
-    // local-part is the shape unit (`is_opaque_shaped` ignores the domain).
-    let opaque_rcpt_ok = opaque_rcpt_enabled
-        && addr
-            .rsplit_once('@')
-            .is_some_and(|(local, _)| crate::vtoken::is_opaque_shaped(local));
-
     // Phase 3 cutover rule: empty namespace → legacy; read error →
     // transient (NOT silent fallback to legacy — the operator may
     // have intended substrate-authoritative semantics and the row
@@ -1169,13 +1169,25 @@ async fn decide_rcpt_to(
         Err(_) => return RcptDecision::TransientReject("451 4.3.0 Temporary system error"),
     };
 
+    // At a domain that has tokens, every token-shaped address is accepted, so the
+    // reply doesn't tell a stranger which ones exist: `deliver()` checks after DATA
+    // and drops an unknown one silently. At any other domain it is a mistyped name.
+    let accepted = if !resolved.is_empty() {
+        true
+    } else if crate::vtoken::is_token_shaped(&addr) {
+        match vtoken_store.has_tokens_at(&addr).await {
+            Ok(has_tokens) => has_tokens,
+            Err(_) => return RcptDecision::TransientReject("451 4.3.0 Temporary system error"),
+        }
+    } else {
+        false
+    };
+
     if namespace_empty {
-        return match !resolved.is_empty() {
-            true => RcptDecision::Accept(addr),
-            // opaque vtoken-shaped recipient → accept opaquely (anti-enumeration);
-            // validated/discarded after DATA. See the authoritative arm.
-            _ if opaque_rcpt_ok => RcptDecision::Accept(addr),
-            _ => RcptDecision::PermanentReject("550 5.1.1 User not found"),
+        return if accepted {
+            RcptDecision::Accept(addr)
+        } else {
+            RcptDecision::PermanentReject("550 5.1.1 User not found")
         };
     }
 
@@ -1214,17 +1226,11 @@ async fn decide_rcpt_to(
 
     match view.role.as_str() {
         "authoritative" => {
-            // Existence check on the alias-resolved address; Accept the
-            // original envelope address (resolved computed once above).
-            match !resolved.is_empty() {
-                true => RcptDecision::Accept(addr),
-                // An opaque vtoken-shaped recipient on a domain we host is
-                // accepted opaquely — no registry consult, so RCPT reveals
-                // nothing about token validity (the anti-enumeration property).
-                // `deliver()` (inbound.rs) validates after DATA and silently
-                // discards an invalid token.
-                _ if opaque_rcpt_ok => RcptDecision::Accept(addr),
-                _ => RcptDecision::PermanentReject("550 5.1.1 User not found"),
+            // Accept the original envelope address, not the alias-resolved one.
+            if accepted {
+                RcptDecision::Accept(addr)
+            } else {
+                RcptDecision::PermanentReject("550 5.1.1 User not found")
             }
         }
         other => {
@@ -1595,6 +1601,7 @@ mod tests {
             "maild",
             props::aliases::spec(Hooks::new(props::aliases::AliasesHooks::new(
                 dummy_accounts,
+                crate::vtoken::VtokenStore::for_tests(),
             ))),
             store as Arc<dyn PropertyStore>,
         ))
@@ -1676,10 +1683,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<user@legacy.example>",
-            false,
         )
         .await;
         assert_eq!(outcome, RcptDecision::Accept("user@legacy.example".into()));
@@ -1693,10 +1700,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<nobody@legacy.example>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1715,10 +1722,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
-            false,
         )
         .await;
         assert_eq!(outcome, RcptDecision::Accept("markc@example.com".into()));
@@ -1733,10 +1740,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<nobody@example.com>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1746,51 +1753,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rcpt_opaque_shaped_accepted_when_enabled() {
-        // : an opaque-token-shaped recipient (single segment, no `-`, len 6/10
-        // over the Crockford alphabet) on an authoritative domain is accepted at
-        // RCPT — opaquely, validated after DATA — ONLY when the pre-flight flag
-        // enabled opaque acceptance. No account of that local-part exists, so
-        // acceptance is purely the opaque-shape gate.
+    async fn rcpt_token_shape_accepted_only_at_a_domain_with_tokens() {
         let runtime = build_runtime();
         seed_domain(&runtime, "example.com", |_| {}).await;
+        seed_domain(&runtime, "example.net", |_| {}).await;
         let fx = make_db_fixture().await;
-        let db = &fx.db;
-        let outcome = decide_rcpt_to(
-            &runtime,
-            &build_aliases_runtime(),
-            &db.conn,
-            false,
-            "TO:<k4m9p2@example.com>",
-            true,
-        )
-        .await;
-        assert_eq!(outcome, RcptDecision::Accept("k4m9p2@example.com".into()));
-    }
-
-    #[tokio::test]
-    async fn rcpt_opaque_shaped_rejected_when_disabled() {
-        // fail-safe: with opaque acceptance disabled (a pre-flight collision
-        // or a namespace read error), the SAME opaque-shaped recipient is
-        // rejected as unknown — it can never silently swallow a real mailbox of
-        // the same shape.
-        let runtime = build_runtime();
-        seed_domain(&runtime, "example.com", |_| {}).await;
-        let fx = make_db_fixture().await;
-        let db = &fx.db;
-        let outcome = decide_rcpt_to(
-            &runtime,
-            &build_aliases_runtime(),
-            &db.conn,
-            false,
-            "TO:<k4m9p2@example.com>",
-            false,
-        )
-        .await;
-        assert_eq!(
-            outcome,
-            RcptDecision::PermanentReject("550 5.1.1 User not found")
-        );
+        let tokens = crate::vtoken::VtokenStore::for_tests();
+        tokens
+            .mint_opaque(
+                "example.com",
+                "blog@example.com",
+                "alice@example.com",
+                "alice@example.com",
+                "local-auth",
+                "posts",
+                // A disabled token must not be told from an unknown name either.
+                false,
+                |_| async { Ok(false) },
+            )
+            .await
+            .unwrap();
+        // The second round has no domain rows, which is how older servers run.
+        for domains in [runtime, build_runtime()] {
+            for (addr, accepted) in [("k4m9p2@example.com", true), ("k4m9p2@example.net", false)] {
+                let outcome = decide_rcpt_to(
+                    &domains,
+                    &build_aliases_runtime(),
+                    &tokens,
+                    &fx.db.conn,
+                    false,
+                    &format!("TO:<{addr}>"),
+                )
+                .await;
+                let expected = if accepted {
+                    RcptDecision::Accept(addr.into())
+                } else {
+                    RcptDecision::PermanentReject("550 5.1.1 User not found")
+                };
+                assert_eq!(outcome, expected, "{addr}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1802,10 +1804,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<user@b.example>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1830,10 +1832,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1856,10 +1858,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<anyone@example.com>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1879,10 +1881,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             true,
             "TO:<external@elsewhere.example>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1900,10 +1902,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "garbage",
-            false,
         )
         .await;
         assert_eq!(
@@ -1921,10 +1923,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<noatsign>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1950,10 +1952,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
-            false,
         )
         .await;
         assert_eq!(
@@ -1975,10 +1977,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
-            false,
         )
         .await;
         assert_eq!(
@@ -2008,10 +2010,10 @@ mod tests {
         let outcome = decide_rcpt_to(
             &runtime,
             &build_aliases_runtime(),
+            &crate::vtoken::VtokenStore::for_tests(),
             &db.conn,
             false,
             "TO:<markc@example.com>",
-            false,
         )
         .await;
         assert_eq!(
