@@ -37,6 +37,17 @@ fn metadata($email)
   end
   return $out
 end
+fn request_open($body)
+  send "apps" "apps.open" body=$body timeout=10
+  return {rc:$rc,body:$reply}
+end
+fn open_saved($path)
+  try $r=request_open({path:$path})
+  catch $why $r=nil end
+  if $r.rc==0 then return {path:$path} end
+  $message=type($r.body)=="map" ? $r.body.message : nil
+  return {path:$path,open_error:$message ?? "No answer from the application service."}
+end
 fn save($e,$s,$a)
   $email=$protocol.get($e,$s,$arguments.required($a,"id"));$part=$arguments.required($a,"part")
   $parts=filter($email.attachments ?? [],fn($p)=$p.partId==$part)
@@ -72,7 +83,7 @@ fn save($e,$s,$a)
       end
       $path=path_join($dir,$candidate)
       if viu_files("link-new",{source:$partial,target:$path}) then
-        if $a._open==true then $pid=spawn(["xdg-open",$path],{detach:true}) end
+        if $a._open==true then return open_saved($path) end
         return {path:$path}
       end
     end
