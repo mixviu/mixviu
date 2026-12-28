@@ -185,11 +185,15 @@ pub fn fill_scrolled(ui: &mut Ui, viewport: egui::Rect, available: f32, width: f
 /// Lets Page Up, Page Down, Home and End scroll the contents of a scroll area
 /// in the topmost dialog. Call it last in the area, with the area's viewport:
 /// the focused control and any area inside have then taken the keys they use.
-/// A key that can't move this area is left for the one around it.
+/// A key that can't move this area is left for the one around it, and so is
+/// every key while this area is scrolled out of sight.
 pub fn page_keys(ui: &Ui, viewport: egui::Rect) {
     let room = ui.min_size().y - viewport.height();
     if room <= 0.0
         || !ui.is_enabled()
+        || !ui.clip_rect().is_positive()
+        // `consume_key` would ignore Shift and Alt.
+        || ui.input(|i| i.modifiers.any())
         || egui::Popup::is_any_open(ui.ctx())
         || ui.memory(|m| m.top_modal_layer()) != Some(ui.layer_id())
     {
@@ -1028,6 +1032,68 @@ mod tests {
             let after = tall_dialog(&ctx, 720.0, body, vec![]);
             assert_eq!(after.last != before.last, scrolls, "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_list_out_of_sight_leaves_the_page_keys_to_the_body() {
+        let ctx = Context::default();
+        let draw = |events, modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(window(720.0)),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let mut first = egui::Rect::NOTHING;
+            let mut list = f32::NAN;
+            ctx.run_ui(input, |ui| {
+                Dialog::new(Id::unique("nested"), "Nested").show(ui.ctx(), |ui| {
+                    first = ui.label("first").rect;
+                    for line in 0..60 {
+                        ui.label(format!("line {line}"));
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("list")
+                        .max_height(120.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            list = viewport.top();
+                            for row in 0..60 {
+                                ui.label(format!("row {row}"));
+                            }
+                            page_keys(ui, viewport);
+                        });
+                });
+            })
+            .drop_without_applying_deltas();
+            (first.top(), list)
+        };
+        let settle = || {
+            for _ in 0..3 {
+                draw(vec![], Modifiers::NONE);
+            }
+            draw(vec![], Modifiers::NONE)
+        };
+        let before = settle();
+        draw(press(Key::PageDown), Modifiers::SHIFT);
+        assert_eq!(settle(), before, "Shift and Page Down");
+        draw(press(Key::PageDown), Modifiers::NONE);
+        let page = settle();
+        assert!(page.0 < before.0, "the body did not move");
+        assert_eq!(page.1, 0.0, "the list moved out of sight");
+
+        // In sight, the list goes first and the body keeps still.
+        for _ in 0..8 {
+            draw(press(Key::PageDown), Modifiers::NONE);
+            settle();
+            if settle().1 > 0.0 {
+                break;
+            }
+        }
+        let shown = settle();
+        assert!(shown.1 > 0.0, "the list never took a key");
+        draw(press(Key::PageUp), Modifiers::NONE);
+        let back = settle();
+        assert_eq!(back, (shown.0, 0.0), "Page Up in the list");
     }
 
     #[test]
