@@ -187,17 +187,30 @@ pub fn stat(path: &Path) -> std::io::Result<Option<Stat>> {
     }
 }
 
+/// Why [`regular`] refused a path. A type of its own, as an error kind alone
+/// also comes from elsewhere: a NUL in a path is `InvalidInput` too.
+#[derive(Debug)]
+struct NotRegular(&'static str);
+
+impl std::fmt::Display for NotRegular {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for NotRegular {}
+
 fn regular(meta: &std::fs::Metadata) -> std::io::Result<()> {
     if meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::IsADirectory,
-            "is a directory",
+            NotRegular("is a directory"),
         ));
     }
     if !meta.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "is a pipe, socket or device, not a regular file",
+            NotRegular("is a pipe, socket or device, not a regular file"),
         ));
     }
     Ok(())
@@ -281,9 +294,7 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
 /// A failed read. A path that is no regular file, whenever that was seen, is
 /// `bad_path` with a hint.
 pub fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
-    use std::io::ErrorKind::{InvalidInput, IsADirectory};
-    // An error number is the system's own answer about a file it did read.
-    if e.raw_os_error().is_none() && matches!(e.kind(), InvalidInput | IsADirectory) {
+    if e.get_ref().is_some_and(|inner| inner.is::<NotRegular>()) {
         return bad_path(format!("{shown} {e}")).with("path", shown).with(
             "hint",
             "Only regular files open in the editor. Choose a regular file.",
@@ -520,10 +531,15 @@ mod tests {
 
     #[test]
     fn a_system_error_is_not_taken_for_a_wrong_kind_of_file() {
-        let e = std::io::Error::from_raw_os_error(libc::EINVAL);
-        let err = read_error("/proc/example", &e);
-        assert_ne!(err.reason.as_deref(), Some("bad_path"));
-        assert!(!err.context.contains_key("hint"));
+        let number = std::io::Error::from_raw_os_error(libc::EINVAL);
+        // The same kind, and no error number: the path never got to the system.
+        let nul = std::fs::metadata("/tmp/a\0b").unwrap_err();
+        assert_eq!(nul.kind(), std::io::ErrorKind::InvalidInput);
+        for e in [number, nul] {
+            let err = read_error("/proc/example", &e);
+            assert_ne!(err.reason.as_deref(), Some("bad_path"));
+            assert!(!err.context.contains_key("hint"));
+        }
     }
 
     #[test]
