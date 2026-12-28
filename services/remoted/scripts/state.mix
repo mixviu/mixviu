@@ -5,11 +5,18 @@ $store = require("queue_store.mix")
 fn initialise()
   $home = env("XDG_STATE_HOME", env("HOME") .. "/.local/state")
   $dir = $home .. "/mix/remoted"
-  mkdir($dir)
-  chmod($dir, 0o700)
-  $db = sqlopen($dir .. "/sites.db", "rwc")
-  sqlexec($db, "CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
-  $store.initialise($db)
+  $path = $dir .. "/sites.db"
+  $db = nil
+  try
+    remote_private_storage($path, true)
+    $db = sqlopen($path, "rw")
+    sqlexec($db, "CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+    $store.initialise($db)
+    remote_private_storage($path, false)
+  catch $message, $error
+    if $db != nil then sqlclose($db) end
+    raise("STORAGE_UNSAFE", "STORAGE_UNSAFE: Remote storage could not be opened privately.")
+  end
   $sites = {}
   for $row in sqlexec($db, "SELECT id, record FROM sites")
     $sites[$row.id] = json_parse($row.record)
@@ -17,7 +24,7 @@ fn initialise()
   return {
     dir: $dir, db: $db, sites: $sites, run: uuid(), last_id: 0,
     seq: 0, action_seq: 0, dropped_actions: 0, node: hostname(),
-    ops: {}, completed: [], jobs: {}, receipts: {}, sessions: {},
+    ops: {}, completed: [], jobs: {}, receipts: {}, receipt_ops: {}, receipt_limit: 20000, sessions: {},
     questions: {}, pages: {}, refusals: {}, publish: remote_event_stream(),
     queue_enabled: false, queue_initialised: false, queue_active: {}, queue_jobs: {}, queue_work: {},
     queue_connections: {}, queue_deferred: {}, watermark: "0"
@@ -145,10 +152,43 @@ fn finish($state, $op, $body, $error = nil)
   $op.error_code = $error
   $kind = if $error == nil then "finished" elif $error == "CANCELLED" then "cancelled" else "failed" end
   $state = phase($state, $op, $kind)
+  $request = $state.receipt_ops[$op.op_id]
+  if $request != nil then
+    $state.receipts[$request].until = monotonic() + 600
+    $state.receipt_ops = delete($state.receipt_ops, $op.op_id)
+  end
   $completed = $state.completed
   push($completed, {id: $op.op_id, until: monotonic() + 600})
   $state.completed = $completed
   return prune_completed($state)
+end
+
+fn reserve_receipt($state)
+  if len(keys($state.receipts)) < $state.receipt_limit then return $state end
+  $now = monotonic()
+  $oldest = nil
+  $until = $now
+  for $id in keys($state.receipts)
+    $expiry = $state.receipts[$id].until
+    if $expiry != nil and $expiry <= $until then
+      $oldest = $id
+      $until = $expiry
+    end
+  end
+  if $oldest == nil then raise("BUSY", "The request receipt limit is reached.") end
+  $state.receipts = delete($state.receipts, $oldest)
+  return $state
+end
+
+fn save_receipt($state, $request, $receipt)
+  $id = $state.run .. "." .. to_string($state.last_id)
+  if contains(["done", "failed", "cancelled"], $state.ops[$id].state) then
+    $receipt.until = monotonic() + 600
+  else
+    $state.receipt_ops[$id] = $request
+  end
+  $state.receipts[$request] = $receipt
+  return $state
 end
 
 fn begin_io($state, $op, $request, $extra)
@@ -220,6 +260,7 @@ fn detach($state, $session)
   for $op_id in keys($state.ops)
     $op = $state.ops[$op_id]
     if $op.session_id == $session and contains(["accepted", "running", "waiting"], $op.state) and $op.action != "disconnect" then
+      if $op.challenge_id != nil then $state = drop_question($state, $op.challenge_id) end
       $state = finish($state, $op, nil, "CANCELLED")
     end
   end
@@ -268,6 +309,7 @@ fn expire($state)
     if $question.item_id == nil and $question.until <= $now and not $question.consuming then
       $state = drop_question($state, $id)
       $op = $state.ops[$question.op_id]
+      if $op == nil or $op.state != "waiting" then continue end
       record($state, $op, "expired")
       if $question.kind == "trust_replace" then
         $state = finish($state, $op, {session_id: nil, review: {challenge_id: $id, decision: "expired", site_rev: $question.rev}})

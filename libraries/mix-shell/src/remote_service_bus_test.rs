@@ -34,6 +34,10 @@ mod sftp_openssh;
 #[test]
 fn child() {
     if std::env::var_os("REMOTED_PROOF_CHILD").is_some() {
+        if let Ok(mask) = std::env::var("REMOTED_PROOF_UMASK") {
+            // SAFETY: this is the fixture child, before the service starts.
+            unsafe { libc::umask(u32::from_str_radix(&mask, 8).unwrap() as libc::mode_t) };
+        }
         std::process::exit(crate::run_serve("remoted.mix", "remote", true));
     }
 }
@@ -183,9 +187,12 @@ impl Fixture {
 on remote.fixture
   $cmd = $event.args.cmd
   $arg = $event.args.arg
+  if $cmd == "receipt_limit" then $state.receipt_limit = $arg end
+  if $cmd == "age_receipt" then $state.receipts[$arg].until = monotonic() - 1 end
   $body = if $cmd == "receipt" then $state.receipts[$arg]
     elif $cmd == "connection" then $event.headers.broker_connection
     elif $cmd == "run" then $state.run
+    elif $cmd == "receipt_limit" or $cmd == "age_receipt" then {}
     else remote_fixture($cmd, $arg) end
   reply(0, json_encode($body))
 end
@@ -215,7 +222,7 @@ end
         connection
     }
 
-    async fn start(&mut self, caller: &NodedClient, changed: bool, events: bool) {
+    fn spawn(&mut self, changed: bool, events: bool, umask: &str) {
         let root = self.dir.path();
         let stderr = fs::File::create(root.join("stderr")).unwrap();
         let account = Command::new("id").arg("-un").output().unwrap();
@@ -226,6 +233,7 @@ end
             .current_dir(root)
             .env("REMOTED_PROOF_CHILD", "1")
             .env("REMOTED_PROOF_SLOW_LIST", "1")
+            .env("REMOTED_PROOF_UMASK", umask)
             .env("MIX_NODE_CONFIG", root.join("node.conf.mix"))
             .env("MIX_BROKER_ACCOUNT", account.trim())
             .env("MIX_ETC", root)
@@ -282,6 +290,21 @@ end
             cmd.env("REMOTED_PROOF_REAL_SFTP", config);
         }
         self.process = Some(cmd.spawn().unwrap());
+    }
+
+    async fn start(&mut self, caller: &NodedClient, changed: bool, events: bool) {
+        self.start_with_umask(caller, changed, events, "022").await;
+    }
+
+    async fn start_with_umask(
+        &mut self,
+        caller: &NodedClient,
+        changed: bool,
+        events: bool,
+        umask: &str,
+    ) {
+        self.spawn(changed, events, umask);
+        let root = self.dir.path();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let ready = raw(caller, "remote.actions", json!({})).await;
@@ -433,6 +456,148 @@ async fn login(client: &NodedClient, site: &Value) -> Value {
     let done = wait_op(client, &ticket, false).await;
     assert_eq!(done["state"], "done", "{done}");
     done["result"]["session_id"].clone()
+}
+
+#[tokio::test]
+async fn trust_wait_only_belongs_to_the_service_that_connected() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let viewer = fixture.client("example-viewer").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    let untrusted = connect(viewer.client(), &site, 1).await;
+    assert_eq!(
+        wait_op(client, &untrusted, false).await["error_code"],
+        "TRUST_REQUIRED"
+    );
+    assert_eq!(
+        call(client, "challenge.get", json!({"op_id":untrusted["op_id"]}))
+            .await
+            .1["error_code"],
+        "FORBIDDEN"
+    );
+    assert_eq!(
+        control(client, "handles", Value::Null).await["questions"],
+        json!([])
+    );
+    login(client, &site).await;
+}
+
+#[tokio::test]
+async fn receipts_evict_only_after_the_operation_retention() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    control(client, "receipt_limit", json!(2)).await;
+    let mut first = json!({
+        "request_id":req(),"label":"First","scheme":"r1","host":"files.example.org","port":21,
+        "user":"viewer","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
+    });
+    let site = execute(client, "sites.add", first.clone()).await;
+    let connect_args =
+        json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,"pane_generation":null});
+    let pending = execute(client, "connect", connect_args.clone()).await;
+    wait_op(client, &pending, true).await;
+    assert!(
+        control(client, "receipt", connect_args["request_id"].clone()).await["until"].is_null()
+    );
+    let mut next = first.clone();
+    next["request_id"] = json!(req());
+    assert_eq!(
+        call(client, "sites.add", next.clone()).await.1["error_code"],
+        "BUSY"
+    );
+    assert_eq!(execute(client, "sites.add", first.clone()).await, site);
+    control(client, "age_receipt", first["request_id"].clone()).await;
+    execute(client, "sites.add", next.clone()).await;
+    assert!(
+        control(client, "receipt", first["request_id"].clone())
+            .await
+            .is_null()
+    );
+    assert_eq!(execute(client, "connect", connect_args).await, pending);
+    control(client, "age_receipt", next["request_id"].clone()).await;
+    first["label"] = json!("New request");
+    assert_ne!(
+        execute(client, "sites.add", first).await["site_id"],
+        site["site_id"]
+    );
+}
+
+#[tokio::test]
+async fn private_site_storage_modes_and_refusals() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    for mask in ["000", "777"] {
+        let mut fixture = Fixture::new();
+        let desktop = fixture.client("dopus").await;
+        fixture
+            .start_with_umask(desktop.client(), false, false, mask)
+            .await;
+        let dir = fixture.dir.path().join("mix/remoted");
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for name in ["sites.db", "sites.db-wal", "sites.db-shm"] {
+            let meta = fs::metadata(dir.join(name)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{mask}: {name}");
+            assert_eq!(meta.nlink(), 1);
+            assert_eq!(meta.uid(), fs::metadata(&dir).unwrap().uid());
+        }
+    }
+    for fault in [
+        "directory",
+        "mode",
+        "database_link",
+        "journal_link",
+        "shared_memory",
+        "hard_link",
+    ] {
+        let mut fixture = Fixture::new();
+        let root = fixture.dir.path();
+        let dir = root.join("mix/remoted");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let database = dir.join("sites.db");
+        let sentinel = root.join("unrelated");
+        fs::write(&sentinel, b"unchanged").unwrap();
+        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o600)).unwrap();
+        match fault {
+            "directory" => fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap(),
+            "mode" => {
+                fs::write(&database, "").unwrap();
+                fs::set_permissions(&database, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            "database_link" => symlink(&sentinel, database).unwrap(),
+            "journal_link" => symlink(&sentinel, dir.join("sites.db-journal")).unwrap(),
+            "shared_memory" => symlink(dir.join("missing"), dir.join("sites.db-shm")).unwrap(),
+            "hard_link" => fs::hard_link(&sentinel, database).unwrap(),
+            _ => unreachable!(),
+        }
+        fixture.spawn(false, false, "022");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(exit) = fixture.process.as_mut().unwrap().try_wait().unwrap() {
+                assert!(!exit.success(), "{fault}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{fault}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            fs::read_to_string(fixture.dir.path().join("stderr"))
+                .unwrap()
+                .contains("STORAGE_UNSAFE"),
+            "{fault}"
+        );
+        assert_eq!(
+            fs::read(fixture.dir.path().join("unrelated")).unwrap(),
+            b"unchanged"
+        );
+    }
 }
 
 async fn wait_op(client: &NodedClient, ticket: &Value, waiting: bool) -> Value {
@@ -1491,7 +1656,7 @@ async fn fake_provider_bus_round_trip() {
         Some((0, site.clone()))
     );
     let receipt = control(client, "receipt", params["request_id"].clone()).await;
-    assert_eq!(receipt.as_object().unwrap().len(), 2);
+    assert!(receipt["until"].is_number());
     assert_eq!(receipt["digest"].as_str().unwrap().len(), 64);
     assert_eq!(receipt["body"], site);
     params["start"] = json!({"b64":"L3ZpZGVv"});

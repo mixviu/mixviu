@@ -152,11 +152,10 @@ impl Process {
         match self.error.read(&mut buffer) {
             Ok(0) => self.error_eof = true,
             Ok(n) => {
-                self.diagnostics.extend_from_slice(&buffer[..n]);
-                if self.diagnostics.len() > MAX_DIAGNOSTIC {
-                    self.diagnostics
-                        .drain(..self.diagnostics.len() - MAX_DIAGNOSTIC);
-                }
+                // Keep the prefix so truncation cannot hide the boundary
+                // between OpenSSH diagnostics and peer disconnect text.
+                let keep = n.min(MAX_DIAGNOSTIC - self.diagnostics.len());
+                self.diagnostics.extend_from_slice(&buffer[..keep]);
             }
             Err(error) if retry(&error) => (),
             Err(_) => return Err(ProviderError::Disconnected),

@@ -183,15 +183,26 @@ fn rejects_command_delimiters_and_preserves_filename_bytes() {
         .unwrap()
         .unwrap();
     assert_eq!(ml.name.as_bytes(), b" -a* [b]\xff ");
-    let ls = codec::list(b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026  -a* [b]\xff ")
+    let ls = codec::list(b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026 -a* [b]\xff ")
         .unwrap()
         .unwrap();
-    assert_eq!(ls, ml);
+    assert_eq!(ls.name.as_bytes(), b"-a* [b]\xff ");
+    assert_eq!(ls.meta, ml.meta);
     let link = codec::list(b"lrwxrwxrwx 1 fixture fixture 4 Jan 1 2026 link -> file")
         .unwrap()
         .unwrap();
     assert_eq!(link.meta.kind, Some(EntryType::Symlink));
     assert!(codec::list(b"lrwxrwxrwx 1 fixture fixture 4 Jan 1 2026 a -> b -> c").is_err());
+}
+
+#[test]
+fn list_rejects_ambiguous_name_separator() {
+    for row in [
+        b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026  target".as_slice(),
+        b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026 \ttarget",
+    ] {
+        assert!(matches!(codec::list(row), Err(ProviderError::Protocol)));
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ use std::{
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustls::{AlertDescription, ClientConnection};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{ProviderError, Result, Step};
 
@@ -357,7 +358,7 @@ impl Wire {
 
 pub(super) struct Lines {
     pub wire: Wire,
-    buf: [u8; 8192],
+    buf: Zeroizing<[u8; 8192]>,
     start: usize,
     end: usize,
 }
@@ -366,7 +367,7 @@ impl Lines {
     pub fn new(wire: Wire) -> Self {
         Self {
             wire,
-            buf: [0; 8192],
+            buf: Zeroizing::new([0; 8192]),
             start: 0,
             end: 0,
         }
@@ -383,12 +384,12 @@ impl Lines {
         self.wire.upgrade(tls, step)
     }
 
-    pub fn line(&mut self, limit: usize, step: &Step<'_>) -> Result<Option<Vec<u8>>> {
-        let mut line = Vec::new();
+    pub fn line(&mut self, limit: usize, step: &Step<'_>) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let mut line = Zeroizing::new(Vec::new());
         loop {
             step.check()?;
             if self.start == self.end {
-                self.end = self.wire.read(&mut self.buf, step)?;
+                self.end = self.wire.read(&mut self.buf[..], step)?;
                 self.start = 0;
                 if self.end == 0 {
                     return if line.is_empty() {
@@ -404,7 +405,12 @@ impl Lines {
             if line.len() + len > limit {
                 return Err(ProviderError::Protocol);
             }
+            if line.is_empty() && newline.is_none() {
+                // A server can echo PASS. Never reallocate a partly read reply line.
+                line.reserve_exact(limit);
+            }
             line.extend_from_slice(&bytes[..len]);
+            self.buf[self.start..self.start + len].zeroize();
             self.start += len;
             if newline.is_some() {
                 return Ok(Some(line));

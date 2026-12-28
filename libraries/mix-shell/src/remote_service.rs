@@ -230,6 +230,24 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     #[cfg(unix)]
     transfer::install(evaluator, registrar.clone(), Arc::clone(&native));
     evaluator.register(
+        "remote_private_storage",
+        sync_ext(|args| {
+            let [Value::String(path), Value::Bool(prepare)] = args.as_slice() else {
+                return Err(MixError::structured("ARGUMENT", "Invalid storage request."));
+            };
+            let path = std::path::Path::new(path);
+            let result = if *prepare {
+                history::prepare_sqlite(path)
+            } else {
+                history::check_sqlite(path)
+            };
+            result.map_err(|_| {
+                MixError::structured("STORAGE_UNSAFE", "Remote storage is not private.")
+            })?;
+            Ok(Value::Nil)
+        }),
+    );
+    evaluator.register(
         "remote_providers",
         sync_ext(move |args| {
             if !args.is_empty() {
@@ -676,7 +694,7 @@ impl Native {
             Request::Delete { session, path } => {
                 self.with_session(&session, step, |browse, step| {
                     if !browse.capabilities_at(&path, step)?.delete {
-                        return Err(ProviderError::Permission.into());
+                        return Err(ProviderError::Unsupported.into());
                     }
                     match browse.delete(&path, step)? {
                         DeleteOutcome::Deleted => Ok(json!({"deleted": true})),

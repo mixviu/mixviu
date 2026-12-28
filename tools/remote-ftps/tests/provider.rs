@@ -578,7 +578,11 @@ fn refusals_stop_before_plain_login_or_unprotected_data() {
 fn passive_peer_and_byte_names_survive_paged_mlsd_and_list_fallback() {
     for flags in [&["--hostile-pasv"][..], &["--no-mlsd"][..]] {
         let fixture = Fixture::start(flags, None);
-        let name = b" -odd[1]\xff ";
+        let name: &[u8] = if flags.contains(&"--no-mlsd") {
+            b"-odd[1]\xff "
+        } else {
+            b" -odd[1]\xff "
+        };
         let name_os = std::ffi::OsStr::from_bytes(name);
         fs::write(fixture.data(name_os), b"x").unwrap();
         fs::write(fixture.data("third"), b"yy").unwrap();
@@ -633,7 +637,7 @@ fn passive_peer_and_byte_names_survive_paged_mlsd_and_list_fallback() {
         );
         assert_eq!(
             session
-                .stat(&path(b"/ -odd[1]\xff "), &step())
+                .stat(&path(&[b"/", name].concat()), &step())
                 .unwrap()
                 .size,
             Some(1)
@@ -688,6 +692,18 @@ fn budget_and_refusal_cannot_prove_absence() {
         session.stat(&path(b"/file"), &step()),
         Err(ProviderError::Disconnected)
     );
+}
+
+#[test]
+fn padded_list_cannot_prove_an_existing_target_absent() {
+    let fixture = Fixture::start(&["--no-mlsd", "--pad-list"], None);
+    fs::write(fixture.data("target"), FILE).unwrap();
+    let mut session = fixture.session();
+    assert_eq!(
+        session.stat(&path(b"/target"), &step()),
+        Err(ProviderError::Protocol)
+    );
+    assert_eq!(fs::read(fixture.data("target")).unwrap(), FILE);
 }
 
 #[test]

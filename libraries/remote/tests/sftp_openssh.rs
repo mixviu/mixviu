@@ -184,7 +184,8 @@ fn protocol_peer(mode: &str, args: &[OsString]) {
     }
     if mode == "redact" {
         assert!(std::env::var_os("SSH_ASKPASS").is_none());
-        eprintln!("Permission denied: /home/user/fixture-key fixture-private-token");
+        eprintln!("/home/user/fixture-key fixture-private-token");
+        eprintln!("fixture-sftp@127.0.0.1: Permission denied (publickey).");
         return;
     }
     let mut input = std::io::stdin().lock();
@@ -1316,6 +1317,17 @@ fn exercise(root: &Path) {
         .unwrap();
     assert!(!terminal.more() && terminal.entries().is_empty());
     drop(listing);
+    let mut tiny_session =
+        session(connect(&provider, port, "key.example.org", CredentialKind::KeyFile).unwrap());
+    let mut tiny_listing = tiny_session.list(&remote_path(&directory), &step()).unwrap();
+    assert!(matches!(
+        tiny_listing.next_page(PageBudget { entries: 4, encoded_bytes: 1 }, &step()),
+        Err(ProviderError::Protocol)
+    ));
+    assert!(matches!(
+        tiny_listing.next_page(PageBudget { entries: 4, encoded_bytes: 4096 }, &step()),
+        Err(ProviderError::Disconnected)
+    ));
     assert_eq!(
         working.delete(&remote_path(&directory), &step()),
         Ok(DeleteOutcome::Refused)
@@ -1505,7 +1517,7 @@ fn exercise(root: &Path) {
             "jump-target.example.org",
             CredentialKind::KeyFile,
         ),
-        ProviderError::TrustInvalid,
+        ProviderError::Disconnected,
     );
     let jump = fs::read_to_string(root.join("jump.pub")).unwrap();
     fs::write(&known, format!("{saved}[127.0.0.1]:{jump_port} {jump}")).unwrap();
@@ -1539,7 +1551,7 @@ fn exercise(root: &Path) {
             "jump-target.example.org",
             CredentialKind::KeyFile,
         ),
-        ProviderError::TrustInvalid,
+        ProviderError::Disconnected,
     );
     fs::write(&cfg, checked_route).unwrap();
 

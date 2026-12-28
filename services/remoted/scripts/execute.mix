@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 
 $s = require("state.mix")
+$policy = require("policy.mix")
 $queue = require("queue.mix")
 $transfer = require("queue_runtime.mix")
 
@@ -116,7 +117,7 @@ fn change_site($state, $id, $params)
   return {state: $s.finish($state, $op, $body), body: $body}
 end
 
-fn connect_site($state, $p)
+fn connect_site($state, $p, $caller)
   $site = $s.site_record($state, $p.site_id, $p.if_rev)
   $state = $transfer.wake($state, $site.site_id)
   for $op in values($state.ops)
@@ -128,6 +129,7 @@ fn connect_site($state, $p)
   $admitted = $s.new_op($state, "connect", $site.site_id, $p.pane_generation, $session, false)
   $state = $admitted.state
   $op = $admitted.op
+  $op.caller_service = $caller
   if not $site.trust_changed then
     for $id in remote_reap()
       $state = $s.detach($state, $id)
@@ -202,8 +204,11 @@ fn browse_action($state, $action, $p)
   return {state: $state, body: $s.ticket($admitted.op)}
 end
 
-fn challenge_result($state, $op_id, $connection)
+fn challenge_result($state, $op_id, $caller, $connection)
   $op = $s.lookup_op($state, $op_id)
+  if $op.action == "connect" and $op.caller_service != $caller then
+    raise("FORBIDDEN", "The trust question belongs to another service.")
+  end
   $result = $op.result ?? {}
   $review = $result.review ?? {}
   if contains(["TRUST_REQUIRED", "OVERWRITE_REQUIRED"], $op.error_code) or $review.decision == "expired" then
@@ -229,7 +234,7 @@ fn challenge_result($state, $op_id, $connection)
   }}
 end
 
-fn answer($state, $id, $p, $connection)
+fn answer($state, $id, $p, $caller, $connection)
   $question = $state.questions[$p.challenge_id]
   if $question == nil or $question.until <= monotonic() then
     raise("CHALLENGE_EXPIRED", "The trust question expired.")
@@ -242,7 +247,7 @@ fn answer($state, $id, $p, $connection)
   if $question.consuming or $connect == nil or $connect.state != "waiting" then
     raise("STALE", "The trust question was superseded.")
   end
-  if $connection == nil or $question.connection != $connection then
+  if $connect.caller_service != $caller or $connection == nil or $question.connection != $connection then
     raise("FORBIDDEN", "The trust question belongs to a different dialog connection.")
   end
   $site = $s.site_record($state, $question.site_id, $question.rev)
@@ -309,31 +314,44 @@ fn dispatch($state, $id, $p, $caller, $connection)
     $old = $state.receipts[$p.request_id]
     if $old != nil then
       if $old.digest != $digest then raise("CONFLICT", "The request id is already in use.") end
+      if contains(["trust.answer", "trust.replace"], $id) and ($old.caller != $caller or $old.connection != $connection) then
+        raise("FORBIDDEN", "The trust answer belongs to another dialog.")
+      end
       return {state: $state, body: $old.body}
     end
+    if $id == "queue.add" then
+      $admitted = $queue.add($state, $p, $digest)
+      $admitted.state = $s.executed($admitted.state, $id)
+      return $admitted
+    end
+    $queue.check_request_id($state, $p.request_id, $digest)
+    $state = $s.reserve_receipt($state)
   end
   if $id == "providers" then return {state: $state, body: remote_providers()} end
   if $id == "sites.list" then return $s.list_sites($state, $p, $caller) end
   if $id == "queue.list" then return $queue.page($state, $p, $caller) end
   if $id == "op.get" then return {state: $state, body: $s.status_body($s.lookup_op($state, $p.op_id))} end
-  if $id == "challenge.get" then return challenge_result($state, $p.op_id, $connection) end
-  if $id == "queue.add" then
-    $admitted = $queue.add($state, $p, $digest)
-  elif starts_with($id, "queue.") then
+  if $id == "challenge.get" then return challenge_result($state, $p.op_id, $caller, $connection) end
+  if starts_with($id, "queue.") then
     $admitted = $queue.control($state, $id, $p)
   elif $id == "overwrite.answer" then
     $admitted = $queue.overwrite_answer($state, $p, $connection)
   elif starts_with($id, "sites.") then
     $admitted = change_site($state, $id, $p)
   elif $id == "connect" then
-    $admitted = connect_site($state, $p)
+    $admitted = connect_site($state, $p, $caller)
   elif $id == "trust.answer" or $id == "trust.replace" then
-    $admitted = answer($state, $id, $p, $connection)
+    $admitted = answer($state, $id, $p, $caller, $connection)
   else
     $admitted = browse_action($state, $id, $p)
   end
   if $p.request_id != nil and $admitted.error_code == nil then
-    $admitted.state.receipts[$p.request_id] = {digest: $digest, body: $admitted.body}
+    $receipt = {digest: $digest, body: $admitted.body}
+    if contains(["trust.answer", "trust.replace"], $id) then
+      $receipt.caller = $caller
+      $receipt.connection = $connection
+    end
+    $admitted.state = $s.save_receipt($admitted.state, $p.request_id, $receipt)
     $admitted.state = $s.executed($admitted.state, $id)
   end
   return $admitted
@@ -367,6 +385,10 @@ fn terminal($state, $worker, $data)
         return $s.finish($state, $op, nil, "IO")
       end
     elif $body.kind != nil then
+      if not $policy.trust_service($op.caller_service) then
+        remote_drop_challenge($body.challenge_id)
+        return $s.finish($state, $op, nil, "TRUST_REQUIRED")
+      end
       $op.state = "waiting"
       $op.challenge_id = $body.challenge_id
       $state.questions[$op.challenge_id] = merge($body, {

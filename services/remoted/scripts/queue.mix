@@ -96,6 +96,10 @@ fn new_row($p, $entry, $site)
   }
 end
 
+fn check_request_id($state, $request_id, $digest)
+  $store.receipt($state.db, $request_id, $digest)
+end
+
 fn add($state, $p, $digest)
   $existing = $store.receipt($state.db, $p.request_id, $digest)
   if $existing != nil then return {state: $state, body: $existing} end
