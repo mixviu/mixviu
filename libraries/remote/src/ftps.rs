@@ -179,6 +179,9 @@ fn login(
     credentials: &dyn CredentialSource,
     step: &Step<'_>,
 ) -> Result<Box<dyn Session>> {
+    if identity.role == crate::SessionRole::Transfer {
+        control.input.wire.keepalive()?;
+    }
     for (verb, arg) in [(b"PBSZ".as_slice(), b"0".as_slice()), (b"PROT", b"P")] {
         require(
             control.command(verb, Some(arg), step)?,
