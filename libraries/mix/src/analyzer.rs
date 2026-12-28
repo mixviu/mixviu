@@ -7936,7 +7936,8 @@ fn parse_lint_pragmas(source: &str) -> LintPragmas {
             // Only above the first code line. A pragma right above a function
             // would read as that function's own, which is not a form yet.
             "needs" => {
-                const HINT: &str = "write `-- lint: needs none`, or the classes: `-- lint: needs fs-read, bus`";
+                const HINT: &str =
+                    "write `-- lint: needs none`, or the classes: `-- lint: needs fs-read, bus`";
                 let mut classes: Vec<&'static str> = Vec::new();
                 let mut wrong = Vec::new();
                 for word in &words {
@@ -7944,9 +7945,8 @@ fn parse_lint_pragmas(source: &str) -> LintPragmas {
                         Some(class) if !classes.contains(&class) => classes.push(class),
                         Some(_) => {}
                         None if *word == "none" && words.len() == 1 => {}
-                        None if *word == "none" => wrong.push(
-                            "`-- lint: needs none` cannot list a class as well".to_string(),
-                        ),
+                        None if *word == "none" => wrong
+                            .push("`-- lint: needs none` cannot list a class as well".to_string()),
                         None => wrong.push(format!(
                             "`-- lint: needs` names `{word}`, which is not a class (one of: {})",
                             needs::class_list()
