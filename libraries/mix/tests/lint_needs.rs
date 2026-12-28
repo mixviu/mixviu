@@ -3,7 +3,9 @@
 //! What each function may touch (`mix lint --needs`) and the file's
 //! `-- lint: needs` declaration (MIX-W2320).
 
-use mix::analyzer::{AnalyzerConfig, Diagnostic, FunctionNeeds, NeedsKind, analyze};
+use mix::analyzer::{
+    AnalyzerConfig, Diagnostic, FunctionNeeds, NeedsCache, NeedsKind, analyze,
+};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
 use std::path::{Path, PathBuf};
@@ -370,8 +372,65 @@ fn a_parameter_shadows_a_function_of_its_name() {
     assert_eq!(
         of(src, "fn g"),
         "fs-write",
-        "its own result is taken not to be a function"
+        "its own result is no function"
     );
+}
+
+#[test]
+fn a_function_that_may_return_one_is_hidden_by_its_own_result() {
+    let with = |make: &str| {
+        let src = format!("{make}\nfn f()\n  $make = make()\n  return make()\nend\n");
+        of(&src, "fn f")
+    };
+    for make in [
+        "fn make() = 1",
+        "fn make()\n  print(1)\nend",
+        "fn make()\n  $o = {a: 1}\n  $o.b = 2\n  return $o\nend",
+        "fn make() = other()\nfn other() = [1]",
+        "fn make($n) = $n > 1 ? make($n - 1) : nil",
+        "fn make() = sum([1])",
+        "fn make() = upper(\"x\")",
+        // A function inside it returns for itself.
+        "fn make()\n  $l = map([1], fn($x) = $x)\n  return {l: $l}\nend",
+    ] {
+        assert_eq!(with(make), "", "{make}");
+    }
+    for make in [
+        "fn make() = fn() = 1",
+        "fn make($p) = $p",
+        "fn make() = $elsewhere",
+        "fn make()\n  $o = fn() = 1\n  return $o\nend",
+        "fn make()\n  if 1 > 2 then\n    return fn() = 1\n  end\n  return 1\nend",
+        "fn make() = other()\nfn other() = fn() = 1",
+        "fn make() = 1 > 2 ? nil : other()\nfn other($p) = $p.member",
+        "fn make() = 1\nif 1 > 2 then\n  fn make() = fn() = 1\nend",
+    ] {
+        assert_eq!(with(make), "?", "{make}");
+    }
+    let global = "$o = 1\nfn make()\n  global $o\n  $o = 1\n  return $o\nend";
+    assert_eq!(with(global), "?");
+}
+
+#[test]
+fn a_returned_function_is_not_taken_for_the_one_that_made_it() {
+    let dir = tree(
+        "make",
+        &[(
+            "init.mix",
+            "fn make() = fn() = env(\"HOME\")\nfn boot()\n  $make = make()\n  return make()\nend\nboot()\n",
+        )],
+    );
+    let found = needs_at(&dir, "require(\"init.mix\")\n");
+    assert_eq!(pick(&found, "top level"), "?");
+}
+
+#[test]
+fn a_module_variable_hides_a_function_from_the_others() {
+    // `$save` is a local of every function of a module, not of its top level.
+    let src = "fn save() = 1\n$save = $x.save\nfn f() = save()\nfn g() = \"${save()}\"\nsave()\nprint(\"${save()}\")\n";
+    assert_eq!(of(src, "fn f"), "?");
+    assert_eq!(of(src, "fn g"), "?");
+    assert_eq!(of(src, "top level"), "");
 }
 
 // ── modules ──────────────────────────────────────────────────────────
@@ -667,6 +726,22 @@ fn an_interpolated_call_has_its_own_lookup() {
 }
 
 #[test]
+fn a_top_level_interpolation_finds_no_variable() {
+    let dir = tree("interp", &[("files.mix", "fn load() = read_file(\"data\")\n")]);
+    let file = dir.join("main.mix");
+    let src = "-- lint: needs none\n$lib = require(\"files.mix\")\n$read_file = $lib.load\nprint(\"${read_file() ?? 42}\")\n";
+    let (found, diagnostics) = run(src, file.to_str().unwrap(), &AnalyzerConfig::default());
+    assert_eq!(pick(&found, "top level"), "");
+    assert!(diagnostics.iter().all(|d| d.code != "MIX-W2320"));
+    // A function of a module sees it.
+    let found = needs_at(
+        &dir,
+        "$lib = require(\"files.mix\")\n$read_file = $lib.load\nfn f() = \"${read_file() ?? 42}\"\n",
+    );
+    assert_eq!(pick(&found, "fn f"), "fs-read");
+}
+
+#[test]
 fn a_prelude_name_can_be_hidden() {
     assert_eq!(
         of("fn f($sum) = sum([1])\n", "fn f"),
@@ -813,7 +888,8 @@ fn a_require_runs_the_module() {
 #[test]
 fn a_task_reaches_the_handlers_of_its_name() {
     let src = "on save async\n  write_file(\"out\", \"x\")\nend\non save\n  env(\"A\")\nend\nfn queue_save() = task_start(\"save\", \"\")\nfn other() = task_start(\"gone\", \"\")\nfn named($n) = task_start($n, \"\")\n";
-    assert_eq!(of(src, "fn queue_save"), "fs-write process env");
+    // Another file may register the name too, so it is never the whole answer.
+    assert_eq!(of(src, "fn queue_save"), "fs-write process env ?");
     assert_eq!(of(src, "fn other"), "process ?");
     assert_eq!(of(src, "fn named"), "process ?");
     let dir = tree(
@@ -826,6 +902,25 @@ fn a_task_reaches_the_handlers_of_its_name() {
         "$t = require(\"t.mix\")\non save async\n  env(\"A\")\nend\nfn f() = $t.start()\n",
     );
     assert_eq!(pick(&found, "fn f"), "process ?");
+}
+
+#[test]
+fn a_task_may_start_handlers_lint_cannot_see() {
+    // Served as `svc`, `@.save` is `svc.save`.
+    let src = "on svc.save async\n  print(\"ready\")\nend\non @.save\n  env(\"HOME\")\nend\nfn queue() = task_start(\"svc.save\", \"{}\")\n";
+    assert_eq!(of(src, "fn queue"), "process ?");
+    let dir = tree(
+        "worker",
+        &[(
+            "worker.mix",
+            "fn setup()\n  on save async\n    write_file(\"out\", \"x\")\n  end\n  return true\nend\n",
+        )],
+    );
+    let found = needs_at(
+        &dir,
+        "$w = require(\"worker.mix\")\n$w.setup()\non save async\n  print(\"ready\")\nend\nfn queue()\n  return task_start(\"save\", \"\")\nend\n",
+    );
+    assert_eq!(pick(&found, "fn queue"), "process ?");
 }
 
 // ── more options ─────────────────────────────────────────────────────
@@ -929,6 +1024,51 @@ fn a_sourced_file_may_rebind_or_redefine_anything() {
     ] {
         assert_eq!(pick(&alone, title), before, "{title}");
         assert_eq!(pick(&sourcing, title), after, "{title}");
+    }
+}
+
+#[test]
+fn a_sourced_file_may_define_a_prelude_name() {
+    let calls = "fn total() = sum([1])\nfn text() = \"${sum([1])}\"\nfn dotted() = [1].sum()\n";
+    let alone = needs(calls);
+    let sourcing = needs(&format!("source \"override.mix\"\n{calls}"));
+    for title in ["fn total", "fn text", "fn dotted"] {
+        assert_eq!(pick(&alone, title), "", "{title}");
+        assert_eq!(pick(&sourcing, title), "?", "{title}");
+    }
+    let total = sourcing.iter().find(|n| n.title() == "fn total").unwrap();
+    let why = total.describe();
+    assert!(why.contains("a sourced file may define"), "{why}");
+}
+
+#[test]
+fn a_run_reads_only_so_many_modules() {
+    let link = |n: usize| format!("$next = require(\"m{n}.mix\")\n");
+    let (one, two, three) = (link(2), link(3), link(4));
+    let files = [
+        ("m1.mix", one.as_str()),
+        ("m2.mix", two.as_str()),
+        ("m3.mix", three.as_str()),
+        ("m4.mix", "$home = env(\"HOME\")\n"),
+    ];
+    let bytes: u64 = files.iter().map(|(_, src)| src.len() as u64).sum();
+    let dir = tree("limits", &files);
+    let file = dir.join("main.mix");
+    for (modules, max_bytes, want) in [
+        (4, bytes, "env"),
+        (3, bytes, "?"),
+        (4, bytes - 1, "?"),
+        (0, bytes, "?"),
+    ] {
+        let cfg = AnalyzerConfig {
+            needs_cache: NeedsCache::with_limits(modules, max_bytes),
+            ..AnalyzerConfig::default()
+        };
+        // The second run of the same cache reads nothing more.
+        for _ in 0..2 {
+            let found = run("require(\"m1.mix\")\n", file.to_str().unwrap(), &cfg).0;
+            assert_eq!(pick(&found, "top level"), want, "{modules} {max_bytes}");
+        }
     }
 }
 

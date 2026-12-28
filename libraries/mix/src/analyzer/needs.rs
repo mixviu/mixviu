@@ -69,12 +69,19 @@ const WHY_MISSING: &str = "calls a function this file does not define";
 const WHY_REQUIRE: &str = "requires a path that is not a literal";
 const WHY_LOAD: &str = "loads a module lint cannot read";
 const WHY_SOURCE: &str = "runs another file's code";
-const WHY_TASK: &str = "starts a handler lint cannot find";
+const WHY_REDEFINED: &str = "calls a name a sourced file may define";
+const WHY_TASK: &str = "starts handlers another file may add to";
 const WHY_OPTIONS: &str = "passes options lint cannot read";
 
 /// The most steps an example path shows. A longer one keeps its start and its
 /// last call, so a file of long call chains cannot swell the report.
 const MAX_STEPS: usize = 8;
+
+/// What one lint run reads through `require()`, over all its files. This
+/// repository linted whole reads 306 modules and 2.6 MB, and no file of it leads
+/// to more than 31. Past either limit a module is unknown.
+const MAX_MODULES: usize = 2_000;
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The keys that make a lone trailing map the options of an `http_*` call and
 /// not its headers, as the builtins read it.
@@ -311,6 +318,15 @@ enum Callee {
     },
 }
 
+/// What a `return` gives back, when that may be a function.
+enum Returned {
+    /// The value of a variable.
+    Var(String),
+    /// The result of a function.
+    Call(String),
+    Unproved,
+}
+
 struct Call {
     to: Callee,
     label: String,
@@ -325,6 +341,12 @@ struct Unit {
     parent: Option<usize>,
     /// Parameters, and locals that may hold a function value.
     callables: HashSet<String>,
+    /// Locals bound to the result of the function of their own name.
+    own_results: HashSet<String>,
+    /// Every local assigned here.
+    locals: HashSet<String>,
+    globals: HashSet<String>,
+    returned: Vec<Returned>,
     effects: Vec<Effect>,
     calls: Vec<Call>,
 }
@@ -337,6 +359,10 @@ impl Unit {
             line,
             parent: None,
             callables: HashSet::new(),
+            own_results: HashSet::new(),
+            locals: HashSet::new(),
+            globals: HashSet::new(),
+            returned: Vec::new(),
             effects: Vec::new(),
             calls: Vec::new(),
         }
@@ -424,6 +450,15 @@ fn is_callback(shape: &TypeShape) -> bool {
         TypeShape::AnyOf(shapes) => shapes.iter().any(is_callback),
         _ => false,
     }
+}
+
+/// Whether the result of a builtin may be a function. `None` for a name that
+/// is no builtin.
+fn may_return_function(name: &str) -> Option<bool> {
+    builtins::is_reserved_callable(name).then(|| {
+        builtins::builtin_info_of(name)
+            .is_none_or(|info| shape_may_be_function(&info.contract.returns))
+    })
 }
 
 /// An expression that builds a plain value, never a map or a function.
@@ -569,20 +604,61 @@ impl Collector {
                 FunctionBody::Block(stmts) => c.stmts(stmts),
                 FunctionBody::Expression(e) => {
                     c.expr(e);
+                    c.returns(e);
                 }
             }
         })
     }
 
     /// A local that may hold a function value shadows a function of its name
-    /// inside this unit. `$config = config()` alone is taken not to hold one:
-    /// it is everywhere, and a second `config()` still means the function.
+    /// inside this unit. `$config = config()` is everywhere, so what that
+    /// function returns decides it, once every function is known.
     fn binds(&mut self, name: &str, value: Option<&Expr>) {
-        let own_result =
-            matches!(value, Some(Expr::FunctionCall { name: called, .. }) if called == name);
-        if !own_result && value.is_none_or(may_be_callable) {
-            self.out.units[self.unit].callables.insert(name.to_string());
-        }
+        let unit = &mut self.out.units[self.unit];
+        unit.locals.insert(name.to_string());
+        let names = match value {
+            Some(Expr::FunctionCall { name: called, .. }) if called == name => {
+                match may_return_function(name) {
+                    Some(false) => return,
+                    Some(true) => &mut unit.callables,
+                    None => &mut unit.own_results,
+                }
+            }
+            Some(value) if !may_be_callable(value) => return,
+            _ => &mut unit.callables,
+        };
+        names.insert(name.to_string());
+    }
+
+    /// Note a returned value that may be a function.
+    fn returns(&mut self, value: &Expr) {
+        let returned = match value {
+            Expr::Variable(name) => Returned::Var(name.clone()),
+            Expr::FunctionCall { name, .. } => match may_return_function(name) {
+                Some(false) => return,
+                Some(true) => Returned::Unproved,
+                None => Returned::Call(name.clone()),
+            },
+            Expr::Ternary {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.returns(then_branch);
+                return self.returns(else_branch);
+            }
+            Expr::BinaryOp {
+                op: BinOp::And | BinOp::Or | BinOp::NilCoalesce,
+                left,
+                right,
+            } => {
+                self.returns(left);
+                return self.returns(right);
+            }
+            value if may_be_callable(value) => Returned::Unproved,
+            _ => return,
+        };
+        self.out.units[self.unit].returned.push(returned);
     }
 
     fn stmts(&mut self, stmts: &[Stmt]) {
@@ -599,7 +675,12 @@ impl Collector {
     /// No catch-all arm: a new kind of statement has to say what it touches.
     fn stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Global(_) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
+            StmtKind::Break(_) | StmtKind::Continue(_) => {}
+            StmtKind::Global(names) => {
+                self.out.units[self.unit]
+                    .globals
+                    .extend(names.iter().cloned());
+            }
             StmtKind::Expression(Expr::StringLiteral(name)) if is_plain_name(name) => {
                 self.call_to(Callee::Bareword(name.clone()), name.clone());
             }
@@ -678,6 +759,7 @@ impl Collector {
             StmtKind::Return(value) => {
                 if let Some(value) = value {
                     self.expr(value);
+                    self.returns(value);
                 }
             }
             StmtKind::Select {
@@ -1133,17 +1215,26 @@ struct Extensions {
 /// decide what its calls mean.
 type ModuleKey = (usize, PathBuf);
 
-#[derive(Default)]
 struct ModuleTable {
     extensions: Vec<Rc<HashSet<String>>>,
     modules: HashMap<ModuleKey, Option<Rc<NeedsModule>>>,
+    /// Bytes read so far.
+    bytes: u64,
+    max_modules: usize,
+    max_bytes: u64,
 }
 
 /// Modules already read. Clones share the table, so one lint run over many
 /// files parses each module once; make a fresh one for a run that must see
 /// edits.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct NeedsCache(Rc<RefCell<ModuleTable>>);
+
+impl Default for NeedsCache {
+    fn default() -> Self {
+        NeedsCache::with_limits(MAX_MODULES, MAX_BYTES)
+    }
+}
 
 impl std::fmt::Debug for NeedsCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1152,6 +1243,17 @@ impl std::fmt::Debug for NeedsCache {
 }
 
 impl NeedsCache {
+    /// A table that reads at most this many modules and bytes.
+    pub fn with_limits(max_modules: usize, max_bytes: u64) -> NeedsCache {
+        NeedsCache(Rc::new(RefCell::new(ModuleTable {
+            extensions: Vec::new(),
+            modules: HashMap::new(),
+            bytes: 0,
+            max_modules,
+            max_bytes,
+        })))
+    }
+
     /// A module already read. The table is free again on return: resolving a
     /// module reads others into it.
     fn known(&self, key: &ModuleKey) -> Option<Rc<NeedsModule>> {
@@ -1174,7 +1276,7 @@ impl NeedsCache {
         }
     }
 
-    /// `None` when the file is missing or does not parse.
+    /// `None` when the file is missing, does not parse or is past the limits.
     fn load(
         &self,
         path: &Path,
@@ -1188,6 +1290,14 @@ impl NeedsCache {
         let key = (extensions.id, at);
         if self.0.borrow().modules.contains_key(&key) {
             return self.known(&key).map(|module| (key, module));
+        }
+        {
+            let mut table = self.0.borrow_mut();
+            let bytes = table.bytes + std::fs::metadata(path).ok()?.len();
+            if table.modules.len() >= table.max_modules || bytes > table.max_bytes {
+                return None;
+            }
+            table.bytes = bytes;
         }
         let module = parse_module(path).map(|stmts| {
             let here = std::env::current_dir().ok();
@@ -1290,14 +1400,20 @@ impl Resolver<'_> {
             .collect()
     }
 
+    /// A file this one runs may define any name.
+    fn redefinable(&self) -> Option<&'static str> {
+        self.file.includes.then_some(WHY_REDEFINED)
+    }
+
     /// A call of `name` that has definitions here. Something else may still
-    /// answer it: a local that holds a function, or a definition in a file
+    /// answer it: a variable that holds a function, or a definition in a file
     /// this one runs.
     fn defined(&self, unit: usize, name: &str, nodes: Vec<Node>) -> Landing {
         let unknown = if self.shadowed(unit, name) {
+            // The variable comes first.
             Some(WHY_VALUE)
         } else {
-            self.file.includes.then_some(WHY_SOURCE)
+            self.redefinable()
         };
         Landing {
             nodes,
@@ -1306,24 +1422,98 @@ impl Resolver<'_> {
         }
     }
 
-    /// Whether `$name` may hold a function in this unit's own frame or in one
-    /// a lambda captures.
+    /// Whether a variable that may hold a function answers a call of `name`
+    /// before a function of that name does: one of this unit's own frame, one a
+    /// lambda captures, or one of the file's own code, which every function of
+    /// a `require()`d module sees as a local. The file's own code finds the
+    /// function first.
     fn shadowed(&self, unit: usize, name: &str) -> bool {
         let mut at = Some(unit);
         while let Some(id) = at {
-            let unit = &self.file.units[id];
-            if id != TOP && unit.callables.contains(name) {
+            if id != TOP && self.holds_function(id, name) {
                 return true;
             }
-            at = unit.parent;
+            at = self.file.units[id].parent;
+        }
+        unit != TOP && self.holds_function(TOP, name)
+    }
+
+    /// Whether what a unit binds to `$name` may be a function.
+    fn holds_function(&self, id: usize, name: &str) -> bool {
+        let unit = &self.file.units[id];
+        unit.callables.contains(name)
+            || (unit.own_results.contains(name) && self.returns_function(name))
+    }
+
+    /// Whether calling `name` may give a function back: false only when every
+    /// `return` it can end at is proved to give something else.
+    fn returns_function(&self, name: &str) -> bool {
+        let top = &self.file.units[TOP].callables;
+        let mut names = vec![name];
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some(name) = names.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(ids) = self.file.functions.get(name) else {
+                // The prelude's return numbers.
+                if prelude_function_names().contains(name) && !self.file.includes {
+                    continue;
+                }
+                return true;
+            };
+            if self.file.includes || self.file.extensions.names.contains(name) {
+                return true;
+            }
+            for unit in ids.iter().map(|id| &self.file.units[*id]) {
+                for returned in &unit.returned {
+                    match returned {
+                        Returned::Unproved => return true,
+                        Returned::Call(called) => {
+                            if unit.callables.contains(called) || top.contains(called) {
+                                return true;
+                            }
+                            names.push(called);
+                        }
+                        Returned::Var(var) => {
+                            if unit.callables.contains(var)
+                                || top.contains(var)
+                                || unit.globals.contains(var)
+                                || !unit.locals.contains(var)
+                            {
+                                return true;
+                            }
+                            if unit.own_results.contains(var) {
+                                names.push(var);
+                            }
+                        }
+                    }
+                }
+            }
         }
         false
     }
 
-    /// [`Self::shadowed`], or a variable of the file's own code may hold one:
-    /// inside a `require()`d module every function sees those as locals.
-    fn may_hold_function(&self, unit: usize, name: &str) -> bool {
-        self.shadowed(unit, name) || self.file.units[TOP].callables.contains(name)
+    /// A call inside an interpolation finds what [`Self::shadowed`] describes,
+    /// then a named function. It never finds a builtin, and the file's own code
+    /// never finds a variable.
+    fn interpolated(&self, unit: usize, name: &str) -> Landing {
+        let nodes = self.functions(name);
+        if !nodes.is_empty() {
+            return self.defined(unit, name, nodes);
+        }
+        if self.shadowed(unit, name) {
+            return self.value(&Target::Var(name.to_string()), 0);
+        }
+        if builtins::is_reserved_callable(name) {
+            // The call raises, or its `??` answers, unless a sourced file
+            // defines the name.
+            return Landing {
+                unknown: self.redefinable(),
+                ..Landing::default()
+            };
+        }
+        self.undefined(name, false)
     }
 
     /// `name(…)` for a name that is no builtin.
@@ -1338,7 +1528,7 @@ impl Resolver<'_> {
         // A prelude function is a function like the file's own: only a
         // callable variable comes before it.
         let prelude = prelude_function_names().contains(name);
-        if self.file.variables.contains(name) && (!prelude || self.may_hold_function(unit, name)) {
+        if self.file.variables.contains(name) && (!prelude || self.shadowed(unit, name)) {
             // Inside `address` a variable that holds no function leaves the
             // call a send.
             return Landing {
@@ -1354,25 +1544,16 @@ impl Resolver<'_> {
             Callee::Bareword(name) => {
                 let nodes = self.functions(name);
                 if nodes.is_empty() {
-                    Landing::default()
+                    // Text, unless a sourced file defines it.
+                    Landing {
+                        unknown: self.redefinable(),
+                        ..Landing::default()
+                    }
                 } else {
                     self.defined(unit, name, nodes)
                 }
             }
-            Callee::Interpolated(name) if builtins::is_reserved_callable(name) => {
-                let nodes = self.functions(name);
-                if self.may_hold_function(unit, name) {
-                    let mut landing = self.value(&Target::Var(name.clone()), 0);
-                    landing.nodes.extend(nodes);
-                    return landing;
-                }
-                // With neither, the call raises.
-                Landing {
-                    nodes,
-                    ..Landing::default()
-                }
-            }
-            Callee::Interpolated(name) => self.name(unit, name, false),
+            Callee::Interpolated(name) => self.interpolated(unit, name),
             Callee::Name { name, addressed } => self.name(unit, name, *addressed),
             Callee::Require(path) => {
                 let at = resolve_require_path(path, self.file.dir.as_deref());
@@ -1388,14 +1569,16 @@ impl Resolver<'_> {
                 let ids = command
                     .as_ref()
                     .and_then(|command| self.file.handlers.get(command));
-                // An included file may add a handler of the same name.
+                // Handlers belong to the program, not the file: another file may
+                // register the name, and `on @.save` answers `svc.save` when
+                // served as `svc`.
                 Landing {
                     nodes: ids
                         .into_iter()
                         .flatten()
                         .map(|id| Node::Here(*id))
                         .collect(),
-                    unknown: (ids.is_none() || self.file.includes).then_some(WHY_TASK),
+                    unknown: Some(WHY_TASK),
                     bus: false,
                 }
             }
@@ -1424,7 +1607,7 @@ impl Resolver<'_> {
                     } else {
                         Landing {
                             nodes,
-                            unknown: self.file.includes.then_some(WHY_SOURCE),
+                            unknown: self.redefinable(),
                             bus: false,
                         }
                     }
@@ -1440,11 +1623,11 @@ impl Resolver<'_> {
     /// A name no function here has: the prelude's are pure, and inside
     /// `address` the rest are sends.
     fn undefined(&self, name: &str, addressed: bool) -> Landing {
-        if prelude_function_names().contains(name) {
-            Landing::default()
-        } else if addressed {
+        let prelude = prelude_function_names().contains(name);
+        if prelude || addressed {
             Landing {
-                bus: true,
+                bus: !prelude,
+                unknown: self.redefinable(),
                 ..Landing::default()
             }
         } else {
