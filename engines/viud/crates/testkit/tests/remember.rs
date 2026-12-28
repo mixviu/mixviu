@@ -161,7 +161,7 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         );
     }
     let bounds = host.space.state.output_geometry(&host.output);
-    assert_eq!(host.comp.float_geometry(left).unwrap().usable, Some(bounds));
+    assert_eq!(host.comp.float_geometry(left).unwrap().usable, bounds);
     geometry::refresh_usable(
         &mut host.comp,
         &mut host.space.state,
