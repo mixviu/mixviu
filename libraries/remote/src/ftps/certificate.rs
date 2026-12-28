@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use std::{fmt, sync::{Arc, Mutex}};
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, HandshakeKind, RootCertStore,
@@ -40,42 +43,66 @@ impl fmt::Debug for Verifier {
 }
 
 impl Verifier {
-    fn inspect(&self, leaf: &CertificateDer<'_>, chain: &[CertificateDer<'_>],
-        name: &ServerName<'_>, now: UnixTime) -> Result<CertificateCheck> {
-        let (rest, certificate) = parse_x509_certificate(leaf.as_ref())
-            .map_err(|_| ProviderError::TrustInvalid)?;
-        if !rest.is_empty() || certificate.signature_algorithm != certificate.tbs_certificate.signature {
+    fn inspect(
+        &self,
+        leaf: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        now: UnixTime,
+    ) -> Result<CertificateCheck> {
+        let (rest, certificate) =
+            parse_x509_certificate(leaf.as_ref()).map_err(|_| ProviderError::TrustInvalid)?;
+        if !rest.is_empty()
+            || certificate.signature_algorithm != certificate.tbs_certificate.signature
+        {
             return Err(ProviderError::TrustInvalid);
         }
         let parsed = ParsedCertificate::try_from(leaf).map_err(|_| ProviderError::TrustInvalid)?;
         let publicly_signed = verify_server_cert_signed_by_trust_anchor(
-            &parsed, &self.roots, chain, now, self.crypto.signature_verification_algorithms.all,
-        ).is_ok();
+            &parsed,
+            &self.roots,
+            chain,
+            now,
+            self.crypto.signature_verification_algorithms.all,
+        )
+        .is_ok();
         let names_match_host = verify_server_name(&parsed, name).is_ok();
         let self_signed = certificate.subject() == certificate.issuer()
             && certificate.verify_signature(None).is_ok();
         let signed_by_peer_issuer = chain.iter().any(|der| {
             parse_x509_certificate(der.as_ref()).is_ok_and(|(rest, issuer)| {
-                rest.is_empty() && issuer.subject() == certificate.issuer()
-                    && certificate.verify_signature(Some(issuer.public_key())).is_ok()
+                rest.is_empty()
+                    && issuer.subject() == certificate.issuer()
+                    && certificate
+                        .verify_signature(Some(issuer.public_key()))
+                        .is_ok()
             })
         });
         let validity = certificate.validity();
         let now_sec = i64::try_from(now.as_secs()).map_err(|_| ProviderError::TrustInvalid)?;
-        let dates_ok = (validity.not_before.timestamp()..=validity.not_after.timestamp()).contains(&now_sec);
+        let dates_ok =
+            (validity.not_before.timestamp()..=validity.not_after.timestamp()).contains(&now_sec);
         let fingerprint_sha256 = ring::digest::digest(&ring::digest::SHA256, leaf.as_ref())
-            .as_ref().try_into().map_err(|_| ProviderError::TrustInvalid)?;
-        let names = certificate.subject_alternative_name()
+            .as_ref()
+            .try_into()
+            .map_err(|_| ProviderError::TrustInvalid)?;
+        let names = certificate
+            .subject_alternative_name()
             .map_err(|_| ProviderError::TrustInvalid)?
-            .into_iter().flat_map(|extension| &extension.value.general_names)
+            .into_iter()
+            .flat_map(|extension| &extension.value.general_names)
             .filter_map(|name| match name {
                 GeneralName::DNSName(dns) => Some(bounded(dns)),
                 GeneralName::IPAddress(ip) => match *ip {
                     [a, b, c, d] => Some(std::net::Ipv4Addr::new(*a, *b, *c, *d).to_string()),
-                    v6 => <[u8; 16]>::try_from(v6).ok().map(|ip| std::net::Ipv6Addr::from(ip).to_string()),
+                    v6 => <[u8; 16]>::try_from(v6)
+                        .ok()
+                        .map(|ip| std::net::Ipv6Addr::from(ip).to_string()),
                 },
                 _ => None,
-            }).take(32).collect();
+            })
+            .take(32)
+            .collect();
         Ok(CertificateCheck {
             identity: CertificateIdentity {
                 fingerprint_sha256,
@@ -94,7 +121,11 @@ impl Verifier {
     }
 
     fn enforce(&self, check: &CertificateCheck, first: bool) -> Result<()> {
-        if !self.review && self.pin.is_some_and(|pin| pin != check.identity.fingerprint_sha256) {
+        if !self.review
+            && self
+                .pin
+                .is_some_and(|pin| pin != check.identity.fingerprint_sha256)
+        {
             return Err(ProviderError::TrustChanged);
         }
         if !check.acceptable() || (!first && self.pin.is_none() && !check.trusted_without_pin()) {
@@ -105,12 +136,21 @@ impl Verifier {
 }
 
 fn bounded(text: &str) -> String {
-    text.chars().take(256).map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    text.chars()
+        .take(256)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
 }
 
 impl ServerCertVerifier for Verifier {
-    fn verify_server_cert(&self, leaf: &CertificateDer<'_>, chain: &[CertificateDer<'_>],
-        name: &ServerName<'_>, _ocsp: &[u8], now: UnixTime) -> std::result::Result<ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        leaf: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        _ocsp: &[u8],
+        now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
         let mut observation = self.observation.lock().unwrap_or_else(|e| e.into_inner());
         let first = !observation.saw_control;
         observation.saw_control = true;
@@ -121,23 +161,45 @@ impl ServerCertVerifier for Verifier {
         });
         observation.rejection = result.err();
         if observation.rejection.is_some() {
-            return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure));
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ));
         }
         Ok(ServerCertVerified::assertion())
     }
 
-    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct)
-        -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, signed, &self.crypto.signature_verification_algorithms)
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signed,
+            &self.crypto.signature_verification_algorithms,
+        )
     }
 
-    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct)
-        -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, signed, &self.crypto.signature_verification_algorithms)
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signed,
+            &self.crypto.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.crypto.signature_verification_algorithms.supported_schemes()
+        self.crypto
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -148,44 +210,75 @@ pub(super) struct Tls {
 }
 
 impl Tls {
-    pub fn new(host: &str, pin: Option<&CertificateIdentity>, roots: Arc<RootCertStore>, review: bool)
-        -> Result<Self> {
+    pub fn new(
+        host: &str,
+        pin: Option<&CertificateIdentity>,
+        roots: Arc<RootCertStore>,
+        review: bool,
+    ) -> Result<Self> {
         let name = ServerName::try_from(host.to_owned()).map_err(|_| ProviderError::Argument)?;
         #[expect(deprecated, reason = "Use the workspace's admitted ring provider")]
         let crypto = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(Verifier {
-            roots, crypto: crypto.clone(), pin: pin.map(|pin| pin.fingerprint_sha256), review,
+            roots,
+            crypto: crypto.clone(),
+            pin: pin.map(|pin| pin.fingerprint_sha256),
+            review,
             observation: Mutex::default(),
         });
         let config = ClientConfig::builder_with_provider(crypto)
-            .with_safe_default_protocol_versions().map_err(|_| ProviderError::ProtectionRequired)?
-            .dangerous().with_custom_certificate_verifier(verifier.clone()).with_no_client_auth();
+            .with_safe_default_protocol_versions()
+            .map_err(|_| ProviderError::ProtectionRequired)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
         // Keep a private resumption cache per control session. Reuse this
         // exact config and ServerName on each of its data connections.
-        Ok(Self { config: Arc::new(config), verifier, name })
+        Ok(Self {
+            config: Arc::new(config),
+            verifier,
+            name,
+        })
     }
 
     pub fn connection(&self) -> Result<ClientConnection> {
-        let mut observation = self.verifier.observation.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self
+            .verifier
+            .observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         observation.rejection = None;
         ClientConnection::new(self.config.clone(), self.name.clone())
             .map_err(|_| ProviderError::ProtectionRequired)
     }
 
     pub fn check(&self) -> Result<CertificateCheck> {
-        self.verifier.observation.lock().unwrap_or_else(|e| e.into_inner())
-            .check.clone().ok_or(ProviderError::TrustInvalid)
+        self.verifier
+            .observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check
+            .clone()
+            .ok_or(ProviderError::TrustInvalid)
     }
 
     pub fn rejection(&self) -> Option<ProviderError> {
-        self.verifier.observation.lock().unwrap_or_else(|e| e.into_inner()).rejection
+        self.verifier
+            .observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rejection
     }
 
     pub fn check_data(&self, tls: &ClientConnection) -> Result<()> {
         if tls.handshake_kind() == Some(HandshakeKind::Resumed) {
-            let (leaf, chain) = tls.peer_certificates().and_then(<[_]>::split_first)
+            let (leaf, chain) = tls
+                .peer_certificates()
+                .and_then(<[_]>::split_first)
                 .ok_or(ProviderError::TrustInvalid)?;
-            let check = self.verifier.inspect(leaf, chain, &self.name, UnixTime::now())?;
+            let check = self
+                .verifier
+                .inspect(leaf, chain, &self.name, UnixTime::now())?;
             self.verifier.enforce(&check, false)?;
         }
         Ok(())

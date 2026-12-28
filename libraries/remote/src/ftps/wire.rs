@@ -4,7 +4,10 @@
 use std::{
     io::{self, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
-    sync::{atomic::{AtomicUsize, Ordering}, mpsc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -32,18 +35,24 @@ fn resolve(host: &str, port: u16, step: &Step<'_>) -> Result<Vec<SocketAddr>> {
     }
     // The OS resolver can block in NSS. Bound both caller waits and the
     // number of OS calls still running after callers have cancelled.
-    RESOLVERS.try_update(Ordering::AcqRel, Ordering::Acquire,
-        |active| (active < MAX_RESOLVERS).then_some(active + 1))
+    RESOLVERS
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            (active < MAX_RESOLVERS).then_some(active + 1)
+        })
         .map_err(|_| ProviderError::Unavailable)?;
     let slot = ResolverSlot;
     let (send, recv) = mpsc::sync_channel(1);
     let host = host.to_owned();
-    thread::Builder::new().name("ftps-resolve".into()).spawn(move || {
-        let _slot = slot;
-        let addresses = (host.as_str(), port).to_socket_addrs()
-            .map(|addresses| addresses.take(32).collect());
-        let _ = send.send(addresses);
-    }).map_err(|_| ProviderError::Unavailable)?;
+    thread::Builder::new()
+        .name("ftps-resolve".into())
+        .spawn(move || {
+            let _slot = slot;
+            let addresses = (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|addresses| addresses.take(32).collect());
+            let _ = send.send(addresses);
+        })
+        .map_err(|_| ProviderError::Unavailable)?;
     wait_for_resolver(&recv, step)
 }
 
@@ -74,18 +83,30 @@ pub(super) fn connect_host(host: &str, port: u16, step: &Step<'_>) -> Result<Tcp
 
 pub(super) fn connect(address: SocketAddr, step: &Step<'_>) -> Result<TcpStream> {
     step.check()?;
-    let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )
+    .map_err(|_| ProviderError::Unavailable)?;
+    socket
+        .set_nonblocking(true)
         .map_err(|_| ProviderError::Unavailable)?;
-    socket.set_nonblocking(true).map_err(|_| ProviderError::Unavailable)?;
     if let Err(error) = socket.connect(&address.into()) {
-        if !matches!(rustix::io::Errno::from_io_error(&error),
-            Some(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR | rustix::io::Errno::AGAIN))
-        {
+        if !matches!(
+            rustix::io::Errno::from_io_error(&error),
+            Some(
+                rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR | rustix::io::Errno::AGAIN
+            )
+        ) {
             return Err(ProviderError::Unavailable);
         }
         loop {
             let wait = step.network_wait()?;
-            let timeout = Timespec { tv_sec: 0, tv_nsec: i64::from(wait.subsec_nanos()) };
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: i64::from(wait.subsec_nanos()),
+            };
             let ready = poll(&mut [PollFd::new(&socket, PollFlags::OUT)], Some(&timeout));
             step.check()?;
             match ready {
@@ -94,18 +115,29 @@ pub(super) fn connect(address: SocketAddr, step: &Step<'_>) -> Result<TcpStream>
                 Err(_) => return Err(ProviderError::Unavailable),
             }
         }
-        if socket.take_error().map_err(|_| ProviderError::Unavailable)?.is_some() {
+        if socket
+            .take_error()
+            .map_err(|_| ProviderError::Unavailable)?
+            .is_some()
+        {
             return Err(ProviderError::Unavailable);
         }
     }
-    socket.set_nonblocking(false).map_err(|_| ProviderError::Unavailable)?;
-    socket.set_tcp_nodelay(true).map_err(|_| ProviderError::Unavailable)?;
+    socket
+        .set_nonblocking(false)
+        .map_err(|_| ProviderError::Unavailable)?;
+    socket
+        .set_tcp_nodelay(true)
+        .map_err(|_| ProviderError::Unavailable)?;
     step.check()?;
     Ok(socket.into())
 }
 
 fn retry(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 pub(super) struct Wire {
@@ -116,11 +148,17 @@ pub(super) struct Wire {
 
 impl Wire {
     pub fn new(tcp: TcpStream) -> Self {
-        Self { tcp, tls: None, tls_eof: false }
+        Self {
+            tcp,
+            tls: None,
+            tls_eof: false,
+        }
     }
 
     pub fn peer(&self) -> Result<SocketAddr> {
-        self.tcp.peer_addr().map_err(|_| ProviderError::Disconnected)
+        self.tcp
+            .peer_addr()
+            .map_err(|_| ProviderError::Disconnected)
     }
 
     pub fn upgrade(&mut self, mut tls: ClientConnection, step: &Step<'_>) -> Result<()> {
@@ -142,12 +180,14 @@ impl Wire {
 
     fn receive(tcp: &TcpStream, tls: &mut ClientConnection, step: &Step<'_>) -> Result<usize> {
         loop {
-            tcp.set_read_timeout(Some(step.network_wait()?)).map_err(|_| ProviderError::Io)?;
+            tcp.set_read_timeout(Some(step.network_wait()?))
+                .map_err(|_| ProviderError::Io)?;
             let result = tls.read_tls(&mut &*tcp);
             step.check()?;
             match result {
                 Ok(n) => {
-                    tls.process_new_packets().map_err(|_| ProviderError::ProtectionRequired)?;
+                    tls.process_new_packets()
+                        .map_err(|_| ProviderError::ProtectionRequired)?;
                     return Ok(n);
                 }
                 Err(ref error) if retry(error) => {}
@@ -156,9 +196,15 @@ impl Wire {
         }
     }
 
-    fn flush(tcp: &TcpStream, tls: &mut ClientConnection, step: &Step<'_>, sent: &mut bool) -> Result<()> {
+    fn flush(
+        tcp: &TcpStream,
+        tls: &mut ClientConnection,
+        step: &Step<'_>,
+        sent: &mut bool,
+    ) -> Result<()> {
         while tls.wants_write() {
-            tcp.set_write_timeout(Some(step.network_wait()?)).map_err(|_| ProviderError::Io)?;
+            tcp.set_write_timeout(Some(step.network_wait()?))
+                .map_err(|_| ProviderError::Io)?;
             *sent = true;
             let result = tls.write_tls(&mut &*tcp);
             step.check()?;
@@ -191,7 +237,9 @@ impl Wire {
             }
         }
         loop {
-            self.tcp.set_read_timeout(Some(step.network_wait()?)).map_err(|_| ProviderError::Io)?;
+            self.tcp
+                .set_read_timeout(Some(step.network_wait()?))
+                .map_err(|_| ProviderError::Io)?;
             let result = (&self.tcp).read(bytes);
             step.check()?;
             match result {
@@ -216,7 +264,9 @@ impl Wire {
             return Ok(());
         }
         while !bytes.is_empty() {
-            self.tcp.set_write_timeout(Some(step.network_wait()?)).map_err(|_| ProviderError::Io)?;
+            self.tcp
+                .set_write_timeout(Some(step.network_wait()?))
+                .map_err(|_| ProviderError::Io)?;
             *sent = true;
             let result = (&self.tcp).write(bytes);
             step.check()?;
@@ -234,13 +284,26 @@ impl Wire {
         self.tls.is_some() && !self.tls_eof
     }
 
+    pub fn finish_read(&mut self, step: &Step<'_>) -> Result<bool> {
+        let clean = self.clean_eof();
+        if clean {
+            match self.finish_write(step) {
+                Ok(()) | Err(ProviderError::Disconnected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(clean)
+    }
+
     pub fn finish_write(&mut self, step: &Step<'_>) -> Result<()> {
         if let Some(tls) = &mut self.tls {
             tls.send_close_notify();
             Self::flush(&self.tcp, tls, step, &mut false)?;
         }
         step.check()?;
-        self.tcp.shutdown(Shutdown::Write).map_err(|_| ProviderError::Disconnected)
+        self.tcp
+            .shutdown(Shutdown::Write)
+            .map_err(|_| ProviderError::Disconnected)
     }
 }
 
@@ -253,7 +316,12 @@ pub(super) struct Lines {
 
 impl Lines {
     pub fn new(wire: Wire) -> Self {
-        Self { wire, buf: [0; 8192], start: 0, end: 0 }
+        Self {
+            wire,
+            buf: [0; 8192],
+            start: 0,
+            end: 0,
+        }
     }
 
     pub fn upgrade(&mut self, tls: ClientConnection, step: &Step<'_>) -> Result<()> {
@@ -271,7 +339,11 @@ impl Lines {
                 self.end = self.wire.read(&mut self.buf, step)?;
                 self.start = 0;
                 if self.end == 0 {
-                    return if line.is_empty() { Ok(None) } else { Err(ProviderError::Protocol) };
+                    return if line.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(ProviderError::Protocol)
+                    };
                 }
             }
             let bytes = &self.buf[self.start..self.end];

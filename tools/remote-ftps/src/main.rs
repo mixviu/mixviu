@@ -60,7 +60,10 @@ struct Fixture {
 
 impl Fixture {
     fn mark(&self, event: &str) -> io::Result<()> {
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(self.work.join("events"))?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.work.join("events"))?;
         writeln!(file, "{event}")
     }
 }
@@ -128,11 +131,27 @@ fn listing(path: &Path, name: &[u8], machine: bool, faults: &Faults) -> io::Resu
     let directory = metadata.is_dir();
     let size = metadata.len() + u64::from(faults.wrong_size);
     let mut line = if machine {
-        let kind = if directory { "dir" } else if metadata.is_symlink() { "OS.unix=slink" } else { "file" };
-        let size = if faults.no_size { String::new() } else { format!("size={size};") };
+        let kind = if directory {
+            "dir"
+        } else if metadata.is_symlink() {
+            "OS.unix=slink"
+        } else {
+            "file"
+        };
+        let size = if faults.no_size {
+            String::new()
+        } else {
+            format!("size={size};")
+        };
         format!("type={kind};{size}modify={}; ", stamp(&metadata)?).into_bytes()
     } else {
-        let kind = if directory { 'd' } else if metadata.is_symlink() { 'l' } else { '-' };
+        let kind = if directory {
+            'd'
+        } else if metadata.is_symlink() {
+            'l'
+        } else {
+            '-'
+        };
         let date = OffsetDateTime::from(metadata.modified()?)
             .format(format_description!("[month repr:short] [day] [year]"))
             .map_err(io::Error::other)?;
@@ -238,7 +257,10 @@ fn data_transfer(
         let reused = tls.conn.handshake_kind() == Some(HandshakeKind::Resumed);
         fixture.mark(if reused { "DATA RESUMED" } else { "DATA TLS" })?;
         if fixture.faults.reuse_required && !reused {
-            return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "TLS reuse required"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "TLS reuse required",
+            ));
         }
     }
     let download = matches!(command, DataCommand::Read { .. });
@@ -250,7 +272,12 @@ fn data_transfer(
                 let name = entry.file_name();
                 let name = name.as_bytes();
                 if !name.iter().any(|&b| matches!(b, b'\r' | b'\n')) {
-                    output.extend_from_slice(&listing(&entry.path(), name, machine, &fixture.faults)?);
+                    output.extend_from_slice(&listing(
+                        &entry.path(),
+                        name,
+                        machine,
+                        &fixture.faults,
+                    )?);
                     output.extend_from_slice(b"\r\n");
                 }
             }
@@ -278,7 +305,9 @@ fn data_transfer(
             output.set_len(offset + bytes)?;
         }
     }
-    if !(download && fixture.faults.no_notify) && let Wire::Tls(tls) = &mut wire {
+    if !(download && fixture.faults.no_notify)
+        && let Wire::Tls(tls) = &mut wire
+    {
         tls.conn.send_close_notify();
     }
     wire.flush()
@@ -351,7 +380,9 @@ impl Session {
 
     fn path(&self, arg: &[u8], leaf_link: bool) -> io::Result<PathBuf> {
         let mut path = self.fixture.root.clone();
-        let relative = Path::new(std::ffi::OsStr::from_bytes(arg.strip_prefix(b"/").unwrap_or(arg)));
+        let relative = Path::new(std::ffi::OsStr::from_bytes(
+            arg.strip_prefix(b"/").unwrap_or(arg),
+        ));
         if !arg.starts_with(b"/") {
             path.push(&self.directory);
         }
@@ -363,8 +394,9 @@ impl Session {
                 _ => return Err(invalid("invalid fixture path")),
             }
             match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_symlink() && !(leaf_link && parts.peek().is_none()) =>
-                    return Err(invalid("symlink")),
+                Ok(meta) if meta.is_symlink() && !(leaf_link && parts.peek().is_none()) => {
+                    return Err(invalid("symlink"));
+                }
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -380,7 +412,11 @@ impl Session {
         if extended {
             self.reply(&format!("229 Entering Extended Passive Mode (|||{port}|)"))
         } else {
-            let address = if self.fixture.faults.hostile_pasv { "203,0,113,21" } else { "127,0,0,1" };
+            let address = if self.fixture.faults.hostile_pasv {
+                "203,0,113,21"
+            } else {
+                "127,0,0,1"
+            };
             self.reply(&format!(
                 "227 Entering Passive Mode ({address},{},{})",
                 port / 256,
@@ -402,13 +438,20 @@ impl Session {
         let task = thread::spawn(move || {
             data_transfer(&fixture, listener, &path, command, protected, &task_cancel)
         });
-        self.transfer = Some(Transfer { cancel, task, upload });
+        self.transfer = Some(Transfer {
+            cancel,
+            task,
+            upload,
+        });
         Ok(())
     }
 
     fn mutation_reply(&mut self, command: &str, reply: &str) -> io::Result<()> {
         if self.fixture.faults.lost_reply.as_deref() == Some(command) {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "fixture drops mutation reply"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "fixture drops mutation reply",
+            ));
         }
         self.reply(reply)
     }
@@ -443,7 +486,9 @@ impl Session {
                     machine: command == "MLSD",
                 },
             ),
-            "SIZE" if path.is_file() && !self.fixture.faults.no_size => self.reply(&format!("213 {}", path.metadata()?.len())),
+            "SIZE" if path.is_file() && !self.fixture.faults.no_size => {
+                self.reply(&format!("213 {}", path.metadata()?.len()))
+            }
             "MDTM" => self.reply(&format!("213 {}", stamp(&path.metadata()?)?)),
             "RETR" | "STOR" => {
                 let offset = std::mem::take(&mut self.restart);
@@ -486,7 +531,9 @@ impl Session {
             Some(space) => (&line[..space], &line[space + 1..]),
             None => (line, &[][..]),
         };
-        let command = std::str::from_utf8(verb).map_err(|_| invalid("invalid command"))?.to_ascii_uppercase();
+        let command = std::str::from_utf8(verb)
+            .map_err(|_| invalid("invalid command"))?
+            .to_ascii_uppercase();
         // This fixture models Telnet IAC escaping in the byte arguments.
         let mut decoded = Vec::new();
         let mut input = arg.iter().copied();
@@ -503,18 +550,24 @@ impl Session {
             return Ok(true);
         }
         match command.as_str() {
-            "USER" => self.fixture.mark(if secure { "USER TLS" } else { "USER CLEAR" })?,
-            "PASS" => self.fixture.mark(if secure { "PASS TLS" } else { "PASS CLEAR" })?,
+            "USER" => self
+                .fixture
+                .mark(if secure { "USER TLS" } else { "USER CLEAR" })?,
+            "PASS" => self
+                .fixture
+                .mark(if secure { "PASS TLS" } else { "PASS CLEAR" })?,
             "AUTH" | "PBSZ" | "PROT" | "TYPE" | "SIZE" | "RETR" | "STOR" | "REST" | "EPSV"
-            | "PASV" | "MLST" | "MLSD" | "LIST" | "CWD" | "RNFR" | "RNTO" | "DELE" | "RMD" | "MKD" =>
-                self.fixture.mark(&command)?,
+            | "PASV" | "MLST" | "MLSD" | "LIST" | "CWD" | "RNFR" | "RNTO" | "DELE" | "RMD"
+            | "MKD" => self.fixture.mark(&command)?,
             _ => {}
         }
         if self.fixture.faults.refuse.as_deref() == Some(command.as_str()) {
             self.reply("502 Fixture refusal")?;
             return Ok(true);
         }
-        if let Some((verb, status)) = &self.fixture.faults.status && verb == &command {
+        if let Some((verb, status)) = &self.fixture.faults.status
+            && verb == &command
+        {
             self.reply(&format!("{status} Fixture response"))?;
             return Ok(true);
         }
@@ -597,15 +650,18 @@ impl Session {
             "STRU" if arg == b"F" => self.reply("200 File structure")?,
             "MODE" if arg == b"S" => self.reply("200 Stream mode")?,
             "OPTS" if arg.eq_ignore_ascii_case(b"UTF8 ON") => self.reply("200 UTF8 enabled")?,
-            "REST" if self.binary => match std::str::from_utf8(arg).ok().and_then(|s| s.parse().ok()) {
-                Some(offset) => {
-                    self.restart = offset;
-                    self.reply("350 Restart position accepted")?;
+            "REST" if self.binary => {
+                match std::str::from_utf8(arg).ok().and_then(|s| s.parse().ok()) {
+                    Some(offset) => {
+                        self.restart = offset;
+                        self.reply("350 Restart position accepted")?;
+                    }
+                    None => self.reply("501 Invalid restart position")?,
                 }
-                None => self.reply("501 Invalid restart position")?,
-            },
-            "SIZE" | "RETR" | "STOR" if !self.binary && self.fixture.faults.reuse_required =>
-                self.reply("503 Binary mode required")?,
+            }
+            "SIZE" | "RETR" | "STOR" if !self.binary && self.fixture.faults.reuse_required => {
+                self.reply("503 Binary mode required")?
+            }
             "CWD" | "MLST" | "MLSD" | "LIST" | "SIZE" | "MDTM" | "RETR" | "STOR" | "RNFR"
             | "RNTO" | "DELE" | "MKD" | "RMD" => {
                 if let Err(error) = self.file_command(&command, arg) {
@@ -636,9 +692,13 @@ impl Session {
             {
                 let transfer = self.transfer.take().expect("checked above");
                 let status = match transfer.task.join() {
-                    Ok(Ok(())) if transfer.upload && self.fixture.faults.upload_250 => "250 File action okay",
+                    Ok(Ok(())) if transfer.upload && self.fixture.faults.upload_250 => {
+                        "250 File action okay"
+                    }
                     Ok(Ok(())) => "226 Transfer complete",
-                    Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => "522 TLS reuse required",
+                    Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        "522 TLS reuse required"
+                    }
                     _ => "426 Transfer interrupted",
                 };
                 self.reply(status)?;
@@ -681,11 +741,18 @@ fn tls_config(work: &Path, certificate: &str) -> io::Result<Arc<ServerConfig>> {
     if let Ok(issuer) = fs::read(work.join("certs/ca.der")) {
         chain.push(CertificateDer::from(issuer));
     }
-    #[expect(deprecated, reason = "Use the workspace's ring provider for the fixture")]
+    #[expect(
+        deprecated,
+        reason = "Use the workspace's ring provider for the fixture"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions().map_err(io::Error::other)?
-        .with_no_client_auth().with_single_cert(chain, key.into()).map(Arc::new).map_err(io::Error::other)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(chain, key.into())
+        .map(Arc::new)
+        .map_err(io::Error::other)
 }
 
 fn main() -> io::Result<()> {
@@ -725,7 +792,9 @@ fn main() -> io::Result<()> {
             _ if option.starts_with("--refuse=") => faults.refuse = Some(option[9..].to_owned()),
             _ if option.starts_with("--lost=") => faults.lost_reply = Some(option[7..].to_owned()),
             _ if option.starts_with("--status=") => {
-                let (verb, code) = option[9..].split_once(':').ok_or_else(|| invalid("expected status"))?;
+                let (verb, code) = option[9..]
+                    .split_once(':')
+                    .ok_or_else(|| invalid("expected status"))?;
                 faults.status = Some((verb.into(), code.parse().map_err(io::Error::other)?));
             }
             _ if option.starts_with("--cut-after=") => {
@@ -735,7 +804,11 @@ fn main() -> io::Result<()> {
         }
     }
     let tls = tls_config(&work, certificate)?;
-    let alternate = if changed_control { Some(tls_config(&work, "changed")?) } else { None };
+    let alternate = if changed_control {
+        Some(tls_config(&work, "changed")?)
+    } else {
+        None
+    };
     let data_tls = if changed_data {
         tls_config(&work, "changed")?
     } else if no_reuse {
@@ -764,9 +837,16 @@ fn main() -> io::Result<()> {
     for (index, connection) in listener.incoming().enumerate() {
         let tcp = connection?;
         let fixture = fixture.clone();
-        let tls = if index > 0 { alternate.as_ref().unwrap_or(&fixture.tls) } else { &fixture.tls }.clone();
+        let tls = if index > 0 {
+            alternate.as_ref().unwrap_or(&fixture.tls)
+        } else {
+            &fixture.tls
+        }
+        .clone();
         thread::spawn(move || {
-            if let Err(error) = Session::new(tcp, fixture, tls).and_then(|mut session| session.run()) {
+            if let Err(error) =
+                Session::new(tcp, fixture, tls).and_then(|mut session| session.run())
+            {
                 eprintln!("FTPS fixture connection: {error}");
             }
         });

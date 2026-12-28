@@ -6,12 +6,21 @@ use crate::{EntryType, ProviderError};
 
 #[test]
 fn stalled_resolver_cannot_hold_the_connect_step() {
-    use std::{sync::mpsc, time::{Duration, Instant}};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
     let (_still_resolving, receiver) = mpsc::channel();
     let start = Instant::now();
     let cancelled = || start.elapsed() >= Duration::from_millis(65);
-    let step = crate::Step { deadline: start + Duration::from_secs(5), cancelled: &cancelled };
-    assert_eq!(super::wire::wait_for_resolver(&receiver, &step), Err(ProviderError::Cancelled));
+    let step = crate::Step {
+        deadline: start + Duration::from_secs(5),
+        cancelled: &cancelled,
+    };
+    assert_eq!(
+        super::wire::wait_for_resolver(&receiver, &step),
+        Err(ProviderError::Cancelled)
+    );
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
@@ -28,13 +37,17 @@ fn reply(lines: &[&[u8]]) -> Reply {
 #[test]
 fn recorded_fixture_replies_keep_exact_status_and_bytes() {
     let features = reply(&[
-        b"211-Features\r\n", b" AUTH TLS\r\n", b" MLST type*;size*;modify*;\r\n",
-        b"250 This is still part of the feature text\r\n", b"211 End\r\n",
+        b"211-Features\r\n",
+        b" AUTH TLS\r\n",
+        b" MLST type*;size*;modify*;\r\n",
+        b"250 This is still part of the feature text\r\n",
+        b"211 End\r\n",
     ]);
     assert_eq!(features.code, 211);
     assert_eq!(features.lines.len(), 5);
     let entry = reply(&[
-        b"250-Listing\r\n", b" type=file;size=5;modify=20261229000102.123; /a\xff \r\n",
+        b"250-Listing\r\n",
+        b" type=file;size=5;modify=20261229000102.123; /a\xff \r\n",
         b"250 End\r\n",
     ]);
     let (name, meta) = codec::mlst(&entry).unwrap();
@@ -44,11 +57,23 @@ fn recorded_fixture_replies_keep_exact_status_and_bytes() {
     assert_eq!(meta.mtime_utc.unwrap().as_str(), "2026-12-29T00:01:02Z");
     let epsv = reply(&[b"229 Entering Extended Passive Mode (|||49160|)\r\n"]);
     assert_eq!(codec::epsv(epsv.text().unwrap()), Ok(49160));
-    assert_eq!(codec::pasv(b"Entering Passive Mode (203,0,113,1,192,8)"), Ok(49160));
-    assert_eq!(codec::epsv(b"Entering Extended Passive Mode ()))31))"), Ok(31));
+    assert_eq!(
+        codec::pasv(b"Entering Passive Mode (203,0,113,1,192,8)"),
+        Ok(49160)
+    );
+    assert_eq!(
+        codec::epsv(b"Entering Extended Passive Mode ()))31))"),
+        Ok(31)
+    );
     assert_eq!(codec::epsv(b"(|||0|)"), Err(ProviderError::Protocol));
-    assert_eq!(codec::pasv(b"(127,0,0,1,999,0)"), Err(ProviderError::Protocol));
-    assert_eq!(codec::size(b"18446744073709551616"), Err(ProviderError::Protocol));
+    assert_eq!(
+        codec::pasv(b"(127,0,0,1,999,0)"),
+        Err(ProviderError::Protocol)
+    );
+    assert_eq!(
+        codec::size(b"18446744073709551616"),
+        Err(ProviderError::Protocol)
+    );
     assert_eq!(codec::mdtm(b"20260229000100"), Err(ProviderError::Protocol));
     assert_eq!(reply(&[b"226 Transfer complete\r\n"]).code, 226);
     assert_eq!(reply(&[b"250 File action okay\r\n"]).code, 250);
@@ -56,13 +81,25 @@ fn recorded_fixture_replies_keep_exact_status_and_bytes() {
 
 #[test]
 fn rejects_malformed_truncated_and_unbounded_replies() {
-    for invalid in [b"226 reply".as_slice(), b"226".as_slice(), b"22x Error\r\n",
-        b"220?Banana\r\n", b"220 text\n", b"220 embedded\rreturn\r\n"] {
-        assert!(matches!(ReplyParser::default().line(invalid.to_vec()), Err(ProviderError::Protocol)));
+    for invalid in [
+        b"226 reply".as_slice(),
+        b"226".as_slice(),
+        b"22x Error\r\n",
+        b"220?Banana\r\n",
+        b"220 text\n",
+        b"220 embedded\rreturn\r\n",
+    ] {
+        assert!(matches!(
+            ReplyParser::default().line(invalid.to_vec()),
+            Err(ProviderError::Protocol)
+        ));
     }
     let mut overlong = vec![b'x'; MAX_LINE];
     overlong.extend_from_slice(b"\r\n");
-    assert!(matches!(ReplyParser::default().line(overlong), Err(ProviderError::Protocol)));
+    assert!(matches!(
+        ReplyParser::default().line(overlong),
+        Err(ProviderError::Protocol)
+    ));
     let mut parser = ReplyParser::default();
     assert!(parser.line(b"220-Lines\r\n".to_vec()).unwrap().is_none());
     assert!(parser.line(b"220-End?\r\n".to_vec()).unwrap().is_none());
@@ -77,15 +114,24 @@ fn rejects_malformed_truncated_and_unbounded_replies() {
 #[test]
 fn rejects_command_delimiters_and_preserves_filename_bytes() {
     for arg in [b"/a\rb".as_slice(), b"/a\nb", b"/a\0b"] {
-        assert!(matches!(codec::command(b"DELE", Some(arg)), Err(ProviderError::PathUnrepresentable)));
+        assert!(matches!(
+            codec::command(b"DELE", Some(arg)),
+            Err(ProviderError::PathUnrepresentable)
+        ));
     }
     let line = codec::command(b"MLST", Some(b"/-a* [b]\xff ")).unwrap();
     assert!(line.as_slice() == b"MLST /-a* [b]\xff\xff \r\n");
-    let ml = codec::mlsd(b"type=file;size=12;  -a* [b]\xff ").unwrap().unwrap();
+    let ml = codec::mlsd(b"type=file;size=12;  -a* [b]\xff ")
+        .unwrap()
+        .unwrap();
     assert_eq!(ml.name.as_bytes(), b" -a* [b]\xff ");
-    let ls = codec::list(b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026  -a* [b]\xff ").unwrap().unwrap();
+    let ls = codec::list(b"-rw-r--r-- 1 fixture fixture 12 Dec 29 2026  -a* [b]\xff ")
+        .unwrap()
+        .unwrap();
     assert_eq!(ls, ml);
-    let link = codec::list(b"lrwxrwxrwx 1 fixture fixture 4 Jan 1 2026 link -> file").unwrap().unwrap();
+    let link = codec::list(b"lrwxrwxrwx 1 fixture fixture 4 Jan 1 2026 link -> file")
+        .unwrap()
+        .unwrap();
     assert_eq!(link.meta.kind, Some(EntryType::Symlink));
     assert!(codec::list(b"lrwxrwxrwx 1 fixture fixture 4 Jan 1 2026 a -> b -> c").is_err());
 }

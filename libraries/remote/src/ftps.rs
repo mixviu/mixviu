@@ -5,11 +5,15 @@
 
 mod certificate;
 mod codec;
-mod wire;
 #[cfg(test)]
 mod tests;
+mod wire;
 
-use std::{io::{Read, Write}, net::SocketAddr, sync::{Arc, Mutex}};
+use std::{
+    io::{Read, Write},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use rustls::RootCertStore;
 
@@ -41,7 +45,11 @@ pub struct FtpsProvider {
 
 impl Default for FtpsProvider {
     fn default() -> Self {
-        Self { roots: Arc::new(RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())) }
+        Self {
+            roots: Arc::new(RootCertStore::from_iter(
+                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+            )),
+        }
     }
 }
 
@@ -49,7 +57,9 @@ impl FtpsProvider {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn with_fixture_roots(roots: RootCertStore) -> Self {
-        Self { roots: Arc::new(roots) }
+        Self {
+            roots: Arc::new(roots),
+        }
     }
 }
 
@@ -58,11 +68,18 @@ impl Provider for FtpsProvider {
         DESCRIPTOR
     }
 
-    fn connect(&self, request: &ConnectRequest<'_>, credentials: &dyn CredentialSource,
-        step: &Step<'_>) -> Result<ConnectOutcome> {
-        if request.auth.kind != CredentialKind::Password || request.auth.profile_ref.is_some()
-            || request.endpoint.user.is_empty() || request.endpoint.user.len() > 4096
-            || !codec::valid_arg(request.endpoint.user.as_bytes()) {
+    fn connect(
+        &self,
+        request: &ConnectRequest<'_>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<ConnectOutcome> {
+        if request.auth.kind != CredentialKind::Password
+            || request.auth.profile_ref.is_some()
+            || request.endpoint.user.is_empty()
+            || request.endpoint.user.len() > 4096
+            || !codec::valid_arg(request.endpoint.user.as_bytes())
+        {
             return Err(ProviderError::Argument);
         }
         let pin = match request.trust {
@@ -72,7 +89,14 @@ impl Provider for FtpsProvider {
         };
         let credential = request.credential.ok_or(ProviderError::SecretMissing)?;
         let endpoint = request.endpoint;
-        let mut control = Control::open(&endpoint.host, endpoint.port, pin, self.roots.clone(), false, step)?;
+        let mut control = Control::open(
+            &endpoint.host,
+            endpoint.port,
+            pin,
+            self.roots.clone(),
+            false,
+            step,
+        )?;
         control.handshake(step)?;
         let check = control.tls.check()?;
         let identity = SessionIdentity {
@@ -99,11 +123,19 @@ impl Provider for FtpsProvider {
     }
 
     fn review(&self, request: &ReviewRequest<'_>, step: &Step<'_>) -> Result<CertificateCheck> {
-        let mut control = Control::open(request.host, request.port, Some(request.pin),
-            self.roots.clone(), true, step)?;
+        let mut control = Control::open(
+            request.host,
+            request.port,
+            Some(request.pin),
+            self.roots.clone(),
+            true,
+            step,
+        )?;
         match control.handshake(step) {
             Ok(()) => control.tls.check(),
-            Err(ProviderError::TrustInvalid) if control.tls.rejection().is_some() => control.tls.check(),
+            Err(ProviderError::TrustInvalid) if control.tls.rejection().is_some() => {
+                control.tls.check()
+            }
             Err(error) => Err(error),
         }
     }
@@ -116,45 +148,96 @@ struct Pending {
 }
 
 impl PendingConnect for Pending {
-    fn accept(self: Box<Self>, credentials: &dyn CredentialSource, step: &Step<'_>)
-        -> Result<Box<dyn Session>> {
+    fn accept(
+        self: Box<Self>,
+        credentials: &dyn CredentialSource,
+        step: &Step<'_>,
+    ) -> Result<Box<dyn Session>> {
         let mut identity = self.identity;
         let endpoint = &identity.endpoint;
-        let mut control = Control::open(&endpoint.host, endpoint.port, Some(&self.pin), self.roots, false, step)?;
+        let mut control = Control::open(
+            &endpoint.host,
+            endpoint.port,
+            Some(&self.pin),
+            self.roots,
+            false,
+            step,
+        )?;
         control.handshake(step)?;
         identity.trust = Some(TrustBinding::CertificatePin(self.pin));
         login(control, identity, credentials, step)
     }
 }
 
-fn login(mut control: Control, identity: SessionIdentity, credentials: &dyn CredentialSource,
-    step: &Step<'_>) -> Result<Box<dyn Session>> {
+fn login(
+    mut control: Control,
+    identity: SessionIdentity,
+    credentials: &dyn CredentialSource,
+    step: &Step<'_>,
+) -> Result<Box<dyn Session>> {
     for (verb, arg) in [(b"PBSZ".as_slice(), b"0".as_slice()), (b"PROT", b"P")] {
-        require(control.command(verb, Some(arg), step)?, 200, ProviderError::ProtectionRequired)?;
+        require(
+            control.command(verb, Some(arg), step)?,
+            200,
+            ProviderError::ProtectionRequired,
+        )?;
     }
-    require(control.command(b"USER", Some(identity.endpoint.user.as_bytes()), step)?,
-        331, ProviderError::AuthFailed)?;
+    require(
+        control.command(b"USER", Some(identity.endpoint.user.as_bytes()), step)?,
+        331,
+        ProviderError::AuthFailed,
+    )?;
     step.check()?;
-    let password = credentials.password(identity.credential.as_ref().ok_or(ProviderError::SecretMissing)?, step)?;
-    let pass = codec::command(b"PASS", Some(password.expose_bytes())).map_err(|_| ProviderError::AuthFailed)?;
+    let password = credentials.password(
+        identity
+            .credential
+            .as_ref()
+            .ok_or(ProviderError::SecretMissing)?,
+        step,
+    )?;
+    let pass = codec::command(b"PASS", Some(password.expose_bytes()))
+        .map_err(|_| ProviderError::AuthFailed)?;
     drop(password);
     control.input.wire.write(&pass, step, &mut false)?;
     drop(pass);
     require(control.reply(step)?, 230, ProviderError::AuthFailed)?;
-    require(control.command(b"TYPE", Some(b"I"), step)?, 200, ProviderError::Unsupported)?;
+    require(
+        control.command(b"TYPE", Some(b"I"), step)?,
+        200,
+        ProviderError::Unsupported,
+    )?;
     let features = control.command(b"FEAT", None, step)?;
-    let resume = features.code == 211 && features.lines.iter()
-        .any(|line| line.trim_ascii().eq_ignore_ascii_case(b"REST STREAM"));
+    let resume = features.code == 211
+        && features
+            .lines
+            .iter()
+            .any(|line| line.trim_ascii().eq_ignore_ascii_case(b"REST STREAM"));
     if features.code != 211 && !unimplemented(features.code) {
         return Err(refusal(features.code));
     }
-    let caps = Capabilities { read: true, write: true, mkdir: true, delete: true,
-        download_resume: resume, ..Capabilities::default() };
-    Ok(Box::new(FtpsSession { identity, caps, control: Arc::new(Mutex::new(Some(Box::new(control)))) }))
+    let caps = Capabilities {
+        read: true,
+        write: true,
+        mkdir: true,
+        delete: true,
+        download_resume: resume,
+        ..Capabilities::default()
+    };
+    Ok(Box::new(FtpsSession {
+        identity,
+        caps,
+        control: Arc::new(Mutex::new(Some(Box::new(control)))),
+    }))
 }
 
 fn require(reply: Reply, code: u16, error: ProviderError) -> Result<()> {
-    if reply.code == code { Ok(()) } else if reply.code == 421 { Err(ProviderError::Disconnected) } else { Err(error) }
+    if reply.code == code {
+        Ok(())
+    } else if reply.code == 421 {
+        Err(ProviderError::Disconnected)
+    } else {
+        Err(error)
+    }
 }
 
 fn unimplemented(code: u16) -> bool {
@@ -182,36 +265,57 @@ struct Control {
 }
 
 impl Control {
-    fn open(host: &str, port: u16, pin: Option<&CertificateIdentity>, roots: Arc<RootCertStore>,
-        review: bool, step: &Step<'_>) -> Result<Self> {
+    fn open(
+        host: &str,
+        port: u16,
+        pin: Option<&CertificateIdentity>,
+        roots: Arc<RootCertStore>,
+        review: bool,
+        step: &Step<'_>,
+    ) -> Result<Self> {
         if port == 0 {
             return Err(ProviderError::Argument);
         }
         let tls = Tls::new(host, pin, roots, review)?;
         let tcp = wire::connect_host(host, port, step)?;
-        let mut control = Self { input: Lines::new(Wire::new(tcp)), tls, healthy: true };
+        let mut control = Self {
+            input: Lines::new(Wire::new(tcp)),
+            tls,
+            healthy: true,
+        };
         let mut greeting = control.reply(step)?;
         if greeting.code == 120 {
             greeting = control.reply(step)?;
         }
         require(greeting, 220, ProviderError::Unavailable)?;
-        require(control.command(b"AUTH", Some(b"TLS"), step)?, 234, ProviderError::ProtectionRequired)?;
+        require(
+            control.command(b"AUTH", Some(b"TLS"), step)?,
+            234,
+            ProviderError::ProtectionRequired,
+        )?;
         Ok(control)
     }
 
     fn handshake(&mut self, step: &Step<'_>) -> Result<()> {
         let conn = self.tls.connection()?;
-        self.input.upgrade(conn, step)
+        self.input
+            .upgrade(conn, step)
             .map_err(|error| self.tls.rejection().unwrap_or(error))
     }
 
     fn reply(&mut self, step: &Step<'_>) -> Result<Reply> {
         let mut parser = ReplyParser::default();
         loop {
-            let line = self.input.line(MAX_LINE, step).map_err(|error| match error {
-                ProviderError::Disconnected | ProviderError::ProtectionRequired => ProviderError::Protocol,
-                other => other,
-            })?.ok_or(ProviderError::Protocol)?;
+            let line = self
+                .input
+                .line(MAX_LINE, step)
+                .map_err(|error| match error {
+                    ProviderError::Disconnected | ProviderError::ProtectionRequired => {
+                        ProviderError::Protocol
+                    }
+                    other => other,
+                })?
+                .ok_or(ProviderError::Protocol)?;
             if let Some(reply) = parser.line(line)? {
                 if reply.code == 421 {
                     self.healthy = false;
@@ -221,7 +325,12 @@ impl Control {
         }
     }
 
-    fn command(&mut self, verb: &'static [u8], arg: Option<&[u8]>, step: &Step<'_>) -> Result<Reply> {
+    fn command(
+        &mut self,
+        verb: &'static [u8],
+        arg: Option<&[u8]>,
+        step: &Step<'_>,
+    ) -> Result<Reply> {
         let line = codec::command(verb, arg)?;
         step.check()?;
         self.healthy = false;
@@ -232,12 +341,20 @@ impl Control {
         reply
     }
 
-    fn mutation(&mut self, verb: &'static [u8], path: &BytePath, step: &Step<'_>) -> Result<Option<Reply>> {
+    fn mutation(
+        &mut self,
+        verb: &'static [u8],
+        path: &BytePath,
+        step: &Step<'_>,
+    ) -> Result<Option<Reply>> {
         let line = codec::command(verb, Some(path.as_bytes()))?;
         step.check()?;
         let mut sent = false;
         self.healthy = false;
-        let result = self.input.wire.write(&line, step, &mut sent)
+        let result = self
+            .input
+            .wire
+            .write(&line, step, &mut sent)
             .and_then(|()| {
                 self.healthy = true;
                 self.reply(step)
@@ -269,15 +386,28 @@ impl Control {
         Ok(peer)
     }
 
-    fn open_data(&mut self, verb: &'static [u8], arg: Option<&[u8]>, offset: u64, step: &Step<'_>)
-        -> Result<OpenData> {
+    fn open_data(
+        &mut self,
+        verb: &'static [u8],
+        arg: Option<&[u8]>,
+        offset: u64,
+        step: &Step<'_>,
+    ) -> Result<OpenData> {
         let address = self.passive(step)?;
         let mut wire = Wire::new(wire::connect(address, step)?);
         if offset != 0 {
-            require(self.command(b"REST", Some(offset.to_string().as_bytes()), step)?, 350, ProviderError::Unsupported)?;
+            require(
+                self.command(b"REST", Some(offset.to_string().as_bytes()), step)?,
+                350,
+                ProviderError::Unsupported,
+            )?;
         }
         let reply = self.command(verb, arg, step);
-        if offset != 0 && !reply.as_ref().is_ok_and(|reply| matches!(reply.code, 125 | 150)) {
+        if offset != 0
+            && !reply
+                .as_ref()
+                .is_ok_and(|reply| matches!(reply.code, 125 | 150))
+        {
             self.healthy = false;
         }
         let reply = reply?;
@@ -321,7 +451,9 @@ impl Control {
                 if cwd.code != 250 {
                     return Err(refusal(cwd.code));
                 }
-                self.open_data(b"LIST", None, 0, step)?.wire().map(|wire| Directory::new(wire, false))
+                self.open_data(b"LIST", None, 0, step)?
+                    .wire()
+                    .map(|wire| Directory::new(wire, false))
             }
             OpenData::Refused(code) => Err(refusal(code)),
         }
@@ -336,6 +468,16 @@ impl Control {
             }
         } else if !unimplemented(reply.code) && reply.code != 550 {
             return Err(refusal(reply.code));
+        }
+        if path.as_bytes() == b"/" {
+            let cwd = self.command(b"CWD", Some(b"/"), step)?;
+            if cwd.code == 250 {
+                return Ok(Metadata {
+                    kind: Some(EntryType::Directory),
+                    ..Metadata::default()
+                });
+            }
+            return Err(refusal(cwd.code));
         }
         let (parent, name) = parent_name(path)?;
         let mut dir = self.begin_list(&parent, step)?;
@@ -362,7 +504,12 @@ impl Control {
         Ok(meta)
     }
 
-    fn complete_metadata(&mut self, path: &BytePath, meta: &mut Metadata, step: &Step<'_>) -> Result<()> {
+    fn complete_metadata(
+        &mut self,
+        path: &BytePath,
+        meta: &mut Metadata,
+        step: &Step<'_>,
+    ) -> Result<()> {
         if meta.size.is_none() {
             let reply = self.command(b"SIZE", Some(path.as_bytes()), step)?;
             match reply.code {
@@ -384,7 +531,11 @@ impl Control {
 }
 
 fn valid_path(path: &BytePath) -> Result<()> {
-    if codec::valid_arg(path.as_bytes()) { Ok(()) } else { Err(ProviderError::PathUnrepresentable) }
+    if codec::valid_arg(path.as_bytes()) {
+        Ok(())
+    } else {
+        Err(ProviderError::PathUnrepresentable)
+    }
 }
 
 fn mutable_path(path: &BytePath) -> Result<()> {
@@ -396,10 +547,10 @@ fn mutable_path(path: &BytePath) -> Result<()> {
 
 fn parent_name(path: &BytePath) -> Result<(BytePath, &[u8])> {
     let bytes = path.as_bytes();
-    let split = bytes.iter().rposition(|b| *b == b'/').ok_or(ProviderError::Argument)?;
-    if bytes == b"/" {
-        return Err(ProviderError::RemoteRefused);
-    }
+    let split = bytes
+        .iter()
+        .rposition(|b| *b == b'/')
+        .ok_or(ProviderError::Argument)?;
     let parent = BytePath::new(bytes[..split.max(1)].to_vec())?;
     Ok((parent, &bytes[split + 1..]))
 }
@@ -426,11 +577,17 @@ struct Directory {
 
 impl Directory {
     fn new(wire: Wire, machine: bool) -> Self {
-        Self { input: Some(Lines::new(wire)), machine, bytes: 0 }
+        Self {
+            input: Some(Lines::new(wire)),
+            machine,
+            bytes: 0,
+        }
     }
 
     fn next(&mut self, control: &mut Control, step: &Step<'_>) -> Result<Option<ListingEntry>> {
-        let Some(input) = &mut self.input else { return Ok(None) };
+        let Some(input) = &mut self.input else {
+            return Ok(None);
+        };
         while let Some(line) = input.line(MAX_LINE, step)? {
             if !self.machine {
                 self.bytes += line.len();
@@ -439,12 +596,16 @@ impl Directory {
                 }
             }
             let line = line.strip_suffix(b"\r\n").ok_or(ProviderError::Protocol)?;
-            let value = if self.machine { codec::mlsd(line) } else { codec::list(line) }?;
+            let value = if self.machine {
+                codec::mlsd(line)
+            } else {
+                codec::list(line)
+            }?;
             if value.is_some() {
                 return Ok(value);
             }
         }
-        let clean = input.wire.clean_eof();
+        let clean = input.wire.finish_read(step)?;
         drop(self.input.take());
         control.complete_transfer(step)?;
         if !clean {
@@ -475,9 +636,13 @@ impl FtpsSession {
 }
 
 impl Session for FtpsSession {
-    fn identity(&self) -> &SessionIdentity { &self.identity }
+    fn identity(&self) -> &SessionIdentity {
+        &self.identity
+    }
 
-    fn capabilities(&self) -> Capabilities { self.caps }
+    fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
 
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities> {
         valid_path(path)?;
@@ -522,7 +687,9 @@ impl Session for FtpsSession {
             Some(reply) if reply.code == 257 => Ok(MkdirOutcome::Created),
             // The seam has no variant for definite refusal. Err is allowed
             // for an explicit denial; an unclear reply leaves state unknown.
-            Some(reply) if (400..=599).contains(&reply.code) && reply.code != 421 => Err(refusal(reply.code)),
+            Some(reply) if (400..=599).contains(&reply.code) && reply.code != 421 => {
+                Err(refusal(reply.code))
+            }
             _ => {
                 control.healthy = false;
                 Ok(MkdirOutcome::Unknown)
@@ -530,8 +697,13 @@ impl Session for FtpsSession {
         })
     }
 
-    fn rename(&mut self, from: &BytePath, to: &BytePath, mode: RenameMode, step: &Step<'_>)
-        -> Result<RenameOutcome> {
+    fn rename(
+        &mut self,
+        from: &BytePath,
+        to: &BytePath,
+        mode: RenameMode,
+        step: &Step<'_>,
+    ) -> Result<RenameOutcome> {
         mutable_path(from)?;
         mutable_path(to)?;
         if mode != RenameMode::Plain {
@@ -543,10 +715,12 @@ impl Session for FtpsSession {
                 350 => {}
                 421 => return Err(ProviderError::Disconnected),
                 532 => return Ok(RenameOutcome::PermissionDenied),
-                550 => return match control.stat_entry(from, step) {
-                    Err(ProviderError::NotFound) => Ok(RenameOutcome::NotFound),
-                    _ => Ok(RenameOutcome::Refused),
-                },
+                550 => {
+                    return match control.stat_entry(from, step) {
+                        Err(ProviderError::NotFound) => Ok(RenameOutcome::NotFound),
+                        _ => Ok(RenameOutcome::Refused),
+                    };
+                }
                 code if unimplemented(code) => return Ok(RenameOutcome::Unsupported),
                 400..=599 => return Ok(RenameOutcome::Refused),
                 _ => return Err(ProviderError::Protocol),
@@ -578,7 +752,10 @@ impl Session for FtpsSession {
         mutable_path(path)?;
         self.with_control(|control| {
             let verb: &'static [u8] = match control.stat_entry(path, step) {
-                Ok(Metadata { kind: Some(EntryType::Directory), .. }) => b"RMD",
+                Ok(Metadata {
+                    kind: Some(EntryType::Directory),
+                    ..
+                }) => b"RMD",
                 Ok(Metadata { kind: Some(_), .. }) => b"DELE",
                 Ok(_) => return Ok(DeleteOutcome::Refused),
                 Err(ProviderError::NotFound) => return Ok(DeleteOutcome::NotFound),
@@ -599,14 +776,27 @@ impl Session for FtpsSession {
         })
     }
 
-    fn read(&mut self, path: &BytePath, extent: ReadExtent, sink: &mut (dyn Write + Send),
-        step: &Step<'_>) -> Result<ReadCompletion> {
+    fn read(
+        &mut self,
+        path: &BytePath,
+        extent: ReadExtent,
+        sink: &mut (dyn Write + Send),
+        step: &Step<'_>,
+    ) -> Result<ReadCompletion> {
         valid_path(path)?;
         self.with_control(|control| {
-            let offset = match extent { ReadExtent::Full => 0, ReadExtent::OffsetToEof(offset) => offset };
+            let offset = match extent {
+                ReadExtent::Full => 0,
+                ReadExtent::OffsetToEof(offset) => offset,
+            };
             let meta = control.file_metadata(path, step)?;
-            let expected = meta.size.map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity)).transpose()?;
-            let mut data = control.open_data(b"RETR", Some(path.as_bytes()), offset, step)?.wire()?;
+            let expected = meta
+                .size
+                .map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity))
+                .transpose()?;
+            let mut data = control
+                .open_data(b"RETR", Some(path.as_bytes()), offset, step)?
+                .wire()?;
             let mut buffer = [0u8; 32 * 1024];
             let mut bytes = 0u64;
             let ended = loop {
@@ -615,13 +805,16 @@ impl Session for FtpsSession {
                     Err(ProviderError::Disconnected) => break false,
                     other => other?,
                 };
-                bytes = bytes.checked_add(n as u64).ok_or(ProviderError::Integrity)?;
+                bytes = bytes
+                    .checked_add(n as u64)
+                    .ok_or(ProviderError::Integrity)?;
                 if expected.is_some_and(|expected| bytes > expected) {
                     return Err(ProviderError::Integrity);
                 }
-                sink.write_all(&buffer[..n]).map_err(|_| ProviderError::Io)?;
+                sink.write_all(&buffer[..n])
+                    .map_err(|_| ProviderError::Io)?;
             };
-            let clean = data.clean_eof();
+            let clean = ended && data.finish_read(step)?;
             drop(data);
             control.complete_transfer(step)?;
             if !ended || expected.map_or_else(|| !clean, |n| bytes != n) {
@@ -631,8 +824,12 @@ impl Session for FtpsSession {
         })
     }
 
-    fn write_temporary(&mut self, path: &BytePath, source: &mut (dyn Read + Send), step: &Step<'_>)
-        -> Result<WriteCompletion> {
+    fn write_temporary(
+        &mut self,
+        path: &BytePath,
+        source: &mut (dyn Read + Send),
+        step: &Step<'_>,
+    ) -> Result<WriteCompletion> {
         mutable_path(path)?;
         self.with_control(|control| {
             let mut data = match control.open_data(b"STOR", Some(path.as_bytes()), 0, step)? {
@@ -648,10 +845,14 @@ impl Session for FtpsSession {
                     Err(_) => return Err(ProviderError::Io),
                     Ok(n) => n,
                 };
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 let chunk = buffer.get(..n).ok_or(ProviderError::Io)?;
                 data.write(chunk, step, &mut false)?;
-                bytes = bytes.checked_add(n as u64).ok_or(ProviderError::Integrity)?;
+                bytes = bytes
+                    .checked_add(n as u64)
+                    .ok_or(ProviderError::Integrity)?;
             }
             data.finish_write(step)?;
             // An upload expects no plaintext from the peer. Wait for it
@@ -662,8 +863,11 @@ impl Session for FtpsSession {
             drop(data);
             control.complete_transfer(step)?;
             let temporary = match control.file_metadata(path, step) {
-                Err(ProviderError::NotFound | ProviderError::RemoteRefused | ProviderError::Unsupported) =>
-                    return Err(ProviderError::Integrity),
+                Err(
+                    ProviderError::NotFound
+                    | ProviderError::RemoteRefused
+                    | ProviderError::Unsupported,
+                ) => return Err(ProviderError::Integrity),
                 other => other?,
             };
             WriteCompletion::from_confirmed_stat(bytes, temporary)
@@ -672,7 +876,11 @@ impl Session for FtpsSession {
 
     fn close(mut self: Box<Self>, step: &Step<'_>) -> Result<()> {
         self.with_control(|control| {
-            require(control.command(b"QUIT", None, step)?, 221, ProviderError::Protocol)?;
+            require(
+                control.command(b"QUIT", None, step)?,
+                221,
+                ProviderError::Protocol,
+            )?;
             // A peer may close as soon as it sends 221.
             match control.input.wire.finish_write(step) {
                 Err(ProviderError::Disconnected) => Ok(()),
