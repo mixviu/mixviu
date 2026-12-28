@@ -462,43 +462,74 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
         .response;
     let chooser_id = Id::unique((id, "chooser", &v["identity"], &v["chooser"]["instance"]));
     if v["chooser"]["open"] == true {
+        let mut refused = None;
         let chooser = ui.ctx().data_mut(|d| {
             d.get_temp_mut_or_insert_with(chooser_id, || {
-                let start = v["chooser"]["directory"].as_str().unwrap();
-                let title = v["chooser"]["title"].as_str().unwrap();
-                let confirm = v["chooser"]["confirm"]
-                    .as_str()
-                    .unwrap_or(v["attach_label"].as_str().unwrap());
-                Arc::new(Mutex::new(match v["chooser"]["mode"].as_str() {
-                    Some("save") => toolkit::file_chooser::FileChooser::save(start, title, confirm),
-                    Some("open") => {
-                        toolkit::file_chooser::FileChooser::single(start, title, confirm)
+                Arc::new(Mutex::new(match chooser_request(v) {
+                    Ok(request) => Some(toolkit::choose::choose(request)),
+                    Err(error) => {
+                        refused = Some(error.message);
+                        None
                     }
-                    _ => toolkit::file_chooser::FileChooser::new(start, title, confirm),
                 }))
             })
             .clone()
         });
-        let outcome = chooser.lock().unwrap().show(ui.ctx());
-        if let Some(outcome) = outcome {
-            match outcome {
-                toolkit::file_chooser::Outcome::Picked(paths) => {
-                    emit(events, "picked", json!(paths))
-                }
-                toolkit::file_chooser::Outcome::Save { path, replace } => {
-                    emit(events, "saved", json!({"path":path,"replace":replace}))
-                }
-                _ => emit(events, "cancel", Value::Null),
-            }
-            ui.ctx().data_mut(|d| {
-                d.remove::<Arc<Mutex<toolkit::file_chooser::FileChooser>>>(chooser_id)
-            });
+        if let Some(message) = refused {
+            tracing::warn!(%message, "file requester refused");
+            emit(events, "cancel", Value::Null);
+        }
+        let mut chooser = chooser.lock().unwrap();
+        // None once answered: `open` stays true until the owner replies, and
+        // those frames must not ask for a second requester.
+        if let Some(outcome) = chooser.as_mut().and_then(|c| c.poll(ui.ctx())) {
+            *chooser = None;
+            let (action, value) = chooser_answer(v, outcome);
+            emit(events, action, value);
         }
     } else {
         ui.ctx()
-            .data_mut(|d| d.remove::<Arc<Mutex<toolkit::file_chooser::FileChooser>>>(chooser_id));
+            .data_mut(|d| d.remove::<Arc<Mutex<Option<toolkit::choose::Handle>>>>(chooser_id));
     }
     response
+}
+/// The `files.choose` request for this form: Dopus answers it, and the
+/// in-process chooser only stands in when no requester service is running.
+fn chooser_request(v: &Value) -> Result<toolkit::choose::Request, toolkit::choose::Refusal> {
+    let c = &v["chooser"];
+    let mode = if c["mode"] == "save" { "save" } else { "open" };
+    let mut body = json!({
+        "mode": mode,
+        "title": c["title"],
+        "accept_label": c["confirm"].as_str().or(v["attach_label"].as_str()),
+        "current_folder": c["directory"],
+    });
+    if mode == "open" {
+        // Attaching takes several files; opening a document takes one.
+        body["multiple"] = json!(c["mode"] != "open");
+    }
+    toolkit::choose::request(&body.to_string())
+}
+fn chooser_answer(v: &Value, outcome: toolkit::choose::Outcome) -> (&'static str, Value) {
+    let paths = match outcome {
+        toolkit::choose::Outcome::Chosen { paths, .. } => paths,
+        toolkit::choose::Outcome::Cancelled => return ("cancel", Value::Null),
+        toolkit::choose::Outcome::Failed(message) => {
+            tracing::warn!(%message, "file requester failed");
+            return ("cancel", Value::Null);
+        }
+    };
+    // Intents carry text, so a name that is not UTF-8 cannot be passed on.
+    let names: Vec<_> = paths.iter().filter_map(|p| p.to_str()).collect();
+    match names.first() {
+        None => ("cancel", Value::Null),
+        // The requester has already asked before returning an existing name.
+        Some(path) if v["chooser"]["mode"] == "save" => (
+            "saved",
+            json!({"path":path,"replace":std::path::Path::new(path).exists()}),
+        ),
+        Some(_) => ("picked", json!(names)),
+    }
 }
 fn append_match(
     job: &mut egui::text::LayoutJob,
@@ -532,5 +563,62 @@ fn append_match(
         job.append(&text[range.end..], 0.0, base);
     } else {
         job.append(text, 0.0, base);
+    }
+}
+
+#[cfg(test)]
+mod chooser_tests {
+    use super::*;
+    use toolkit::choose::{Mode, Outcome};
+
+    fn form(chooser: Value) -> Value {
+        json!({"attach_label":"Attach…","chooser":chooser})
+    }
+    fn chosen(path: &std::path::Path) -> Outcome {
+        Outcome::Chosen {
+            paths: vec![path.to_owned()],
+            choices: Default::default(),
+            current_filter: None,
+        }
+    }
+
+    #[test]
+    fn each_mode_asks_the_shared_requester() {
+        let attach =
+            chooser_request(&form(json!({"title":"Attach files","directory":"/tmp"}))).unwrap();
+        assert_eq!(attach.mode, Mode::Open);
+        assert!(attach.multiple);
+        assert_eq!(attach.accept_label, "Attach…");
+        assert_eq!(attach.current_folder.as_deref(), Some(&b"/tmp"[..]));
+        let open = chooser_request(&form(
+            json!({"mode":"open","title":"Open","confirm":"Open","directory":"/tmp"}),
+        ))
+        .unwrap();
+        assert_eq!((open.mode, open.multiple), (Mode::Open, false));
+        let save = chooser_request(&form(
+            json!({"mode":"save","title":"Save","confirm":"Save","directory":"/tmp"}),
+        ))
+        .unwrap();
+        assert_eq!((save.mode, save.accept_label.as_str()), (Mode::Save, "Save"));
+    }
+
+    #[test]
+    fn answers_become_form_intents() {
+        let save = form(json!({"mode":"save","open":true}));
+        let here = std::env::current_exe().unwrap();
+        assert_eq!(
+            chooser_answer(&save, chosen(&here)),
+            ("saved", json!({"path":here,"replace":true}))
+        );
+        let new = here.with_file_name("no such draft.eml");
+        assert_eq!(
+            chooser_answer(&save, chosen(&new)),
+            ("saved", json!({"path":new,"replace":false}))
+        );
+        let attach = form(json!({"open":true}));
+        assert_eq!(chooser_answer(&attach, chosen(&here)), ("picked", json!([here])));
+        for ended in [Outcome::Cancelled, Outcome::Failed("gone".into())] {
+            assert_eq!(chooser_answer(&attach, ended), ("cancel", Value::Null));
+        }
     }
 }
