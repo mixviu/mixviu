@@ -332,7 +332,9 @@ impl Home {
         anyhow::ensure!(
             valid_sender(&from, node, &rule) && rule.node(domain(address)) == Some(local)
         );
-        anyhow::ensure!(self.policy(address, &from.email)?);
+        if !self.policy(address, &from.email)? {
+            return Ok(json!({"error":"notAllowed"}));
+        }
         let db = self.conn()?;
         let person = member(&db, "email", address)?.ok_or(Refusal::Recipient)?;
         anyhow::ensure!(!person.locked);

@@ -78,7 +78,7 @@ impl Home {
                         "later"
                     } else if matches!(
                         message.as_str(),
-                        "service" | "account" | "policy" | "allow" | "notneighbour" | "remoteonly"
+                        "service" | "account" | "policy" | "allow" | "notneighbour" | "remoteonly" | "notallowed"
                     ) || message.contains("not_allowed")
                     {
                         "notAllowed"
@@ -104,8 +104,13 @@ impl Home {
     ) -> Result<Person> {
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
-        if !self.policy(&sender.address, address)?
-            || sender.locked
+        if rule.unreadable {
+            return Err(Refusal::Peer("later".into(), node.into()).into());
+        }
+        if !self.policy(&sender.address, address)? {
+            return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
+        }
+        if sender.locked
             || !crate::submission_guard::recipients_allowed(
                 sender.allowed.as_deref(),
                 &[address.to_owned()],
@@ -234,10 +239,13 @@ impl Home {
             }
             return Ok(Some(id));
         }
-        if member(&*self.conn()?, "id", account)?.as_ref() != Some(&sender)
-            || (existing.is_none() && !self.policy(&sender.address, &address)?)
-        {
+        if member(&*self.conn()?, "id", account)?.as_ref() != Some(&sender) {
             return Err(Refusal::Recipient.into());
+        }
+        if existing.is_none() && !self.policy(&sender.address, &address)? {
+            let code = if self.rule().unreadable { "later" } else { "notAllowed" };
+            let node = domain(&address).split('.').next().unwrap_or_default();
+            return Err(Refusal::Peer(code.into(), node.into()).into());
         }
         let mut actor = Person::from(&sender);
         actor.key = full_key(&sender.key, &sender.address);
