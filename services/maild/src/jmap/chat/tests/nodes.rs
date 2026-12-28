@@ -328,7 +328,7 @@ async fn pair() -> Result<(Node, Node, tempfile::TempDir)> {
     signer
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/jmap/chat/tests/nodes/inventory.mix"
+            "/src/jmap/chat/tests/nodes/fixtures/inventory.mix"
         ))
         .arg(root.path());
     let mut nodes = Vec::new();
