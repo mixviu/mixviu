@@ -29,6 +29,8 @@ fn column($row)
   return $view.rows("local",{ids:["e"],chats:{e:$row}},[],fn($stamp)="Today")[0].cells[1]
 end
 equal(column($group),"Ann, Bob")
+$live=require("chat-live.mix")
+equal($live.sort_values("e",$group,nil,"from").primary,"me, ann, bob")
 $six=merge($group,{members:concat($group.members,[
   merge($ann,{id:"c",name:"A\n\u{202e}nn",email:"c@example.com"}),
   merge($ann,{id:"d",name:nil,email:"d@example.com",available:false}),

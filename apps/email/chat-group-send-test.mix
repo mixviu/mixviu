@@ -23,6 +23,7 @@ for $n in [3,4]
   $id="my-"..to_string($n)
   apply_chat({kind:"submit",text:"Hi",lineId:$id})
   $job=current_job()
+  equal($job!=nil,true)
   equal($job.args,{text:"Hi",lineId:$id,id:"g"})
   $body={chatId:"g",seq:$n,id:$id,lineId:$id,state:"waiting"}
   equal(map(reply_to($job,$body),fn($e)=$e.kind),["publish"])

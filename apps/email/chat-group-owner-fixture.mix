@@ -7,6 +7,9 @@ $wire=require("chat-wire.mix")
 $active="local";$mode="mail";$wire_open_targets={};$mail_selection=[];$mail_focus=nil;$mail_everything=false
 $wire_data={local:{boxes:[{id:"inbox",role:"inbox"}]}};$box="inbox";$ctx={pid:1};$status="";$calls=[]
 $wire_sessions={local:$session}
+fn wire_entry($account)
+  return {email:$me.email}
+end
 fn wire_refuse($code,$message)
   return {rc:10,body:{error_code:$code,message:$message}}
 end

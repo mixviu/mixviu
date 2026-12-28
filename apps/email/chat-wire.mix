@@ -23,6 +23,10 @@ fn refusal($row)
   $shape.need(type($row)=="map" and $shape.id_ok($row.type))
   if $row.description!=nil then $shape.need($shape.string_ok($row.description,4096)) end
   if $row.hint!=nil then $shape.need($shape.string_ok($row.hint,4096)) end
+  if $row.type=="invalidProperties" then
+    if starts_with($row.description ?? "","Six people at most.") then raise("FULL","This group is full.") end
+    if starts_with($row.description ?? "","You have left this group.") then raise("LEFT","You’re no longer in this chat.") end
+  end
   $code=if contains(["unknownMethod","unknownCapability"],$row.type) then "CAPABILITY_CHANGED"
     elif $row.type=="notFound" then "NOT_FOUND"
     elif $row.type=="forbiddenToSend" then "ROUTE"
@@ -240,6 +244,8 @@ fn failure($code)
     OUTCOME_UNKNOWN:["We couldn’t tell if the line arrived.","Retry checks before sending again."],
     CAPABILITY_CHANGED:["Chat is unavailable.","Reconnect to check whether chat is available."],
     ROUTE:["You can’t reach this person by chat.","Write an email"],
+    FULL:["Six people are already here.","Start a new chat or reply to fewer people."],
+    LEFT:["You’re no longer in this chat.","Start a new chat."],
     RATE:["Too many chat requests. Try again shortly.",""],
     QUOTA:["There’s no room to save this chat line.",""],
     TOO_LONG:["This line is too long for chat.","Write an email"],
@@ -258,7 +264,7 @@ fn execute($entry,$session,$op,$args,$transport=nil)
     return {rc:0,body:$answer}
   catch $message,$error
     $code=$error.code
-    if not contains(["CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","REFUSED","CHAT_TRANSPORT"],$code) then
+    if not contains(["CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","REFUSED","CHAT_TRANSPORT","LEFT","FULL"],$code) then
       $code="CHAT_REPLY"
     end
     if $op=="send" and contains(["CHAT_REPLY","CHAT_TRANSPORT"],$code) then $code="OUTCOME_UNKNOWN" end

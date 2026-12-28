@@ -42,6 +42,10 @@ end
 fn sort_values($id,$chat,$mail,$sort)
   if $chat!=nil then
     $sender=lower($chat.peer.email ?? "")
+    -- maild sorts by all members in list order, including this account.
+    if $chat.kind=="group" then
+      $sender=lower(join(map($chat.members,fn($m)=if ($m.name ?? "")=="" then $m.email else $m.name end),", "))
+    end
     $subject=if $chat.topic=="" then $sender else lower($chat.topic) end
     $at=clock_key($chat.newestAt)
   else

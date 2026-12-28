@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $addresses=require("addresses.mix")
-fn recipients($value,$enabled,$linked=false)
+fn recipients($value,$enabled,$linked=false,$self=nil)
   $list=if type($value)=="string" then split($value,",") else $value end
   $invalid="Check each address. Separate addresses with commas."
   if type($list)!="list" or len($list)==0 then return {note:$invalid} end
@@ -20,12 +20,18 @@ fn recipients($value,$enabled,$linked=false)
     end
     push($emails,$email)
   end
+  if (len($emails)>1 or $linked) and $self!=nil and any($emails,fn($email)=lower($email)==lower($self)) then
+    return {note:"You’re already in the chat. Remove your own address."}
+  end
   if len(unique(map($emails,fn($email)=lower($email))))!=len($emails) then
     return {note:"An address appears twice. Remove the extra address."}
   end
   return {emails:$emails,to:if len($emails)==1 and not $linked then $emails[0] else $emails end}
 end
 fn lookup_note($code)
+  if $code=="FULL" then return "Six people are already here. Start a new chat or reply to fewer people." end
+  if $code=="LEFT" then return "You’re no longer in this chat. Start a new chat." end
+  if $code=="QUOTA" then return "Your mailbox is full. Make room and try again." end
   if $code=="RATE" then return "Too many chat requests. Try again shortly." end
   if $code=="CAPABILITY_CHANGED" then return "Chat is unavailable. Reconnect or write an email." end
   if contains(["REFUSED","ROUTE","NOT_FOUND"],$code) then return "These addresses can’t chat together. Check them or write an email." end
@@ -66,10 +72,15 @@ fn departed($p,$own)
   $p.recoveries=[]
   return $p
 end
+fn is_self($m,$viewer)
+  if $viewer==nil then return false end
+  if $viewer.id!=nil then return $m.id==$viewer.id end
+  return lower($viewer.email)==lower($m.email)
+end
 fn left_note($p)
   for $line in reverse($p.lines)
     $removed=($line.event ?? {}).remove ?? []
-    if any($removed,fn($m)=$m.id!=nil and $m.id==($p.self ?? {}).id) then
+    if any($removed,fn($m)=is_self($m,$p.self)) then
       return if $line.mine then "You left this chat." else "You were taken out of this chat." end
     end
   end
@@ -92,7 +103,7 @@ fn change($p,$e,$now)
   if $e.kind=="member_input" then $p.add_text=$e.text;return $p end
   if $e.kind=="ask" then
     $who=member($p,$e.memberId)
-    if $who!=nil then $p.question=$who end
+    if $who!=nil then $p.question=merge($who,{display:person($who,$p.meta.members)}) end
     return $p
   end
   $who=nil
@@ -132,7 +143,7 @@ fn change_text($line,$members)
   end
   $names=[]
   for $target in $targets
-    $you=any($members,fn($m)=$m.me and (if $target.id!=nil then $target.id==$m.id else $target.email==$m.email end))
+    $you=any($members,fn($m)=$m.me and is_self($target,$m))
     push($names,if $you then "You" else person($target,$people) end)
   end
   $who=join($names,", ")

@@ -219,6 +219,7 @@ fn submit($p,$enabled,$e,$now)
   if trim($text)=="" and len($files)==0 then return $p end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
   if $p.id==nil and $p.group then
+    $p.start_files=$p.files
     $target.to=$p.recipients
     if $p.parentId!=nil then $target.parentId=$p.parentId end
   end
@@ -402,7 +403,7 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil and $pending.lineId!=$row.stuck.lineId then
+    if $row.stuck!=nil and $row.kind!="group" and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
     if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
@@ -440,6 +441,7 @@ fn sent($p,$body)
   $leaving=$p.pending.leaving==true and $body.state!="failed"
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
+  $p.start_files=nil
   $p.mutation=nil
   $line={seq:$body.seq,id:$body.id,lineId:$body.lineId,mine:true,state:$body.state,
     text:$p.pending.text,files:$p.pending.files,at_ms:$p.pending.at_ms}
@@ -501,12 +503,20 @@ fn succeeded($p,$r,$q)
 end
 fn refused($p,$q,$code)
   if $q.purpose=="send" then
-    $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND"],$code)
+    $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","LEFT","FULL"],$code)
     $p.pending.uncertain=not $definite or $p.pending.uncertain==true
     $p.pending.state=if $p.pending.uncertain then "unknown" else "failed" end
     $p.pending.local_only=$p.pending.seq==nil and not $p.pending.uncertain
     $p.mutation=nil
-    if $p.pending.membership and $p.pending.local_only then
+    if $p.group and $p.id==nil and $p.pending.local_only then
+      -- A definite refusal returns to the addresses. A lost answer must
+      -- keep its exact request instead, including the original line ID.
+      $p.start_note=$groups.lookup_note($code)
+      $p.draft=join(filter([$p.pending.text,$p.draft],fn($part)=$part!=""),"\n")
+      $p.files=concat($p.start_files ?? [],$p.files)
+      $p.start_files=nil
+      $p.pending=nil
+    elif $p.pending.membership and $p.pending.local_only then
       $p.people_note=$groups.lookup_note($code)
       $p.pending=nil
     end
@@ -519,6 +529,7 @@ fn refused($p,$q,$code)
   elif $q.purpose!="read" then
     $p.note="Couldn’t load the chat."
   end
+  if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
   if $code=="ROUTE" and not $p.group then $p.available=false end
   if $code=="CAPABILITY_CHANGED" then
     $p.capable=false
@@ -556,6 +567,7 @@ fn form_step($s,$e,$effects)
   $form=$s.form
   if $e.kind=="new" then
     $s.serial=$s.serial+1
+    if $s.active!=nil then $s.panes[$s.active].people=false;$s.panes[$s.active].question=nil end
     $s.form={account:$e.account,instance:$s.serial,to:$e.to ?? "",topic:$e.topic ?? "",ticket:nil,note:"",parentId:$e.parentId}
   elif $form!=nil then
     if $e.kind=="new_input" then
@@ -566,7 +578,7 @@ fn form_step($s,$e,$effects)
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
-      $choice=$groups.recipients($form.to,$s.groups==true,$form.parentId!=nil)
+      $choice=$groups.recipients($form.to,$s.groups==true,$form.parentId!=nil,$s.address)
       if $choice.note!=nil then
         $s.form.note=$choice.note
       elif len($form.topic)>200 then
@@ -787,15 +799,19 @@ end
 fn close_group($s)
   $slot=$s.active ?? ""
   $p=$s.panes[$slot]
-  if $p==nil or not $p.group then return $s end
+  if $p==nil then return $s end
+  $p.people=false
+  $p.question=nil
+  if not $p.group and not ($s.groups and $p.meta==nil and $p.id!=nil) then
+    $s.panes[$slot]=$p
+    return $s
+  end
   if $p.running!=nil then
     if $p.running.purpose=="send" then $p=refused($p,$p.running,"OUTCOME_UNKNOWN") end
     $p.running=nil
     $p.scan=nil
     $p.meta_due=$p.id!=nil
   end
-  $p.people=false
-  $p.question=nil
   $s.panes[$slot]=$p
   return $s
 end
@@ -877,6 +893,12 @@ fn update_pane($s,$e,$now)
     $p=$s.panes[$slot]
     if $kind=="answer" and $p.running!=nil and $p.running.ticket==$e.ticket then
       $p=answer($p,$e)
+      if $p.start_note!=nil and $slot==$s.active and $s.form==nil then
+        $s.serial=$s.serial+1
+        $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note}
+        $p.start_note=nil
+      end
+      if $p.left and $p.self==nil and $s.address!=nil then $p.self={me:true,email:$s.address} end
       if not $p.capable then push($effects,{kind:"request",op:"refresh-session",account:$p.account}) end
     elif $kind=="capability" then
       -- A server that offers chat and still refuses it gets three tries.

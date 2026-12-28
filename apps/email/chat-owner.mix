@@ -53,6 +53,7 @@ fn chat_owner_session($account)
       if ($chat_state.panes[$chat_state.active ?? ""] ?? {}).group then chat_owner_close() end
       if ($chat_state.form ?? {}).parentId!=nil then $chat_state.form=nil end
     end
+    if $chat_state.groups then $chat_state.address=(wire_entry($account) ?? {}).email end
     $files=$owned_chat_files.support($wire_sessions[$account])!=nil
     if $files!=$chat_state.files_enabled then chat_owner_update({kind:"files_enabled",enabled:$files}) end
   end
@@ -387,7 +388,8 @@ fn chat_owner_info()
   if $chat_state.groups and $pane.group then
     $info.members=($pane.meta ?? {}).members ?? []
     $info.left=$pane.left==true
-    $info.parentId=($pane.parent ?? {}).id
+    $info.parentId=if $pane.id==nil then $pane.parentId else ($pane.parent ?? {}).id end
+    if $pane.people_note!="" and $pane.people_note!=nil then $info.message=$pane.people_note end
     $info.copies=map(filter($pane.lines,fn($line)=$line.mine and $line.copies!=nil),
       fn($line)={seq:$line.seq,lineId:$line.lineId,state:$line.state,copies:$line.copies})
   end
@@ -408,7 +410,7 @@ fn chat_owner_actions()
   $change=$p!=nil and $support.groups==true and $support.send and $owned_groups.can_change($p)
   $link=$p!=nil and $support.groups==true and $support.send and ($p.meta ?? {}).kind=="pair" and $p.capable
   return {groups:$support.groups==true,change:$change,add:$change or $link,offered:$offered,read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
-    files:$p!=nil and not $p.left and $chat_state.files_enabled,detach:$p!=nil and len($p.files)>0,retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+    files:$p!=nil and not $p.left and $chat_state.files_enabled,detach:$p!=nil and len($p.files)>0,retry:$ready and ($p.available or $p.pending.membership==true),discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
 end
 fn chat_owner_new($args)
   global $mode,$mail_selection,$mail_focus,$mail_everything
@@ -421,7 +423,9 @@ fn chat_owner_new($args)
     return wire_refuse("INVALID_ARGUMENT","Supply the ID of a chat you have.")
   end
   if type($to)!="string" or $to!="" or $args.parentId!=nil then
-    $choice=$owned_groups.recipients($to,$owned_chat_view.availability($wire_sessions[$active]).groups==true,$args.parentId!=nil)
+    $groups=$owned_chat_view.availability($wire_sessions[$active]).groups==true
+    $self=if $groups then (wire_entry($active) ?? {}).email else nil end
+    $choice=$owned_groups.recipients($to,$groups,$args.parentId!=nil,$self)
     if $choice.note!=nil then return wire_refuse("INVALID_ARGUMENT",$choice.note) end
     $to=join($choice.emails,", ")
   end
@@ -440,7 +444,7 @@ fn chat_owner_membership($command,$args,$p)
   if not $support.groups or not $support.send or $p.meta==nil or not $p.capable or $p.left then
     return wire_refuse("DISABLED","You can’t change the people in this chat.")
   end
-  if $args.id!=$p.id or $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Name the selected account and open chat.") end
+  if type($args.id)!="string" or $args.id!=$p.id or $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Name the selected account and open chat.") end
   if $command=="email.chat.add" and $p.meta.kind=="pair" then
     chat_owner_update({kind:"new",account:$active,to:$owned_groups.member_addresses($p.meta),topic:$p.topic,parentId:$p.id})
     return {rc:0,body:{form:true}}
@@ -457,7 +461,7 @@ fn chat_owner_membership($command,$args,$p)
     $id=if $leave then $p.self.id else $args.memberId end
     $member=$owned_groups.member($p,$id)
     if $member==nil or $member.me!=$leave then return wire_refuse("INVALID_ARGUMENT","Choose another member by ID or use Leave.") end
-    if $args.confirm!=true then
+    if type($args.confirm)!="bool" or $args.confirm!=true then
       $message=if $leave then "Leave this chat? You keep what you already have."
         else "Take "..$owned_groups.person($member,$p.meta.members).." out? They keep what they already have." end
       return wire_refuse("CONFIRM",$message.." Send confirm=true to go ahead.")
@@ -470,7 +474,7 @@ end
 fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
-  if $args.account!=nil and $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
+  if $args.account!=nil and (type($args.account)!="string" or $args.account!=$active) then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
   if $command=="email.list.show" then return surface_list_show($args.show) end
   if $command=="email.chat.new" then return chat_owner_new($args) end
   if $command=="email.chat.open" then

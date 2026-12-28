@@ -153,7 +153,7 @@ fn people_rows($p)
   $rows=[]
   $q=$p.question
   if $q!=nil then
-    $name=$groups.person($q,$p.meta.members)
+    $name=$q.display
     $question=if $q.me then "Leave this chat? You keep what you already have."
       else "Take "..$name.." out? They keep what they already have." end
     push($rows,{id:"question",kind:"text",strong:true,text:$question})
@@ -192,12 +192,13 @@ fn model($state)
   if $name=="" then $name="Other person" end
   $members=($p.meta ?? {}).members ?? []
   if len($members)>0 then $address=$groups.names($members) end
+  if $p.left and $p.self!=nil and not any($members,fn($m)=$m.me) then push($members,$p.self) end
   $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
   $text=$p.draft ?? ""
   $pending=$p.pending ?? {}
   $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
   if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
-  $rows=line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time(),$members)
+  $rows=if $people then people_rows($p) else line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time(),$members) end
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
     elif $pending.state=="failed" then "The line couldn’t be sent."
@@ -213,7 +214,6 @@ fn model($state)
   $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
   if $people then
     $notice=$p.people_note ?? ""
-    $rows=people_rows($p)
   end
   $file_count=len($p.files ?? [])
   -- A few files take the room they need; more than that scroll.
@@ -225,7 +225,7 @@ fn model($state)
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
-  if $p.left then $email=false end
+  if $p.left or $people then $email=false end
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end

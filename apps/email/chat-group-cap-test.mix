@@ -2,6 +2,12 @@
 -- host: viu
 include "chat-group-owner-fixture.mix"
 $actions=require("actions.mix")
+chat_owner_open("unseen")
+$early=latest()
+chat_owner_close()
+$before=$chat_state
+chat_owner_answer($early,{rc:0,body:{list:[merge($group,{id:"unseen"})]}})
+equal($chat_state,$before)
 load_chat($group,[$mine])
 equal(show_chat().has_people,true)
 $wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
