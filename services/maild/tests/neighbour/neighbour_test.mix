@@ -4,8 +4,8 @@ $mix = realpath("/proc/self/exe")
 $noded = realpath(args()[0])
 $maild = realpath(args()[1])
 $dir = dirname(realpath($0))
-$fixture = $dir .. "/../../src/jmap/chat/tests/nodes/fixtures/inventory.mix"
-$cli = $dir .. "/fixtures/neighbour_cli.mix"
+$fixture = $dir .. "/../../src/jmap/chat/tests/fixtures/inventory.mix"
+$cli = $dir .. "/../fixtures/neighbour_cli.mix"
 $jmap = "https://mixviu.ai/jmap/chat"
 $root = trim(run_argv_must(["mktemp", "-d", "/tmp/mail-neighbour.XXXXXXXX"]))
 chmod($root, 0o711)
