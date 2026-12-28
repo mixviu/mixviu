@@ -4,8 +4,8 @@
 //! record D3).
 //!
 //! ```text
-//! mix lint [--json | --data] [--deny-warnings] [--require-version] [--fix]
-//!          [--allow-global NAME]... [--allow-function NAME]...
+//! mix lint [--json | --data] [--needs] [--deny-warnings] [--require-version]
+//!          [--fix] [--allow-global NAME]... [--allow-function NAME]...
 //!          FILE...
 //! ```
 //!
@@ -18,13 +18,13 @@
 use std::io::Read;
 
 use mix::analyzer::{
-    self, Analysis, AnalyzerConfig, Diagnostic, Fix, FunctionDeclaration, HandlerDeclaration,
-    Severity,
+    self, Analysis, AnalyzerConfig, Diagnostic, Fix, FunctionDeclaration, FunctionNeeds,
+    HandlerDeclaration, Severity,
 };
 use mix::error::MixError;
 use mix::token::Token;
 
-const USAGE: &str = "Usage: mix lint [--json | --data] [--deny-warnings] [--agent] \
+const USAGE: &str = "Usage: mix lint [--json | --data] [--needs] [--deny-warnings] [--agent] \
 [--require-version] [--fix] [--allow-global NAME]... [--allow-function NAME]... FILE...";
 
 /// Line/column pair lifted from a lexer/parser span.
@@ -60,6 +60,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut agent = agent_from_env();
     let mut require_version = false;
     let mut fix = false;
+    let mut show_needs = false;
     let mut cfg = AnalyzerConfig::default();
     let mut files: Vec<String> = Vec::new();
     let mut stdin_used = false;
@@ -83,6 +84,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
             "--agent" => agent = true,
             "--require-version" => require_version = true,
             "--fix" => fix = true,
+            "--needs" => show_needs = true,
             "--allow-global" | "--allow-function" => {
                 let Some(name) = args.get(i + 1) else {
                     eprintln!("mix lint: {} requires a NAME", args[i]);
@@ -118,6 +120,8 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     }
 
     cfg.agent = agent;
+    // The machine report always carries the list, like `functions`.
+    cfg.needs = show_needs || !matches!(format, Format::Human);
     // This binary registers these in every mode, so a script linted here
     // may call them, and a function named after one is shadowed.
     cfg.extensions = analyzer::MIX_SHELL_EXTENSIONS
@@ -129,6 +133,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut capabilities: Vec<&'static str> = Vec::new();
     let mut handlers: Vec<HandlerDeclaration> = Vec::new();
     let mut functions: Vec<FunctionDeclaration> = Vec::new();
+    let mut needs: Vec<FunctionNeeds> = Vec::new();
     let mut strict_data_files: Vec<String> = Vec::new();
     for file in &files {
         let source = if file == "-" {
@@ -190,6 +195,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 }
                 handlers.extend(analysis.handlers);
                 functions.extend(analysis.functions);
+                needs.extend(analysis.needs);
             }
             Ok(LintOutcome::StrictData) => strict_data_files.push(file.clone()),
             Err(diag) => all_diags.push(*diag),
@@ -229,6 +235,15 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
         Format::Human => {
             for file in &strict_data_files {
                 println!("{file}: validated as strict data (not as a script)");
+            }
+            for need in &needs {
+                let file = need.file.as_deref().unwrap_or("<input>");
+                println!(
+                    "{file}:{}: {}: {}",
+                    need.line,
+                    need.title(),
+                    need.describe()
+                );
             }
             for d in &all_diags {
                 let loc = match (&d.file, d.line) {
@@ -275,6 +290,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 &capabilities,
                 &handlers,
                 &functions,
+                &needs,
                 &summary,
             );
             match format {
@@ -838,6 +854,7 @@ fn report_json(
     capabilities: &[&'static str],
     handlers: &[HandlerDeclaration],
     functions: &[FunctionDeclaration],
+    needs: &[FunctionNeeds],
     summary: &LintSummary,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -865,6 +882,21 @@ fn report_json(
             "name": f.name,
             "file": f.file,
             "line": f.line,
+        })).collect::<Vec<_>>(),
+        // Additive under schema 3: what each function and handler may touch.
+        "needs": needs.iter().map(|n| serde_json::json!({
+            "kind": n.kind.wire_name(),
+            "name": n.name,
+            "file": n.file,
+            "line": n.line,
+            "classes": n.classes.iter().map(|c| serde_json::json!({
+                "class": c.class,
+                "path": c.path,
+            })).collect::<Vec<_>>(),
+            "unknown": n.unknown.as_ref().map(|u| serde_json::json!({
+                "why": u.why,
+                "path": u.path,
+            })),
         })).collect::<Vec<_>>(),
         "summary": {
             "errors": summary.errors,

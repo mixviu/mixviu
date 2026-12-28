@@ -1429,42 +1429,42 @@ pub fn conditional_capabilities(name: &str) -> &'static [crate::builtin_info::Co
 /// here beside the builtins that own it, behind a generic interface.
 pub fn conditional_cap_engaged(name: &str, args: &[Value], option: &str) -> bool {
     let map_has = |v: Option<&Value>| matches!(v, Some(Value::Map(m)) if m.contains_key(option));
-    #[cfg(feature = "http")]
-    {
-        // The opts slot is the last positional map, but a lone trailing
-        // all-opt-keys map in the HEADERS slot is ALSO read as opts
-        // (http_headers_and_timeout). Mirror that exactly per builtin.
-        let opts_in_slots = |headers: Option<&Value>, opts: Option<&Value>| -> bool {
-            if opts.is_none()
-                && let Some(Value::Map(m)) = headers
+    // Not gated on the `http` feature: `mix lint` asks the same question in
+    // a build that cannot run the call.
+    //
+    // The opts slot is the last positional map, but a lone trailing
+    // all-opt-keys map in the HEADERS slot is ALSO read as opts
+    // (http_headers_and_timeout). Mirror that exactly per builtin.
+    let opts_in_slots = |headers: Option<&Value>, opts: Option<&Value>| -> bool {
+        if opts.is_none()
+            && let Some(Value::Map(m)) = headers
+            && http_map_is_opts(m)
+        {
+            return m.contains_key(option);
+        }
+        map_has(opts)
+    };
+    match name {
+        "http_get_file" => {
+            if option == "append" {
+                return matches!(args.get(2), Some(Value::Map(m)) if matches!(m.get("append"), Some(Value::Bool(true))));
+            }
+            return map_has(args.get(2));
+        }
+        "http_get" => return opts_in_slots(args.get(1), args.get(2)),
+        "http_post" => return opts_in_slots(args.get(2), args.get(3)),
+        "http_stream" => return opts_in_slots(args.get(4), args.get(5)),
+        "http_request" => {
+            // 3-arg sole-trailing-opts special case.
+            if args.len() == 3
+                && let Some(Value::Map(m)) = args.get(2)
                 && http_map_is_opts(m)
             {
                 return m.contains_key(option);
             }
-            map_has(opts)
-        };
-        match name {
-            "http_get_file" => {
-                if option == "append" {
-                    return matches!(args.get(2), Some(Value::Map(m)) if matches!(m.get("append"), Some(Value::Bool(true))));
-                }
-                return map_has(args.get(2));
-            }
-            "http_get" => return opts_in_slots(args.get(1), args.get(2)),
-            "http_post" => return opts_in_slots(args.get(2), args.get(3)),
-            "http_stream" => return opts_in_slots(args.get(4), args.get(5)),
-            "http_request" => {
-                // 3-arg sole-trailing-opts special case.
-                if args.len() == 3
-                    && let Some(Value::Map(m)) = args.get(2)
-                    && http_map_is_opts(m)
-                {
-                    return m.contains_key(option);
-                }
-                return opts_in_slots(args.get(3), args.get(4));
-            }
-            _ => {}
+            return opts_in_slots(args.get(3), args.get(4));
         }
+        _ => {}
     }
     // send_mail's `host` lives in the OPTS map only; its first argument is
     // the message map, whose keys are never options.
@@ -22782,7 +22782,6 @@ fn source_has_io_kind(e: &(dyn std::error::Error + 'static), kinds: &[std::io::E
 /// silently send a `timeout` header and leave the call unbounded. To send a
 /// literal `timeout` HTTP header, pass the opts slot explicitly:
 /// `http_get(url, {timeout: "60s"}, {})`.
-#[cfg(feature = "http")]
 const HTTP_OPT_KEYS: [&str; 6] = [
     "timeout",
     "idle_timeout",
@@ -22797,7 +22796,6 @@ const HTTP_OPT_KEYS: [&str; 6] = [
 /// or `http_get(url, {timeout: 5})` be read as options, while any map carrying a
 /// non-opt key is treated as request headers. To send a literal `timeout` /
 /// `ssl_verify` HTTP header, pass the opts slot explicitly (`http_get(url, hdrs, {})`).
-#[cfg(feature = "http")]
 fn http_map_is_opts(m: &indexmap::IndexMap<String, Value>) -> bool {
     !m.is_empty() && m.keys().all(|k| HTTP_OPT_KEYS.contains(&k.as_str()))
 }
