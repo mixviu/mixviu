@@ -843,6 +843,8 @@ pub(crate) fn json_value(v: serde_json::Value) -> Value {
 static NEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct NativeEvents {
+    #[cfg(feature = "native-workers")]
+    pub(crate) workers: Option<Arc<crate::native_workers::Workers>>,
     #[cfg(target_os = "linux")]
     uevent_senders: BTreeMap<String, std::os::fd::OwnedFd>,
     timers: BTreeMap<String, crate::timers::Source>,
@@ -869,6 +871,8 @@ pub(crate) struct NativeEvents {
 impl Default for NativeEvents {
     fn default() -> Self {
         NativeEvents {
+            #[cfg(feature = "native-workers")]
+            workers: None,
             #[cfg(target_os = "linux")]
             uevent_senders: BTreeMap::new(),
             timers: BTreeMap::new(),
@@ -1013,6 +1017,14 @@ impl NativeEvents {
         #[cfg(feature = "ws")]
         self.sockets
             .retain(|_, s| !s.completed.load(std::sync::atomic::Ordering::Acquire));
+        #[cfg(feature = "native-workers")]
+        if self
+            .workers
+            .as_ref()
+            .is_some_and(|workers| workers.is_live())
+        {
+            return true;
+        }
         !self.timers.is_empty()
             || !self.watches.is_empty()
             || !self.processes.is_empty()
@@ -1628,6 +1640,10 @@ impl NativeEvents {
     }
 
     pub fn close(&mut self) {
+        #[cfg(feature = "native-workers")]
+        if let Some(workers) = self.workers.take() {
+            workers.retire();
+        }
         #[cfg(feature = "ws")]
         let dropped_sockets;
         {
@@ -1836,6 +1852,8 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         let registry = NativeEvents {
+            #[cfg(feature = "native-workers")]
+            workers: None,
             #[cfg(target_os = "linux")]
             uevent_senders: BTreeMap::new(),
             timers: BTreeMap::new(),

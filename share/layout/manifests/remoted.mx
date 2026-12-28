@@ -1,0 +1,1 @@
+{"schema":1,"files":[{"kind":"unit","source":"../../services/remoted/units/remoted@.service","target":"@{prefix}/share/remoted/units/remoted@.service"}]}

@@ -42493,17 +42493,17 @@ mod compiled_features_tests {
     }
 
     /// Guard the hand-kept `feat!` list against `Cargo.toml [features]`: every
-    /// optional feature declared there (except `default` and the alias-only
-    /// `tokio-sleep`) must be one this reporter knows, so a newly added feature
-    /// forgotten in `compiled_features()` is caught here rather than silently
-    /// under-reported. Parses the manifest embedded at compile time.
+    /// optional feature declared there (except `default`, the alias-only
+    /// `tokio-sleep` and `native-workers`, which adds nothing a script can call)
+    /// must be one this reporter knows, so a newly added feature forgotten in
+    /// `compiled_features()` is caught here rather than silently under-reported. Parses the manifest embedded at compile time.
     #[test]
     fn every_cargo_feature_is_reported_or_deliberately_skipped() {
         const KNOWN: &[&str] = &[
             "json", "regex", "markdown", "toml", "serde", "datetime", "url", "crypto", "http",
             "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns", "manual",
         ];
-        const SKIP: &[&str] = &["default", "tokio-sleep"];
+        const SKIP: &[&str] = &["default", "tokio-sleep", "native-workers"];
         let manifest = include_str!("../Cargo.toml");
         let mut in_features = false;
         for line in manifest.lines() {

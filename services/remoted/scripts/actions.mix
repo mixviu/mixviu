@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn object($properties, $required)
+  return {type: "object", additionalProperties: false, properties: $properties, required: $required}
+end
+
+fn row($id, $label, $class, $properties, $required, $args, $defs = {})
+  $schema = object($properties, $required)
+  if len(keys($defs)) > 0 then $schema["$" .. "defs"] = $defs end
+  $queue = starts_with($id, "queue.") or $id == "overwrite.answer"
+  $enabled = not $queue
+  $reason = "Transfer queue support is pending PR 5."
+  return {
+    id: $id, label: $label, class: $class, schema: $schema, args: $args,
+    menu: nil, shortcut: nil, more: [], checked: nil, enabled: $enabled,
+    reason: if $enabled then nil else $reason end
+  }
+end
+
+fn discovery()
+  $text = {type: "string"}
+  $nullable_string = {type: ["string", "null"]}
+  $positive = {type: "integer", minimum: 1}
+  $generation = {type: ["integer", "null"], minimum: 0}
+  $request = {type: "string", format: "uuid"}
+  $port = {type: "integer", minimum: 1, maximum: 65535}
+  $path = {oneOf: [object({utf8: $text}, ["utf8"]), object({b64: $text}, ["b64"])]}
+  $remote = object({scheme: $text, site_id: $text, path: $path}, ["scheme", "site_id", "path"])
+  $local = object({scheme: {const: "file"}, path: $path}, ["scheme", "path"])
+  $location = {}
+  $location["$" .. "ref"] = "#/$defs/location"
+  $defs = {location: $remote}
+  $auth = object({kind: {enum: ["password", "agent_key", "key_file"]}, profile_ref: $nullable_string}, ["kind", "profile_ref"])
+  $site = {label: $text, scheme: $text, host: $text, port: $port, user: $text, start: $path, auth: $auth}
+  $site_args = {label: "Display name", scheme: "Registered protocol", host: "Host or SSH alias", port: "Endpoint port", user: "Account name", start: "Absolute start folder", auth: "Authentication selection"}
+  $request_arg = {request_id: "Client-generated UUID"}
+  $site_guard = {request_id: $request, site_id: $text, if_rev: $positive}
+  $site_guard_args = merge($request_arg, {site_id: "Saved site handle", if_rev: "Expected site revision"})
+  $page = {cursor: $nullable_string, limit: {type: "integer", minimum: 1, maximum: 200}}
+  $page_args = {cursor: "Page token or null", limit: "Maximum rows in this page"}
+  $browse = {session_id: $text, location: $location, pane_generation: $generation}
+  $browse_args = {session_id: "Connection handle", location: "Remote location", pane_generation: "Client counter or null"}
+  $browse_keys = ["session_id", "location", "pane_generation"]
+  $answer = {request_id: $request, challenge_id: $text, decision: {enum: ["accept", "refuse"]}}
+  $answer_args = merge($request_arg, {challenge_id: "Active question handle", decision: "Accept or refuse"})
+  $entries = object({source: {oneOf: [$local, $remote]}, destination: {oneOf: [$local, $remote]}}, ["source", "destination"])
+  $rows = [
+    row("providers", "Registered providers", "query", {}, [], {}),
+    row("sites.list", "Saved sites", "query", $page, ["cursor", "limit"], $page_args),
+    row("sites.add", "Add site", "intent", merge($site, {request_id: $request}), concat(["request_id"], keys($site)), merge($site_args, $request_arg)),
+    row("sites.edit", "Edit site", "intent", merge($site_guard, {changes: merge(object($site, []), {minProperties: 1})}), ["request_id", "site_id", "if_rev", "changes"], merge($site_guard_args, {changes: "Non-empty set of changed fields"})),
+    row("sites.remove", "Remove site", "intent", $site_guard, ["request_id", "site_id", "if_rev"], $site_guard_args),
+    row("connect", "Connect", "intent", merge($site_guard, {pane_generation: $generation}), ["request_id", "site_id", "if_rev", "pane_generation"], merge($site_guard_args, {pane_generation: "Client counter or null"})),
+    row("disconnect", "Disconnect", "intent", {request_id: $request, session_id: $text}, ["request_id", "session_id"], merge($request_arg, {session_id: "Connection handle"})),
+    row("list", "List folder", "query", merge($browse, $page), concat($browse_keys, ["cursor", "limit"]), merge($browse_args, $page_args), $defs),
+    row("stat", "File details", "query", $browse, $browse_keys, $browse_args, $defs),
+    row("mkdir", "Create folder", "intent", merge($browse, {request_id: $request}), concat($browse_keys, ["request_id"]), merge($browse_args, $request_arg), $defs),
+    row("rename", "Rename", "intent", {request_id: $request, session_id: $text, from: $location, to: $location, pane_generation: $generation}, ["request_id", "session_id", "from", "to", "pane_generation"], merge($request_arg, {session_id: "Connection handle", from: "Current location", to: "New location", pane_generation: "Client counter or null"}), $defs),
+    row("delete", "Delete one entry", "intent", merge($browse, {request_id: $request}), concat($browse_keys, ["request_id"]), merge($browse_args, $request_arg), $defs),
+    row("op.get", "Operation status", "query", {op_id: $text}, ["op_id"], {op_id: "Operation ticket"}),
+    row("queue.list", "Transfer queue", "query", merge($page, {item_id: $text}), ["cursor", "limit"], merge($page_args, {"item_id?": "One queue item or tombstone"})),
+    row("queue.add", "Queue transfer", "intent", {request_id: $request, kind: {enum: ["copy", "move"]}, entries: {type: "array", maxItems: 500, items: $entries}}, ["request_id", "kind", "entries"], merge($request_arg, {kind: "Copy or move", entries: "Source and destination pairs"})),
+    row("challenge.get", "Read active question", "query", {op_id: $text}, ["op_id"], {op_id: "Waiting operation ticket"}),
+    row("trust.answer", "Answer trust question", "intent", $answer, ["request_id", "challenge_id", "decision"], $answer_args),
+    row("trust.replace", "Replace certificate pin", "intent", merge($answer, $site_guard), ["request_id", "site_id", "if_rev", "challenge_id", "decision"], merge($answer_args, $site_guard_args)),
+    row("overwrite.answer", "Answer overwrite question", "intent", $answer, ["request_id", "challenge_id", "decision"], $answer_args)
+  ]
+  $item = {request_id: $request, item_id: $text, if_attempt: $positive}
+  $item_keys = ["request_id", "item_id", "if_attempt"]
+  $item_args = merge($request_arg, {item_id: "Queue item handle", if_attempt: "Expected attempt number"})
+  for $entry in [["pause", "Pause transfer"], ["resume", "Resume transfer"], ["cancel", "Cancel transfer"], ["retry", "Retry transfer"], ["remove", "Remove transfer"], ["delete-partial", "Delete partial file"]]
+    push($rows, row("queue." .. $entry[0], $entry[1], "intent", $item, $item_keys, $item_args))
+  end
+  push($rows, row("queue.resolve", "Resolve uncertain publication", "intent", merge($item, {decision: {enum: ["keep", "recheck"]}}), concat($item_keys, ["decision"]), merge($item_args, {decision: "Keep files or recheck evidence"})))
+  $history = row("history", "Operation history", "query", {after_seq: {type: "integer", minimum: 0}, since_utc: $nullable_string, until_utc: $nullable_string, limit: {type: "integer", minimum: 1, maximum: 1000}}, [], {"after_seq?": "Exclusive persistent sequence", "since_utc?": "Earliest UTC timestamp", "until_utc?": "Latest UTC timestamp", "limit?": "Maximum rows, default 100"})
+  $history.command = "remote.history"
+  $history.args_path = []
+  push($rows, $history)
+  return $rows
+end
+
+fn schema_type($value, $kind)
+  if $kind == "object" then return type($value) == "map" end
+  if $kind == "array" then return type($value) == "list" end
+  if $kind == "integer" then return type($value) == "number" and floor($value) == $value end
+  if $kind == "null" then return $value == nil end
+  return type($value) == $kind
+end
+
+fn matches_args($value, $spec, $defs)
+  if $spec["$" .. "ref"] != nil then return matches_args($value, $defs.location, $defs) end
+  if $spec.oneOf != nil then
+    return len(filter($spec.oneOf, fn($variant) = matches_args($value, $variant, $defs))) == 1
+  end
+  if $spec.const != nil then return deep_eq($value, $spec.const) end
+  if $spec.enum != nil then return any($spec.enum, fn($option) = deep_eq($option, $value)) end
+  if type($spec.type) == "list" then
+    if not any($spec.type, fn($kind) = schema_type($value, $kind)) then return false end
+  elif not schema_type($value, $spec.type) then
+    return false
+  end
+  if type($value) == "map" then
+    $names = keys($value)
+    if $spec.minProperties != nil and len($names) < $spec.minProperties then return false end
+    if not all($spec.required, fn($key) = contains($names, $key)) then return false end
+    return all($names, fn($key) = $spec.properties[$key] != nil and matches_args($value[$key], $spec.properties[$key], $defs))
+  end
+  if type($value) == "list" then
+    if $spec.maxItems != nil and len($value) > $spec.maxItems then return false end
+    return all($value, fn($item) = matches_args($item, $spec.items, $defs))
+  end
+  if type($value) == "number" then
+    return ($spec.minimum == nil or $value >= $spec.minimum) and ($spec.maximum == nil or $value <= $spec.maximum)
+  end
+  if $spec.format == "uuid" then
+    return re_match($value, '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$')
+  end
+  return true
+end
