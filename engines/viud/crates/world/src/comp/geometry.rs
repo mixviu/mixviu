@@ -103,13 +103,15 @@ pub fn place_as(
                 },
             );
             finish_interactive(comp, sid);
-            let floating = restore_floating_area(comp, space, window, floating);
+            // Already mapped whole inside `area`: the rule has nothing to add.
+            let floating = restore_floating_area(comp, space, window, floating, Some(area));
             comp.float_geometries.insert(
                 sid,
                 FloatGeometry {
                     location: floating.loc,
                     size: floating.size,
                     output: to.to_owned(),
+                    usable: Some(area),
                 },
             );
             comp.set_placement(sid, window, Placement::Floating);
@@ -456,7 +458,10 @@ pub(super) fn frame_output(
     stable_output(space, frame)
 }
 
-fn target(
+/// The output a window's floating place belongs to, and that output's usable
+/// area figured fresh. Shared with the fullscreen record, which is taken on
+/// the same place.
+pub(crate) fn target(
     comp: &CompState,
     space: &Space<Window>,
     id: SurfaceId,
@@ -578,12 +583,15 @@ fn transition(
         // A window initially mapped maximised may never have had a floating
         // buffer. Leave the geometry absent so drag-away uses the default.
         if size.w > 0 && size.h > 0 {
+            // The record takes over whatever a covered title bar waits for.
+            let usable = restore_bounds(comp, id, &output, area);
             comp.save_float_geometry(
                 id,
                 FloatGeometry {
                     location,
                     size,
                     output,
+                    usable: Some(usable),
                 },
             );
         }
@@ -594,10 +602,11 @@ fn transition(
         // Floating changes where that exit must land, without moving it now.
         if restoring_float
             && let Some(mut restore) = window.fullscreen()
-            && let Some(area) = saved_floating_area(comp, space, id, window)
+            && let Some((area, usable)) = floating_area(comp, space, id, window)
         {
             restore.restore_loc = area.loc;
             restore.restore_size = area.size;
+            restore.usable = usable;
             window.set_fullscreen(Some(restore));
         }
         return GeometryChange::default();
@@ -611,7 +620,7 @@ fn transition(
             shell::send(window);
             return GeometryChange::default();
         }
-        floating_area(comp, space, id, window)
+        floating_area(comp, space, id, window).map(|(area, _)| area)
     } else {
         placement_area(comp, space, id, window)
     };
@@ -636,14 +645,16 @@ fn transition(
     }
 }
 
+/// The floating place a constrained or fullscreen window comes back to, with
+/// the usable bounds that place was measured against.
 fn floating_area(
     comp: &CompState,
     space: &Space<Window>,
     id: SurfaceId,
     window: &Window,
-) -> Option<Rectangle<i32, Logical>> {
-    let area = saved_floating_area(comp, space, id, window)?;
-    Some(restore_floating_area(comp, space, window, area))
+) -> Option<(Rectangle<i32, Logical>, Option<Rectangle<i32, Logical>>)> {
+    let (area, old) = saved_floating_area(comp, space, id, window)?;
+    Some((restore_floating_area(comp, space, window, area, old), old))
 }
 
 fn saved_floating_area(
@@ -651,12 +662,13 @@ fn saved_floating_area(
     space: &Space<Window>,
     id: SurfaceId,
     window: &Window,
-) -> Option<Rectangle<i32, Logical>> {
+) -> Option<(Rectangle<i32, Logical>, Option<Rectangle<i32, Logical>>)> {
     comp.float_geometry(id)
-        .map(|saved| Rectangle::new(saved.location, saved.size))
+        .map(|saved| (Rectangle::new(saved.location, saved.size), saved.usable))
         .or_else(|| {
-            target(comp, space, id, window)
-                .map(|(_, area)| decor::window::content_area(window, default_float(area)))
+            target(comp, space, id, window).map(|(_, area)| {
+                (decor::window::content_area(window, default_float(area)), Some(area))
+            })
         })
 }
 
@@ -965,16 +977,62 @@ fn clamp_floating_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, L
     clamp_size((size.w, size.h), size_hints(window)).into()
 }
 
+/// The floating place `area` comes back to: its size within the client's
+/// hints, a title bar that grew back in reach, and, when `old` is the usable
+/// bounds the record was taken in, the docked-bar rule against the area as it
+/// is now, each axis by itself.
 pub(crate) fn restore_floating_area(
     comp: &CompState,
     space: &Space<Window>,
     window: &Window,
     mut area: Rectangle<i32, Logical>,
+    old: Option<Rectangle<i32, Logical>>,
 ) -> Rectangle<i32, Logical> {
     let previous = area.size;
     area.size = clamp_floating_size(window, previous);
     keep_grown_titlebar_usable(comp, space, window, &mut area, previous);
+    if let Some(old) = old
+        && let Some((_, today)) = usable_around(comp, space, area)
+        && old != today
+    {
+        area.loc = keep_titlebar_within(window, area, old, today);
+    }
     area
+}
+
+/// The usable bounds a restore record of `id` is taken in on `output`: what
+/// its title bar still waits for after a bar covered it while the window
+/// could not move, else `today`. The record takes the wait over, so the scan
+/// stops carrying it.
+pub(crate) fn restore_bounds(
+    comp: &mut CompState,
+    id: SurfaceId,
+    output: &str,
+    today: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    comp.deferred_titlebars
+        .remove(&id)
+        .filter(|(name, _)| name.as_str() == output)
+        .map_or(today, |(_, bounds)| bounds)
+}
+
+/// The output a floating box is on, and its usable area figured fresh: never
+/// the map a pass refreshes, since an exit may run between passes.
+fn usable_around(
+    comp: &CompState,
+    space: &Space<Window>,
+    bbox: Rectangle<i32, Logical>,
+) -> Option<(String, Rectangle<i32, Logical>)> {
+    let output = stable_output(space, bbox)?;
+    let reserved = comp
+        .reserved
+        .get(&output.name())
+        .copied()
+        .unwrap_or_default();
+    Some((
+        output.name(),
+        usable_area(&output, *space.output_geometry(&output)?, reserved),
+    ))
 }
 
 #[derive(Default)]
@@ -1052,15 +1110,8 @@ fn keep_grown_titlebar_usable(
     if area.size.w <= previous.w && area.size.h <= previous.h {
         return;
     }
-    if let Some(output) = stable_output(space, Rectangle::new(area.loc, previous))
-        && let Some(bounds) = space.output_geometry(&output)
-    {
-        let reserved = comp
-            .reserved
-            .get(&output.name())
-            .copied()
-            .unwrap_or_default();
-        area.loc = keep_titlebar_usable(window, *area, usable_area(&output, bounds, reserved));
+    if let Some((_, bounds)) = usable_around(comp, space, Rectangle::new(area.loc, previous)) {
+        area.loc = keep_titlebar_usable(window, *area, bounds);
     }
 }
 
@@ -1092,7 +1143,9 @@ fn refresh_floating_titles(
             continue;
         }
         if comp.placement(id).constrained() || fullscreen_owns(window) {
-            // It may float again before it returns: keep what it waits for.
+            // A record the compositor made took the wait over
+            // (`restore_bounds`); one made without bounds keeps it here
+            // until the window floats again.
             if let Some(waiting) = comp.deferred_titlebars.get(&id) {
                 deferred.insert(id, waiting.clone());
             }
@@ -1117,15 +1170,7 @@ fn refresh_floating_titles(
         if old == new {
             continue;
         }
-        // Preserve an intentional overhang independently on each axis.
-        let before = keep_titlebar_usable(window, area, old);
-        let mut to = keep_titlebar_usable(window, area, new);
-        if before.x != area.loc.x {
-            to.x = area.loc.x;
-        }
-        if before.y != area.loc.y {
-            to.y = area.loc.y;
-        }
+        let to = keep_titlebar_within(window, area, old, new);
         if to != area.loc {
             if blocked(id) {
                 deferred.insert(id, (name, old));
@@ -1143,18 +1188,63 @@ fn refresh_floating_titles(
     moved
 }
 
-fn keep_titlebar_usable(
+/// Where `area` moves so its title bar stays in reach after the usable area
+/// went from `old` to `new`: the one rule, for a bar that docks under a
+/// floating window and for a window restored from a record.
+fn keep_titlebar_within(
     window: &Window,
     area: Rectangle<i32, Logical>,
-    usable: Rectangle<i32, Logical>,
+    old: Rectangle<i32, Logical>,
+    new: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
-    let (left, top, right) = decor::window::placement_extents(window).map_or((0, 0, 0), |e| {
+    titlebar_within(titlebar_extents(window), area, old, new)
+}
+
+/// The rule, each axis by itself: a title bar inside `old` goes inside `new`;
+/// one that already hung over an edge of `old` on purpose stays as it was.
+/// `extents` is the chrome's `(left, top, right)`; without chrome the title
+/// bar is the window's top row.
+fn titlebar_within(
+    extents: (i32, i32, i32),
+    area: Rectangle<i32, Logical>,
+    old: Rectangle<i32, Logical>,
+    new: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let before = titlebar_place(extents, area, old);
+    let mut to = titlebar_place(extents, area, new);
+    if before.x != area.loc.x {
+        to.x = area.loc.x;
+    }
+    if before.y != area.loc.y {
+        to.y = area.loc.y;
+    }
+    to
+}
+
+fn titlebar_extents(window: &Window) -> (i32, i32, i32) {
+    decor::window::placement_extents(window).map_or((0, 0, 0), |e| {
         (
             e.left.ceil() as i32,
             e.top.ceil() as i32,
             e.right.ceil() as i32,
         )
-    });
+    })
+}
+
+fn keep_titlebar_usable(
+    window: &Window,
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    titlebar_place(titlebar_extents(window), area, usable)
+}
+
+/// The content origin that puts the window's title bar inside `usable`.
+fn titlebar_place(
+    (left, top, right): (i32, i32, i32),
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
     let at = (f64::from(area.loc.x - left), f64::from(area.loc.y - top));
     let titlebar = (area.size.w.saturating_add(left + right), top.max(1)).into();
     let (x, y) = super::usable::inside_area(usable, at, titlebar);
@@ -1290,10 +1380,14 @@ fn apply_grab_step(
                 return changed || before.is_some();
             }
             let saved = if drag.placement == Placement::Floating {
-                drag.start_output.map(|output| FloatGeometry {
-                    location: start.loc,
-                    size: start.size,
-                    output,
+                drag.start_output.map(|output| {
+                    let today = comp.usable.get(&output).copied().unwrap_or_default();
+                    FloatGeometry {
+                        location: start.loc,
+                        size: start.size,
+                        usable: Some(restore_bounds(comp, grab.id, &output, today)),
+                        output,
+                    }
                 })
             } else {
                 drag.float_geometry
@@ -1533,5 +1627,49 @@ mod tests {
             let bbox = Rectangle::new((x, 125).into(), (40, 40).into());
             assert_eq!(stable_output(&space, bbox).unwrap().name(), expected);
         }
+    }
+
+    fn area(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_title_bar_inside_the_old_area_moves_into_the_new_one() {
+        let pinned = area(0, 0, 1000, 1000);
+        let docked = area(0, 40, 1000, 960);
+        assert_eq!(titlebar_within((0, 0, 0), area(300, 4, 700, 420), pinned, docked), (300, 40).into());
+        // Only the axis the bar covers: a window well below it stays.
+        assert_eq!(titlebar_within((0, 0, 0), area(300, 500, 700, 420), pinned, docked), (300, 500).into());
+        // Nothing changed: nothing moves, however far the window hangs out.
+        assert_eq!(titlebar_within((0, 0, 0), area(300, 4, 700, 420), pinned, pinned), (300, 4).into());
+    }
+
+    #[test]
+    fn an_intentional_overhang_stays_on_its_own_axis() {
+        let pinned = area(0, 0, 1000, 1000);
+        let docked = area(0, 40, 1000, 960);
+        // Over the left edge on purpose: x stays, y clears the bar.
+        assert_eq!(titlebar_within((0, 0, 0), area(-80, 4, 340, 200), pinned, docked), (-80, 40).into());
+        // Over the top edge on purpose: y stays.
+        assert_eq!(titlebar_within((0, 0, 0), area(100, -8, 340, 200), pinned, docked), (100, -8).into());
+        // A left bar instead: the window over the top edge keeps y, x clears it.
+        let left = area(40, 0, 960, 1000);
+        assert_eq!(titlebar_within((0, 0, 0), area(100, -8, 340, 200), pinned, left), (100, -8).into());
+        assert_eq!(titlebar_within((0, 0, 0), area(4, 100, 340, 200), pinned, left), (40, 100).into());
+    }
+
+    #[test]
+    fn a_title_bar_with_chrome_is_measured_above_the_content() {
+        let pinned = area(0, 0, 1000, 1000);
+        let docked = area(0, 40, 1000, 960);
+        // 30 of title bar above the content: the content lands 70 down.
+        assert_eq!(titlebar_within((1, 30, 1), area(300, 34, 600, 420), pinned, docked), (300, 70).into());
+        // The content at y=4 has its whole title bar above the screen: an
+        // overhang on purpose, so the top axis stays.
+        assert_eq!(titlebar_within((1, 30, 1), area(300, 4, 600, 420), pinned, docked), (300, 4).into());
+        // The chrome is outside the content, so the content origin is inset.
+        assert_eq!(titlebar_place((1, 30, 1), area(300, 4, 600, 420), pinned), (300, 30).into());
+        // A window wider than the area opens at the area's edge.
+        assert_eq!(titlebar_place((0, 0, 0), area(300, 4, 2000, 420), docked), (0, 40).into());
     }
 }

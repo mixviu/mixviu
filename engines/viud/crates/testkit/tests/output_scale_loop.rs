@@ -338,6 +338,7 @@ fn docked_bar_spares_other_outputs_fullscreen_and_pointer_grabs() {
         full.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (100, 100).into(),
             restore_size: (340, 200).into(),
+            usable: None,
         }));
         let grabbed = desk.window((100, 4), (340, 200));
         let free = desk.window((600, 4), (340, 200));
@@ -410,6 +411,7 @@ fn fullscreen_while_minimised(returns_fullscreen: bool) {
     window.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (500, 4).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     desk.reserve("top", 44);
     if !returns_fullscreen {
@@ -789,6 +791,7 @@ fn monitor_loss_smaller_mode_at_same_origin() {
     full.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (3400, 240).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     std::mem::swap(
         &mut desk.lp.inner.comp.registry,
@@ -988,6 +991,7 @@ fn monitor_loss_makes_fullscreen_restore_reachable() {
     window.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (4040, 120).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     std::mem::swap(
         &mut desk.lp.inner.comp.registry,
@@ -1227,6 +1231,7 @@ fn a_fullscreen_window_covers_the_new_size_and_leaves_to_a_reachable_place() {
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (3400, 100).into(),
             restore_size: (340, 200).into(),
+            usable: None,
         }));
         desk.scale(&[("left", percent)]);
         assert_eq!(desk.at(&window), (0, 0));
@@ -1620,6 +1625,7 @@ fn windows_placed_at_the_i32_limits_settle_within_reach() {
     full.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (i32::MAX - 50, i32::MIN + 50).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
 
     assert!(desk.scale(&[("left", 175)]).0);

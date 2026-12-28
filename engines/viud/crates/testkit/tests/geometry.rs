@@ -149,7 +149,7 @@ fn popup_configures_use_the_window_work_area_and_layer_output() {
             let host = &mut h.wire.inner;
             assert!(
                 world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-                    &host.comp,
+                    &mut host.comp,
                     &mut host.space.state,
                     &window,
                     true,
@@ -607,6 +607,7 @@ fn fullscreen_holds_geometry_until_exit_commit_then_uses_latest_work_area() {
     window.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (0, 0).into(),
         restore_size: (1920, 1080).into(),
+        usable: None,
     }));
     bottom(&mut h, 40);
     assert!(
@@ -1842,7 +1843,7 @@ fn fullscreen_roundtrip_keeps_tiled_and_maximised_placement_and_recomputes_its_a
         {
             let host = &mut h.wire.inner;
             assert!(fullscreen_set_in_space(
-                &host.comp,
+                &mut host.comp,
                 &mut host.space.state,
                 &window,
                 true,
@@ -1861,7 +1862,7 @@ fn fullscreen_roundtrip_keeps_tiled_and_maximised_placement_and_recomputes_its_a
         {
             let host = &mut h.wire.inner;
             assert!(fullscreen_set_in_space(
-                &host.comp,
+                &mut host.comp,
                 &mut host.space.state,
                 &window,
                 false,
@@ -1912,7 +1913,7 @@ fn fullscreen_exit_reinstates_the_chrome_inset_before_the_exit_ack() {
     {
         let host = &mut h.wire.inner;
         fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             &window,
             true,
@@ -1931,7 +1932,7 @@ fn fullscreen_exit_reinstates_the_chrome_inset_before_the_exit_ack() {
     {
         let host = &mut h.wire.inner;
         fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             &window,
             false,
@@ -1954,7 +1955,7 @@ fn fullscreen(h: &mut Harness, window: &Window, enabled: bool) {
     let host = &mut h.wire.inner;
     assert!(
         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             window,
             enabled,

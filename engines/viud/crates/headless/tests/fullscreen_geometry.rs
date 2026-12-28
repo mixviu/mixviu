@@ -20,7 +20,7 @@ fn unavailable_output_never_sets_fullscreen_or_replaces_the_restore_rectangle() 
     // geometry. The former floating fallback makes these assertions fail.
     for _ in 0..2 {
         assert!(!fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             &window,
             true,
@@ -34,7 +34,7 @@ fn unavailable_output_never_sets_fullscreen_or_replaces_the_restore_rectangle() 
         assert_eq!(slot::expected_size(&window), original_size);
     }
     assert!(fullscreen_set_in_space(
-        &host.comp,
+        &mut host.comp,
         &mut host.space.state,
         &window,
         true,
@@ -50,7 +50,7 @@ fn unavailable_output_never_sets_fullscreen_or_replaces_the_restore_rectangle() 
     );
     assert_eq!(slot::expected_size(&window), Some((1536, 864).into()));
     assert!(!fullscreen_set_in_space(
-        &host.comp,
+        &mut host.comp,
         &mut host.space.state,
         &window,
         true,
@@ -58,7 +58,7 @@ fn unavailable_output_never_sets_fullscreen_or_replaces_the_restore_rectangle() 
         false
     ));
     assert!(fullscreen_set_in_space(
-        &host.comp,
+        &mut host.comp,
         &mut host.space.state,
         &window,
         false,
@@ -142,7 +142,7 @@ fn activated_fullscreen_in_another_world_has_no_cover_authority() {
     let window = h.wire.inner.space.state.elements().next().unwrap().clone();
     let host = &mut h.wire.inner;
     fullscreen_set_in_space(
-        &host.comp,
+        &mut host.comp,
         &mut host.space.state,
         &window,
         true,
@@ -158,7 +158,7 @@ fn activated_fullscreen_in_another_world_has_no_cover_authority() {
     let surface = protocols::window::ident::surface(&window).unwrap();
     protocols::window::ident::set_keyboard_focused(&surface, true);
     fullscreen_set_in_space(
-        &host.comp,
+        &mut host.comp,
         &mut host.space.state,
         &window,
         true,
