@@ -181,6 +181,8 @@ impl Home {
             };
             let home = home.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                hold_once("rearm");
                 home.record_answer(&node, "maild.peer.hello", &answer);
                 for route in routes {
                     home.signal(route, None);

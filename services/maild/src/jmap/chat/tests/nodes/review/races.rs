@@ -99,3 +99,24 @@ async fn size_refusal_cannot_cancel_a_delayed_original() -> Result<()> {
     assert_eq!(discarded, "mayHaveArrived");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn removal_during_reconnect_releases_an_expired_timer() -> Result<()> {
+    let (mut a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.mail.stop();
+    fs::write(a.root.join("rearm"), "")?;
+    a.send("a", &say(&id, "parked")).await?;
+    // The probe has failed and cleared its timer but has not rearmed it.
+    let timer = held(&a, "rearm").await?;
+    fs::write(a.root.join("watch-identity"), "")?;
+    a.broker().await?;
+    let watch = held(&a, "watch-identity").await?;
+    a.neighbours(json!([])).await?;
+    fs::remove_file(timer)?;
+    fs::remove_file(watch)?;
+    until(async || Ok(a.lines("a", &id).await?[1]["state"] == "failed")).await?;
+    assert_eq!(a.lines("a", &id).await?[1]["reason"]["code"], "removed");
+    Ok(())
+}
