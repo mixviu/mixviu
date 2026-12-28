@@ -4,7 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 pub mod calendar;
-mod chat;
+pub(crate) mod chat;
 pub mod contact;
 pub mod contact_card;
 pub mod email;

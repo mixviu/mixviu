@@ -1674,6 +1674,7 @@ pub struct SqliteMailStore {
     delivery_results: Option<String>,
     pub(crate) max_message_size: usize,
     push: Arc<std::sync::RwLock<Option<crate::jmap::StateChannels>>>,
+    pub(crate) groups: Arc<crate::jmap::chat::Queues>,
     files: Arc<arc_swap::ArcSwapOption<crate::files::Files>>,
 }
 
@@ -1820,7 +1821,7 @@ impl SqliteMailStore {
     // Upload expiry reaps only the fresh staging items created by create_blob_ref.
     // Chat filing allocates its own item, and persistent blob aliases have no TTL.
     // Junk/Trash retention uses this wrapper because it can change chat visibility.
-    fn with_mail_tx<R>(
+    pub(crate) fn with_mail_tx<R>(
         &self,
         account: AccountId,
         delivery: bool,
@@ -1940,6 +1941,7 @@ impl SqliteMailStore {
             delivery_results: None,
             max_message_size: 25 * 1024 * 1024,
             push: Arc::default(),
+            groups: Arc::default(),
             files: Arc::default(),
         }
     }
@@ -1957,6 +1959,7 @@ impl SqliteMailStore {
             delivery_results: Some(results),
             max_message_size: self.max_message_size,
             push: Arc::clone(&self.push),
+            groups: self.groups.clone(),
             files: Arc::clone(&self.files),
         }
     }
