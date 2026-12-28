@@ -1201,7 +1201,9 @@ fn keep_titlebar_within(
 }
 
 /// The rule, each axis by itself: a title bar inside `old` goes inside `new`;
-/// one that already hung over an edge of `old` on purpose stays as it was.
+/// one that already hung over an edge of `old` on purpose stays as it was,
+/// but only while some of it still shows: when the bar hides the last of it,
+/// the window moves until all of it does.
 /// `extents` is the chrome's `(left, top, right)`; without chrome the title
 /// bar is the window's top row.
 fn titlebar_within(
@@ -1210,15 +1212,39 @@ fn titlebar_within(
     old: Rectangle<i32, Logical>,
     new: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
+    let (left, top, right) = extents;
     let before = titlebar_place(extents, area, old);
     let mut to = titlebar_place(extents, area, new);
-    if before.x != area.loc.x {
+    let bar = (
+        (
+            area.loc.x.saturating_sub(left),
+            area.size.w.saturating_add(left + right),
+        ),
+        (area.loc.y.saturating_sub(top), top.max(1)),
+    );
+    if before.x != area.loc.x
+        && keep_overhang(bar.0, (old.loc.x, old.size.w), (new.loc.x, new.size.w))
+    {
         to.x = area.loc.x;
     }
-    if before.y != area.loc.y {
+    if before.y != area.loc.y
+        && keep_overhang(bar.1, (old.loc.y, old.size.h), (new.loc.y, new.size.h))
+    {
         to.y = area.loc.y;
     }
     to
+}
+
+/// An overhang stays while some of the title bar `bar` still shows in the new
+/// area, or the bar was not what hid it: none showed in the old one either.
+fn keep_overhang(bar: (i32, i32), old: (i32, i32), new: (i32, i32)) -> bool {
+    shows(bar, new) || !shows(bar, old)
+}
+
+/// Whether the strip from `at`, `extent` long, shows inside `low..low+room`.
+fn shows((at, extent): (i32, i32), (low, room): (i32, i32)) -> bool {
+    let wide = i64::from;
+    (wide(at) + wide(extent)).min(wide(low) + wide(room)) > wide(at).max(wide(low))
 }
 
 fn titlebar_extents(window: &Window) -> (i32, i32, i32) {
@@ -1656,6 +1682,22 @@ mod tests {
         let left = area(40, 0, 960, 1000);
         assert_eq!(titlebar_within((0, 0, 0), area(100, -8, 340, 200), pinned, left), (100, -8).into());
         assert_eq!(titlebar_within((0, 0, 0), area(4, 100, 340, 200), pinned, left), (40, 100).into());
+    }
+
+    #[test]
+    fn an_overhang_the_bar_hides_entirely_is_given_up() {
+        let pinned = area(0, 0, 1000, 1000);
+        // 30 of title bar; the frame hangs 8 over the top, and 22 show.
+        let over = area(300, 22, 600, 420);
+        // A 20 bar leaves 2 showing: the overhang stays.
+        assert_eq!(titlebar_within((1, 30, 1), over, pinned, area(0, 20, 1000, 980)), (300, 22).into());
+        // A 40 bar hides the last of it: the window moves until all of it shows.
+        assert_eq!(titlebar_within((1, 30, 1), over, pinned, area(0, 40, 1000, 960)), (300, 70).into());
+        // The top row of a window without chrome, 8 over the edge, never showed:
+        // not the bar's doing, so it stays.
+        assert_eq!(titlebar_within((0, 0, 0), area(300, -8, 600, 420), pinned, area(0, 40, 1000, 960)), (300, -8).into());
+        // Over the left edge, with the title bar below the bar: x stays, y is already clear.
+        assert_eq!(titlebar_within((1, 30, 1), area(-80, 100, 600, 420), pinned, area(0, 40, 1000, 960)), (-80, 100).into());
     }
 
     #[test]
