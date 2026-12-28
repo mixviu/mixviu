@@ -40,6 +40,16 @@ pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
         .max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
 }
 
+/// The metrics of a sidebar list: a place or a page on each row.
+pub fn sidebar_metrics(ui: &Ui) -> Metrics {
+    let metrics = metrics(ui);
+    Metrics {
+        pad: metrics.pad + design::collection::SIDEBAR_SPACE,
+        gap: metrics.gap + design::collection::SIDEBAR_SPACE,
+        ..metrics
+    }
+}
+
 pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
     let palette = Chrome::of(ui.ctx()).palette;
     if selected {

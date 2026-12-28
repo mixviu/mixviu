@@ -53,7 +53,7 @@ pub fn draw(
         } else {
             toolkit::panel::section_label(ui, label);
         }
-        let metrics = collection::metrics(ui);
+        let metrics = collection::sidebar_metrics(ui);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -66,7 +66,10 @@ pub fn draw(
                             let selected = row["selected"] == true;
                             let label = row["cells"][0].as_str().unwrap();
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), collection::height(ui, metrics)),
+                                vec2(
+                                    ui.available_width(),
+                                    collection::height(ui, collection::metrics(ui)),
+                                ),
                                 Sense::click(),
                             );
                             response.widget_info(|| {

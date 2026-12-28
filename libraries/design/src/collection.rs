@@ -46,6 +46,10 @@ pub const COMFORTABLE: Metrics = Metrics {
 pub const ROW_RADIUS: f32 = 6.0;
 pub const ROW_INSET: f32 = 4.0;
 
+/// What a sidebar list adds to `pad` and to `gap`: its icons sit well inside
+/// the selected row's shape, with a clear space before the label.
+pub const SIDEBAR_SPACE: f32 = 4.0;
+
 // Filled disclosure triangle, measured in fractions of the icon slot.
 // Adapted from craft-libs crates/ui-widgets/src/controls/disclosure.rs @60f7753d93f0093503759d4dd3900073106fa601
 // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
