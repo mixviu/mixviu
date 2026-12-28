@@ -182,18 +182,25 @@ end
 fn emails($raw)
   return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),bcc:(.bcc|addresses),replyTo:(.replyTo|addresses),messageId:(.messageId // null),date:(.sentAt // .date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
 end
-fn list($e,$s,$a)
+fn list_query($s,$a)
   $filter={}
   if $a.mailbox!=nil then $filter.inMailbox=$a.mailbox end
   if $a.query!=nil and $a.query!="" then $filter.text=$a.query end
   $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
-  $q=call($e,$s,"Email/query",{filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true})
-  if type($q.ids)!="list" or len($q.ids)>$limit or len(unique($q.ids))!=len($q.ids) then raise("SERVER","Invalid query identities") end
-  if len($q.ids)==0 then return {emails:[],total:$q.total ?? 0,offset:$offset} end
-  $get=call($e,$s,"Email/get",{ids:$q.ids})
+  return {filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true}
+end
+fn list_emails($e,$s,$ids)
+  if len($ids)==0 then return [] end
+  $get=call($e,$s,"Email/get",{ids:$ids})
   $by={};for $m in $get.list $by[$m.id]=$m end
-  if not deep_eq(sort(keys($by)),sort($q.ids)) then raise("SERVER","Query/get identities changed") end
-  return {emails:emails(map($q.ids,fn($id)=$by[$id])),total:$q.total ?? len($q.ids),offset:$offset}
+  if not deep_eq(sort(keys($by)),sort($ids)) then raise("SERVER","Query/get identities changed") end
+  return emails(map($ids,fn($id)=$by[$id]))
+end
+fn list($e,$s,$a)
+  $query=list_query($s,$a)
+  $q=call($e,$s,"Email/query",$query)
+  if type($q.ids)!="list" or len($q.ids)>$query.limit or len(unique($q.ids))!=len($q.ids) then raise("SERVER","Invalid query identities") end
+  return {emails:list_emails($e,$s,$q.ids),total:$q.total ?? len($q.ids),offset:$query.position}
 end
 fn get($e,$s,$id)
   if type($id)!="string" or $id=="" then raise("INVALID_ARGUMENT","An email id is required") end

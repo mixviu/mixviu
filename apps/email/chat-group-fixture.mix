@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$cap="https://mixviu.ai/jmap/chat"
+$session={account:"server",using:[],raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
+$session.raw.capabilities[$cap]={version:1}
+$session.raw.accounts.server.accountCapabilities[$cap]={maySend:true,groupMembers:6}
+$me={id:"mine",name:"Me",email:"me@example.com",me:true,available:true}
+$ann={id:"a",name:"Ann",email:"a@example.com",me:false,available:true}
+$bob=merge($ann,{id:"b",name:"Bob",email:"b@example.com"})
+$group={id:"g",kind:"group",topic:"Lunch",peer:{email:nil,name:nil,available:true},members:[$me,$ann,$bob],
+  parentId:nil,left:false,muted:false,archived:false,starred:false,unread:0,lastSeq:4,newestSeq:4,lines:4}
+$theirs={id:"e",lineId:"line",seq:1,state:"delivered",at:"2026-12-28T01:00:00Z",text:"Yes",mine:false,
+  from:{name:"Ann",email:"a@example.com"}}
+$mine=merge($theirs,{mine:true,from:$me,lineId:"my-line",seq:2,id:"e2",state:"waiting",
+  copies:{of:2,delivered:1,missing:[{email:$bob.email,state:"waiting"}]}})
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn page_of($lines)
+  return {chatId:"g",lines:$lines,more:false,lastSeq:4}
+end
