@@ -863,8 +863,10 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     call(&bus, "osd.hide", json!({"id":"badge-cover"}));
     wait(&mut pattern, Duration::from_millis(100));
 
-    // Real renderer oracle: overflowing text in a tiny card must never escape
-    // its declared bounds (the compositor badge is outside this comparison).
+    // Real renderer oracle: a tiny card keeps its width and grows down to its
+    // margin from the bottom of the output. Text that still overflows must
+    // never escape that box (the compositor badge is outside this comparison).
+    let grown = [100, 100, 32, height - 200];
     call(
         &bus,
         "osd.show",
@@ -872,15 +874,16 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     );
     wait(&mut pattern, Duration::from_millis(150));
     let (_, _, clipped) = frame_when(&bus, &process, &mut pattern, "osd-clipped", |w, _, p| {
-        bounds(&before, p, w, [100, 100, 32, 24]).is_some()
+        bounds(&before, p, w, grown).is_some()
     });
-    assert!(
-        bounds(&before, &clipped, width, [100, 100, 32, 24]).is_some(),
-        "tiny card must positively draw"
+    assert_eq!(
+        bounds(&before, &clipped, width, grown),
+        Some([100, 100, 132, height - 100]),
+        "tiny card must fill its width and grow to the far margin"
     );
     for y in 20..height {
         for x in 0..width {
-            if !(100..132).contains(&x) || !(100..124).contains(&y) {
+            if !(100..132).contains(&x) || !(100..height - 100).contains(&y) {
                 assert_eq!(
                     rgb(&clipped, width, x, y),
                     rgb(&before, width, x, y),

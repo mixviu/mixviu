@@ -186,6 +186,26 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+pub(crate) fn row_width<'a>(ui: &egui::Ui, labels: impl Iterator<Item = &'a str>) -> f32 {
+    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+    let font = toolkit::chrome::Chrome::menu_font(ui.style());
+    labels
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.into(), font.clone(), chrome.palette.text)
+                .size()
+                .x
+                + 2.0 * chrome.metrics.menu_title_padding.x
+        })
+        .sum()
+}
+
+pub(crate) fn row_fits<'a>(ui: &egui::Ui, labels: impl Iterator<Item = &'a str>) -> bool {
+    // Egui snaps the row's rectangle, and the mark before it, to this step,
+    // so a row given exactly its measured width can come out a little short.
+    row_width(ui, labels) <= ui.available_width() + 2.0 * egui::emath::GUI_ROUNDING
+}
+
 pub fn draw(ui: &mut egui::Ui, value: &Value, compact: bool, mark: Option<&str>) -> egui::Response {
     let mut ids = vec![];
     let menus: Vec<Menu> = value
@@ -241,7 +261,7 @@ pub fn draw(ui: &mut egui::Ui, value: &Value, compact: bool, mark: Option<&str>)
                     search.as_ref(),
                     egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::Vec2::ZERO),
                 )
-            } else if compact {
+            } else if compact || !row_fits(ui, menus.iter().map(|menu| menu.title.as_str())) {
                 let strings = toolkit::Strings::new("");
                 let label = toolkit::action::label_text(&strings, "window-menu");
                 let response = ui.add(

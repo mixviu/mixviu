@@ -21,8 +21,8 @@ target is always built from the current tree. This option neither downloads
 nor installs tools.
 
 The inventory comes from libtest, including support modules: every unignored
-test, plus ignored tests matching `review_`, `placement_` or
-`moved_window_clip`. Private re-exec helpers and opt-in benchmarks stay out.
+test, plus ignored tests matching `review_`, `placement_`,
+`moved_window_clip` or `window_menu`. Private re-exec helpers and opt-in benchmarks stay out.
 Fixtures run by exact name, one at a time within a shard. Every result names
 the fixture, shard, exit status and elapsed milliseconds; a failure does not
 hide the remaining fixture results. Missing render hardware fails the lane.

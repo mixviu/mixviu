@@ -67,6 +67,9 @@ pub(crate) fn reserved_owner(name: &str) -> Option<&str> {
 /// publish side is reserved. Record/audit topics retain their stricter grant
 /// rules through [`reserved_owner`].
 pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
+    if matches!(name, "secret.changed" | "secret.prompt.done") {
+        return Some("secret");
+    }
     // Furniture consumes compositor authority, not authored widget events.
     // Reserve every such stream and attest its publisher just like props and
     // pointer events. The imported production helper is shared by the real
@@ -374,6 +377,20 @@ mod tests {
     #[test]
     fn detects_audit_topic() {
         assert_eq!(reserved_owner("maild.props.audit"), Some("maild"));
+    }
+
+    #[test]
+    fn secret_events_are_public_but_owner_published() {
+        for topic in [
+            "secret.props.changed",
+            "secret.changed",
+            "secret.prompt.done",
+        ] {
+            assert_eq!(publisher_owner(topic), Some("secret"));
+            assert!(may_subscribe(topic));
+            assert!(may_publish(topic, "secret"));
+            assert!(!may_publish(topic, "other"));
+        }
     }
 
     #[test]

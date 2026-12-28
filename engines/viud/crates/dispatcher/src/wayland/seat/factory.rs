@@ -173,6 +173,7 @@ where
         agent_corner_engaged: false,
         human_surface_input: Vec::new(),
         human_input_dispatch: false,
+        alt_chord_told: false,
         agent_constraint_deferred: false,
         agent_unlock_restoration_location: None,
         agent_clients,

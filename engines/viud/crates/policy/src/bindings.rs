@@ -28,6 +28,7 @@ pub mod keysym {
     pub const PAGE_DOWN: u32 = 0xff56;
     pub const BACKSPACE: u32 = 0xff08;
     pub const TAB: u32 = 0xff09;
+    pub const SPACE: u32 = 0x0020;
     pub const ESCAPE: u32 = 0xff1b;
     pub const BRACKETLEFT: u32 = 0x005b;
     pub const BRACKETRIGHT: u32 = 0x005d;
@@ -193,6 +194,7 @@ pub enum BindingAction {
     ToggleMaximizeFocused,
     MinimizeFocused,
     RestoreFocused,
+    ToggleWindowMenu,
     /// `xdg_toplevel.close` (or the X11 close) to the focused window.
     RequestCloseFocused,
     /// Restore the most recently minimised live toplevel.
@@ -300,6 +302,7 @@ impl BindingAction {
             Self::ToggleMaximizeFocused => "ToggleMaximizeFocused",
             Self::MinimizeFocused => "MinimizeFocused",
             Self::RestoreFocused => "RestoreFocused",
+            Self::ToggleWindowMenu => "ToggleWindowMenu",
             Self::RequestCloseFocused => "RequestCloseFocused",
             Self::RestoreMostRecentlyMinimized => "RestoreMostRecentlyMinimized",
             Self::WorkspaceJump(_) => "WorkspaceJump",
@@ -441,6 +444,16 @@ const fn cycle_window(reverse: bool) -> Binding {
         "Tab",
         required,
         BindingAction::CycleWindow { reverse },
+    )
+}
+
+const fn window_menu() -> Binding {
+    binding(
+        "window-menu",
+        keysym::SPACE,
+        "Space",
+        ModifierSet::NONE.with_alt(),
+        BindingAction::ToggleWindowMenu,
     )
 }
 
@@ -609,6 +622,7 @@ impl BindingTable {
             restore_minimized(),
             cycle_window(false),
             cycle_window(true),
+            window_menu(),
             binding(
                 "exit-nested-compositor",
                 keysym::ESCAPE,
@@ -654,7 +668,7 @@ impl BindingTable {
             })
             .collect();
         bindings.push(restore_minimized());
-        bindings.extend([cycle_window(false), cycle_window(true)]);
+        bindings.extend([cycle_window(false), cycle_window(true), window_menu()]);
         bindings.push(stop_agent_binding());
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);
@@ -701,6 +715,7 @@ pub struct BindingState {
     profile: BindingProfile,
     intercepted: HashSet<u32>,
     bus_key_pressed: Option<u32>,
+    menu_key_pressed: Option<u32>,
 }
 
 impl BindingState {
@@ -709,10 +724,15 @@ impl BindingState {
         self.intercepted.contains(&keycode)
     }
 
+    pub fn menu_took(&self, keycode: u32) -> bool {
+        self.menu_key_pressed == Some(keycode) && self.is_intercepted(keycode)
+    }
+
     /// Clear release ownership at an explicit synthetic input boundary.
     pub fn reset_holds(&mut self) {
         self.intercepted.clear();
         self.bus_key_pressed = None;
+        self.menu_key_pressed = None;
     }
 
     pub fn for_profile(profile: BindingProfile, enabled: bool) -> Self {
@@ -738,6 +758,7 @@ impl BindingState {
             profile,
             intercepted: HashSet::new(),
             bus_key_pressed: None,
+            menu_key_pressed: None,
         }
     }
 
@@ -819,6 +840,31 @@ impl BindingState {
         self.decide(keycode, pressed, keysym, modifiers, true)
     }
 
+    /// Whether this press is the window menu's own chord.
+    pub fn is_window_menu(&self, keysym: Option<u32>, modifiers: &Modifiers) -> bool {
+        keysym
+            .and_then(|sym| self.table.find(sym, modifiers, self.enabled))
+            .is_some_and(|binding| binding.action == BindingAction::ToggleWindowMenu)
+    }
+
+    /// A key went up. True if this table took its press.
+    pub fn release(&mut self, keycode: u32) -> bool {
+        if self.menu_key_pressed == Some(keycode) {
+            self.menu_key_pressed = None;
+        }
+        if self.bus_key_pressed == Some(keycode) {
+            self.bus_key_pressed = None;
+        }
+        self.intercepted.remove(&keycode)
+    }
+
+    /// The menu's synchronous admission failed. Release ownership back to the client.
+    /// `menu_key_pressed` stays: it keeps a repeat of this same press from
+    /// opening a menu if the reason for the refusal goes away meanwhile.
+    pub fn decline_menu_press(&mut self, keycode: u32) {
+        self.intercepted.remove(&keycode);
+    }
+
     fn decide(
         &mut self,
         keycode: u32,
@@ -828,10 +874,7 @@ impl BindingState {
         locked: bool,
     ) -> KeyDisposition {
         if !pressed {
-            if self.bus_key_pressed == Some(keycode) {
-                self.bus_key_pressed = None;
-            }
-            return if self.intercepted.remove(&keycode) {
+            return if self.release(keycode) {
                 KeyDisposition::SwallowRelease
             } else {
                 KeyDisposition::Forward
@@ -839,6 +882,13 @@ impl BindingState {
         }
         if self.bus_key_pressed == Some(keycode) {
             return KeyDisposition::SwallowRelease;
+        }
+        if self.menu_key_pressed == Some(keycode) {
+            return if self.intercepted.contains(&keycode) {
+                KeyDisposition::SwallowRelease
+            } else {
+                KeyDisposition::Forward
+            };
         }
         let Some(keysym) = keysym else {
             return KeyDisposition::Forward;
@@ -852,6 +902,9 @@ impl BindingState {
         }
         if matches!(action, BindingAction::SendBusKey | BindingAction::StopAgent) {
             self.bus_key_pressed = Some(keycode);
+        }
+        if action == BindingAction::ToggleWindowMenu {
+            self.menu_key_pressed = Some(keycode);
         }
         self.intercepted.insert(keycode);
         KeyDisposition::Act(action)

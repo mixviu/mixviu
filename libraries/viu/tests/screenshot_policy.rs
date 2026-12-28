@@ -66,3 +66,85 @@ fn screenshot_mix_controller_mounts_and_keeps_read_surfaces_available() {
     runtime.event("screenshot.theme".into(), json!({})).unwrap();
     assert_eq!(next(&runtime, &rx).reply.unwrap().body["mode"], "light");
 }
+
+/// The command line viud uses for Print Screen starts a capture on viud's own
+/// compositor, and an open window never captures for another one.
+#[test]
+fn screenshot_command_line_starts_a_capture() {
+    // The app keeps and prunes captures under its state folder: use a temporary one.
+    if std::env::var_os("SCREENSHOT_LAUNCH_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "screenshot_command_line_starts_a_capture",
+                    "--nocapture"
+                ])
+                .env("SCREENSHOT_LAUNCH_CHILD", "1")
+                .env("MIX_APP_HOME", home.path())
+                .env("MIX_SCREENSHOTS_DIR", home.path().join("saved"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/screenshot");
+    let load = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        viu::launch::load(&root, &args).unwrap()
+    };
+    let print = load(&["--comp", "comp-test", "--capture", "screen"]);
+    assert_eq!(print.launch["comp"], "comp-test");
+    assert_eq!(print.manifest.service, "screenshot-comp-test");
+    assert_eq!(
+        print.launch["activation"],
+        json!([{"command":"screenshot.take","body":{"mode":"screen","comp":"comp-test"}}])
+    );
+    assert_eq!(
+        load(&["--comp", "comp", "--capture", "screen"])
+            .manifest
+            .service,
+        "screenshot"
+    );
+    let own = load(&["--", "comp-test", "/tmp/saved", "/tmp/raw"]);
+    assert_eq!(own.manifest.service, "screenshot-comp-test");
+    assert_eq!(
+        own.launch["args"].as_array().unwrap()[2..],
+        ["comp-test", "/tmp/saved", "/tmp/raw"]
+    );
+
+    // The capture's job has no Bus here, and the app is never given its result.
+    let mut jobs = viu::jobs::Jobs::new(1, Arc::new(|| {}));
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        9,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        Some(jobs.backend(None)),
+    );
+    runtime.load(print.program).unwrap();
+    // Starting a job waits for its host, for at most five seconds.
+    let loaded = loop {
+        jobs.poll();
+        if rx.recv_timeout(Duration::from_millis(10)).is_ok() {
+            break runtime.try_completion().unwrap();
+        }
+    };
+    assert!(loaded.error.is_none(), "{:?}", loaded.error);
+    runtime.event("screenshot.info".into(), json!({})).unwrap();
+    let info = next(&runtime, &rx).reply.unwrap();
+    assert_eq!(info.body["comp"], "comp-test");
+    assert_eq!(info.body["job"], "capture");
+    runtime
+        .event(
+            "screenshot.take".into(),
+            json!({"mode":"screen","comp":"comp-other"}),
+        )
+        .unwrap();
+    let refused = next(&runtime, &rx).reply.unwrap();
+    assert_ne!(refused.rc, 0);
+    assert!(refused.body.to_string().contains("comp-other"));
+}

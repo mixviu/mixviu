@@ -255,6 +255,44 @@ fn workshop_mounts_gold_frame_and_routes_dialogs_without_bus_transport() {
 }
 
 #[test]
+fn a_click_on_the_service_tree_selects_and_folds_its_row() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/workshop");
+    let bundle = Bundle::load(&root, &[]).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime.load(bundle.program).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let done = runtime.try_completion().unwrap();
+    assert!(done.error.is_none(), "{:?}", done.error);
+    // What the tree sends for a click on the row, then on its triangle.
+    let mut click = |action: &str, value: serde_json::Value| {
+        let intent = json!({"id":"services-tree","action":action,"value":value});
+        runtime.event("workshop.intent".into(), intent).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{action}: {:?}", done.error);
+        assert_eq!(done.reply.unwrap().rc, 0, "{action}");
+        let model = done.model.expect("a click changes the window");
+        let rows = &model["tree"]["initial"]["rows"];
+        rows.as_array().expect("the tree has rows").clone()
+    };
+    let rows = click("select", json!({"key":"nodes"}));
+    assert_eq!(rows[0]["key"], "nodes");
+    assert_eq!(rows[0]["selected"], true);
+    assert_eq!(rows[1]["key"], "nodes:mesh");
+    let rows = click("expand", json!({"key":"nodes","open":false}));
+    assert!(rows.iter().all(|row| row["key"] != "nodes:mesh"));
+    let rows = click("expand", json!({"key":"nodes","open":true}));
+    assert_eq!(rows[1]["key"], "nodes:mesh");
+}
+
+#[test]
 fn workshop_embedded_text_budget_retains_gold_sized_utf8_replies() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/workshop");
     let (tx, rx) = mpsc::channel();
