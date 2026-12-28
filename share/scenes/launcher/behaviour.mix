@@ -11,7 +11,7 @@ $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
-  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: ""}
+  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: []}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -140,7 +140,7 @@ fn model()
   elif $state.checking then "Checking for updates…"
   elif $state.note != "" then $state.note
   elif $state.result != "" then $state.result
-  else $state.unchecked end
+  else unchecked_text() end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
   return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
@@ -174,13 +174,21 @@ fn refresh()
   $state.entries = $got.value.entries
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
-  if len(checkable()) == 0 then $state.unchecked = "" end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
   return publish_view()
 end
 
 fn checkable()
   return map(filter($state.entries, fn($e) = $e.app != nil and $e.installed and not ($e.system ?? false)), fn($e) = $e.app)
+end
+
+-- What the last check missed, of the apps that are still installed.
+fn unchecked_text()
+  $apps = checkable()
+  $missed = filter($apps, fn($app) = contains($state.unchecked, $app))
+  if len($missed) == 0 then return "" end
+  if len($missed) == len($apps) then return "Could not check for updates" end
+  return "Could not check " .. len($missed) .. " of " .. len($apps) .. " apps for updates"
 end
 
 fn check_wanted()
@@ -200,9 +208,7 @@ fn check_updates()
   $state.checking = false
   -- Every app asked about needs a readable row; anything else retries soon.
   $missed = filter($payload.apps, fn($app) = $code != 0 or release_row($body, $app, "status") == nil or starts_with(release_row($body, $app, "status").status, "error:"))
-  $state.unchecked = if len($missed) == 0 then ""
-    elif len($missed) == len($payload.apps) then "Could not check for updates"
-    else "Could not check " .. len($missed) .. " of " .. len($payload.apps) .. " apps for updates" end
+  $state.unchecked = $missed
   $state.check_due = monotonic() + (len($missed) == 0 ? 21600 : 600)
   -- A list that got no answer while the check ran was no outage.
   if $code == 0 then $state.note = "" end
