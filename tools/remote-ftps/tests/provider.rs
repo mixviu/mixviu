@@ -282,6 +282,89 @@ fn protected_binary_rest_upload_and_tls_session_reuse() {
     session.close(&step()).unwrap();
 }
 
+fn drain_listing(session: &mut dyn Session) {
+    let mut listing = session.list(&path(b"/"), &step()).unwrap();
+    while listing.next_page(BUDGET, &step()).unwrap().more() {}
+}
+
+#[test]
+fn control_tickets_alone_support_many_data_connections() {
+    let fixture = Fixture::start(&["--control-tickets-only"], None);
+    let mut session = fixture.session();
+    drain_listing(&mut *session);
+    for name in [b"/first.part".as_slice(), b"/second.part"] {
+        let path = path(name);
+        let uploaded = session.write_temporary(&path, &mut &FILE[..], &step()).unwrap();
+        assert_eq!(uploaded.confirmed_size, FILE.len() as u64);
+        let mut bytes = Vec::new();
+        session.read(&path, ReadExtent::Full, &mut bytes, &step()).unwrap();
+        assert_eq!(bytes, FILE);
+    }
+    drain_listing(&mut *session);
+    assert_eq!(fixture.events().matches("DATA RESUMED\n").count(), 6);
+    assert_eq!(fixture.events().matches("CONNECTED\n").count(), 1);
+}
+
+#[test]
+fn tls13_only_server_asks_reviews_accepts_and_lists() {
+    let fixture = Fixture::start(&["--tls13-only"], None);
+    let credentials = Credentials::ordinary();
+    let provider = FtpsProvider::default();
+    let (check, pending) = waiting(fixture.connect(&provider, &credentials, None, &step()).unwrap());
+    assert!(check.acceptable() && check.names_match_host);
+    assert_eq!(fixture.events().matches("CONNECTED\n").count(), 2);
+    assert_eq!(credentials.calls(), 0);
+    assert!(!fixture.events().contains("USER"));
+    let review = provider.review(&ReviewRequest {
+        host: &fixture.endpoint.host, port: fixture.endpoint.port, pin: &check.identity,
+    }, &step()).unwrap();
+    assert_eq!(review, check);
+    assert_eq!(fixture.events().matches("CONNECTED\n").count(), 4);
+    assert_eq!(credentials.calls(), 0);
+    let mut session = pending.accept(&credentials, &step()).unwrap();
+    drain_listing(&mut *session);
+    assert_eq!(fixture.events().matches("CONNECTED\n").count(), 5);
+    assert_eq!(credentials.calls(), 1);
+}
+
+#[test]
+fn exhausted_tls13_tickets_report_protection_required_without_reconnecting() {
+    let fixture = Fixture::start(&["--tls13-only", "--control-tickets-only"], None);
+    let mut session = fixture.session();
+    drain_listing(&mut *session);
+    drain_listing(&mut *session);
+    assert_eq!(
+        session.read(&path(b"/file"), ReadExtent::Full, &mut Vec::new(), &step()),
+        Err(ProviderError::ProtectionRequired)
+    );
+    assert_eq!(fixture.events().matches("DATA RESUMED\n").count(), 2);
+    assert_eq!(fixture.events().matches("CONNECTED\n").count(), 2);
+    assert_eq!(
+        session.stat(&path(b"/file"), &step()),
+        Err(ProviderError::Disconnected)
+    );
+}
+
+#[test]
+fn protocol_version_falls_back_only_once_and_other_errors_never_retry() {
+    for (flag, error, attempts) in [
+        ("--reject-both-versions", ProviderError::ProtectionRequired, 2),
+        ("--invalid-signature", ProviderError::TrustInvalid, 1),
+        ("--cut-handshake", ProviderError::Disconnected, 1),
+    ] {
+        let fixture = Fixture::start(&[flag], None);
+        let credentials = Credentials::ordinary();
+        assert_eq!(
+            fixture.connect(&fixture.provider(), &credentials, None, &step()).err(),
+            Some(error),
+            "{flag}"
+        );
+        assert_eq!(fixture.events().matches("CONNECTED\n").count(), attempts, "{flag}");
+        assert_eq!(credentials.calls(), 0);
+        assert!(!fixture.events().contains("USER"));
+    }
+}
+
 #[test]
 fn wrong_name_challenges_credential_free_and_accept_reconnects() {
     let fixture = Fixture::start(&["--wrong-host-name"], None);

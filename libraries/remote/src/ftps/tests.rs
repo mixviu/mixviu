@@ -36,7 +36,14 @@ fn both_listing_formats_enforce_the_same_byte_limit() {
         let (mut server, _) = listener.accept().unwrap();
         let mut control = Control {
             input: Lines::new(Wire::new(client.try_clone().unwrap())),
-            tls: Tls::new("example.org", None, Arc::new(RootCertStore::empty()), false).unwrap(),
+            tls: Tls::new(
+                "example.org",
+                None,
+                Arc::new(RootCertStore::empty()),
+                false,
+                &rustls::version::TLS12,
+            )
+            .unwrap(),
             healthy: false,
         };
         let mut dir = Directory::new(Wire::new(client), machine);

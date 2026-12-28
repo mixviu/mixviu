@@ -39,3 +39,9 @@ Run `cargo test -p remote-ftps-fixture --test proftpd -- --nocapture` to see
 the result or the skip when the variable is unset.
 
 Up to eight system hostname lookups can outlive their callers because the OS resolver cannot be interrupted.
+
+The provider offers TLS 1.2 first for reusable data sessions. A control handshake
+that receives a protocol-version alert can retry once with TLS 1.3. With a
+TLS 1.3-only server that requires resumption and issues tickets only on the
+control connection, exhausting those tickets fails the transfer with
+`ProtectionRequired`. Data transfers never reconnect automatically.

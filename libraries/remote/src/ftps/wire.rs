@@ -12,7 +12,7 @@ use std::{
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustls::ClientConnection;
+use rustls::{AlertDescription, ClientConnection};
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::{ProviderError, Result, Step};
@@ -150,6 +150,26 @@ pub(super) struct Wire {
     tls_eof: bool,
 }
 
+pub(super) enum HandshakeError {
+    VersionAlert,
+    Provider(ProviderError),
+}
+
+impl From<ProviderError> for HandshakeError {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
+impl HandshakeError {
+    pub fn into_provider(self) -> ProviderError {
+        match self {
+            Self::VersionAlert => ProviderError::ProtectionRequired,
+            Self::Provider(error) => error,
+        }
+    }
+}
+
 impl Wire {
     pub fn new(tcp: TcpStream) -> Self {
         Self {
@@ -165,12 +185,16 @@ impl Wire {
             .map_err(|_| ProviderError::Disconnected)
     }
 
-    pub fn upgrade(&mut self, mut tls: ClientConnection, step: &Step<'_>) -> Result<()> {
+    pub fn upgrade(
+        &mut self,
+        mut tls: ClientConnection,
+        step: &Step<'_>,
+    ) -> std::result::Result<(), HandshakeError> {
         tls.set_buffer_limit(Some(64 * 1024));
         while tls.is_handshaking() {
             Self::flush(&self.tcp, &mut tls, step, &mut false)?;
             if tls.is_handshaking() && Self::receive(&self.tcp, &mut tls, step)? == 0 {
-                return Err(ProviderError::Disconnected);
+                return Err(ProviderError::Disconnected.into());
             }
         }
         Self::flush(&self.tcp, &mut tls, step, &mut false)?;
@@ -182,7 +206,11 @@ impl Wire {
         self.tls.as_deref().ok_or(ProviderError::ProtectionRequired)
     }
 
-    fn receive(tcp: &TcpStream, tls: &mut ClientConnection, step: &Step<'_>) -> Result<usize> {
+    fn receive(
+        tcp: &TcpStream,
+        tls: &mut ClientConnection,
+        step: &Step<'_>,
+    ) -> std::result::Result<usize, HandshakeError> {
         loop {
             tcp.set_read_timeout(Some(step.network_wait()?))
                 .map_err(|_| ProviderError::Io)?;
@@ -190,12 +218,16 @@ impl Wire {
             step.check()?;
             match result {
                 Ok(n) => {
-                    tls.process_new_packets()
-                        .map_err(|_| ProviderError::ProtectionRequired)?;
+                    tls.process_new_packets().map_err(|error| match error {
+                        rustls::Error::AlertReceived(AlertDescription::ProtocolVersion) => {
+                            HandshakeError::VersionAlert
+                        }
+                        _ => ProviderError::ProtectionRequired.into(),
+                    })?;
                     return Ok(n);
                 }
                 Err(ref error) if retry(error) => {}
-                Err(_) => return Err(ProviderError::Disconnected),
+                Err(_) => return Err(ProviderError::Disconnected.into()),
             }
         }
     }
@@ -234,7 +266,7 @@ impl Wire {
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         Self::flush(&self.tcp, tls, step, &mut false)?;
-                        Self::receive(&self.tcp, tls, step)?;
+                        Self::receive(&self.tcp, tls, step).map_err(HandshakeError::into_provider)?;
                     }
                     Err(_) => return Err(ProviderError::Io),
                 }
@@ -328,9 +360,13 @@ impl Lines {
         }
     }
 
-    pub fn upgrade(&mut self, tls: ClientConnection, step: &Step<'_>) -> Result<()> {
+    pub fn upgrade(
+        &mut self,
+        tls: ClientConnection,
+        step: &Step<'_>,
+    ) -> std::result::Result<(), HandshakeError> {
         if self.start != self.end {
-            return Err(ProviderError::Protocol);
+            return Err(ProviderError::Protocol.into());
         }
         self.wire.upgrade(tls, step)
     }

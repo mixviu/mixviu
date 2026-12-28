@@ -10,6 +10,16 @@ ProFTPD reads control commands through a Telnet line reader. The codec doubles o
 
 ## Client interop with ProFTPD
 
+ProFTPD 1.3.9g with OpenSSL 4.1.1 refused the third protected data connection
+when the client offered both TLS versions. The control handshake supplied two
+TLS 1.3 tickets. ProFTPD supplied no replacements on the data connections and
+rustls consumed each ticket once. The first upload then failed with
+`ProtectionRequired`. [ProFTPD TLS implementation](https://github.com/proftpd/proftpd/blob/master/contrib/mod_tls.c), [rustls ticket behaviour](https://docs.rs/rustls/0.23.49/rustls/server/struct.ServerConfig.html#structfield.send_tls13_tickets).
+
+The provider offers TLS 1.2 first, which can resume the same session repeatedly.
+It retries the control handshake once with TLS 1.3 only on a protocol-version
+alert. All data handshakes retain the version selected for that control session.
+
 PR 4a needs the opt-in client test in `tools/remote-ftps/tests/proftpd.rs` run
 against ProFTPD with its default data session reuse requirement. The coordinator
 provides the absolute binary path in `REMOTE_FTPS_PROFTPD`. With the variable

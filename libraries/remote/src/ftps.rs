@@ -27,7 +27,7 @@ use crate::{
 
 use certificate::Tls;
 use codec::{MAX_LINE, Reply, ReplyParser};
-use wire::{Lines, Wire};
+use wire::{HandshakeError, Lines, Wire};
 
 const DESCRIPTOR: Descriptor = Descriptor {
     scheme: "ftps",
@@ -89,7 +89,7 @@ impl Provider for FtpsProvider {
         };
         let credential = request.credential.ok_or(ProviderError::SecretMissing)?;
         let endpoint = request.endpoint;
-        let mut control = Control::open(
+        let (control, handshake) = Control::negotiate(
             &endpoint.host,
             endpoint.port,
             pin,
@@ -97,7 +97,7 @@ impl Provider for FtpsProvider {
             false,
             step,
         )?;
-        control.handshake(step)?;
+        handshake?;
         let check = control.tls.check()?;
         let identity = SessionIdentity {
             scheme: DESCRIPTOR.scheme,
@@ -108,12 +108,13 @@ impl Provider for FtpsProvider {
             trust: request.trust.cloned(),
         };
         if pin.is_none() && !check.trusted_without_pin() {
-            drop(control);
             let pending = Pending {
                 identity,
                 pin: check.identity.clone(),
                 roots: self.roots.clone(),
+                version: control.tls.version,
             };
+            drop(control);
             return Ok(ConnectOutcome::Waiting {
                 challenge: TrustChallenge::CertificatePin(Box::new(check)),
                 pending: Box::new(pending),
@@ -123,7 +124,7 @@ impl Provider for FtpsProvider {
     }
 
     fn review(&self, request: &ReviewRequest<'_>, step: &Step<'_>) -> Result<CertificateCheck> {
-        let mut control = Control::open(
+        let (control, handshake) = Control::negotiate(
             request.host,
             request.port,
             Some(request.pin),
@@ -131,7 +132,7 @@ impl Provider for FtpsProvider {
             true,
             step,
         )?;
-        match control.handshake(step) {
+        match handshake {
             Ok(()) => control.tls.check(),
             Err(ProviderError::TrustInvalid) if control.tls.rejection().is_some() => {
                 control.tls.check()
@@ -145,6 +146,7 @@ struct Pending {
     identity: SessionIdentity,
     pin: CertificateIdentity,
     roots: Arc<RootCertStore>,
+    version: &'static rustls::SupportedProtocolVersion,
 }
 
 impl PendingConnect for Pending {
@@ -155,15 +157,15 @@ impl PendingConnect for Pending {
     ) -> Result<Box<dyn Session>> {
         let mut identity = self.identity;
         let endpoint = &identity.endpoint;
-        let mut control = Control::open(
+        let tls = Tls::new(
             &endpoint.host,
-            endpoint.port,
             Some(&self.pin),
             self.roots,
             false,
-            step,
+            self.version,
         )?;
-        control.handshake(step)?;
+        let mut control = Control::open(&endpoint.host, endpoint.port, tls, step)?;
+        control.handshake(step).map_err(HandshakeError::into_provider)?;
         identity.trust = Some(TrustBinding::CertificatePin(self.pin));
         login(control, identity, credentials, step)
     }
@@ -265,18 +267,34 @@ struct Control {
 }
 
 impl Control {
-    fn open(
+    fn negotiate(
         host: &str,
         port: u16,
         pin: Option<&CertificateIdentity>,
         roots: Arc<RootCertStore>,
         review: bool,
         step: &Step<'_>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Result<()>)> {
+        let attempt = |version| -> Result<_> {
+            let tls = Tls::new(host, pin, roots.clone(), review, version)?;
+            let mut control = Self::open(host, port, tls, step)?;
+            let handshake = control.handshake(step);
+            Ok((control, handshake))
+        };
+        let (control, handshake) = attempt(&rustls::version::TLS12)?;
+        let (control, handshake) = if matches!(handshake, Err(HandshakeError::VersionAlert)) {
+            drop(control);
+            attempt(&rustls::version::TLS13)?
+        } else {
+            (control, handshake)
+        };
+        Ok((control, handshake.map_err(HandshakeError::into_provider)))
+    }
+
+    fn open(host: &str, port: u16, tls: Tls, step: &Step<'_>) -> Result<Self> {
         if port == 0 {
             return Err(ProviderError::Argument);
         }
-        let tls = Tls::new(host, pin, roots, review)?;
         let tcp = wire::connect_host(host, port, step)?;
         let mut control = Self {
             input: Lines::new(Wire::new(tcp)),
@@ -296,11 +314,11 @@ impl Control {
         Ok(control)
     }
 
-    fn handshake(&mut self, step: &Step<'_>) -> Result<()> {
+    fn handshake(&mut self, step: &Step<'_>) -> std::result::Result<(), HandshakeError> {
         let conn = self.tls.connection()?;
         self.input
             .upgrade(conn, step)
-            .map_err(|error| self.tls.rejection().unwrap_or(error))
+            .map_err(|error| self.tls.rejection().map_or(error, HandshakeError::from))
     }
 
     fn reply(&mut self, step: &Step<'_>) -> Result<Reply> {
@@ -420,7 +438,7 @@ impl Control {
         self.healthy = false;
         let conn = self.tls.connection()?;
         wire.upgrade(conn, step).map_err(|error| {
-            self.tls.rejection().unwrap_or(match error {
+            self.tls.rejection().unwrap_or(match error.into_provider() {
                 ProviderError::Disconnected => ProviderError::ProtectionRequired,
                 other => other,
             })

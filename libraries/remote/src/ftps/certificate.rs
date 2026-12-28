@@ -207,6 +207,7 @@ pub(super) struct Tls {
     config: Arc<ClientConfig>,
     verifier: Arc<Verifier>,
     name: ServerName<'static>,
+    pub version: &'static rustls::SupportedProtocolVersion,
 }
 
 impl Tls {
@@ -215,6 +216,7 @@ impl Tls {
         pin: Option<&CertificateIdentity>,
         roots: Arc<RootCertStore>,
         review: bool,
+        version: &'static rustls::SupportedProtocolVersion,
     ) -> Result<Self> {
         let name = ServerName::try_from(host.to_owned()).map_err(|_| ProviderError::Argument)?;
         #[expect(deprecated, reason = "Use the workspace's admitted ring provider")]
@@ -227,7 +229,7 @@ impl Tls {
             observation: Mutex::default(),
         });
         let config = ClientConfig::builder_with_provider(crypto)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[version])
             .map_err(|_| ProviderError::ProtectionRequired)?
             .dangerous()
             .with_custom_certificate_verifier(verifier.clone())
@@ -238,6 +240,7 @@ impl Tls {
             config: Arc::new(config),
             verifier,
             name,
+            version,
         })
     }
 

@@ -228,7 +228,15 @@ fn explicit_ftps_against_proftpd() {
         "REMOTE_FTPS_PROFTPD must name an existing absolute program path"
     );
     let work = tempfile::tempdir().unwrap();
-    let data = work.path().join("data");
+    let result = std::panic::catch_unwind(|| exercise(&program, work.path()));
+    if let Err(panic) = result {
+        eprintln!("ProFTPD TLS log:\n{}", fs::read_to_string(work.path().join("tls.log")).unwrap_or_default());
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn exercise(program: &Path, work: &Path) {
+    let data = work.join("data");
     fs::create_dir(&data).unwrap();
     fs::create_dir(data.join("directory")).unwrap();
     let odd_names = [b"with space".as_slice(), b"non-ascii-\xe9", b"iac-\xff"];
@@ -236,8 +244,8 @@ fn explicit_ftps_against_proftpd() {
         fs::write(data.join(std::ffi::OsStr::from_bytes(name)), CONTENT).unwrap();
     }
     fs::write(data.join("file"), ORIGINAL).unwrap();
-    let config = server_config(&program, work.path(), &data);
-    let (_child, port) = start(&program, work.path(), &config);
+    let config = server_config(program, work, &data);
+    let (_child, port) = start(program, work, &config);
     let endpoint = Endpoint {
         host: "127.0.0.1".to_owned(),
         port,
@@ -321,20 +329,23 @@ fn explicit_ftps_against_proftpd() {
     );
 
     let staged = path("upload.part");
-    let mut upload = CONTENT;
-    let completed = session
-        .write_temporary(&staged, &mut upload, &step())
-        .unwrap();
-    assert_eq!(completed.confirmed_size, CONTENT.len() as u64);
+    let second = path("second.part");
+    for destination in [&staged, &second] {
+        let mut upload = CONTENT;
+        let completed = session.write_temporary(destination, &mut upload, &step()).unwrap();
+        assert_eq!(completed.confirmed_size, CONTENT.len() as u64);
+    }
     for (extent, expected) in [
         (ReadExtent::Full, CONTENT),
         (ReadExtent::OffsetToEof(4), &CONTENT[4..]),
+        (ReadExtent::OffsetToEof(7), &CONTENT[7..]),
     ] {
         let mut bytes = Vec::new();
         let completed = session.read(&staged, extent, &mut bytes, &step()).unwrap();
         assert_eq!(completed.bytes, expected.len() as u64);
         assert_eq!(bytes, expected);
     }
+    assert_eq!(session.delete(&second, &step()), Ok(DeleteOutcome::Deleted));
     assert_eq!(
         session.rename(&staged, &path("file"), RenameMode::Plain, &step()),
         Ok(RenameOutcome::Refused)

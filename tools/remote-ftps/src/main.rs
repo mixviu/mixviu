@@ -46,6 +46,7 @@ struct Faults {
     reuse_required: bool,
     stall_greeting: bool,
     stall_handshake: bool,
+    cut_handshake: bool,
     echo_pass: bool,
     opaque_stat: bool,
     hide_list_dot: bool,
@@ -399,6 +400,9 @@ impl Session {
             self.reply("234 Begin TLS negotiation")?;
         }
         self.fixture.mark("AUTH ACCEPTED")?;
+        if self.fixture.faults.cut_handshake {
+            return Err(invalid("control handshake intentionally cut"));
+        }
         if self.fixture.faults.stall_handshake {
             thread::sleep(IO_LIMIT);
             return Err(invalid("handshake intentionally stalled"));
@@ -862,6 +866,9 @@ fn main() -> io::Result<()> {
     let mut changed_control = false;
     let mut no_reuse = false;
     let mut bad_handshake = None;
+    let mut tls13_only = false;
+    let mut reject_both_versions = false;
+    let mut control_tickets_only = false;
     for option in args {
         match option.as_str() {
             "--no-mlsd" => faults.no_mlsd = true,
@@ -882,6 +889,7 @@ fn main() -> io::Result<()> {
             "--upload-250" => faults.upload_250 = true,
             "--stall-greeting" => faults.stall_greeting = true,
             "--stall-handshake" => faults.stall_handshake = true,
+            "--cut-handshake" => faults.cut_handshake = true,
             "--echo-pass" => faults.echo_pass = true,
             "--opaque-stat" => faults.opaque_stat = true,
             "--hide-list-dot" => faults.hide_list_dot = true,
@@ -890,6 +898,12 @@ fn main() -> io::Result<()> {
             "--stall-data-handshake" => faults.stall_data_handshake = true,
             "--bad-handshake-tls12" => bad_handshake = Some(&rustls::version::TLS12),
             "--bad-handshake-tls13" => bad_handshake = Some(&rustls::version::TLS13),
+            "--tls13-only" => tls13_only = true,
+            "--reject-both-versions" => reject_both_versions = true,
+            "--control-tickets-only" => {
+                control_tickets_only = true;
+                faults.reuse_required = true;
+            }
             _ if option.starts_with("--refuse=") => faults.refuse = Some(option[9..].to_owned()),
             _ if option.starts_with("--lost=") => faults.lost_reply = Some(option[7..].to_owned()),
             _ if option.starts_with("--status=") => {
@@ -904,9 +918,13 @@ fn main() -> io::Result<()> {
             _ => return Err(invalid("unknown fixture option")),
         }
     }
-    let tls = tls_config(&work, certificate, bad_handshake, false)?;
+    let version =
+        bad_handshake.or((tls13_only || reject_both_versions).then_some(&rustls::version::TLS13));
+    let tls = tls_config(&work, certificate, version, false)?;
     let alternate = if changed_control {
         Some(tls_config(&work, "changed", None, false)?)
+    } else if reject_both_versions {
+        Some(tls_config(&work, certificate, Some(&rustls::version::TLS12), false)?)
     } else if let Some(version) = bad_handshake {
         Some(tls_config(&work, certificate, Some(version), true)?)
     } else {
@@ -916,6 +934,10 @@ fn main() -> io::Result<()> {
         tls_config(&work, "changed", None, false)?
     } else if no_reuse {
         tls_config(&work, certificate, None, false)?
+    } else if control_tickets_only {
+        let mut data = (*tls).clone();
+        data.send_tls13_tickets = 0;
+        Arc::new(data)
     } else {
         tls.clone()
     };
@@ -937,10 +959,17 @@ fn main() -> io::Result<()> {
     ready_tmp.push(".tmp");
     fs::write(&ready_tmp, listener.local_addr()?.port().to_string())?;
     fs::rename(ready_tmp, ready)?;
+    // The TLS 1.3 signature fixture allows one valid probe, after the
+    // initial TLS 1.2 attempt has received a version alert.
+    let switch_after = if bad_handshake.is_some_and(|version| std::ptr::eq(version, &rustls::version::TLS13)) {
+        2
+    } else {
+        1
+    };
     for (index, connection) in listener.incoming().enumerate() {
         let tcp = connection?;
         let fixture = fixture.clone();
-        let tls = if index > 0 {
+        let tls = if index >= switch_after {
             alternate.as_ref().unwrap_or(&fixture.tls)
         } else {
             &fixture.tls
