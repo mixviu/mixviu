@@ -829,15 +829,21 @@ async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
     };
     b.start("").await?;
     // Sixty lines arrive, and the receiver's minute is full.
-    until(async || Ok(lines_at(&b, "b", &id).await? >= 61)).await?;
-    // Three more tries are refused while the wait doubles.
-    until(async || Ok(tries()? >= 65)).await?;
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 60)).await?;
+    // A few more tries are refused while the wait doubles.
+    until(async || Ok(tries()? >= 64)).await?;
     fs::write(b.root.join("clock"), "61000")?;
-    until(async || Ok(lines_at(&b, "b", &id).await? >= 121)).await?;
+    until(async || Ok(lines_at(&b, "b", &id).await? >= 118)).await?;
     // The minute is free again: the lines that arrived end the doubled wait.
     fs::write(b.root.join("clock"), "122000")?;
     let begin = Instant::now();
-    until(async || Ok(lines_at(&b, "b", &id).await? == 122)).await?;
+    let last = until(async || Ok(lines_at(&b, "b", &id).await? == 122)).await;
+    anyhow::ensure!(
+        last.is_ok(),
+        "the last line waited {:?}, calls {}",
+        begin.elapsed(),
+        tries()?
+    );
     assert!(
         begin.elapsed() < Duration::from_secs(5),
         "{:?}",

@@ -242,7 +242,10 @@ async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
         if chats["list"].as_array().unwrap().len() == 1 {
             break;
         }
-        anyhow::ensure!(Instant::now() < until, "the other line waited for the held one");
+        anyhow::ensure!(
+            Instant::now() < until,
+            "the other line waited for the held one"
+        );
         sleep(Duration::from_millis(50)).await;
     }
     b.start("").await?;

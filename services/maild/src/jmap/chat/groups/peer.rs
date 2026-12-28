@@ -146,9 +146,8 @@ impl Session {
     async fn identity(&self) -> Option<&Identity> {
         #[cfg(test)]
         if self.identity.get().is_none()
-            && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
-                std::path::Path::new(&root).join("identity-slow").exists()
-            })
+            && std::env::var_os("MAILD_TEST_ROOT")
+                .is_some_and(|root| std::path::Path::new(&root).join("identity-slow").exists())
         {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
