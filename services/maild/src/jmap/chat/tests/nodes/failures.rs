@@ -257,6 +257,39 @@ async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn an_answer_that_arrived_is_recorded_while_the_setting_is_unreadable() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    // A line is under way at beta when the setting can't be read.
+    b.start("peer-before-file").await?;
+    let held = json!({"id":id,"lineId":Uuid::new_v4(),"text":"under way"});
+    let (result, paused) = tokio::join!(a.send("a", &held), b.paused("peer-before-file"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    a.neighbours(json!(["beta"])).await?;
+    // Beta goes before the line is filed, so the call really failed.
+    b.start("").await?;
+    let end = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let status = a.nodes().await?;
+        if status["awaySince"].is_number() {
+            break status;
+        }
+        anyhow::ensure!(Instant::now() < end, "the failed call was not recorded: {status}");
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status["reason"], "away");
+    fs::remove_file(fault)?;
+    a.neighbours(json!(["beta"])).await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn a_panic_in_one_filing_stops_no_later_line() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
