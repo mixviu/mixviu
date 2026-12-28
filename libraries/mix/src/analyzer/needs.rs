@@ -1124,6 +1124,9 @@ impl Collector {
         for class in info.contract.required_caps {
             self.effect(*class, name);
         }
+        for class in crate::provide::also_uses(name) {
+            self.effect(class, name);
+        }
         for cond in info.contract.cond_caps {
             match self.option_engaged(name, args, cond.option) {
                 Some(true) => self.effect(cond.capability, name),

@@ -351,6 +351,8 @@ How a class is counted:
   modules or 16 MiB that one run reads.
 - **An option counts where the builtin reads it**: `http_get($u, {ca_file: $p})`
   adds `fs-read`, and the same key in the body of an `http_post` does not.
+- **A call inside a `provide` block counts as the real one**, faked or not. Only
+  tests hold such a block.
 - **A handler's body is its own line.** Registering it costs nothing.
   `task_start("cmd", …)` starts the handlers of that name, so it reaches what
   they touch. It is always `unknown` as well: another file of the program may

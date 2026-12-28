@@ -675,14 +675,20 @@ async fn an_error_of_the_bodys_own_stays_and_mentions_the_refusal() {
 #[tokio::test]
 async fn a_caught_call_the_fake_cannot_take_fails_the_block() {
     // Only a host extension has no contract to check the fake against first.
-    let mut host = Host::new();
-    host.eval.register("ask_host", sync_ext(|_| Ok(Value::Nil)));
-    let (code, msg) = refusal_of(
-        &mut host,
-        "provide {ask_host: fn($q) = 1}\n try\n ask_host(1, 2)\n catch $e\n end\nend",
-    )
-    .await;
-    assert_eq!(code, "PROVIDE_ARITY", "{msg}");
+    for (fake, call, says) in [
+        ("fn($q)", "ask_host(1, 2)", "takes at most 1"),
+        ("fn($q, $how)", "ask_host(1)", "takes at least 2"),
+    ] {
+        let mut host = Host::new();
+        host.eval.register("ask_host", sync_ext(|_| Ok(Value::Nil)));
+        let (code, msg) = refusal_of(
+            &mut host,
+            &format!("provide {{ask_host: {fake} = 1}}\n try\n {call}\n catch $e\n end\nend"),
+        )
+        .await;
+        assert_eq!(code, "PROVIDE_ARITY", "{msg}");
+        assert!(msg.contains(says), "{msg}");
+    }
 }
 
 #[tokio::test]
@@ -1097,7 +1103,7 @@ async fn the_file_is_the_one_that_holds_the_block() {
 }
 
 #[tokio::test]
-async fn a_handler_is_judged_by_the_entry_script() {
+async fn a_handler_is_judged_by_the_file_that_defines_it() {
     let dir = tempdir("handler");
     for (name, is_test) in [("watch.mix", false), ("watch-test.mix", true)] {
         let file = dir.join(name);
@@ -1112,6 +1118,25 @@ async fn a_handler_is_judged_by_the_entry_script() {
         host.eval.dispatch_event(event("test.msg")).await.unwrap();
         let (out, err) = (host.out.to_string_lossy(), host.err.to_string_lossy());
         assert_eq!(out, if is_test { "42\n" } else { "" }, "{name}: {err}");
+        assert_eq!(err.contains("provide is for tests"), !is_test, "{err}");
+    }
+    // Not by the script that was started.
+    for (lib, entry, is_test) in [
+        ("lib.mix", "run-test.mix", false),
+        ("lib-test.mix", "run.mix", true),
+    ] {
+        let (lib, entry) = (dir.join(lib), dir.join(entry));
+        std::fs::write(&lib, format!("on test.msg\n{BLOCK}\nend\n")).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        let mut host = Host::new();
+        host.eval.set_entry_script(entry.to_str().unwrap());
+        host.eval.set_file(entry.to_str().unwrap());
+        host.run(&format!("include \"{}\"", lib.display()))
+            .await
+            .unwrap();
+        host.eval.dispatch_event(event("test.msg")).await.unwrap();
+        let (out, err) = (host.out.to_string_lossy(), host.err.to_string_lossy());
+        assert_eq!(out, if is_test { "42\n" } else { "" }, "{err}");
         assert_eq!(err.contains("provide is for tests"), !is_test, "{err}");
     }
     // With no script at all (`mix -c`, stdin), a handler may use it.

@@ -223,8 +223,17 @@ fn an_included_file_is_a_read_and_unknown() {
 fn a_remote_body_is_not_this_host() {
     assert_eq!(
         body("return ssh_mix($p, 'write_file(\"/tmp/x\", \"y\")')"),
-        "network"
+        "network process"
     );
+}
+
+/// The same list closes them in a `provide` block.
+#[test]
+fn a_builtin_that_does_more_than_its_class_says_counts_for_both() {
+    check(&[
+        ("return ssh_exec($p, [$q])", "network process"),
+        ("return stdin_copy($p)", "fs-write env"),
+    ]);
 }
 
 // ── options that add a class ─────────────────────────────────────────

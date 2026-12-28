@@ -123,6 +123,8 @@ local list changes the copy, and the list outside stays empty.
 - `require` works inside the block for a module that is already loaded. A
   first load is refused, because the module would keep what it worked out from
   the fakes. Require it before the block. `include` follows the same rule.
+- `source` runs inside the block, and what it sets there from the fakes stays
+  set. Source a settings file before the block.
 - A function that the host adds, such as `ai`, may reach anything. It is
   refused once a class is closed, until the map names it.
 
@@ -130,8 +132,8 @@ local list changes the copy, and the list outside stays empty.
 
 The file that holds the block must be a test: under a `test` or `tests`
 directory, or named `test.mix`, `*-test.mix` or `*_test.mix`. `mix -c`, the
-prompt and stdin work too. An `on` handler is judged by the script that was
-started. Anywhere else, under `--serve` or under a capability policy, the block
+prompt and stdin work too. An `on` handler is judged by the file that defines
+it. Anywhere else, under `--serve` or under a capability policy, the block
 raises `PROVIDE_TEST_ONLY`. `mix lint` applies the same rule to the same file.
 
 ## What it does not cover

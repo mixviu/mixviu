@@ -110,6 +110,14 @@ fn closed_by(name: &str) -> Option<CapabilityClass> {
     Some(class_of(name)).filter(|class| closes(*class))
 }
 
+/// The classes [`ALSO_USES`] adds for `name`; `mix lint --needs` counts them too.
+pub(crate) fn also_uses(name: &str) -> impl Iterator<Item = CapabilityClass> + '_ {
+    ALSO_USES
+        .iter()
+        .filter(move |(also, _)| *also == name)
+        .map(|(_, class)| *class)
+}
+
 /// Every class a real call of `name` would use: its own, the ones its contract
 /// and [`ALSO_USES`] add, and, given `args`, the ones an option brings in, such as `send_mail`'s
 /// `host`.
@@ -118,12 +126,7 @@ fn classes_used_by(name: &str, args: Option<&[Value]>) -> Vec<CapabilityClass> {
     if let Some(info) = builtins::builtin_info_of(name) {
         classes.extend_from_slice(info.contract.required_caps);
     }
-    classes.extend(
-        ALSO_USES
-            .iter()
-            .filter(|(also, _)| *also == name)
-            .map(|(_, class)| *class),
-    );
+    classes.extend(also_uses(name));
     if let Some(args) = args {
         for cap in builtins::conditional_capabilities(name) {
             if builtins::conditional_cap_engaged(name, args, cap.option) {
@@ -315,14 +318,20 @@ pub(crate) fn reserved_bus_count_fault(name: &str, count: usize) -> Option<Strin
     })
 }
 
-/// A variadic builtin has no most, so the count waits for the call.
-pub(crate) fn too_many_for_fake(name: &str, count: usize, fake_max: usize) -> Option<String> {
-    (count > fake_max).then(|| {
-        format!(
-            "provide: the fake for '{name}' takes at most {fake_max} argument(s), and this \
-             call passes {count}; give it more parameters with defaults {SEE}"
-        )
-    })
+/// A variadic builtin has no most and a host function no contract, so their
+/// counts wait for the call.
+pub(crate) fn count_fault(name: &str, count: usize, min: usize, max: usize) -> Option<String> {
+    let (bound, takes, instead) = if count > max {
+        ("most", max, "give it more parameters with defaults")
+    } else if count < min {
+        ("least", min, "give the rest of its parameters defaults")
+    } else {
+        return None;
+    };
+    Some(format!(
+        "provide: the fake for '{name}' takes at {bound} {takes} argument(s), and this \
+         call passes {count}; {instead} {SEE}"
+    ))
 }
 
 /// Is this file a test? The rule behind `PROVIDE_TEST_ONLY` and MIX-E1590:

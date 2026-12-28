@@ -16865,8 +16865,8 @@ impl Evaluator {
             "provide is for tests, and can't run under a capability policy (see: mix man provide)"
                 .to_string()
         } else {
-            // A handler has no current file, so it is judged by the entry
-            // script. Neither one: `mix -c`, stdin or the prompt.
+            // A handler carries the file that defined it. One without a file
+            // came from the prompt, `mix -c` or stdin: the entry script answers.
             let file = self
                 .ctx
                 .current_file
@@ -16877,6 +16877,7 @@ impl Evaluator {
             }
             crate::provide::not_a_test(file.unwrap_or_default())
         };
+        drop(globals);
         Err(self.coded_err("PROVIDE_TEST_ONLY", refusal))
     }
 
@@ -16943,8 +16944,8 @@ impl Evaluator {
             if let Some(msg) = crate::provide::reserved_bus_count_fault(name, args.len()) {
                 return Err(self.coded_err("ARITY_MISMATCH", msg));
             }
-            let (_, most) = crate::scope::param_arity(&func.params);
-            if let Some(msg) = crate::provide::too_many_for_fake(name, args.len(), most) {
+            let (min, max) = crate::scope::param_arity(&func.params);
+            if let Some(msg) = crate::provide::count_fault(name, args.len(), min, max) {
                 return Err(self.provide_refusal(Some(depth), "PROVIDE_ARITY", msg));
             }
             let _running = stack.enter_fake(depth, name);
