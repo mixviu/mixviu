@@ -363,10 +363,12 @@ async fn real_reaches_the_bus() {
 
 #[tokio::test]
 async fn a_send_fake_that_sends_is_refused() {
-    for body in [
-        "send $target b.c",
-        "publish(\"t\", \"b\")",
-        "address $target\n  b.c\n end",
+    // The message names the call the fake made, and the fake's own key.
+    for (body, call) in [
+        ("send $target b.c", "send"),
+        ("publish(\"t\", \"b\")", "publish"),
+        ("$x = clip_get()", "clip_get"),
+        ("address $target\n  b.c\n end", "send"),
     ] {
         let (code, msg) = refusal(&format!(
             "$send = fn($target, $command, $args)\n {body}\n return {OK}\nend\n\
@@ -374,7 +376,38 @@ async fn a_send_fake_that_sends_is_refused() {
         ))
         .await;
         assert_eq!(code, "PROVIDE_UNFAKED", "{body}: {msg}");
-        assert!(msg.contains("calls send itself"), "{body}: {msg}");
+        let says = format!("the fake for 'send' calls {call}, which");
+        assert!(msg.contains(&says), "{body}: {msg}");
+    }
+}
+
+/// A `try` around an inner block doesn't hide a bad answer or a call that the
+/// outer block's fake may not make; one around the outer block does.
+#[tokio::test]
+async fn a_send_fakes_faults_belong_to_the_block_that_holds_it() {
+    for (body, code) in [
+        ("return 1", "PROVIDE_REPLY"),
+        ("send $target b.c", "PROVIDE_UNFAKED"),
+        ("publish(\"t\", \"b\")", "PROVIDE_UNFAKED"),
+    ] {
+        let fake = format!("$send = fn($target, $command, $args)\n {body}\nend\n");
+        let inner = "provide {time: fn() = 1}\n send \"a\" b.c\n end";
+        let (got, msg) = refusal(&format!(
+            "{fake}provide {{send: $send}}\n try\n {inner}\n catch $e\n end\nend"
+        ))
+        .await;
+        assert_eq!(got, code, "{body}: {msg}");
+        assert!(msg.ends_with("raises it as it ends"), "{body}: {msg}");
+        let out = run_on(
+            &format!(
+                "{fake}try\n provide {{send: $send}}\n {inner}\n end\ncatch $e\n \
+                 print(\"caught\")\nend"
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, "caught", "{body}");
     }
 }
 
