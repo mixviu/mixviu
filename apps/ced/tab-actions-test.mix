@@ -8,6 +8,10 @@ $rows=$actions.action_rows($s)
 $buttons=$ui.tab_actions($rows,false,"source")
 check(deep_eq(map($buttons,fn($b)=$b.id),["view.text_light","file.new"]),"Empty and plain text tabs have no preview shortcut")
 check($buttons[1].enabled and $buttons[1].shortcut=="Ctrl+N","New tab stays enabled and shows its shortcut")
+$ids=map($rows,fn($r)=$r.id)
+for $id in $actions.repeating check(contains($ids,$id),"A held key repeats a command Ced does not have: "..$id) end
+for $id in ["file.new","file.open","file.close","file.save","file.exit","edit.overwrite","edit.toggle_comment","view.problems","search.find"] check(contains($ids,$id) and not $actions.repeats($id),"A held key runs "..$id.." once") end
+for $id in ["edit.undo","edit.redo","edit.delete_line","edit.move_line_up","edit.delete_word_left","view.zoom_in","tabs.next"] check($actions.repeats($id),"A held key keeps running "..$id) end
 $s.tabs=[{document:"1",phase:"live",language:"markdown"}]
 $rows=$actions.action_rows($s)
 $source=$ui.tab_actions($rows,true,"source")

@@ -26,6 +26,12 @@ fn ui_action($s,$id,$origin)
     return $s
   end
 end
+-- Commands a held key runs again and again. Any other runs once for each press:
+-- a held Ctrl+N would open a tab for every repeat, and Ctrl+W close one.
+$repeating=["edit.undo","edit.redo","edit.undo_other","edit.undo_any","edit.paste","edit.duplicate_line","edit.delete_line","edit.move_line_up","edit.move_line_down","edit.indent","edit.outdent","edit.delete_word_left","edit.delete_word_right","search.find_next","search.find_prev","view.zoom_in","view.zoom_out","tabs.next","tabs.prev"]
+fn repeats($id)
+  return contains($repeating,$id)
+end
 fn action_rows($s)
   $ced_core=require("core.mix")
   $rows=$s.actions
