@@ -50,7 +50,10 @@ async fn recovery_keeps_existing_copy() {
     assert_eq!(line["copies"]["delivered"], 2);
     assert_eq!(line["copies"]["missing"][0]["state"], "dropped");
     assert_eq!(f.history(f.bob, &id).await.len(), 1);
-    assert_eq!(f.send(f.alice, say(&id, "next")).await["state"], "delivered");
+    assert_eq!(
+        f.send(f.alice, say(&id, "next")).await["state"],
+        "delivered"
+    );
 }
 
 #[tokio::test]
