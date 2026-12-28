@@ -47,8 +47,8 @@ fn start_mail($n)
   return $n
 end
 
-fn tool($n, $action, $step="", $dry="", $bin=$noded, $transport="ws-d2")
-  return run_argv([$mix, $cli, $action, $n.other, $bin, $step, $dry, $transport],
+fn tool($n, $action, $step="", $account="", $bin=$noded, $transport="ws-d2")
+  return run_argv([$mix, $cli, $action, $n.other, $bin, $step, $account, $transport],
     {env:$n.env, clear_env:true, timeout:12})
 end
 
@@ -124,10 +124,21 @@ try
     push($nodes, {name:$name, other:if $name == "alpha" then "beta" else "alpha" end, base:$base, env:$env})
   end
   $a = start_broker($nodes[0])
-  $b = start_broker($nodes[1])
   $a = start_mail($a)
-  $b = start_mail($b)
   succeeds(tool($a, "set"))
+  succeeds(tool($a, "add"))
+  $offline = snapshot($a)
+  expect(not any($offline.status.links, fn($l) = $l.node == "beta" and len($l.admitted) > 0), "Fixture has a live link")
+  succeeds(tool($a, "add", "", "", $noded, ""))
+  expect(deep_eq(stable_parts($offline), stable_parts(snapshot($a))), "Offline repeat changed the allow")
+  $mismatch = tool($a, "add", "", "someone", $noded, "tls")
+  expect(not $mismatch.ok and contains($mismatch.stderr, "daemon; requested someone"), $mismatch.stderr)
+  $mismatch = tool($a, "add", "", "", $noded, "tls")
+  expect(not $mismatch.ok and contains($mismatch.stderr, "ws-d2; requested tls"), $mismatch.stderr)
+  succeeds(tool($a, "remove"))
+  print("Offline repeat used the recorded account and transport. Conflicting values were refused.")
+  $b = start_broker($nodes[1])
+  $b = start_mail($b)
   succeeds(tool($b, "set"))
   $initial = snapshot($a)
   $socket = stat($a.env.MIX_BUS_SOCKET).ino
@@ -173,16 +184,38 @@ sleep(30)
   expect(not exists("/dev/shm/scratch"), "Probe left a host folder")
   expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Interrupted add changed files or live settings")
   print("SIGKILL during private startup left no broker or scratch folder.")
-  print(succeeds(tool($a, "add", "", "dry")))
-  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Dry run changed state")
+  $bad_account = tool($a, "add", "", "invalid account")
+  expect(not $bad_account.ok and contains($bad_account.stderr, "Invalid --account invalid account"), $bad_account.stderr)
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Invalid account changed state")
+  for $failure in ["other-setting", "other-grant", "grant-timeout", "setting-timeout"]
+    $r = tool($a, "add", $failure)
+    expect(not $r.ok, "Expected add to stop at " .. $failure)
+    $now = snapshot($a)
+    expect($now.file == $initial.file, "Permanent config changed at " .. $failure)
+    expect(contains($now.settings.fields.neighbours, "beta") == contains(["other-setting", "setting-timeout"], $failure),
+      "chat_neighbours at " .. $failure .. ": " .. $r.stderr)
+    expect(len($now.status.runtime_allows) == (if $failure == "other-grant" then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
+    if $failure == "grant-timeout" then expect(contains($r.stderr, "Found this run's timed allow"), $r.stderr) end
+    if $failure == "setting-timeout" then expect(contains($r.stderr, "writer cannot be identified"), $r.stderr) end
+    succeeds(tool($a, "remove"))
+  end
+  $r = tool($a, "add", "error:add.report")
+  expect($r.ok and contains($r.stderr, "Could not read maild.nodes"), $r.stderr)
+  $done = snapshot($a)
+  expect($done.file != $initial.file and len($done.status.runtime_allows) == 1 and contains($done.settings.fields.neighbours, "beta"),
+    "The reporting failure undid the add")
+  succeeds(tool($a, "remove"))
+  print("Concurrent writes, unknown replies and failed reporting passed.")
   for $step in ["check", "timed", "permanent", "maild"]
-    $r = tool($a, "add", "error:add." .. $step)
-    expect(not $r.ok and contains($r.stderr, "add." .. $step), $r.stderr)
-    expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Add rollback failed at " .. $step)
+    if $step != "maild" then
+      $r = tool($a, "add", "error:add." .. $step)
+      expect(not $r.ok and contains($r.stderr, "add." .. $step), $r.stderr)
+      expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Add rollback failed at " .. $step)
+    end
     expect(tool($a, "add", "add." .. $step).exit_code == 79, "Did not stop after add." .. $step)
     $progress = succeeds(tool($a, "list"))
-    if $step == "timed" then expect(contains($progress, "missing from the config, chat_neighbours"), $progress) end
-    if $step == "permanent" then expect(contains($progress, "missing from chat_neighbours"), $progress) end
+    if $step == "timed" then expect(contains($progress, "missing from the config, loaded permanent allows, chat_neighbours"), $progress) end
+    if $step == "permanent" then expect(contains($progress, "missing from loaded permanent allows, chat_neighbours"), $progress) end
     succeeds(tool($a, "add"))
     $full = snapshot($a)
     succeeds(tool($a, "add"))
@@ -193,8 +226,8 @@ sleep(30)
     succeeds(tool($a, "add"))
     expect(tool($a, "remove", "remove." .. $step).exit_code == 79, "Did not stop after remove." .. $step)
     $progress = succeeds(tool($a, "list"))
-    if $step == "maild" then expect(contains($progress, "missing from chat_neighbours"), $progress) end
-    if $step == "timed" then expect(contains($progress, "missing from the timed store, chat_neighbours"), $progress) end
+    if $step == "maild" then expect(contains($progress, "missing from loaded permanent allows, chat_neighbours"), $progress) end
+    if $step == "timed" then expect(contains($progress, "missing from loaded permanent allows, the timed store, chat_neighbours"), $progress) end
     succeeds(tool($a, "remove"))
     $empty = snapshot($a)
     succeeds(tool($a, "remove"))

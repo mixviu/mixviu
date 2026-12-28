@@ -1,6 +1,4 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$marker = " # mail-neighbour container\n"
-
 fn tokens($source)
   $lines = [0]
   for $line in split($source, "\n")
@@ -9,7 +7,7 @@ fn tokens($source)
   $result = []
   $stack = []
   for $t in mix_tokens($source)
-    if $t.kind == "newline" then continue end
+    if contains(["newline", "comment"], $t.kind) then continue end
     $i = len($result)
     $start = $lines[$t.line - 1] + $t.col - 1
     push($result, {text:$t.text, start:$start, stop:$start + len($t.text), next:$i + 1})
@@ -37,15 +35,21 @@ fn splice($source, $start, $stop, $text)
   return substr($source, 0, $start) .. $text .. substr($source, $stop)
 end
 
-fn drop_item($source, $t, $i, $first)
+fn drop_item($source, $t, $i)
   $next = $t[$i].next
   $stop = $t[$next - 1].stop
-  if ($t[$next] ?? {}).text == "," then
+  if $t[$i - 1].text == "," and ($t[$next].text == "]" or $t[$next + 1].text == "]") then
+    $comma = $t[$i - 1]
+    $after = $comma.stop
+    if substr($source, $after, 1) == " " then $after = $after + 1 end
+    $source = splice($source, $t[$i].start, $stop, "")
+    return splice($source, $comma.start, $after, "")
+  elif $t[$next].text == "," then
     $after = $t[$next].stop
     if substr($source, $after, 1) == " " then $after = $after + 1 end
     $source = splice($source, $t[$next].start, $after, "")
   end
-  return splice($source, $t[$first].start, $stop, "")
+  return splice($source, $t[$i].start, $stop, "")
 end
 
 fn edit_rule($source, $entry, $adding)
@@ -64,10 +68,10 @@ fn edit_rule($source, $entry, $adding)
       if len($entries) > 0 then $row = $row .. ", " end
     elif $remote != nil then
       $at = $t[$remote].stop
-      $row = "\"allow\": [" .. $marker .. $row .. "], "
+      $row = "\"allow\": [" .. $row .. "], "
     else
       $at = $t[$noded].stop
-      $row = "\"remote\": {" .. $marker .. "\"allow\": [" .. $marker .. $row .. "]}, "
+      $row = "\"remote\": {\"allow\": [" .. $row .. "]}, "
       $expected.noded.remote = {}
     end
     $expected.noded.remote.allow = concat([$entry], $entries)
@@ -80,68 +84,52 @@ fn edit_rule($source, $entry, $adding)
       if $t[$i].text == "," then $i = $i + 1 end
     end
     $expected.noded.remote.allow = filter($entries, fn($old) = not deep_eq($old, $entry))
-    $after = drop_item($source, $t, $i, $i)
-    -- Remove our containers only when the empty scaffolding is byte-identical.
-    if len($entries) == 1 and substr($after, $t[$allow - 2].start, len("\"allow\": [" .. $marker .. "]")) == "\"allow\": [" .. $marker .. "]" then
-      $clear = tokens($after)
-      $after = drop_item($after, $clear, $allow, $allow - 2)
-      $expected.noded.remote = delete($expected.noded.remote, "allow")
-      if substr($after, $t[$remote - 2].start, len("\"remote\": {" .. $marker .. "}")) == "\"remote\": {" .. $marker .. "}" then
-        $clear = tokens($after)
-        $after = drop_item($after, $clear, $remote, $remote - 2)
-        $expected.noded = delete($expected.noded, "remote")
-      end
-    end
+    $after = drop_item($source, $t, $i)
   end
   if not deep_eq(data_parse($after), $expected) then raise("CONFIG", "Config edit changed unexpected data") end
   return $after
 end
 
+fn writable_by_others($mode)
+  return floor($mode.perm / 16) % 2 == 1 or floor($mode.perm / 2) % 2 == 1
+end
+
 fn check_file($path)
+  $dir = stat(dirname($path), {follow_symlinks:false})
+  if not $dir.is_dir or $dir.uid != 0 or writable_by_others($dir) then
+    raise("CONFIG", "Use a root-owned config folder without group or other write access")
+  end
   $mode = stat($path, {follow_symlinks:false})
   if not $mode.is_file or $mode.uid != 0 then
     raise("CONFIG", "Use a regular root-owned node.conf.mix")
   end
-  if floor($mode.perm / 16) % 2 == 1 or floor($mode.perm / 2) % 2 == 1 then
+  if writable_by_others($mode) then
     raise("CONFIG", "Remove group and other write permissions on node.conf.mix")
   end
-  if not run_argv(["test", "-w", dirname($path)]).ok then raise("CONFIG", "Use an operator who can write beside the root-owned node.conf.mix") end
   return $mode
 end
 
-fn write_rule($path, $before, $after, $save_previous=true)
+fn write_rule($path, $before, $after, $mode, $before_rename=fn() = nil)
   $dir = dirname($path)
-  $mode = check_file($path)
   data_parse($before)
   $stage = trim(run_argv_must(["mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
-  $backup = nil
   try
     write_file($stage, $after)
     $staged = data_parse(read_file($stage))
     if not deep_eq($staged, data_parse($after)) then raise("CONFIG", "Staged config differs from the expected config") end
-    run_argv_must(["cp", "--attributes-only", "--preserve=mode,ownership", "--", $path, $stage])
+    chown($stage, $mode.uid, $mode.gid)
+    chmod($stage, $mode.perm)
     fsync($stage)
-    if read_file($path) != $before or stat($path, {follow_symlinks:false}).ino != $mode.ino then
+    $before_rename()
+    $current = check_file($path)
+    if ($current.dev != $mode.dev or $current.ino != $mode.ino or $current.uid != $mode.uid or
+      $current.gid != $mode.gid or $current.mode != $mode.mode or read_file($path) != $before) then
       raise("CONFIG", "node.conf.mix changed during the edit. Rerun the command")
     end
-    if $save_previous then
-      $store = $dir .. "/.mail-neighbour-backups"
-      if not exists($store) then
-        mkdir($store, {parents:false})
-        chmod($store, 0o700)
-      end
-      $meta = stat($store, {follow_symlinks:false})
-      if not $meta.is_dir or $meta.uid != 0 or $meta.perm != 0o700 then raise("CONFIG", "Use a private root-owned backup directory") end
-      $backup = trim(run_argv_must(["mktemp", $store .. "/previous.XXXXXXXX"]))
-      run_argv_must(["cp", "--preserve=mode,ownership", "--", $path, $backup])
-      if read_file($backup) != $before then raise("CONFIG", "node.conf.mix changed while saving its previous version") end
-      fsync($backup)
-      rename($backup, $store .. "/" .. basename($path) .. ".previous")
-      fsync($store)
-    end
+    $replacement = stat($stage)
     rename($stage, $path)
+    return $replacement
   finally
     if is_file($stage) then remove($stage) end
-    if $backup != nil and is_file($backup) then remove($backup) end
   end
 end

@@ -15,10 +15,27 @@ elif $action == "snapshot" then
   exit(0)
 end
 $stop = args()[3] ?? ""
-$opts = {"dry-run":args()[4] == "dry", transport:args()[5]}
+$opts = {transport:if args()[5] == "" then nil else args()[5] end, account:args()[4]}
+if $opts.account == "" then $opts.account = nil end
 $cut = fn($step)
   if $step == $stop then exit(79) end
   if "error:" .. $step == $stop then raise("INJECTED", $step) end
+  if $stop == "other-grant" and $step == "add.check" then
+    $body = {node:$node, account:"daemon", service:"maild", agent:"deny", transport:"ws-d2",
+      commands:["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"], note:"mail-neighbour ws-d2 2026-12-28"}
+    run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$body = ' .. data_encode($body) .. "\n" ..
+      'send noded noded.execute body={id:"allow.grant", params:$body} timeout=2; exit($rc)'})
+  end
+  if $stop == "other-setting" and $step == "add.permanent" then
+    run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$node = ' .. data_encode($node) .. "\n" ..
+      'send maild maild.props.set namespace=chat_neighbours merge=replace body={suffix:"example.com", chat_group:"mesh", neighbours:[$node]} timeout=2; exit($rc)'})
+  end
+end
+$rpc = fn($op, $body, $version)
+  $r = $ops.mutation($op, $body, $version)
+  if $r.rc == 0 and $stop == "grant-timeout" and $op == "grant" then return {rc:-2, message:"reply timed out"} end
+  if $r.rc == 0 and $stop == "setting-timeout" and $op == "setting" then return {rc:-2, message:"reply timed out"} end
+  return $r
 end
 $ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2],
-  dirname(realpath($0)) .. "/../../scripts/neighbour_probe.mix", $ops.mail_account, $cut)
+  dirname(realpath($0)) .. "/../../scripts/neighbour_probe.mix", $cut, $rpc)

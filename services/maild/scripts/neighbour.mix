@@ -1,19 +1,19 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 1.0.0
 $usage = "Usage: mix neighbour.mix list
-       mix neighbour.mix add NODE [--account ACCOUNT] [--transport tls|ws-d2] [--dry-run]
-       mix neighbour.mix remove NODE [--dry-run]
+       mix neighbour.mix add NODE [--account ACCOUNT] [--transport tls|ws-d2]
+       mix neighbour.mix remove NODE
 
-Installed command: mix /opt/mix/lib/maild/neighbour.mix
+Run as root: sudo mix /opt/mix/lib/maild/neighbour.mix COMMAND
 Use the local noded operator socket and set MIX_NODE_CONFIG if noded uses a custom path.
 Add defaults to the local maild account and the single live link's transport.
 Before going back to an older noded, remove the neighbours you added or it may fail to start."
-$parsed = getopt(args(), {help:{short:"h"}, account:{arg:true}, transport:{arg:true}, "dry-run":{}})
+$parsed = getopt(args(), {help:{short:"h"}, account:{arg:true}, transport:{arg:true}})
 $action = $parsed.rest[0]
 $node = $parsed.rest[1]
 if $parsed.opts.help then print($usage); exit(0) end
 if (len($parsed.errors) > 0 or not contains(["list", "add", "remove"], $action) or
-  ($action == "list" and (len($parsed.rest) != 1 or $parsed.opts["dry-run"])) or
+  ($action == "list" and len($parsed.rest) != 1) or
   ($action != "list" and (len($parsed.rest) != 2 or len(re_find($node ?? "", "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")) != 1)) or
   ($action != "add" and ($parsed.opts.account != nil or $parsed.opts.transport != nil))) then
   eprint($usage)
@@ -24,7 +24,7 @@ $etc = if env("MIX_ETC") == "" then "/etc/mix" else env("MIX_ETC") end
 $path = if env("MIX_NODE_CONFIG") == "" then $etc .. "/node.conf.mix" else env("MIX_NODE_CONFIG") end
 try
   $ops.run_neighbour($action, $node, $parsed.opts, $path, "/opt/mix/bin/noded",
-    dirname(realpath($0)) .. "/neighbour_probe.mix", $ops.mail_account, fn($step) = nil)
+    dirname(realpath($0)) .. "/neighbour_probe.mix")
 catch $err
   eprint($err)
   exit(1)

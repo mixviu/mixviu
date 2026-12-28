@@ -1,40 +1,38 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- lint: globals probe_code probe_input
+-- lint: globals probe_code probe_input probe_tools
 -- Namespace init. The private root and every child disappear with it.
 $bin_dir = "/opt/mix/bin"
 if len(args()) == 1 then
   if pid() != 1 then raise("PROBE", "Run the startup check in a private PID namespace") end
   $jail = "/dev/shm"
-  run_argv_must(["/usr/bin/mount", "-t", "tmpfs", "tmpfs", $jail])
-  $ip = if is_file("/usr/bin/ip") then "/usr/bin/ip" else "/usr/sbin/ip" end
-  run_argv_must([$ip, "link", "set", "lo", "up"])
+  $mount = $probe_tools.mount
+  run_argv_must([$mount, "-t", "tmpfs", "tmpfs", $jail])
   for $dir in ["/usr", "/proc", "/dev", "/etc", "/scratch/var", "/scratch/run", "/scratch/home", "/scratch/log", $bin_dir]
     mkdir($jail .. $dir, {parents:true})
   end
-  run_argv_must(["/usr/bin/mount", "--bind", "/proc", $jail .. "/proc"])
+  run_argv_must([$mount, "--bind", "/proc", $jail .. "/proc"])
   mkdir($jail .. "/scratch/empty")
-  run_argv_must(["/usr/bin/mount", "-o", "bind,ro", $jail .. "/scratch/empty", $jail .. "/proc/1"])
+  run_argv_must([$mount, "-o", "bind,ro", $jail .. "/scratch/empty", $jail .. "/proc/1"])
   for $name in ["lib", "lib64"]
     if exists("/" .. $name) then
       mkdir($jail .. "/usr/" .. $name)
-      run_argv_must(["/usr/bin/mount", "-o", "bind,ro", "/" .. $name, $jail .. "/usr/" .. $name])
-      run_argv_must(["/usr/bin/ln", "-s", "usr/" .. $name, $jail .. "/" .. $name])
+      run_argv_must([$mount, "-o", "bind,ro", "/" .. $name, $jail .. "/usr/" .. $name])
+      run_argv_must([$probe_tools.ln, "-s", "usr/" .. $name, $jail .. "/" .. $name])
     end
   end
   for $device in ["null", "urandom"]
     write_file($jail .. "/dev/" .. $device, "")
-    run_argv_must(["/usr/bin/mount", "--bind", "/dev/" .. $device, $jail .. "/dev/" .. $device])
+    run_argv_must([$mount, "--bind", "/dev/" .. $device, $jail .. "/dev/" .. $device])
   end
   write_file($jail .. "/etc/passwd", "root:x:0:0:root:/home:/mix\n")
   write_file($jail .. "/etc/group", "root:x:0:\n")
   for $bin in [{name:"mix", path:realpath("/proc/self/exe")}, {name:"noded", path:args()[0]}]
     $target = $jail .. $bin_dir .. "/" .. $bin.name
     write_file($target, "")
-    run_argv_must(["/usr/bin/mount", "-o", "bind,ro", $bin.path, $target])
+    run_argv_must([$mount, "-o", "bind,ro", $bin.path, $target])
   end
   write_file($jail .. "/scratch/probe.mix", $probe_code)
-  $chroot = if is_file("/usr/bin/chroot") then "/usr/bin/chroot" else "/usr/sbin/chroot" end
-  $result = run_argv([$chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
+  $result = run_argv([$probe_tools.chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
     {stdin:$probe_input, timeout:5})
   print_raw($result.stdout)
   eprint_raw($result.stderr)
@@ -67,6 +65,7 @@ print(json_encode($reply))'})
   end
   sleep(0.05)
 end
-eprint(trim(read_file("/scratch/log/error")))
+$log = trim(read_file("/scratch/log/error"))
+eprint($log)
 if $r != nil then eprint($r.stderr) end
-exit(1)
+exit(if contains($log, "invalid standing allow") and not process_alive($child) then 41 else 42 end)
