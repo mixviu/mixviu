@@ -4,6 +4,8 @@ use super::*;
 
 const LINE: &str = "maild.peer.line";
 const PERSON: &str = "maild.peer.person";
+const HELLO: &str = "maild.peer.hello";
+const WITHDRAW: &str = "maild.peer.withdraw";
 
 fn say(id: &Value, text: &str) -> Value {
     json!({"id":id,"lineId":Uuid::new_v4(),"text":text})
@@ -245,35 +247,43 @@ async fn sender_budget_counts_locked_and_missing_targets() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
-async fn node_budget_counts_refused_calls() -> Result<()> {
+async fn node_budget_counts_every_call() -> Result<()> {
     let (mut a, b, _root) = pair().await?;
     let me = key(&a, A)?;
     a.mail.stop();
     let peer = a.connect("maild").await?;
+    let empty = json!({"v":1,"kind":"pair"});
     let unknown = json!({"v":1,"kind":"pair","address":"missing@beta.example.com",
         "from":{"key":me,"email":A}});
     for i in 0..600 {
         if i == 1 {
             fs::write(b.root.join("clock"), "50000")?;
         }
-        let (command, body, expected) = if i % 10 == 0 {
-            (PERSON, unknown.clone(), "unavailable")
-        } else {
-            (LINE, json!({"v":1,"kind":"pair"}), "invalid")
+        let (command, body, expected) = match i % 10 {
+            0 => (PERSON, unknown.clone(), "unavailable"),
+            1..=3 => (HELLO, empty.clone(), ""),
+            4..=6 => (WITHDRAW, empty.clone(), "update"),
+            _ => (LINE, empty.clone(), "invalid"),
         };
-        let refusal = peer
-            .client()
-            .call("maild.beta", command, body)
-            .await
-            .unwrap_err();
-        assert_eq!(refusal.to_string(), expected);
+        let answer = peer.client().call("maild.beta", command, body).await;
+        assert_eq!(
+            answer.err().map(|e| e.to_string()).unwrap_or_default(),
+            expected
+        );
         sleep(Duration::from_millis(5)).await;
     }
-    for (offset, expected) in [(50000, "rate"), (61000, "unavailable"), (61000, "rate")] {
+    for (offset, command, expected) in [
+        (50000, PERSON, "rate"),
+        (50000, LINE, "rate"),
+        (50000, HELLO, "rate"),
+        (50000, WITHDRAW, "rate"),
+        (61000, PERSON, "unavailable"),
+        (61000, PERSON, "rate"),
+    ] {
         fs::write(b.root.join("clock"), offset.to_string())?;
         let refusal = peer
             .client()
-            .call("maild.beta", PERSON, unknown.clone())
+            .call("maild.beta", command, unknown.clone())
             .await
             .unwrap_err();
         assert_eq!(refusal.to_string(), expected);
@@ -317,6 +327,14 @@ async fn denied_target_states_are_indistinguishable() -> Result<()> {
             json!({"key":target,"state":"later","reason":"notAllowed"})
         );
     }
+    // Even a line that is already here says nothing until chat is allowed.
+    assert_eq!(
+        peer.client()
+            .call("maild.beta", LINE, filed.clone())
+            .await?["to"][0]["reason"],
+        "notAllowed"
+    );
+    rule(&b, "mesh").await?;
     assert_eq!(
         peer.client().call("maild.beta", LINE, filed).await?["to"][0]["state"],
         "filed"
@@ -363,10 +381,9 @@ async fn identity_retries_on_the_same_connection() -> Result<()> {
     let fault = b.root.join("identity-unreadable");
     fs::write(&fault, "")?;
     b.start("").await?;
-    assert_eq!(
-        a.api("a", "Chat/lookup", json!({"to":B})).await?["available"],
-        false
-    );
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    assert_eq!(lookup["available"], false);
+    assert_eq!(lookup["reason"], json!({"code":"later","node":"beta"}));
     fs::remove_file(fault)?;
     let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
     assert_eq!(lookup["available"], true);
@@ -565,5 +582,97 @@ async fn inbound_status_unchanged_within_minute() -> Result<()> {
         .call("maild.beta", "maild.peer.hello", hello)
         .await?;
     assert_eq!(b.nodes().await?["lastAnswer"], before);
+    Ok(())
+}
+
+/// Leaves a line of `a` parked behind a timer that is an hour from now.
+async fn parked_for_an_hour() -> Result<(Node, Node, tempfile::TempDir, Value)> {
+    let (mut a, mut b, root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.mail.stop();
+    b.broker.stop();
+    a.send("a", &say(&id, "waiting")).await?;
+    until(async || Ok(a.nodes().await?["awaySince"].is_number())).await?;
+    a.mail.stop();
+    a.db().execute(
+        "UPDATE chat_nodes SET away_since=away_since-86401000 WHERE node='beta'",
+        [],
+    )?;
+    fs::write(a.root.join("trace-calls"), "")?;
+    a.start("").await?;
+    let calls = a.root.join("calls");
+    until(async || {
+        Ok(fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains("maild.peer.hello"))
+    })
+    .await?;
+    // The first question and the line itself have both gone unanswered.
+    sleep(Duration::from_secs(5)).await;
+    fs::remove_file(&calls)?;
+    Ok((a, b, root, id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn return_during_an_unreadable_setting_is_noticed() -> Result<()> {
+    let (a, mut b, _root, id) = parked_for_an_hour().await?;
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    rule(&a, "mesh").await?;
+    b.broker().await?;
+    b.start("").await?;
+    let refused = refuse(&b, "d", &start(A, "not now")).await?;
+    assert_eq!(refused["reason"]["code"], "later");
+    fs::remove_file(fault)?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?[1]["text"], "waiting");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_call_of_another_version_shows_the_node_is_back() -> Result<()> {
+    let (a, mut b, _root, _id) = parked_for_an_hour().await?;
+    b.broker().await?;
+    let peer = b.connect("maild").await?;
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let reply = peer
+            .client()
+            .call("maild.alpha", LINE, json!({"v":2,"kind":"pair"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        if reply == "update" {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < end, "{reply}");
+        sleep(Duration::from_millis(100)).await;
+    }
+    let calls = a.root.join("calls");
+    until(async || Ok(fs::read_to_string(&calls).unwrap_or_default().contains(LINE))).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn discard_after_a_final_answer_removes_the_line() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let to = key(&b, B)?;
+    let path = b.root.join("line-reply");
+    for (state, reason) in [("dropped", "tooLarge"), ("gone", "gone")] {
+        fs::write(
+            &path,
+            json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]}).to_string(),
+        )?;
+        let line = say(&id, reason);
+        let sent = a.send("a", &line).await?;
+        assert_eq!(sent["state"], "failed");
+        assert_eq!(sent["reason"]["code"], reason);
+        assert_eq!(a.discard(&id, &line).await?, "discarded");
+        assert_eq!(a.lines("a", &id).await?.as_array().unwrap().len(), 1);
+    }
     Ok(())
 }
