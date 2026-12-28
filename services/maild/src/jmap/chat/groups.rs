@@ -432,20 +432,25 @@ fn progress(db: &Connection, id: &str, seq: i64) -> mds::Result<()> {
 }
 
 fn enqueue(db: &Connection, id: &str, seq: i64, to: &Audience) -> mds::Result<()> {
-    db.execute(
-        "UPDATE mail_chat_line_info SET revision=?3,copies=?4 WHERE chat_id=?1 AND seq=?2",
-        params![id, seq, to.revision, to.people.len() as i64],
-    )
-    .map_err(sql)?;
+    let mut seen = std::collections::HashSet::new();
     for person in &to.people {
+        if !seen.insert(&person.key) {
+            continue;
+        }
         db.execute(
             "INSERT INTO mail_chat_copies SELECT ?1,?2,?3,
             CASE WHEN count(*)>=500 THEN 'dropped' ELSE 'waiting' END FROM mail_chat_copies
-            WHERE chat_id=?1 AND member_key=?3 AND state='waiting'",
+            WHERE chat_id=?1 AND member_key=?3 AND state='waiting'
+            ON CONFLICT(chat_id,member_key,seq) DO NOTHING",
             params![id, seq, person.key],
         )
         .map_err(sql)?;
     }
+    db.execute(
+        "UPDATE mail_chat_line_info SET revision=?3,copies=?4 WHERE chat_id=?1 AND seq=?2",
+        params![id, seq, to.revision, seen.len() as i64],
+    )
+    .map_err(sql)?;
     progress(db, id, seq)
 }
 
@@ -564,10 +569,10 @@ pub(super) fn discard(
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
             let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
             let Some(peer) = member(&db, "chat_key", &key)? else {
-                if removed(&db, &key)? {
-                    continue;
+                if !removed(&db, &key)? {
+                    tracing::warn!("unknown group recipient key, check accounts database");
                 }
-                return Err(anyhow!("unknown group key"));
+                continue;
             };
             (peer, public_id(&sender.key, line))
         };

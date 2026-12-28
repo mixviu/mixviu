@@ -4,6 +4,63 @@ use super::*;
 use crate::jmap::types::JmapMethodError;
 
 #[tokio::test]
+async fn recovery_keeps_existing_copy() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
+    let (wait, go) = f.store.groups.pause_at("pending", f.alice);
+    let inject = async {
+        wait.await.unwrap();
+        let key = f.account(f.bob).key;
+        f.store
+            .mds()
+            .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+                tx.tx()
+                    .execute(
+                        "INSERT INTO mail_chat_copies VALUES(?1,2,?2,'dropped')",
+                        params![id.as_str(), key],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        go.send(()).unwrap();
+    };
+    let (line, ()) = tokio::join!(f.send(f.alice, change(&id, "add", &json!(D))), inject);
+    assert_eq!(line["copies"]["delivered"], 2);
+    assert_eq!(line["copies"]["missing"][0]["state"], "dropped");
+    assert_eq!(f.history(f.bob, &id).await.len(), 1);
+    assert_eq!(f.send(f.alice, say(&id, "next")).await["state"], "delivered");
+}
+
+#[tokio::test]
+async fn discard_skips_unknown_key() {
+    let f = Fixture::new().await;
+    create_account(&f.db, C);
+    let id = filled(&f).await;
+    let line = f.send(f.alice, say(&id, "waiting")).await;
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            let n = tx
+                .tx()
+                .execute(
+                    "UPDATE mail_chat_copies SET member_key=?1 WHERE state='waiting'",
+                    [Uuid::new_v4().to_string()],
+                )
+                .unwrap();
+            assert_eq!(n, 1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.discard_group(&id, &line).await, "delivered");
+    assert_eq!(
+        f.history(f.alice, &id).await[1]["copies"]["missing"][0]["state"],
+        "dropped"
+    );
+}
+
+#[tokio::test]
 async fn pending_change_needs_an_item_even_in_trash() {
     for delete in [true, false] {
         let f = Fixture::new().await;
