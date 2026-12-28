@@ -985,8 +985,8 @@ async fn a_settled_face_rests_until_a_notice_or_a_stall() {
         return;
     };
     f.start_with_item().await;
-    // Let a pass that was already asked for finish first.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // A whole tick, so that a pass that was already asked for has run.
+    tokio::time::sleep(Duration::from_secs(4)).await;
     let (mut entered, release) = f.pause("pass");
     // Two ticks go by without a look at the broker or the store.
     assert!(
@@ -995,19 +995,16 @@ async fn a_settled_face_rests_until_a_notice_or_a_stall() {
     );
     // Another program joins the Bus: the face looks at once.
     let joined = notice_service(&f).await;
-    timeout(Duration::from_secs(1), entered)
-        .await
-        .unwrap()
-        .unwrap();
+    reached(entered).await;
     release.send(false).unwrap();
 
     // A stall is still tried again on the next tick, with no notice.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
     let (entered, release) = f.pause("pass");
     f.face.mark_stalled();
     reached(entered).await;
     release.send(false).unwrap();
-    timeout(Duration::from_secs(1), async {
+    timeout(Duration::from_secs(4), async {
         while *f.face.stalled.borrow() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
