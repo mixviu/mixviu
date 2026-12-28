@@ -786,7 +786,7 @@ mod tests {
                     .to_srgba8();
                 let panel = Color32::from_rgb(r, g, b);
                 let row = panel.blend(p.menu_highlight);
-                assert!(ratio(row, panel) >= 1.15, "{scheme:?} {mode:?} row");
+                assert!(ratio(row, panel) >= 1.19, "{scheme:?} {mode:?} row");
                 assert!(ratio(p.text, panel) >= 4.5, "{scheme:?} {mode:?} label");
             }
         }
