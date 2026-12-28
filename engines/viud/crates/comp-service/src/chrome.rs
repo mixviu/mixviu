@@ -475,7 +475,9 @@ pub(crate) async fn run(
                             if let Some((names, again)) = applied {
                                 let targets = TARGETS.lock().unwrap().clone();
                                 for target in targets.iter().filter(|name| names.contains(*name)) {
-                                    if again.iter().any(|name| name.as_str() == Some(target.as_str()))
+                                    if again
+                                        .iter()
+                                        .any(|name| name.as_str() == Some(target.as_str()))
                                         || !services.contains(target)
                                     {
                                         bars_dirty.insert(target.clone());
@@ -1033,12 +1035,7 @@ mod tests {
         broker: test_broker::Broker,
     }
     /// The roster of the desk, as noded sorts it.
-    const DESK: [&str; 4] = [
-        "chrome-observer",
-        "comp-idle",
-        "example-app",
-        "settingsd",
-    ];
+    const DESK: [&str; 4] = ["chrome-observer", "comp-idle", "example-app", "settingsd"];
     /// Long enough for a failed read's first retry; an idle comp is silent.
     const SETTLED: std::time::Duration = std::time::Duration::from_millis(1200);
     /// Long enough for a row noded wrote before the worker's last reply.
