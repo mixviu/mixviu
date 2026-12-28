@@ -1328,7 +1328,7 @@ impl SceneView {
                         };
                         if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
-                            let ring=if focused{let palette=&toolkit::chrome::Chrome::of(ui.ctx()).palette;palette.card_border.lerp_to_gamma(palette.accent,0.25)}else{Color32::TRANSPARENT};
+                            let ring=if focused&&toolkit::chrome::Chrome::of(ui.ctx()).high_contrast{let palette=&toolkit::chrome::Chrome::of(ui.ctx()).palette;palette.card_border.lerp_to_gamma(palette.accent,0.25)}else{Color32::TRANSPARENT};
                             let frame=toolkit::bars::dock_frame(ui.ctx());
                             let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
                             frame.show(ui,|ui|draw(ui));
@@ -2493,7 +2493,10 @@ impl SceneView {
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
-            let ring = if text(node, "focus") == which {
+            // Panes have no outline; high contrast keeps the focused one's.
+            let ring = if text(node, "focus") == which
+                && toolkit::chrome::Chrome::of(&pane_ctx).high_contrast
+            {
                 let palette = &toolkit::chrome::Chrome::of(&pane_ctx).palette;
                 palette.card_border.lerp_to_gamma(palette.accent, 0.25)
             } else {
