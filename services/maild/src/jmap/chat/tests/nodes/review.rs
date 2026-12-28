@@ -737,3 +737,40 @@ async fn another_mail_suffix_ends_no_wait() -> Result<()> {
     assert_eq!(line["reason"]["code"], "removed");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_refusal_is_noted_once_a_minute() -> Result<()> {
+    let (mut a, b, _root) = pair().await?;
+    let noted = |action: &str| -> Result<i64> {
+        Ok(b.db().query_row(
+            "SELECT count(*) FROM chat_peer_history WHERE node='alpha' AND action=?1",
+            [action],
+            |r| r.get(0),
+        )?)
+    };
+    let reachability = noted("reachability")?;
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let withdraw = json!({"v":1,"kind":"pair"});
+    for _ in 0..50 {
+        let refusal = peer
+            .client()
+            .call("maild.beta", WITHDRAW, withdraw.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.to_string(), "update");
+    }
+    assert_eq!(noted(WITHDRAW)?, 1);
+    assert_eq!(noted("reachability")?, reachability);
+    // The next minute notes the same refusal once more.
+    fs::write(b.root.join("clock"), "60000")?;
+    assert!(
+        peer.client()
+            .call("maild.beta", WITHDRAW, withdraw)
+            .await
+            .is_err()
+    );
+    assert_eq!(noted(WITHDRAW)?, 2);
+    Ok(())
+}
