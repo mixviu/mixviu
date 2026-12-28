@@ -124,9 +124,11 @@ fn reopen_late_text($s,$document)
   return queue_job($s,"open",{document:$key,args:{text:$text,language:"text"},late_text:true})
 end
 fn quit_pending($s)
+  -- A toggle can commit before the session path and original tabs arrive.
+  if $s.light_scope!=nil and not $s.session_loaded and any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="session-load") then return true end
   -- A late key makes the placeholder an ordinary tab, but its close still counts.
   $wait=$s.placeholder_exit_wait==true
-  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
+  return any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish","light-apply"],$j.kind) or $j.payload.late_text==true or ($wait and contains(["open","close"],$j.kind) and ($j.payload.placeholder==true or $j.payload.document==$s.placeholder)))
 end
 fn begin_exit($s)
   $ced_session=require("session.mix")

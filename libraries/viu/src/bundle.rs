@@ -96,6 +96,9 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsSelection {
+    /// Use the scoped delta follower for both shared and declared settings.
+    #[serde(skip_serializing)]
+    pub scoped: bool,
     pub keys: Vec<String>,
     pub prefixes: Vec<String>,
     #[serde(skip)]

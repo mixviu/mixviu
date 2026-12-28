@@ -1794,7 +1794,7 @@ impl Host {
                         toolkit::drive::set_service(ctx, None);
                     }
                     if let Some(session) = &mut self.session {
-                        session.hint(&n.command, &n.args);
+                        session.notice(&n);
                     }
                     let (command, args) = match &self.notice_command {
                         Some(command) => {
