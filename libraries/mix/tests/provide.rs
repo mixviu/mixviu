@@ -294,6 +294,8 @@ async fn clocks_random_values_and_waits_can_be_swapped() {
     let out = run(r#"
 provide {
   time: fn() = 42,
+  now_iso: fn() = "noon",
+  monotonic: fn() = 7,
   uuid: fn() = "u",
   random: fn($min = nil, $max = nil) = 4,
   random_password: fn($len = nil) = "pw",
@@ -301,6 +303,8 @@ provide {
 }
   sleep(3600)
   print(time())
+  print(now_iso())
+  print(monotonic())
   print(uuid())
   print(random())
   print(random(1, 6))
@@ -311,7 +315,16 @@ provide {
 end
 "#)
     .await;
-    assert_eq!(out, "42\nu\n4\n4\npw\n3\n0");
+    assert_eq!(out, "42\nnoon\n7\nu\n4\n4\npw\n3\n0");
+    // Each clock stands alone.
+    assert_eq!(
+        run(
+            "provide {time: fn() = 0}\n print(starts_with(now_iso(), \"1970\"))\n \
+             print(monotonic() > 0)\nend"
+        )
+        .await,
+        "false\ntrue"
+    );
 }
 
 // ── 3. Nothing real slips through ────────────────────────────────────
@@ -352,6 +365,12 @@ async fn faking_run_closes_every_way_to_start_a_process() {
         "exec_argv([\"touch\", \"MARKER\"])",
         "process_watch([\"touch\", \"MARKER\"])",
         "kill(999999999)",
+        // Classed `network`, and each starts a local ssh.
+        "ssh_run(\"host.example\", \"touch MARKER\")",
+        "ssh_must(\"host.example\", \"touch MARKER\")",
+        "ssh_exec(\"host.example\", [\"touch\", \"MARKER\"])",
+        "ssh_mix(\"host.example\", \"print(1)\")",
+        "ssh_mix_many([\"host.example\"], \"print(1)\")",
         "chdir(\"/\")",
         // Shell syntax, however it is spelt.
         "sh \"touch MARKER\"",
@@ -398,7 +417,11 @@ async fn faking_one_network_call_closes_the_network() {
         "http_stream(\"GET\", \"http://192.0.2.1/\", fn($line) = nil)",
         "http_get_file(\"http://192.0.2.1/x\", \"MARKER\")",
         "ssh_run(\"host.example\", \"touch MARKER\")",
+        "ssh_must(\"host.example\", \"touch MARKER\")",
+        "ssh_exec(\"host.example\", [\"touch\", \"MARKER\"])",
         "ssh_mix(\"host.example\", \"print(1)\")",
+        "ssh_mix_many([\"host.example\"], \"print(1)\")",
+        "uevent_send(\"sender\", 2, bytes_from_hex(\"00\"))",
         "dns_lookup(\"host.example\")",
         "tcp_connect(\"192.0.2.1\", 9)",
         "tcp_listen(\"127.0.0.1\", 0)",
@@ -481,19 +504,105 @@ async fn sourced_shell_lines_are_shell_syntax() {
 #[tokio::test]
 async fn real_lets_exactly_one_name_through() {
     let out = run(r#"
-provide {run: fn($cmd, $opts = nil) = "fake", run_rc: "real", sh: "real"}
-  print(run("anything"))
-  print(run_rc("true").rc)
-  print($(printf hi))
-  try
+try
+  provide {run: fn($cmd, $opts = nil) = "fake", run_rc: "real", sh: "real"}
+    print(run("anything"))
+    print(run_rc("true").rc)
+    print($(printf hi))
     run_argv(["true"])
-  catch $msg, $err
-    print($err.code)
   end
+catch $msg, $err
+  print($err.code)
 end
 "#)
     .await;
     assert_eq!(out, "fake\n0\nhi\nPROVIDE_UNFAKED");
+}
+
+/// Every one of these catches the refusal; the block must fail all the same.
+#[tokio::test]
+async fn a_refusal_the_code_catches_still_fails_the_block() {
+    const TRY: &str = "try\n run_rc(\"true\")\n catch $e\n print(\"caught\")\n end";
+    for source in [
+        format!("provide {RUN}\n {TRY}\nend"),
+        format!("fn f()\n provide {RUN}\n {TRY}\n return 1\n end\nend\n$x = f()"),
+        format!("for $i in [1]\n provide {RUN}\n {TRY}\n break\n end\nend"),
+        format!("for $i in [1]\n provide {RUN}\n {TRY}\n continue\n end\nend"),
+        format!("provide {RUN}\n {TRY}\n exit(0)\nend"),
+        // In a fake, and in a block that closes nothing itself.
+        format!(
+            "$fake = fn($cmd, $opts = nil)\n {TRY}\n return \"\"\nend\n\
+             provide {{run: $fake}}\n run(\"x\")\nend"
+        ),
+        format!("provide {RUN}\n provide {{time: fn() = 1}}\n {TRY}\n end\nend"),
+    ] {
+        let mut host = Host::new();
+        let (code, msg) = refusal_of(&mut host, &source).await;
+        assert_eq!(code, "PROVIDE_UNFAKED", "{source}: {msg}");
+        assert!(msg.starts_with("run_rc: "), "{source}: {msg}");
+        assert!(msg.ends_with("raises it as it ends"), "{source}: {msg}");
+        assert_eq!(host.out.to_string_lossy(), "caught\n", "{source}");
+        // The block is gone, and so is the refusal.
+        assert_eq!(host.run(CLOCK).await.unwrap(), "true", "{source}");
+        assert_eq!(
+            host.run(&format!("provide {RUN}\n print(run(\"x\") == \"\")\nend"))
+                .await
+                .unwrap(),
+            "true"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_first_refusal_is_the_one_raised() {
+    let (_, msg) = refusal(&format!(
+        "provide {RUN}\n for $c in [1, 2]\n try\n if $c == 1 then run_rc(\"a\") else \
+         spawn(\"b\") end\n catch $e\n end\n end\nend"
+    ))
+    .await;
+    assert!(msg.starts_with("run_rc: "), "{msg}");
+}
+
+#[tokio::test]
+async fn an_error_of_the_bodys_own_stays_and_mentions_the_refusal() {
+    const TRY: &str = "try\n run_rc(\"true\")\n catch $e\n end";
+    let (code, msg) = refusal(&format!(
+        "provide {RUN}\n {TRY}\n raise(\"WRONG\", \"size is 0\")\nend"
+    ))
+    .await;
+    assert_eq!(code, "WRONG");
+    assert!(msg.starts_with("size is 0 ("), "{msg}");
+    assert!(
+        msg.contains("run_rc: this provide block fakes 'run'"),
+        "{msg}"
+    );
+    let end = Host::new()
+        .run(&format!("provide {RUN}\n {TRY}\n die \"size is 0\"\nend"))
+        .await;
+    let text = end.unwrap_err().to_string();
+    assert!(
+        text.contains("size is 0 (") && text.contains("run_rc: "),
+        "{text}"
+    );
+    // Not caught: said once.
+    let (code, msg) = refusal(&format!("provide {RUN}\n run_rc(\"true\")\nend")).await;
+    assert_eq!(code, "PROVIDE_UNFAKED");
+    assert_eq!(msg.matches("run_rc: this").count(), 1, "{msg}");
+    assert!(!msg.contains("caught"), "{msg}");
+}
+
+/// A call the fake can't take is the test's mistake too, not a failed command.
+#[tokio::test]
+async fn a_caught_call_the_fake_cannot_take_fails_the_block() {
+    // Only a host extension has no contract to check the fake against first.
+    let mut host = Host::new();
+    host.eval.register("ask_host", sync_ext(|_| Ok(Value::Nil)));
+    let (code, msg) = refusal_of(
+        &mut host,
+        "provide {ask_host: fn($q) = 1}\n try\n ask_host(1, 2)\n catch $e\n end\nend",
+    )
+    .await;
+    assert_eq!(code, "PROVIDE_ARITY", "{msg}");
 }
 
 #[tokio::test]
@@ -714,6 +823,9 @@ async fn work_that_outlives_the_block_cannot_start_in_it() {
         ("task_start(\"a.b\", \"\")", "task_start"),
         ("timer_once(1, \"t\")", "timer_once"),
         ("interval(1, \"t\")", "interval"),
+        ("fs_watch(\"/\")", "fs_watch"),
+        ("net_watch()", "net_watch"),
+        ("uevent_watch()", "uevent_watch"),
         ("on test.msg\n print(1)\n end", "on"),
     ] {
         // Even in a block that closes nothing.
@@ -749,6 +861,7 @@ async fn a_first_require_is_refused_and_a_loaded_module_works() {
     let (code, msg) = refusal_of(&mut host, &cold).await;
     assert_eq!(code, "PROVIDE_UNFAKED", "{msg}");
     assert!(msg.contains("require it before the provide block"), "{msg}");
+    assert!(msg.contains(&format!("require(\"{lib}\")")), "{msg}");
     assert!(!marker.exists(), "the module must not load");
 
     let out = host
@@ -870,6 +983,35 @@ async fn the_file_is_the_one_that_holds_the_block() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn a_handler_is_judged_by_the_entry_script() {
+    let dir = tempdir("handler");
+    for (name, is_test) in [("watch.mix", false), ("watch-test.mix", true)] {
+        let file = dir.join(name);
+        std::fs::write(&file, "").unwrap();
+        let name = file.to_str().unwrap();
+        let mut host = Host::new();
+        host.eval.set_entry_script(name);
+        host.eval.set_file(name);
+        host.run(&format!("on test.msg\n{BLOCK}\nend"))
+            .await
+            .unwrap();
+        host.eval.dispatch_event(event("test.msg")).await.unwrap();
+        let (out, err) = (host.out.to_string_lossy(), host.err.to_string_lossy());
+        assert_eq!(out, if is_test { "42\n" } else { "" }, "{name}: {err}");
+        assert_eq!(err.contains("provide is for tests"), !is_test, "{err}");
+    }
+    // With no script at all (`mix -c`, stdin), a handler may use it.
+    let mut host = Host::new();
+    host.eval.set_entry_script("-");
+    host.run(&format!("on test.msg\n{BLOCK}\nend"))
+        .await
+        .unwrap();
+    host.eval.dispatch_event(event("test.msg")).await.unwrap();
+    assert_eq!(host.out.to_string_lossy(), "42\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 struct Serving;
 
 impl ServeRuntime for Serving {
@@ -927,6 +1069,20 @@ async fn lint_reports_what_the_run_time_refuses() {
         assert_eq!(lint_codes(&source, None), [lint], "{map}");
         assert_eq!(refusal(&source).await.0, code, "{map}");
     }
+    for value in ["42", "\"run\"", "[1]", "nil", "true", "fn() = 1"] {
+        let source = format!("provide {value}\n print(1)\nend");
+        assert_eq!(lint_codes(&source, None), ["MIX-E1591"], "{value}");
+        let (code, msg) = refusal(&source).await;
+        assert_eq!(code, "PROVIDE_NAME", "{value}: {msg}");
+        assert!(msg.contains("expected a map"), "{value}: {msg}");
+    }
+    // The name of a declared fn is a string, and the message says what to do.
+    let named = "fn fake_run($cmd, $opts = nil) return 1 end\n\
+                 provide {run: fake_run}\n print(1)\nend";
+    assert_eq!(lint_codes(named, None), ["MIX-E1591"]);
+    let (code, msg) = refusal(named).await;
+    assert_eq!(code, "PROVIDE_NAME", "{msg}");
+    assert!(msg.contains("assign a lambda ($fake_run = fn"), "{msg}");
     // A value lint can't read is left to the run time.
     for quiet in [
         "$f = fn($p) = 1\nprovide {read_file: $f}\n print(1)\nend",
@@ -949,7 +1105,7 @@ fn lint_reads_the_fakes_and_the_body() {
 // ── The manual's recording example ───────────────────────────────────
 
 #[tokio::test]
-async fn recording_calls_works_at_the_top_level_only() {
+async fn recording_calls_needs_a_top_level_list() {
     assert_eq!(
         run(r#"
 $calls = []
@@ -966,7 +1122,26 @@ print($calls)
         .await,
         "[one, two]"
     );
-    // A lambda made inside a function copies what it captures.
+    // The fake may be made in a function, and the list may not.
+    assert_eq!(
+        run(r#"
+$calls = []
+fn test_it()
+  $run = fn($cmd, $opts = nil)
+    push($calls, $cmd)
+    return ""
+  end
+  provide {run: $run}
+    run("one")
+  end
+end
+test_it()
+print($calls)
+"#)
+        .await,
+        "[one]"
+    );
+    // A lambda copies the locals of the function it is made in.
     assert_eq!(
         run(r#"
 fn test_it()

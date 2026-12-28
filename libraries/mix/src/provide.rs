@@ -14,21 +14,38 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use crate::builtins::{self, CapabilityClass};
+use crate::error::{MixError, MixResult};
 use crate::scope::MixFunction;
 use crate::value::Value;
 
 /// Ends every message, so the reader finds the page that explains the rules.
 const SEE: &str = "(see: mix man provide)";
 
-/// The pure builtins a test may swap: a clock, random values and a wait.
-const SWAPPABLE_PURE: &[&str] = &["time", "uuid", "random", "random_password", "sleep"];
+/// The pure builtins a test may swap: the clocks, random values and a wait.
+/// Each stands alone, so a fake `time` leaves `now_iso` real.
+const SWAPPABLE_PURE: &[&str] = &[
+    "time",
+    "now_iso",
+    "monotonic",
+    "uuid",
+    "random",
+    "random_password",
+    "sleep",
+];
 
 /// Terminate the script, so a fake that returned would change its flow. They
 /// are `process` builtins, and no fake closes them.
 const ALWAYS_REAL: &[&str] = &["exit", "panic"];
 
 /// Start work that outlives the block, where the fakes are gone.
-const DEFERRED: &[&str] = &["task_start", "timer_once", "interval"];
+const DEFERRED: &[&str] = &[
+    "task_start",
+    "timer_once",
+    "interval",
+    "fs_watch",
+    "net_watch",
+    "uevent_watch",
+];
 
 /// Bus builtins the evaluator serves without an entry in the builtin table:
 /// name, fewest and most arguments, and the parameters a fake takes.
@@ -41,9 +58,19 @@ const RESERVED_BUS: &[(&str, usize, usize, &str)] = &[
     ("reply", 1, 2, "$rc_or_body, $body = nil"),
 ];
 
-/// Writes a file the script names, which its class in the builtin table
-/// (`env`) does not say.
-const ALSO_WRITES_FILES: &[&str] = &["stdin_copy"];
+/// What a builtin does beyond its class in the builtin table. The run-time
+/// policy reads that table, so the extra class is kept here: the ssh builtins
+/// start a local `ssh`, `stdin_copy` writes the file it is given, and
+/// `uevent_send` puts a message on a netlink socket.
+const ALSO_USES: &[(&str, CapabilityClass)] = &[
+    ("ssh_run", CapabilityClass::Process),
+    ("ssh_must", CapabilityClass::Process),
+    ("ssh_exec", CapabilityClass::Process),
+    ("ssh_mix", CapabilityClass::Process),
+    ("ssh_mix_many", CapabilityClass::Process),
+    ("stdin_copy", CapabilityClass::FsWrite),
+    ("uevent_send", CapabilityClass::Network),
+];
 
 /// Shell syntax and `export`: they can be let through, never faked.
 const SYNTAX: &[&str] = &["sh", "export"];
@@ -87,16 +114,19 @@ fn closed_by(name: &str) -> Option<CapabilityClass> {
 }
 
 /// Every class a real call of `name` would use: its own, the ones its contract
-/// adds, and, given `args`, the ones an option brings in, such as `send_mail`'s
+/// and [`ALSO_USES`] add, and, given `args`, the ones an option brings in, such as `send_mail`'s
 /// `host`.
 fn classes_used_by(name: &str, args: Option<&[Value]>) -> Vec<CapabilityClass> {
     let mut classes = vec![class_of(name)];
     if let Some(info) = builtins::builtin_info_of(name) {
         classes.extend_from_slice(info.contract.required_caps);
     }
-    if ALSO_WRITES_FILES.contains(&name) {
-        classes.push(CapabilityClass::FsWrite);
-    }
+    classes.extend(
+        ALSO_USES
+            .iter()
+            .filter(|(also, _)| *also == name)
+            .map(|(_, class)| *class),
+    );
     if let Some(args) = args {
         for cap in builtins::conditional_capabilities(name) {
             if builtins::conditional_cap_engaged(name, args, cap.option) {
@@ -178,6 +208,9 @@ pub(crate) enum EntryShape<'a> {
     Real,
     /// Neither a function nor `"real"`; the type to name in the message.
     Other(&'a str),
+    /// A string that isn't `"real"`. A bare word is one, so this may be the
+    /// name of a declared `fn`.
+    Text(&'a str),
     /// Lint only: the value is not written out in the map.
     Unknown,
 }
@@ -224,6 +257,15 @@ pub(crate) fn check_entry(
         EntryShape::Other(kind) => fault(format!(
             "'{name}' must hold a function or the string \"real\", got {kind}"
         )),
+        EntryShape::Text(text) => fault(if crate::analyzer::is_plain_name(text) {
+            format!(
+                "'{name}' must hold a function or the string \"real\", got the string \
+                 \"{text}\"; a declared fn is not a value, so assign a lambda \
+                 (${text} = fn(…) … end) and write {name}: ${text}"
+            )
+        } else {
+            format!("'{name}' must hold a function or the string \"real\", got string")
+        }),
         EntryShape::Real if DEFERRED.contains(&name) => fault(format!(
             "'{name}' can't be real inside the block, because the fakes are gone when it \
              fires; call it before the block, or fake it"
@@ -248,6 +290,11 @@ pub(crate) fn check_entry(
             _ => Ok(()),
         },
     }
+}
+
+/// The message for `provide` with something other than a map.
+pub(crate) fn not_a_map(kind: &str) -> String {
+    format!("provide: expected a map of builtin names to fakes, got {kind} {SEE}")
 }
 
 fn count_words(min: usize, max: Option<usize>) -> String {
@@ -328,10 +375,23 @@ pub(crate) enum Entry {
     Real,
 }
 
-/// One open block: its entries, in the order they were written.
-pub(crate) struct Layer(pub(crate) IndexMap<String, Entry>);
+/// One open block.
+pub(crate) struct Layer {
+    /// In the order they were written.
+    entries: IndexMap<String, Entry>,
+    /// The first refusal inside the block. The code under test may catch the
+    /// error, so the block raises it again when its body ends.
+    refusal: RefCell<Option<MixError>>,
+}
 
 impl Layer {
+    pub(crate) fn new(entries: IndexMap<String, Entry>) -> Layer {
+        Layer {
+            entries,
+            refusal: RefCell::new(None),
+        }
+    }
+
     /// The fake that closes one of `classes` here, with that class.
     fn closed_by(&self, classes: &[CapabilityClass]) -> Option<(&str, CapabilityClass)> {
         self.fakes().find_map(|name| {
@@ -347,7 +407,7 @@ impl Layer {
     }
 
     fn fakes(&self) -> impl Iterator<Item = &str> {
-        self.0
+        self.entries
             .iter()
             .filter(|(_, entry)| matches!(entry, Entry::Fake(_)))
             .map(|(name, _)| name.as_str())
@@ -422,6 +482,22 @@ impl ProvideStack {
         }
     }
 
+    /// Keep a refusal for the end of the innermost block, if it is the first.
+    pub(crate) fn note_refusal(&self, error: &MixError) {
+        if let Some(layer) = self.layers.borrow().last() {
+            layer
+                .refusal
+                .borrow_mut()
+                .get_or_insert_with(|| error.clone());
+        }
+    }
+
+    /// The first refusal inside the innermost block.
+    pub(crate) fn take_refusal(&self) -> Option<MixError> {
+        let layers = self.layers.borrow();
+        layers.last()?.refusal.borrow_mut().take()
+    }
+
     /// Decide one call. `shown` is what the script wrote, when that differs
     /// from the map key: `$()` for `sh`.
     ///
@@ -443,7 +519,7 @@ impl ProvideStack {
         let layers = self.layers.borrow();
         let mut refusal = None;
         for (depth, layer) in layers.iter().enumerate().rev() {
-            match layer.0.get(name) {
+            match layer.entries.get(name) {
                 Some(Entry::Fake(func)) => {
                     if self
                         .running
@@ -498,6 +574,51 @@ impl ProvideStack {
     }
 }
 
+/// How a block ends when it refused a call. A body that got to its end, or
+/// left by `return`, `break`, `continue` or `exit`, must have caught the
+/// refusal, so it is raised now: the test did not see what it thinks it saw.
+/// An error of the body's own stays, and mentions the refusal.
+pub(crate) fn settle(result: MixResult<Value>, refusal: Option<MixError>) -> MixResult<Value> {
+    let Some(MixError::Structured(mut refusal)) = refusal else {
+        return result;
+    };
+    let add = |text: &mut String| {
+        if !text.contains(&refusal.message) {
+            text.push_str(&format!(
+                " (the provide block also refused a call: {})",
+                refusal.message
+            ));
+        }
+    };
+    match result {
+        Err(MixError::Structured(mut own)) => {
+            add(&mut own.message);
+            Err(MixError::Structured(own))
+        }
+        Err(MixError::RuntimeError { mut msg, span }) => {
+            add(&mut msg);
+            Err(MixError::RuntimeError { msg, span })
+        }
+        Err(MixError::DieError { mut msg }) => {
+            add(&mut msg);
+            Err(MixError::DieError { msg })
+        }
+        Ok(_)
+        | Err(
+            MixError::Return { .. }
+            | MixError::Break(_)
+            | MixError::Continue(_)
+            | MixError::ExitRequest { .. },
+        ) => {
+            refusal
+                .message
+                .push_str("; the code under test caught this, so the block raises it as it ends");
+            Err(MixError::Structured(refusal))
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,7 +635,7 @@ mod tests {
         for name in SWAPPABLE_PURE.iter().chain(ALWAYS_REAL).chain(DEFERRED) {
             assert!(builtins::builtin_info_of(name).is_some(), "{name}");
         }
-        for name in ALSO_WRITES_FILES {
+        for (name, _) in ALSO_USES {
             assert!(builtins::builtin_info_of(name).is_some(), "{name}");
         }
         // The reserved names must stay outside the table; one that gains an
@@ -532,6 +653,11 @@ mod tests {
                 classes_used_by(name, None).contains(&CapabilityClass::FsWrite),
                 "{name} writes a file"
             );
+        }
+        for name in ["ssh_run", "ssh_must", "ssh_exec", "ssh_mix", "ssh_mix_many"] {
+            let classes = classes_used_by(name, None);
+            assert!(classes.contains(&CapabilityClass::Process), "{name}");
+            assert!(classes.contains(&CapabilityClass::Network), "{name}");
         }
         assert_eq!(closed_by("http_get_file"), Some(CapabilityClass::Network));
         assert_eq!(closed_by("stdin_copy"), None);
