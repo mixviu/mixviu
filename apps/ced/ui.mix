@@ -72,7 +72,7 @@ fn ced_status($s,$t)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
     $name=$tab.path ?? "untitled-"..$tab.document
-    if len($warned)>1 and not contains($words,$name) then $words=$name..": "..$words end
+    if not contains($words,$name) then $words=$name..": "..$words end
     push($errors,$words)
   end
   $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end
@@ -193,6 +193,7 @@ fn ced_ui_intent($s,$a)
   elif $a.id=="find-bar" then
     if $a.action=="edit" then $s.find=$a.value
     elif $a.action=="close" then $s.find.open=false
+    elif ($s.find.pattern ?? "")=="" then return $s
     else $id=if $a.action=="next" then "search.find_next" elif $a.action=="prev" then "search.find_prev" elif $a.action=="replace-all" then "search.replace_all" else "search.replace" end;$s=$ced_actions.do_action($s,$id,$s.find).state end
   elif $a.id=="save-dialog" or $a.id=="goto-dialog" then
     $save=$a.id=="save-dialog";$key=if $save then "save_path" else "goto_text" end

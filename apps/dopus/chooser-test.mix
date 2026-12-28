@@ -42,6 +42,9 @@ chooser_check($saved_open and $opens_hidden and $model.places_hidden and not con
 
 $state={id:"test",folder:"file:///home/user",places:[{name:"Home",path:"/home/user"},{name:"Filesystem",path:"/"}],rows:[],selected:[],expanded:{},sort:"name",ascending:true,error:"",caller:"local:portald",form:{open:false},request:{mode:"open",accept_label:"Open",title:"Open",choices:[]}}
 $model=$chooser.ch_project($file_op,$state)
+-- What the desktop keeps for each app id (places, title bars, icons) must not
+-- grow with every request.
+chooser_check($model.viewport.app_id=="mix.dopus.choose" and $chooser.ch_project($file_op,$fresh).viewport.app_id==$model.viewport.app_id,"every requester window has the same app id")
 chooser_check($model.values.places.rows[0].selected and not $model.values.places.rows[1].selected,"Places highlights the current folder")
 chooser_check($model.up.properties.enabled and $model.up.label=="Up to parent folder" and $model.up.properties.icon=="arrow-up","Up uses a named icon button away from root")
 

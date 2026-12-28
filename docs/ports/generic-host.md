@@ -63,7 +63,9 @@ running, viu sends `open` then `activation` to it and exits; otherwise the new
 instance receives the same `open` call from itself as soon as it is
 registered on the Bus, as an ordinary request. The absolute paths are also in
 `$app_launch.paths`. A bundle with its own `host.launch` program keeps full
-control and `host.open` is not used.
+control and `host.open` is not used. With `host.launch_model`, that program gets
+`$app_args` and `$app_launch.comp`, the compositor it is started for; an
+`activation` that acts on a compositor should name it.
 
 Optional `host.startup` names a bundle-relative Mix script evaluated before
 native Bus, PTY, window and persistent runtime owners start. It receives the

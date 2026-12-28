@@ -88,7 +88,7 @@ fn capture($s,$r,$hold,$focus)
   $p=path_join($s.raw,"capture-"..to_string(pid()).."-"..to_string($s.serial+1)..".png")
   return work($s,{op:"capture",request:$r,path:$p,focus:$focus},$hold)
 end
-fn save($s,$path,$hold)
+fn save($s,$path,$hold,$replace=false)
   $state.require_document($s)
   $payload={op:"export",handle:$s.handle}
   if $path==nil then
@@ -96,7 +96,7 @@ fn save($s,$path,$hold)
     $name=date_format(time(),"%Y%m%d_%H%M%S");$payload.paths=[path_join($s.folder,$name..".png")]
     for $n=2 to 999 $payload.paths=push($payload.paths,path_join($s.folder,$name.."_"..to_string($n)..".png")) end
     $payload.path=$payload.paths[0]
-  else $payload.path=$state.path($path) end
+  else $payload.path=$state.path($path);$payload.replace=$replace end
   $s.status="Working…"
   return work($s,$payload,$hold)
 end
@@ -138,7 +138,8 @@ fn cancel($s)
   return $s
 end
 fn raise_window($s)
-  if $s.headless ?? false then return $s end
+  -- While the file requester is up, this window would cover it.
+  if ($s.headless ?? false) or $s.chooser!=nil then return $s end
   $path=path_join(dirname(script_path()),"job.mix")
   try
     send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid()},timeout:30}
@@ -180,17 +181,18 @@ fn answer($s,$a)
   else
     $s.ui.path=$a.path ?? $s.ui.path
     try
-      $text=trim($s.ui.path)
+      -- A typed path may carry stray spaces; one the requester sent is exact.
+      $text=if $a.exact ?? false then $s.ui.path else trim($s.ui.path) end
       if $text=="" or ends_with($text,"/") then raise("ARGUMENT","Name a file") end
       if re_match($text,"^~/") then $text=path_join(env("HOME"),slice($text,2)) end
       $path=$state.path($text)
-      if $kind=="save_as" and exists($path,{follow_symlinks:false}) then raise("ARGUMENT","That file already exists; choose a new name") end
+      if $kind=="save_as" and not ($a.replace ?? false) and exists($path,{follow_symlinks:false}) then raise("ARGUMENT","That file already exists; choose a new name") end
       $s.ui.dialog=nil
       if $kind=="open" then
         if $s.document!=nil and $s.document.dirty then
           $s.after={op:"open",path:$path};$s=open_dialog($s,"discard")
         else $s=work($s,{op:"open",path:$path},false) end
-      else $s=save($s,$path,false) end
+      else $s=save($s,$path,false,$a.replace ?? false) end
     catch $message
       $s.ui.dialog=$kind;$s.status=$message;$s.dialog_error=$message
     end

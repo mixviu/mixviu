@@ -1,0 +1,9 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Turns the command line of bin/screenshot into what the app takes, before any
+-- window opens. viud starts it this way for Print Screen, with --capture.
+-- lint: globals app_args app_launch
+$cli=require("launch-core.mix")
+send "viu-local" "scenes.model" body={generation:viu_context().generation,value:$cli.plan($app_args,$app_launch.comp)}
+if $rc!=0 then raise("LAUNCH_PLAN",to_string($result)) end

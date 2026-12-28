@@ -67,14 +67,22 @@ pub async fn current_state(
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let id: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM changelog WHERE account_id = ?1 AND object_type = ?2",
-            params![account_id, object_type],
-            |row| row.get(0),
-        )?;
-        Ok(id.to_string())
+        Ok(current_state_conn(&conn, account_id, &object_type)?)
     })
     .await?
+}
+
+pub(crate) fn current_state_conn(
+    conn: &Connection,
+    account_id: i32,
+    object_type: &str,
+) -> rusqlite::Result<String> {
+    let id: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM changelog WHERE account_id = ?1 AND object_type = ?2",
+        params![account_id, object_type],
+        |row| row.get(0),
+    )?;
+    Ok(id.to_string())
 }
 
 /// Per RFC 8620 §5.2, a `sinceState` is valid only if it was a
@@ -155,6 +163,14 @@ pub async fn changes_since(
         use std::collections::HashMap;
         let mut seen: HashMap<String, String> = HashMap::new();
         for row in &rows {
+            if object_type == "EmailSubmission"
+                && row.change_type == "updated"
+                && seen
+                    .get(&row.object_id)
+                    .is_some_and(|change| change == "created")
+            {
+                continue;
+            }
             seen.insert(row.object_id.clone(), row.change_type.clone());
         }
 

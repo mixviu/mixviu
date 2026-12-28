@@ -76,6 +76,14 @@ if args()[0]=="serve" then
   end
 end
 
+-- Off any real Bus: Open would ask the desktop to show the test's file.
+if args()[0]!="off-bus" then
+  $child=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"off-bus"],{env:{MIX_NODED_URL:"unix:/nonexistent/no-bus.sock"}})
+  print_raw($child.stdout)
+  if not $child.ok then raise("TEST",$child.stderr) end
+  return
+end
+
 $tmp=env("TMPDIR") ?? ""
 $root=path_join(if starts_with($tmp,"/") then $tmp else "/tmp" end,"email-chat-files-"..uuid())
 mkdir($root,{parents:true})
@@ -187,10 +195,6 @@ try
   end
   equal(exists(path_join($root,"escape.txt")),false)
   equal($files.execute($entry,$session,"chat.file.open",{file:merge($added.body,{name:"photo\u{202e}gpj.exe"})}).body.error_code,"REFUSED")
-  if which("xdg-open")==nil then
-    equal($files.execute($entry,$session,"chat.file.open",{file:$added.body}).body.message,"Nothing on this computer can open files. Save it instead.")
-    equal(exists($root.."/cache/chat-files"),false)
-  end
 
   -- Damaged, gone, refused, a folder, missing, and a server that isn't there.
   $damaged={blob:"b3:"..repeat("d",64),name:"x.txt",type:"text/plain",size:16}
@@ -230,6 +234,10 @@ try
   mkdir($cached.."/.email-file-"..to_string(pid()).."-stopped",{parents:true})
   $files.tidy({kind:"file_open",file:$added.body,part:"stopped"})
   equal([len(ls($cached)),len(filter(ls(path_join($root,"Downloads")),fn($name)=ends_with($name,"-stopped")))],[0,0])
+  -- No application service answers here: Open says so, and the copy is kept for the next try.
+  $r=$files.execute($entry,$session,"chat.file.open",{file:$added.body})
+  equal([$r.rc,$r.body.error_code,$r.body.message,len(ls($cached))],[10,"UNAVAILABLE",
+    "No answer from the application service, so it may not have opened. You can save it instead.",1])
 finally
   kill($server)
   remove_dir($root)

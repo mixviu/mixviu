@@ -108,7 +108,7 @@ fn snap(value: f64, range: &RangeInclusive<f64>, step: Option<f64>) -> f64 {
 
 /// `value` moved by `steps` whole steps of the grid from the range's start.
 /// Between two grid points, the nearer one in that direction is one step away.
-fn along(value: f64, range: &RangeInclusive<f64>, step: f64, steps: f64) -> f64 {
+pub(crate) fn along(value: f64, range: &RangeInclusive<f64>, step: f64, steps: f64) -> f64 {
     let at = (value - range.start()) / step;
     // On a grid point, give or take float noise.
     let at = if (at - at.round()).abs() < 1e-6 {

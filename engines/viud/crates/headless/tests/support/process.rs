@@ -675,9 +675,9 @@ pub fn spawn_focus_policy(
     bus: &str,
     root: &std::path::Path,
     keymap: &std::path::Path,
-    size: &str,
-    scale: f64,
+    (size, scale): (&str, f64),
     xwayland: bool,
+    preferences: Option<serde_json::Value>,
 ) -> Process {
     spawn_options(Options {
         label,
@@ -689,6 +689,7 @@ pub fn spawn_focus_policy(
         size,
         scale,
         xwayland,
+        preferences,
         ..Options::default()
     })
 }

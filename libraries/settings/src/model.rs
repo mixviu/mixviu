@@ -268,7 +268,7 @@ impl Diagnostic {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRequest {
     pub binding: Binding,
@@ -571,6 +571,10 @@ mod tests {
     #[test]
     fn revisions_keep_full_precision_and_refuse_noncanonical_input() {
         let value = Revision(u64::MAX);
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#""18446744073709551615""#
+        );
         assert_eq!(
             serde_json::from_str::<Revision>(&serde_json::to_string(&value).unwrap()).unwrap(),
             value

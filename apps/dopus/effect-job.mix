@@ -14,10 +14,8 @@ on job.run
         if $rc!=0 then raise("VIEW_UNAVAILABLE","Dopus image provider is not running: "..to_string($result)) end
         reply(0,json_encode({message:"Opened image in Dopus",viewport:$reply.viewport}));return
       end
-      -- Opening a user-selected application intentionally outlives this job.
-      -- Native detached spawn double-forks/reaps; no shell or copied engine.
-      $child=spawn($edge.dopus_open_argv($effect.path),{detach:true})
-      reply(0,json_encode({message:"Opened "..basename($effect.path),pid:$child}))
+      $opened=$edge.dopus_open_file($effect.path)
+      reply($opened.rc,json_encode($opened.body))
     elif $effect.kind=="mail" then
       if $effect.native_bus==false then reply(10,json_encode({error_code:"UNAVAILABLE",message:"The Bus is unavailable"}));return end
       $paths=$effect.paths

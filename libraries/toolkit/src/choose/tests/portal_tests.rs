@@ -705,6 +705,7 @@ async fn portal_response_zero_preserves_bytes_choices_and_filter() {
         paths,
         choices,
         current_filter,
+        ..
     }) = tokio::time::timeout(Duration::from_secs(10), task)
         .await
         .expect("portal outcome did not arrive")
@@ -773,6 +774,29 @@ fn portal_selected_filter_is_matched_by_name_after_backend_normalisation() {
         panic!()
     };
     assert_eq!(current_filter, Some(req.filters[1].clone()));
+}
+
+#[test]
+fn a_portal_save_over_an_existing_file_counts_as_agreed() {
+    let here = std::env::current_exe().unwrap();
+    let new = here.with_file_name("no such draft.eml");
+    for (mode, path, expected) in [
+        ("save", &here, true),
+        ("save", &new, false),
+        ("open", &here, false),
+    ] {
+        let req = request(&format!(r#"{{"mode":"{mode}"}}"#)).unwrap();
+        let mut values = Options::new();
+        let uri = files::chooser::file_uri(&path_bytes(path)).unwrap();
+        values.insert(
+            "uris".into(),
+            OwnedValue::try_from(Value::from(vec![uri])).unwrap(),
+        );
+        let Outcome::Chosen { replace, .. } = portal::decode(&req, 0, &values).unwrap() else {
+            panic!()
+        };
+        assert_eq!(replace, expected, "{mode} {path:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

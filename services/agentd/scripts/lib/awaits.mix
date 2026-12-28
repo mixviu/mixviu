@@ -148,6 +148,10 @@ fn await_suspending_outbox($id)
   return len(sqlexec($DB, "SELECT o.id FROM await_outbox o JOIN awaits a ON a.id = o.await_id WHERE o.session = ? AND a.suspend = 1 AND a.state != 'delivered'", [$id])) > 0
 end
 
+fn await_had_turn($id)
+  return len(sqlexec($DB, "SELECT seq FROM events WHERE session = ? AND kind = 'stop' LIMIT 1", [$id])) > 0
+end
+
 fn await_reopen($id)
   $row = $log.session_row($DB, $id)
   $via = $a.resume_via($row.caps)
@@ -180,6 +184,14 @@ fn await_waiting($id, $reason)
   $ids = map(await_pending($id), fn($r) = $r.id)
   emit_event($id, {kind: "suspended", awaits: $ids, reason: $reason}) -- lint: ignore MIX-E1102
   await_topic("agent.session.suspended", {session: $id, awaits: $ids, reason: $reason})
+end
+
+-- Between turns there is no turn end to sleep at: called when a wait is placed
+-- and when a setting is answered. A session that has had no turn stays up, since
+-- not every agent can reopen a conversation it never had. So does one with a
+-- setting on its way: ending the agent would lose the answer.
+fn await_idle($id)
+  if await_had_turn($id) and sets_out($id) == 0 then await_suspend($id) end -- lint: ignore MIX-E1102
 end
 
 -- Flush the outbox before a queued human prompt, after restored settings.
@@ -346,6 +358,15 @@ fn await_event()
   await_arm()
 end
 
+fn await_gap($topic)
+  $rows = sqlexec($DB, "SELECT * FROM awaits WHERE state = 'pending' AND service || '.op.done' = ?", [$topic])
+  for $row in $rows await_query($row, false) end
+  if len($rows) > 0 then
+    await_drain()
+    await_arm()
+  end
+end
+
 on "topic.*"
   if $event.headers.topic == $event.command and ends_with($event.command, ".op.done") then
     await_event()
@@ -390,8 +411,8 @@ on agent.await.clock
   await_deadlines()
 end
 
-on timer.tick
-  if body().id != $S.await_timer or body().tag != $S.await_clock then return end -- lint: ignore MIX-E1102
+fn await_tick($tick)
+  if $tick.id != $S.await_timer or $tick.tag != $S.await_clock then return end
   $S.await_timer = nil
   await_deadlines()
 end
@@ -430,6 +451,7 @@ on agent.session.await desc "await an operation {session, service, op, deadline_
     $state = sqlexec($DB, "SELECT state FROM awaits WHERE id = ?", [$key])[0].state
     answer(0, json_encode({await: $key, state: $state})) -- lint: ignore MIX-E1102
     await_drain()
+    await_idle($id)
     await_arm()
   end
 end
