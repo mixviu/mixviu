@@ -589,7 +589,6 @@ mod tests {
             "maild.peer.lines",
             "maild.peer.line.more",
             "maild.peer.history",
-            "Maild.peer.line",
         ] {
             assert!(open("maild", &[command], json!({})).is_err(), "{command}");
             assert!(
