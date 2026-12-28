@@ -170,6 +170,14 @@ async fn random_four_people() -> Result<()> {
                     .execute("UPDATE accounts SET password='!' WHERE email=?1", [address])?;
                 let sent = source.send(who, &input).await?;
                 assert_eq!(sent["state"], "waiting");
+                let until = Instant::now() + Duration::from_secs(10);
+                let tried = loop {
+                    let retry = source.send(who,&input).await?;
+                    if retry["reason"]["code"] == "locked" { break retry; }
+                    anyhow::ensure!(Instant::now() < until,"copy has not been tried: {retry}");
+                    sleep(Duration::from_millis(50)).await;
+                };
+                assert_eq!(tried["seq"], sent["seq"]);
                 let reply = source
                     .api(
                         who,

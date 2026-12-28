@@ -147,6 +147,12 @@ impl Session {
         self.identity
             .get_or_try_init(|| async {
                 tokio::time::timeout(Duration::from_secs(2), async {
+                #[cfg(test)]
+                if std::env::var_os("MAILD_TEST_ROOT")
+                    .is_some_and(|root| std::path::Path::new(&root).join("identity-unreadable").exists())
+                {
+                    return None;
+                }
                 let client = self.bus.client();
                 let (ping, info, account) = tokio::join!(
                     client.call("noded", "noded.ping", Value::Null),
@@ -213,6 +219,12 @@ impl Session {
             Ok(value) => value,
             Err(reason) => json!({"error":reason}),
         };
+        #[cfg(test)]
+        let answer = if command == "maild.peer.line" {
+            std::env::var_os("MAILD_TEST_ROOT").and_then(|root| {
+                std::fs::read_to_string(std::path::Path::new(&root).join("line-reply")).ok()
+            }).and_then(|body| serde_json::from_str(&body).ok()).unwrap_or(answer)
+        } else { answer };
         if command == "maild.peer.person" {
             tokio::time::sleep_until(deadline).await;
         }

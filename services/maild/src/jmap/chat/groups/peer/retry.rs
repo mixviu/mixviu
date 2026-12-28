@@ -126,6 +126,10 @@ impl Home {
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
             }
             let permit = home.peer_slot(&node).await;
+            if !home.store.groups.peers.clocks.lock().unwrap().get(&node)
+                .and_then(|clock| clock.timer.as_ref()).is_some_and(|timer| Arc::ptr_eq(timer, &cancel)) {
+                return;
+            }
             let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
             drop(permit);
             let routes = {

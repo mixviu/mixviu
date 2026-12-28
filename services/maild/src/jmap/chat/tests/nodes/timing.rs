@@ -7,6 +7,11 @@ async fn measure(a: &Node, reader: &Node, address: &str) -> Result<()> {
     // Stay inside the same 60/min limit as a normal client, including
     // the first lookup and Chat/lines in the measured interval.
     for i in 0..1000 {
+        // Start a fresh minute in the receiver's node budget halfway through
+        // the run. This also keeps every author below 60 lines per minute.
+        if i == 500 && a.name != reader.name {
+            fs::write(reader.root.join("clock"), "61000")?;
+        }
         let writer = format!("writer{}", i % 20);
         let message = start(address, &format!("sample {i}"));
         let begin = Instant::now();

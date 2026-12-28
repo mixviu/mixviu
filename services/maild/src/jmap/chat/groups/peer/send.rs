@@ -11,7 +11,6 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
         ("filed", "ok") => Some(("filed", "ok")),
         ("gone", "gone") => Some(("gone", "gone")),
         ("dropped", "tooLarge") => Some(("dropped", "tooLarge")),
-        ("dropped", "notAllowed") => Some(("later", "notAllowed")),
         ("later", reason) => ["later", "notAllowed", "locked", "unknown", "changed", "mailboxFull", "rate"]
             .into_iter().find(|code| *code == reason).map(|code| ("later", code)),
         _ => None,
@@ -22,6 +21,7 @@ fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
         "rate" => "rate",
+        "Service 'maild' not found" => "away",
         "later" | "remote_work_limit" => "later",
         "notAllowed" | "service" | "account" | "policy" | "allow" | "notNeighbour"
             | "remoteOnly" | "remote_not_allowed" => "notAllowed",
@@ -98,6 +98,22 @@ impl Home {
             if !local.enforce || local.node == node {
                 return Err("notAllowed");
             }
+            #[cfg(test)]
+            if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
+                let root = std::path::Path::new(&root);
+                if root.join("trace-calls").exists() {
+                    use std::io::Write;
+                    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(root.join("calls")) {
+                        let _ = writeln!(log, "{command}");
+                    }
+                }
+                if command == "maild.peer.line" && root.join("delay-line").exists() {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+            }
+            let rule = self.rule();
+            if rule.unreadable { return Err("later"); }
+            if !rule.neighbours.contains(node) { return Err("removed"); }
             let target = format!("maild.{node}");
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
