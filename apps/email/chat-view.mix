@@ -103,6 +103,17 @@ fn selected_chat($mixed,$account,$key)
   if $mixed==nil then return nil end
   return filter(values($mixed.chats),fn($row)=$chat.key($account,$row.id)==$key)[0]
 end
+fn visible_page($mixed,$session)
+  if $mixed==nil or availability($session).groups then return $mixed end
+  $hidden=filter(keys($mixed.chats),fn($id)=$mixed.chats[$id].kind=="group")
+  if len($hidden)==0 then return $mixed end
+  $mixed.ids=filter($mixed.ids,fn($id)=not contains($hidden,$id))
+  for $id in $hidden
+    $mixed.chats=delete($mixed.chats,$id)
+  end
+  $mixed.total=max(0,$mixed.total-len($hidden))
+  return $mixed
+end
 fn public_rows($account,$mixed)
   if $mixed==nil then return [] end
   $rows=[]
@@ -125,7 +136,7 @@ fn fetch_list($entry,$session,$args)
   $query[$chat_wire.capability()]={show:$args.chat_show}
   $result=$chat_wire.execute($entry,$session,"query",$query)
   if $result.rc!=0 then return $result end
-  $r=$result.body
+  $r=visible_page($result.body,$session)
   return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
 end
 fn chat_row($account,$r,$date)

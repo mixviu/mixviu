@@ -162,6 +162,8 @@ end
 fn dispatch($entry,$session,$op,$args,$transport)
   $support=support($session)
   if not $support.read then raise("CAPABILITY_CHANGED","Chat is unavailable.") end
+  if (not $support.groups and (type($args.to)=="list" or $args.parentId!=nil or $args.parent!=nil or
+      $args.add!=nil or $args.remove!=nil)) then raise("REFUSED","Write an email.") end
   if $op=="lines" and $args.parent!=nil then
     $page=delete($args,"parent")
     $ids=[$args.parent]
@@ -219,7 +221,11 @@ fn dispatch($entry,$session,$op,$args,$transport)
   $r=exchange($entry,$session,[[$method,$params]],$write,$max,$transport)[0]
   if $op=="send" then return send_answer($r,$args) end
   if $op=="lines" then return $shape.page($r,$args) end
-  if $op=="get" then return get_answer($r,$args.ids) end
+  if $op=="get" then
+    $result=get_answer($r,$args.ids)
+    if not $support.groups and any($result.list,fn($row)=$row.kind=="group") then raise("NOT_FOUND","Chat is unavailable.") end
+    return $result
+  end
   if $op=="set" then return set_answer($r,$args.chatId,$args.patch) end
   if $op=="query" then return query_answer($r,$params) end
   $shape.need((type($args.to)=="list" and $args.lineId==nil or contains(keys($r),"chatId")) and ($r.chatId==nil or $shape.id_ok($r.chatId)))

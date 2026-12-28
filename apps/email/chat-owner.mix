@@ -18,6 +18,7 @@ $chat_moves={waiting:[],running:{}}
 fn chat_owner_visible()
   $slot=$chat_state.active ?? ""
   $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
+  if $chat_state.form==nil and ($chat_state.panes[$slot] ?? {}).group and not $owned_chat_view.availability($wire_sessions[$active]).groups then return false end
   return $account!=nil and $account==$active and $mode=="mail" and $owned_chat_view.availability($wire_sessions[$active]).read
 end
 
@@ -31,9 +32,27 @@ fn chat_owner_shown()
 end
 -- The session is new or was read again: say what it allows to the open chat.
 fn chat_owner_session($account)
-  global $chat_state
+  global $chat_state,$wire_data,$rows,$revision,$total
+  $session=$wire_sessions[$account]
+  $page=($wire_data[$account] ?? {}).mixed
+  if $page!=nil and not $owned_chat_view.availability($session).groups then
+    $kept=$owned_chat_view.visible_page($page,$session)
+    if len($kept.ids)!=len($page.ids) then
+      $wire_data[$account].mixed=$kept
+      $wire_data[$account].total=$kept.total
+      if $account==$active then
+        $rows=$owned_chat_view.rows($account,$kept,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
+        $total=$kept.total
+        $revision=$revision+1
+      end
+    end
+  end
   if $account==$active then
     $chat_state.groups=$owned_chat_view.availability($wire_sessions[$account]).groups==true
+    if not $chat_state.groups then
+      if ($chat_state.panes[$chat_state.active ?? ""] ?? {}).group then chat_owner_close() end
+      if ($chat_state.form ?? {}).parentId!=nil then $chat_state.form=nil end
+    end
     $files=$owned_chat_files.support($wire_sessions[$account])!=nil
     if $files!=$chat_state.files_enabled then chat_owner_update({kind:"files_enabled",enabled:$files}) end
   end
@@ -279,7 +298,9 @@ fn chat_live_finished($request,$answer,$sequence)
       end
     else
       $data=$wire_data[$active]
-      $next=$owned_chat_live.reconcile($data.mixed,$data.list_args ?? {},$mail_emails,$answer.body.meta.list,$request.batch)
+      $list=$answer.body.meta.list
+      if not $owned_chat_view.availability($wire_sessions[$active]).groups then $list=filter($list,fn($row)=$row.kind!="group") end
+      $next=$owned_chat_live.reconcile($data.mixed,$data.list_args ?? {},$mail_emails,$list,$request.batch)
       if $next.changed then
         $wire_data[$active].mixed=$next.page
         -- Changed here, so the server knows this list under another state now.
@@ -328,6 +349,11 @@ fn chat_owner_open($id,$match=nil)
   $known[$owned_chat.key($active,$id)]=true
   $wire_data[$active]=merge($wire_data[$active] ?? {},{chat_ids:$known})
   $row=$owned_chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$owned_chat.key($active,$id))
+  $slot=$owned_chat.key($active,$id)
+  $cached=$chat_state.panes[$chat_state.routes[$slot] ?? $slot]
+  if (($cached ?? {}).group or ($row ?? {}).kind=="group") and not $owned_chat_view.availability($wire_sessions[$active]).groups then
+    return wire_refuse("DISABLED","This account can’t open a group chat.")
+  end
   chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match,parentId:($row ?? {}).parentId})
   chat_owner_session($active)
   chat_owner_update({kind:"focus",focused:true})
