@@ -50,6 +50,24 @@ pub fn sidebar_metrics(ui: &Ui) -> Metrics {
     }
 }
 
+/// A sidebar icon's colour: the accent, or the row's own ink where the accent
+/// would be hard to see on `panel` or on the selected row.
+pub fn sidebar_icon(ui: &Ui, panel: Color32, selected: bool) -> Color32 {
+    let palette = Chrome::of(ui.ctx()).palette;
+    let accent = palette.accent_text;
+    let fill = if selected {
+        panel.blend(palette.menu_highlight)
+    } else {
+        panel
+    };
+    let linear = |c: Color32| design::roles::from_bytes(c.to_array());
+    if design::contrast_ratio(linear(fill.blend(accent)), linear(fill)) >= 3.0 {
+        accent
+    } else {
+        row_ink(ui, selected, false)
+    }
+}
+
 pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
     let palette = Chrome::of(ui.ctx()).palette;
     if selected {

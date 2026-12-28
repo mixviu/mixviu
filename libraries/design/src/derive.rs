@@ -209,19 +209,39 @@ impl DerivedTheme {
     /// the window: the selected row is the darker of the two, and needs the
     /// room. In dark the selection is lighter than either, so the panel keeps
     /// the whole step.
+    ///
+    /// The accent adds its hue and a share of its chroma at that lightness, so
+    /// the panel reads as accented without coming closer to the selection. A
+    /// grey accent leaves a grey panel, and high contrast is not tinted.
     pub fn sidebar(&self) -> SrgbColour {
+        use crate::colour_model::derivation::{gamut_map_oklch, linear_srgb_to_oklch};
         const LIGHT_STEP: f64 = 0.4;
+        const ACCENT_SHARE: f64 = 0.2;
         let (window, panel) = (self.background.base, self.primary.base);
-        if self.is_dark {
-            return panel;
+        let base = if self.is_dark {
+            panel
+        } else {
+            let mix = |from: f64, to: f64| from + (to - from) * LIGHT_STEP;
+            SrgbColour {
+                red: mix(window.red, panel.red),
+                green: mix(window.green, panel.green),
+                blue: mix(window.blue, panel.blue),
+                alpha: mix(window.alpha, panel.alpha),
+            }
+        };
+        let (_, accent, hue) = linear_srgb_to_oklch(self.accent.base.to_linear());
+        if accent < 0.001 || self.is_high_contrast {
+            return base;
         }
-        let mix = |from: f64, to: f64| from + (to - from) * LIGHT_STEP;
-        SrgbColour {
-            red: mix(window.red, panel.red),
-            green: mix(window.green, panel.green),
-            blue: mix(window.blue, panel.blue),
-            alpha: mix(window.alpha, panel.alpha),
-        }
+        let (lightness, chroma, _) = linear_srgb_to_oklch(base.to_linear());
+        let [red, green, blue] =
+            gamut_map_oklch(lightness, chroma + accent * ACCENT_SHARE, hue, 64);
+        SrgbColour::from_linear(crate::LinearRgba {
+            red,
+            green,
+            blue,
+            alpha: base.alpha,
+        })
     }
 
     /// The accent text colour: `accent_text` when set, else the accent.

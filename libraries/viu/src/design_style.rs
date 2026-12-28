@@ -255,6 +255,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     for name in toolkit::chrome::Palette::ROLES {
         colours.insert((*name).to_owned(), palette.get(name).unwrap());
     }
+    let panel = design::seeds::derived_theme(&context).sidebar();
+    colours.insert("sidebar".to_owned(), colour(panel.to_linear()));
     for (name, role) in [
         ("control.border", "border.strong"),
         ("surface.background", "surface"),

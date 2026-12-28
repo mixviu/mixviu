@@ -736,7 +736,13 @@ pub(crate) fn draw(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, row_ink(true))
+                        // A chosen icon colour wins over the accent.
+                        let ink = if look.ink.is_some_and(|ink| ink.icon.is_some()) {
+                            row_ink(true)
+                        } else {
+                            collection::sidebar_icon(ui, look.sidebar, selected)
+                        };
+                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink)
                             .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
@@ -4635,6 +4641,11 @@ mod search_input_tests {
                 .palette
                 .menu_highlight;
             assert!(contrast(selected, look.sidebar) >= 1.2);
+            assert_eq!(
+                look.sidebar,
+                crate::appearance::sidebar_colour(&theme),
+                "prefs and the scenes share one panel colour"
+            );
             let fills: Vec<_> = output
                 .shapes
                 .iter()
