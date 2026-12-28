@@ -541,6 +541,27 @@ fn a_maximised_or_tiled_window_that_floats_again_after_the_bar_docked_comes_back
     }
 }
 
+/// Maximised while full screen: the float record takes its place from the full
+/// screen one, so it needs the area that place was measured in too.
+#[test]
+fn a_window_maximised_in_full_screen_after_the_bar_docked_floats_again_clear() {
+    use world::comp::{Placement, geometry};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    desk.reserve("top", 40);
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    let id = comp.registry.id_for_handle(&handle).unwrap();
+    geometry::set_maximized(comp, space, id, &window, true);
+    assert!(fullscreen(&mut desk, &window, false));
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    geometry::set_placement(comp, space, id, &window, Placement::Floating);
+    assert_eq!(rect(&desk, &window), place((500, 40), (340, 200)));
+}
+
 #[test]
 fn a_window_that_hung_over_the_left_edge_before_full_screen_still_does_afterwards() {
     let mut desk = Desk::new(100, Transform::Normal);
