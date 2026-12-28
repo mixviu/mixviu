@@ -98,6 +98,13 @@ end
 -- the agent could not answer during the pause.
 fn may_resume($a) = $a.paused == nil or len(keys($a.sent)) == 0
 
+-- What an agent hears when an earlier try of its turn wrote to them. Without the mail
+-- server's word that try may have sent nothing.
+fn already($was)
+  if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
+  return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
+end
+
 -- The highest line of each chat.
 fn marks($lines)
   $out = {}

@@ -88,7 +88,7 @@ call (`mcp-s-SESSION-…`), so no agent can write as another.
 | What | What happens |
 | --- | --- |
 | a turn fails before it answered | agentd gives the lines again, up to its limit |
-| a turn fails after it answered | the next try's first `send` is refused once with `ALREADY_ANSWERED` and the earlier text; it may send again if something is missing |
+| a turn fails after it answered | the next try's first `send` is refused once with `ALREADY_ANSWERED` and the earlier text, and told if that may not have been sent; it may send again if something is missing |
 | the turn keeps failing | the mailbox is paused, its lines stay unread, the operator is told |
 | agentmail restarts | state is on disk; it asks agentd what became of its waits |
 | agentd restarts | the waits are on agentd's disk; agentmail compares them |
@@ -96,7 +96,9 @@ call (`mcp-s-SESSION-…`), so no agent can write as another.
 | an agent writes more than maild takes (60 lines a minute) | its `send` waits up to 70 seconds, then says so |
 | the session ends | the mailbox is paused; `agentmail.start` or `agentmail.bind` gives it a new one |
 
-A line is marked read when the turn that took it is over.
+A line is marked read when the turn that took it is over. Not so in a chat where an earlier turn
+failed, or that the agent could not answer because its mailbox was paused: those lines stay unread
+for `resume`.
 
 ## Bus actions
 

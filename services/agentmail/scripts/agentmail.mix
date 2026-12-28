@@ -602,7 +602,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     $S.a[$me.address].sent[$turn].by[$goal].warned_line = $b.line_id
     save()
     note("held", $me.address)
-    refuse("ALREADY_ANSWERED", "An earlier try of this turn wrote to them already: your_line is what it wrote. Send again if something in these lines is not answered by that.", {your_line: $was.text})
+    refuse("ALREADY_ANSWERED", $R.already($was), {your_line: $was.text})
     return
   end
   $line = {lineId: $b.line_id, text: $b.text}
@@ -614,7 +614,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   end
   -- On disk before it is sent: this process may end between the two.
   if $turn != nil then
-    $S.a[$me.address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text, 0, 1000)}
+    $S.a[$me.address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text, 0, 1000), sent: false}
     save()
   end
   $r = nil
@@ -631,6 +631,10 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
     note("refused", $me.address, {why: $r.refused})
     refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, "the line was not sent: " .. to_string($r.why ?? $r.refused))
   else
+    if $turn != nil and $S.a[$me.address].sent[$turn] != nil then
+      $S.a[$me.address].sent[$turn].by[$goal].sent = true
+      save()
+    end
     note("sent", $me.address, {new: $b.chat == nil})
     reply(0, json_encode({chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state}))
   end
