@@ -847,3 +847,38 @@ async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
     assert_eq!(texts, expected);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn an_unreadable_setting_is_no_answer_for_an_away_node() -> Result<()> {
+    let (mut a, mut b, _root, id) = parked_for_an_hour().await?;
+    let before = a.nodes().await?;
+    // The setting can't be read as the hour ends, and the timer runs.
+    let fault = a.root.join("settings-unreadable");
+    fs::write(&fault, "")?;
+    rule(&a, "mesh").await?;
+    fs::write(a.root.join("clock"), "3600000")?;
+    assert_eq!(a.send("a", &say(&id, "due")).await?["state"], "waiting");
+    sleep(Duration::from_secs(2)).await;
+    let after = a.nodes().await?;
+    for field in ["awaySince", "reason", "lastAnswer"] {
+        assert_eq!(after[field], before[field], "{after}");
+    }
+    // After a restart the timer still starts at an hour, not at seconds.
+    fs::remove_file(fault)?;
+    rule(&a, "mesh").await?;
+    let calls = a.root.join("calls");
+    let hellos = || fs::read_to_string(&calls).unwrap_or_default().contains(HELLO);
+    until(async || Ok(hellos())).await?;
+    fs::remove_file(&calls)?;
+    a.start("").await?;
+    until(async || Ok(hellos())).await?;
+    sleep(Duration::from_secs(5)).await;
+    let log = fs::read_to_string(&calls)?;
+    assert_eq!(log.lines().filter(|l| *l == HELLO).count(), 1, "{log}");
+    b.broker().await?;
+    b.start("").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
+    Ok(())
+}
