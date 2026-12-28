@@ -1,0 +1,213 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Invoked by the remote-fixtures stage in a disposable directory.
+$dir = args()[0]
+$mix_bin = realpath("/proc/self/exe")
+$sshd = which("sshd")
+if $sshd == nil and access("/usr/sbin/sshd", "x") then $sshd = "/usr/sbin/sshd" end
+if $sshd == nil then raise("FIXTURE", "sshd is required") end
+$ssh = which("ssh")
+$user = trim(run_argv_must(["id", "-un"]))
+$children = []
+$env = {PATH: env("PATH"), HOME: $dir, SHELL: $mix_bin, LANG: "C",
+  LC_ALL: "C", SSH_ASKPASS: $dir .. "/askpass", SSH_ASKPASS_REQUIRE: "force"}
+$managed = ["-oControlPath=none", "-oControlMaster=no", "-oControlPersist=no",
+  "-oBatchMode=no", "-oFingerprintHash=sha256", "-oUpdateHostKeys=no",
+  "-oKbdInteractiveAuthentication=no"]
+$auth_off = ["-oPreferredAuthentications=none", "-oPubkeyAuthentication=no",
+  "-oPasswordAuthentication=no", "-oHostbasedAuthentication=no",
+  "-oGSSAPIAuthentication=no", "-oIdentityAgent=none"]
+$local = "127.0.0.1"
+$version = trim(run_argv([$ssh, "-V"], {stderr: "stdout"}).stdout)
+print($version)
+
+fn fresh_port()
+  $socket = tcp_listen($local, 0)
+  $port = tcp_local_addr($socket).port
+  tcp_close($socket)
+  return $port
+end
+
+fn gen_key($name)
+  run_argv_must(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", $dir .. "/" .. $name])
+end
+
+fn start_server($name, $port, $key)
+  global $children
+  $config = $dir .. "/" .. $name .. ".conf"
+  $log = $dir .. "/" .. $name .. ".log"
+  write_file($config, join([
+    "ListenAddress " .. $local, "Port " .. $port, "HostKey " .. $dir .. "/" .. $key,
+    "PidFile " .. $dir .. "/" .. $name .. ".pid",
+    "AuthorizedKeysFile " .. $dir .. "/user.pub", "StrictModes no",
+    "PubkeyAuthentication yes", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
+    "PermitRootLogin prohibit-password", "UsePAM no", "AllowUsers " .. $user,
+    "LogLevel VERBOSE", "Subsystem sftp internal-sftp", ""
+  ], "\n"))
+  $pid = spawn([$sshd, "-D", "-e", "-f", $config],
+    {stderr: {file: $log}, die_with_parent: true})
+  push($children, $pid)
+  for $i = 1 to 100
+    if contains(read_file($log), "Server listening on") then return $pid end
+    sleep(0.02)
+  end
+  raise("FIXTURE", read_file($log))
+end
+
+fn stop_server($pid)
+  if not kill($pid, 15) then raise("FIXTURE", "could not stop sshd") end
+  for $i = 1 to 100
+    if not kill($pid, 0) then
+      global $children
+      $children = filter($children, fn($child) = $child != $pid)
+      return
+    end
+    sleep(0.02)
+  end
+  raise("FIXTURE", "sshd did not stop")
+end
+
+fn config_host($name, $port)
+  return "Host " .. $name .. "\n HostName " .. $local .. "\n Port " .. $port .. "\n"
+end
+
+fn public_key($name)
+  return join(slice(split(trim(read_file($dir .. "/" .. $name .. ".pub")), " "), 0, 2), " ")
+end
+
+fn known_line($port, $key)
+  return "[" .. $local .. "]:" .. $port .. " " .. public_key($key)
+end
+
+fn prepare_challenge($site, $key)
+  $effective = run_argv_must(concat([$ssh, "-F", $dir .. "/ssh.conf", "-G"], $managed, [$site]),
+    {env: $env, clear_env: true})
+  $host = re_find($effective, "(?m)^hostname (.+)$")[0].groups[0]
+  $port = re_find($effective, "(?m)^port ([0-9]+)$")[0].groups[0]
+  $login = re_find($effective, "(?m)^user (.+)$")[0].groups[0]
+  $endpoint = "[" .. $host .. "]:" .. $port
+  $fp = split(trim(run_argv_must(["ssh-keygen", "-l", "-E", "sha256", "-f", $dir .. "/" .. $key .. ".pub"])), " ")[1]
+  $prompt = "The authenticity of host '" .. $endpoint .. "' can't be established.\n"
+    .. "ED25519 key fingerprint is " .. $fp .. ".\n"
+    .. "This key is not known by any other names.\n"
+    .. "Are you sure you want to continue connecting (yes/no/[fingerprint])? "
+  write_file($dir .. "/prompt.json", "")
+  write_file($dir .. "/challenge.json", json_encode({
+    site: $site, user: $login, endpoint: $endpoint, prompt: $prompt,
+    used: false, deadline: monotonic() + 10
+  }))
+end
+
+fn client($site, $options = [], $enrol = false, $tty = false)
+  $auth = if $enrol then concat(["-oStrictHostKeyChecking=ask"], $auth_off) else ["-oStrictHostKeyChecking=yes"] end
+  $argv = concat([$ssh, "-vv", "-nT", "-F", $dir .. "/ssh.conf"], $managed, $auth, $options, [$site, "/usr/bin/true"])
+  if $tty then
+    -- util-linux script gives the client a real controlling PTY.
+    $wrapper = $dir .. "/tty-client"
+    write_file($wrapper, "#!" .. $mix_bin .. "\n"
+      .. "$tty = run_argv_must([\"ps\", \"-o\", \"tty=\", \"-p\", to_string(pid())])\n"
+      .. "if not contains($tty, \"pts/\") then exit(2) end\n"
+      .. "$result = run_argv(" .. json_encode($argv) .. ", {stderr: \"stdout\", timeout: 6})\n"
+      .. "print($result.stdout)\nexit($result.exit_code)\n")
+    chmod($wrapper, 0o700)
+    $argv = ["script", "-qefc", $wrapper, "/dev/null"]
+  end
+  return run_argv($argv, {env: $env, clear_env: true, stderr: "stdout", timeout: 8})
+end
+
+fn report_case($name, $ok, $result)
+  $saved = read_file($dir .. "/prompt.json")
+  print(json_encode({case: $name, status: if $ok then "pass" else "fail" end,
+    openssh: $version, askpass: if $saved != "" then json_parse($saved) else nil end}))
+  if not $ok then
+    print($result)
+    raise("SSH_ENROLMENT", $name)
+  end
+end
+
+fn enrol($name, $site, $port, $key, $tty = false)
+  write_file($dir .. "/known_hosts", "")
+  prepare_challenge($site, $key)
+  $result = client($site, [], true, $tty)
+  $saved = read_file($dir .. "/prompt.json")
+  $confirmed = $saved != "" and json_parse($saved).accepted
+  report_case($name, $result.exit_code == 255 and $confirmed
+    and json_parse($saved).display == nil
+    and contains($result.stdout, "Permission denied")
+    and not contains($result.stdout, "Offering public key")
+    and trim(read_file($dir .. "/known_hosts")) == known_line($port, $key), $result)
+end
+
+fn refusal($name, $site, $diagnostic, $options = [])
+  write_file($dir .. "/prompt.json", "")
+  $result = client($site, $options)
+  report_case($name, $result.exit_code == 255 and contains($result.stdout, $diagnostic)
+    and read_file($dir .. "/prompt.json") == "", $result)
+end
+
+try
+  for $key in ["host-a", "host-b", "jump", "user"] gen_key($key) end
+  write_file($dir .. "/askpass", "#!" .. $mix_bin .. "\n" .. read_file(dirname(script_path()) .. "/remote_askpass.mix"))
+  chmod($dir .. "/askpass", 0o700)
+  $port = fresh_port()
+  $jump = fresh_port()
+  $server = start_server("target", $port, "host-a")
+  $jump_server = start_server("jump-server", $jump, "jump")
+  write_file($dir .. "/ssh.conf", config_host("target.example", $port)
+    .. config_host("jump.example", $jump)
+    .. "Host *\n User " .. $user .. "\n IdentityFile " .. $dir .. "/user"
+    .. "\n IdentitiesOnly yes\n IdentityAgent none\n BatchMode yes\n HashKnownHosts no"
+    .. "\n UserKnownHostsFile " .. $dir .. "/known_hosts\n GlobalKnownHostsFile /dev/null"
+    .. "\n ConnectTimeout 2\n CheckHostIP no\n")
+
+  enrol("no DISPLAY", "target.example", $port, "host-a")
+  enrol("controlling tty", "target.example", $port, "host-a", true)
+  $config = run_argv_must([$ssh, "-F", $dir .. "/ssh.conf", "-G", "target.example"])
+  if not contains($config, "\nbatchmode yes\n") then raise("FIXTURE", "BatchMode did not come from config") end
+  enrol("inherited BatchMode=yes", "target.example", $port, "host-a")
+  enrol("unknown host key", "target.example", $port, "host-a")
+
+  stop_server($server)
+  $server = start_server("changed-target", $port, "host-b")
+  refusal("key changed between attempts", "target.example", "REMOTE HOST IDENTIFICATION HAS CHANGED")
+  stop_server($server)
+  $server = start_server("working-target", $port, "host-a")
+  $working = client("target.example")
+  report_case("strict working session", $working.ok, $working)
+
+  $master_options = ["-F", $dir .. "/ssh.conf", "-S", $dir .. "/master"]
+  $master_pid = spawn(concat([$ssh, "-MN"], $master_options, ["target.example"]),
+    {env: $env, clear_env: true, die_with_parent: true, stderr: {file: $dir .. "/master.log"}})
+  push($children, $master_pid)
+  for $i = 1 to 100
+    if exists($dir .. "/master") then break end
+    sleep(0.02)
+  end
+  stop_server($server)
+  $server = start_server("later-target", $port, "host-b")
+  refusal("key changed later", "target.example", "REMOTE HOST IDENTIFICATION HAS CHANGED")
+  $master = run_argv(concat([$ssh], $master_options, ["-O", "check", "target.example"]))
+  if not $master.ok then raise("FIXTURE", "control master is not live: " .. $master.stderr) end
+  write_file($dir .. "/ssh.conf", "Host target.example\n ControlPath " .. $dir .. "/master\n ControlMaster auto\n"
+    .. read_file($dir .. "/ssh.conf"))
+  refusal("existing ControlMaster is not used", "target.example", "REMOTE HOST IDENTIFICATION HAS CHANGED")
+
+  write_file($dir .. "/known_hosts", "@revoked " .. known_line($port, "host-b") .. "\n")
+  refusal("revoked key", "target.example", "REVOKED HOST KEY DETECTED")
+  write_file($dir .. "/known_hosts", known_line($port, "host-b") .. "\n" .. known_line($jump, "jump") .. "\n")
+  $route = client("target.example", ["-J", "jump.example"])
+  report_case("trusted jump host", $route.ok and contains($route.stdout, "stdio-forward"), $route)
+  write_file($dir .. "/known_hosts", known_line($port, "host-b") .. "\n")
+  refusal("untrusted jump host", "target.example", "Host key verification failed", ["-J", "jump.example"])
+
+  write_file($dir .. "/known_hosts", "")
+  prepare_challenge("target.example", "jump")
+  $wrong = client("jump.example", [], true)
+  $saved = read_file($dir .. "/prompt.json")
+  report_case("wrong site", $wrong.exit_code == 255 and $saved != "" and not json_parse($saved).accepted
+    and contains($wrong.stdout, "Host key verification failed") and read_file($dir .. "/known_hosts") == "", $wrong)
+finally
+  if exists($dir .. "/master") then
+    run_argv([$ssh, "-F", $dir .. "/ssh.conf", "-S", $dir .. "/master", "-O", "exit", "target.example"])
+  end
+  for $pid in $children kill($pid, 15) end
+end
