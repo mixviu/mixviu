@@ -18,16 +18,6 @@ pub enum Mode {
     KeyFile = 2,
 }
 impl Mode {
-    pub fn read(r: &mut Reader<'_>) -> Result<Self> {
-        if r.take(8)? != MAGIC || r.array::<2>()? != 1u16.to_le_bytes() {
-            return Err(Error::Tampered);
-        }
-        match r.array()? {
-            [1] => Ok(Self::Passphrase),
-            [2] => Ok(Self::KeyFile),
-            _ => Err(Error::Tampered),
-        }
-    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Passphrase => "passphrase",
@@ -48,7 +38,14 @@ pub struct Image {
 impl Image {
     pub fn parse(bytes: Vec<u8>) -> Result<Self> {
         let mut r = Reader(&bytes);
-        let mode = Mode::read(&mut r)?;
+        if r.take(8)? != MAGIC || r.array::<2>()? != 1u16.to_le_bytes() {
+            return Err(Error::Tampered);
+        }
+        let mode = match r.array()? {
+            [1] => Mode::Passphrase,
+            [2] => Mode::KeyFile,
+            _ => return Err(Error::Tampered),
+        };
         let rounds = u32::from_le_bytes(r.array()?);
         if !(100_000..=10_000_000).contains(&rounds) {
             return Err(Error::Tampered);

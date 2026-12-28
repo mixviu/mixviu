@@ -4,7 +4,7 @@
 use crate::{
     Error, Result,
     crypto::{self, Key},
-    format::{Image, MAX, Mode},
+    format::MAX,
 };
 use std::{
     ffi::CString,
@@ -63,7 +63,7 @@ fn discard_temp(temp: &Path) -> Result<()> {
 #[cfg(test)]
 thread_local! {
     pub static FAIL_SYNC_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub static FAIL_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static FAIL_MOVE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 fn sync_rename(path: &Path) -> Result<()> {
     #[cfg(test)]
@@ -75,6 +75,10 @@ fn sync_rename(path: &Path) -> Result<()> {
 // The key directory can outlive a collection. Even a racing creator must
 // never lose its existing key between our existence check and the rename.
 fn move_new(src: &Path, dst: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_MOVE_AT.with(|n| n.replace(n.get().saturating_sub(1)) == 1) {
+        return Err(Error::Io);
+    }
     let name = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| Error::Unsafe);
     let (from, to) = (name(src)?, name(dst)?);
     // SAFETY: both C strings stay live across the syscall.
@@ -119,47 +123,21 @@ fn read_image(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-enum ArchiveUse {
-    Unneeded,
-    Uncertain,
-    Match(PathBuf),
-}
-
-// Only a recognised passphrase header rules out a dependency without
-// authenticating the body. Any failure leaves the answer uncertain.
-fn opens_archive(mut file: impl Read, key: &Key) -> Result<bool> {
-    let mut prefix = [0; 11];
-    file.read_exact(&mut prefix)?;
-    if Mode::read(&mut crate::codec::Reader(&prefix))? == Mode::Passphrase {
-        return Ok(false);
-    }
-    let mut bytes = prefix.to_vec();
-    file.take((MAX + 1 - prefix.len()) as u64)
-        .read_to_end(&mut bytes)?;
-    Image::parse(bytes)?.unlock(key)?;
-    Ok(true)
-}
-
 #[test]
-fn archive_collision_keeps_both_keys_and_allows_retry() {
+fn retirement_skips_taken_names() {
     let tmp = tempfile::tempdir().unwrap();
     let disk = Disk::new(tmp.path().join("store"), tmp.path().join("keys")).unwrap();
     let key = disk.initial_key().unwrap();
-    let path = disk.key_dir.join("login.key.lost-1");
-    fs::write(&path, [1; 32]).unwrap();
-    assert_eq!(disk.archive_key(&path), Err(Error::Busy));
-    assert!(fs::read(&path).unwrap() == [1; 32]);
-    assert!(disk.key_read().unwrap() == key);
-    disk.archive_key(&disk.spare_key_path().unwrap()).unwrap();
+    let taken = disk.key_dir.join("login.key.lost-1");
+    fs::write(&taken, [1; 32]).unwrap();
+    let check = crate::tests::key_check(tmp.path());
+    disk.retire_from(1).unwrap();
+    check();
+    assert!(fs::read(taken).unwrap() == [1; 32]);
+    assert!(fs::read(disk.key_dir.join("login.key.lost-2")).unwrap() == key[..]);
     assert!(!disk.key().exists());
 }
 
-#[test]
-fn passphrase_archive_reads_only_mode_prefix() {
-    let mut file = std::io::Cursor::new(b"MXSECRET\x01\x00\x01unread body");
-    assert!(!opens_archive(&mut file, &Key::default()).unwrap());
-    assert_eq!(file.position(), 11);
-}
 fn replace(path: &Path, bytes: &[u8], existing: bool) -> Result<()> {
     let temp = path.with_added_extension("pending");
     discard_temp(&temp)?;
@@ -249,58 +227,11 @@ impl Disk {
             // A previous first use may have died just after rename.
             private(&self.key(), false)?.sync_all()?;
             sync_parent(&self.key())?;
-            let ArchiveUse::Match(path) = self.archive_use(&key)? else {
-                return Ok(key);
-            };
-            self.archive_key(&path)?;
+            return Ok(key);
         }
         let key = crypto::new_key()?;
         self.key_write(&key)?;
         Ok(key)
-    }
-    fn archive_use(&self, key: &Key) -> Result<ArchiveUse> {
-        let mut usage = ArchiveUse::Unneeded;
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(stamp) = name.to_str().and_then(|s| s.strip_prefix("login.mx.lost-")) else {
-                continue;
-            };
-            if stamp.parse::<u64>().is_err() {
-                continue;
-            }
-            let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
-            if present(&lost_key)? {
-                continue;
-            }
-            if !entry.file_type()?.is_file() {
-                usage = ArchiveUse::Uncertain;
-                continue;
-            }
-            match private(&entry.path(), false).and_then(|file| opens_archive(file, key)) {
-                Ok(true) => return Ok(ArchiveUse::Match(lost_key)),
-                Ok(false) => {}
-                Err(_) => usage = ArchiveUse::Uncertain,
-            }
-        }
-        Ok(usage)
-    }
-    fn archive_key(&self, path: &Path) -> Result<()> {
-        // An interrupted reset may have missed the collection directory sync.
-        sync_rename(&self.login())?;
-        checkpoint();
-        // No rename has yet committed in this cleanup. A refused move is retryable.
-        archive(&self.key(), path, false)
-    }
-    fn spare_key_path(&self) -> Result<PathBuf> {
-        let mut stamp = datetime::Utc::now().timestamp_millis();
-        loop {
-            let path = self.key_dir.join(format!("login.key.lost-{stamp}"));
-            if !present(&path)? && !present(&self.dir.join(format!("login.mx.lost-{stamp}")))? {
-                return Ok(path);
-            }
-            stamp += 1;
-        }
     }
     pub fn key_write(&self, key: &Key) -> Result<()> {
         directory(&self.key_dir)?;
@@ -323,27 +254,18 @@ impl Disk {
         }
         Ok(true)
     }
-    pub fn key_remove(&self) -> Result<()> {
-        #[cfg(test)]
-        if FAIL_REMOVE.with(|f| f.replace(false)) {
-            return Err(Error::Io);
+    pub fn retire_key(&self) -> Result<()> {
+        if self.key_present()? {
+            self.retire_from(datetime::Utc::now().timestamp_millis())?;
         }
-        if !self.key_present()? {
-            return Ok(());
-        }
-        let usage = match self.key_read() {
-            Ok(key) => self.archive_use(&key)?,
-            Err(_) => ArchiveUse::Uncertain,
-        };
-        match usage {
-            ArchiveUse::Match(path) => self.archive_key(&path),
-            ArchiveUse::Uncertain => self.archive_key(&self.spare_key_path()?),
-            ArchiveUse::Unneeded => {
-                fs::remove_file(self.key())?;
-                checkpoint();
-                sync_parent(&self.key())?;
-                checkpoint();
-                Ok(())
+        Ok(())
+    }
+    fn retire_from(&self, mut stamp: i64) -> Result<()> {
+        loop {
+            let dst = self.key_dir.join(format!("login.key.lost-{stamp}"));
+            match archive(&self.key(), &dst, false) {
+                Err(Error::Busy) => stamp += 1,
+                result => return result,
             }
         }
     }
@@ -352,13 +274,16 @@ impl Disk {
     }
     pub fn reset(&self, key_file: bool) -> Result<()> {
         let path = self.login();
-        let stamp = datetime::Utc::now().timestamp_millis();
-        let lost = self.dir.join(format!("login.mx.lost-{stamp}"));
-        let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
         let move_key = self.key_present()?;
-        if present(&lost)? || (move_key && present(&lost_key)?) {
-            return Err(Error::Busy);
-        }
+        let mut stamp = datetime::Utc::now().timestamp_millis();
+        let (lost, lost_key) = loop {
+            let store = self.dir.join(format!("login.mx.lost-{stamp}"));
+            let key = self.key_dir.join(format!("login.key.lost-{stamp}"));
+            if !present(&store)? && !present(&key)? {
+                break (store, key);
+            }
+            stamp += 1;
+        };
         // Retire an obsolete key before the passphrase store can become
         // absent. A live key must stay put until its store is archived.
         if move_key && !key_file {

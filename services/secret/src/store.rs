@@ -79,11 +79,14 @@ impl Store {
         let image = self.image.as_ref().ok_or(Error::Tampered)?;
         match image.unlock(key) {
             Ok(open) => {
-                if image.mode == Mode::Passphrase {
-                    let _ = self.disk.key_remove();
-                }
                 self.open = Some(open);
                 self.fault = None;
+                if image.mode == Mode::Passphrase {
+                    let _ = self.written(self.disk.retire_key());
+                    if let Some(error) = self.fault {
+                        return Err(error);
+                    }
+                }
                 Ok(())
             }
             Err(e) => {
@@ -202,14 +205,16 @@ impl Store {
         let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
         self.unchanged()?;
         if mode == Mode::KeyFile {
-            self.written(self.disk.key_remove())?;
+            self.written(self.disk.retire_key())?;
             self.written(self.disk.key_write(&kek))?;
         }
         self.written(self.disk.save(&next.bytes, true))?;
         self.image = Some(next);
         self.open.as_mut().unwrap().0 = new_keys;
         if mode == Mode::Passphrase {
-            let _ = self.disk.key_remove();
+            // The new image is committed. Latch a fatal sync failure without
+            // inviting a retry of the protection change.
+            let _ = self.written(self.disk.retire_key());
         }
         self.history.lifecycle("change_protection", "ok");
         Ok(())

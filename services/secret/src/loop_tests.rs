@@ -12,7 +12,7 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 
-async fn clients(broker: &test_broker::Broker) -> (Arc<SupervisedClient>, VerifiedConnection) {
+async fn clients(broker: &test_broker::Broker, name: &str) -> (Arc<SupervisedClient>, VerifiedConnection) {
     let client = SupervisedClient::connect_options("secret", &broker.url)
         .verified_unix(broker.options())
         .bounded_incoming_rpc(32)
@@ -20,7 +20,7 @@ async fn clients(broker: &test_broker::Broker) -> (Arc<SupervisedClient>, Verifi
         .await
         .unwrap();
     let UnixConnectOutcome::VerifiedUnix(app) =
-        NodedClient::connect_unix("example", &broker.url, &broker.options(), None)
+        NodedClient::connect_unix(name, &broker.url, &broker.options(), None)
             .await
             .unwrap()
     else {
@@ -34,7 +34,7 @@ async fn stalled_publisher_drops_events_keeps_latest_props_and_allows_reads() {
     let broker = test_broker::Broker::start();
     let tmp = tempfile::tempdir().unwrap();
     let service = Service::new(load(tmp.path()));
-    let (client, app) = clients(&broker).await;
+    let (client, app) = clients(&broker, "example").await;
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(("blocked".into(), json!({}))).unwrap();
     let task = tokio::spawn(serve_with(service, client.clone(), tx));
@@ -55,6 +55,7 @@ async fn stalled_publisher_drops_events_keeps_latest_props_and_allows_reads() {
         assert_eq!(topic, "secret.props.changed");
         assert_eq!(props["generation"], 3);
         assert!(rx.try_recv().is_err());
+        let check = key_check(tmp.path());
         disk::FAIL_SYNC_AT.with(|n| n.set(1));
         let (rc, error, _) = app
             .call_with_headers_raw(
@@ -68,10 +69,37 @@ async fn stalled_publisher_drops_events_keeps_latest_props_and_allows_reads() {
         assert_eq!(rc, 10);
         assert!(error.contains("directory_sync"));
         assert!(task.await.unwrap().is_err());
+        check();
     })
     .await
     .unwrap();
     app.client().close().await;
+    client.close().await;
+}
+
+#[tokio::test]
+async fn refused_second_reset_move_replies_then_stops() {
+    let broker = test_broker::Broker::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = load(dir);
+    let old = create(&mut s);
+    let check = key_check(dir);
+    let (client, prefs) = clients(&broker, "prefs").await;
+    let task = tokio::spawn(crate::bus_loop::serve(Service::new(s), client.clone()));
+    disk::FAIL_MOVE_AT.with(|n| n.set(2));
+    let (rc, reply, _) = prefs.client()
+        .call_with_headers_raw("secret", "secret.reset", &Default::default(), "{}")
+        .await.unwrap();
+    assert_eq!(rc, 10);
+    assert!(reply.contains("reset_incomplete"));
+    assert!(timeout(Duration::from_secs(4), task).await.unwrap().unwrap().is_err());
+    check();
+    let mut new = load(dir);
+    create(&mut new);
+    new.change_protection(Some(pass(1))).await.unwrap();
+    recover_archive(dir, &old);
+    prefs.client().close().await;
     client.close().await;
 }
 
@@ -116,7 +144,7 @@ async fn prompt_limits_and_disconnect_dismissals_after_reconnect() {
     service.expire(None);
     service.events.clear();
     let mut broker = test_broker::Broker::bounce_stable();
-    let (client, app) = clients(&broker).await;
+    let (client, app) = clients(&broker, "example").await;
     let (tx, mut rx) = mpsc::channel(8);
     let task = tokio::spawn(serve_with(service, client.clone(), tx));
     let mut prompts = Vec::new();

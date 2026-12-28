@@ -50,83 +50,64 @@ fn unsafe_key_directory_is_distinct_and_recoverable() {
     assert!(s.items().unwrap().contains_key(&id));
 }
 
-#[test]
-fn unreadable_key_or_uncertain_archive_preserves_spare() {
-    for case in ["key", "permissions", "malformed", "unrelated"] {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        create(&mut load(root));
-        let disk = disk::Disk::new(root.join("collection"), root.join("keys")).unwrap();
-        let lost = disk.dir.join("login.mx.lost-1");
-        let key = disk.key_dir.join("login.key");
-        match case {
-            "key" => fs::write(&key, [0; 7]).unwrap(),
-            "permissions" => {
-                fs::copy(disk.dir.join("login.mx"), &lost).unwrap();
-                fs::set_permissions(&lost, fs::Permissions::from_mode(0o644)).unwrap();
-            }
-            "malformed" => {
-                disk::private(&lost, true).unwrap();
-            }
-            _ => {
-                let other = tempfile::tempdir().unwrap();
-                create(&mut load(other.path()));
-                fs::copy(other.path().join("collection/login.mx"), &lost).unwrap();
-            }
-        }
-        let original = fs::read(&key).unwrap();
-        disk.key_remove().unwrap();
-        assert!(!key.exists() && !disk.key_dir.join("login.key.lost-1").exists());
-        let spare = fs::read_dir(&disk.key_dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        assert!(fs::read(spare).unwrap() == original);
-    }
-}
-
 #[tokio::test]
-async fn paired_and_passphrase_archives_allow_unlink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut s = load(root);
-    create(&mut s);
-    s.reset().unwrap();
-    let stamp = archived_stamp(root);
-    let archived = root.join(format!("keys/login.key.lost-{stamp}"));
-    let original = fs::read(&archived).unwrap();
-    create(&mut s);
-    let lost = root.join("collection/login.mx.lost-1");
-    disk::private(&lost, true).unwrap();
-    fs::write(lost, b"MXSECRET\x01\x00\x01").unwrap();
-    s.change_protection(Some(pass(1))).await.unwrap();
-    assert_eq!(fs::read_dir(root.join("keys")).unwrap().count(), 1);
-    assert!(fs::read(archived).unwrap() == original);
-}
-
-#[tokio::test]
-async fn archive_failure_preserves_commits_and_refuses_disable() {
+async fn wrong_key_at_reset_keeps_both_keys_for_recovery() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
+    let old = create(&mut load(dir));
+    let key = dir.join("keys/login.key");
+    let right = fs::read(&key).unwrap();
+    fs::write(&key, [1; 32]).unwrap();
     let mut s = load(dir);
-    let id = create(&mut s);
-    let login = dir.join("collection/login.mx");
-    fs::copy(&login, dir.join("collection/login.mx.lost-1")).unwrap();
-    disk::FAIL_SYNC_AT.with(|n| n.set(2));
+    assert_eq!(s.state(), "key_missing");
+    s.reset().unwrap();
+    let stamp = archived_stamp(dir);
+    assert!(fs::read(dir.join(format!("keys/login.key.lost-{stamp}"))).unwrap() == [1; 32]);
+    disk::private(&key, true).unwrap();
+    fs::write(&key, &right).unwrap();
+    let check = key_check(dir);
+    create(&mut s);
+    assert!(fs::read(&key).unwrap() == right);
     s.change_protection(Some(pass(1))).await.unwrap();
-    let committed = fs::read(&login).unwrap();
-    s.lock();
-    disk::FAIL_SYNC_AT.with(|n| n.set(1));
-    s.unlock_passphrase(pass(1)).await.unwrap();
-    assert!(s.items().unwrap().contains_key(&id));
-    disk::FAIL_REMOVE.with(|f| f.set(true));
-    assert_eq!(s.change_protection(None).await, Err(Error::Io));
-    assert!(s.items().unwrap().contains_key(&id));
-    disk::FAIL_SYNC_AT.with(|n| n.set(1));
-    assert_eq!(s.change_protection(None).await, Err(Error::DirectorySync));
-    assert!(dir.join("keys/login.key").exists() && fs::read(login).unwrap() == committed);
+    check();
+    assert!(!key.exists());
+    recover_archive(dir, &old);
+}
+
+#[tokio::test]
+async fn retirement_sync_failure_is_fatal_and_reports_commit() {
+    for op in ["enable", "verify", "disable"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut s = load(dir);
+        let id = create(&mut s);
+        let check = key_check(dir);
+        if op == "enable" {
+            disk::FAIL_SYNC_AT.with(|n| n.set(2));
+        } else {
+            disk::FAIL_MOVE_AT.with(|n| n.set(1));
+        }
+        // The protection change has already committed in all three cases.
+        s.change_protection(Some(pass(1))).await.unwrap();
+        check();
+        if op != "enable" {
+            disk::FAIL_SYNC_AT.with(|n| n.set(1));
+            let result = if op == "verify" {
+                s.lock();
+                s.unlock_passphrase(pass(1)).await
+            } else {
+                s.change_protection(None).await
+            };
+            assert_eq!(result, Err(Error::DirectorySync));
+            check();
+        }
+        assert!(s.fatal() && s.open.is_none());
+        assert!(!dir.join("keys/login.key").exists());
+        drop(s);
+        let mut s = load(dir);
+        s.unlock_passphrase(pass(1)).await.unwrap();
+        assert!(s.items().unwrap().contains_key(&id));
+    }
 }
 
 #[test]
@@ -141,24 +122,11 @@ fn reset_create_and_recover_lost_pair() {
     assert_eq!(s.handle(&local("prefs"), "secret.reset", &json!({})).0, 0);
     assert!(!login.exists() && !key.exists());
     let stamp = archived_stamp(root);
+    assert!(fs::read(root.join(format!("keys/login.key.lost-{stamp}"))).unwrap() == saved);
     let new = create(&mut s.store);
     assert!(saved != fs::read(&key).unwrap());
     drop(s);
-    let archive = tempfile::tempdir().unwrap();
-    let dest = archive.path();
-    drop(load(dest));
-    disk::directory(&dest.join("keys")).unwrap();
-    fs::rename(
-        root.join(format!("keys/login.key.lost-{stamp}")),
-        dest.join("keys/login.key"),
-    )
-    .unwrap();
-    fs::rename(
-        root.join(format!("collection/login.mx.lost-{stamp}")),
-        dest.join("collection/login.mx"),
-    )
-    .unwrap();
-    assert!(load(dest).items().unwrap().contains_key(&old));
+    recover_archive(root, &old);
     assert!(load(root).items().unwrap().contains_key(&new));
 }
 
@@ -174,26 +142,16 @@ fn missing_store_reuses_key_and_refuses_unusable_key() {
     let saved = fs::read(&key).unwrap();
     let backup = root.join("old");
     let disk = disk::Disk::new(root.join("collection"), root.join("keys")).unwrap();
+    let check = key_check(root);
     let proposed = crate::crypto::Key::default();
     assert_eq!(disk.key_write(&proposed), Err(Error::Busy));
+    check();
     let original = fs::read(&login).unwrap();
     assert_eq!(disk.save(b"replacement", false), Err(Error::Busy));
+    check();
     assert!(fs::read(&login).unwrap() == original);
     drop(disk);
     fs::rename(&login, &backup).unwrap();
-    // A matching wrap alone is insufficient. The body must authenticate.
-    let damaged = root.join("collection/login.mx.lost-1");
-    fs::copy(&backup, &damaged).unwrap();
-    let mut bytes = original;
-    *bytes.last_mut().unwrap() ^= 1;
-    fs::write(damaged, bytes).unwrap();
-    let other = tempfile::tempdir().unwrap();
-    create(&mut load(other.path()));
-    fs::copy(
-        other.path().join("collection/login.mx"),
-        root.join("collection/login.mx.lost-2"),
-    )
-    .unwrap();
     create(&mut load(root));
     assert!(fs::read(&key).unwrap() == saved);
     fs::rename(&backup, &login).unwrap();
@@ -223,12 +181,15 @@ async fn passphrase_reset_archives_leftovers_and_rejects_links_before_moving() {
         let mut s = load(root);
         create(&mut s);
         let key = root.join("keys/login.key");
-        disk::FAIL_REMOVE.with(|f| f.set(true));
+        let check = key_check(root);
+        disk::FAIL_MOVE_AT.with(|n| n.set(1));
         s.change_protection(Some(pass(1))).await.unwrap();
+        check();
         if invalid {
-            fs::remove_file(&key).unwrap();
+            fs::rename(&key, root.join("keys/login.key.lost-1")).unwrap();
             symlink(root.join("missing"), &key).unwrap();
             assert_eq!(s.reset(), Err(Error::Unsafe));
+            check();
             assert!(key.is_symlink() && root.join("collection/login.mx").exists());
             fs::remove_file(&key).unwrap();
             fs::write(&key, [1; 7]).unwrap();
@@ -251,18 +212,26 @@ async fn disable_retries_after_failed_cleanup_and_failed_save() {
     let id = create(&mut s);
     let key = root.join("keys/login.key");
     let old = fs::read(&key).unwrap();
-    disk::FAIL_REMOVE.with(|f| f.set(true));
+    let check = key_check(root);
+    disk::FAIL_MOVE_AT.with(|n| n.set(1));
     s.change_protection(Some(pass(1))).await.unwrap();
+    check();
+    disk::FAIL_MOVE_AT.with(|n| n.set(1));
+    assert_eq!(s.change_protection(None).await, Err(Error::Io));
+    check();
     assert!(key.exists());
     fs::hard_link(&key, root.join("extra")).unwrap();
     let pending = root.join("collection/login.mx.pending");
     fs::create_dir(&pending).unwrap();
     assert_eq!(s.change_protection(None).await, Err(Error::Unsafe));
+    check();
+    let installed = key_check(root);
     let failed = fs::read(&key).unwrap();
     assert!(failed != old);
     fs::remove_dir(pending).unwrap();
     s.change_protection(None).await.unwrap();
     assert!(fs::read(key).unwrap() != failed);
+    installed();
     drop(s);
     assert!(load(root).items().unwrap().contains_key(&id));
 }
@@ -273,6 +242,7 @@ async fn protection_sync_failures_lock_and_stop_at_each_rename() {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = load(tmp.path());
         let id = create(&mut s);
+        let check = key_check(tmp.path());
         if op != "enable" {
             s.change_protection(Some(pass(1))).await.unwrap();
         }
@@ -281,6 +251,8 @@ async fn protection_sync_failures_lock_and_stop_at_each_rename() {
             .change_protection((op != "disable").then(|| pass(2)))
             .await;
         assert_eq!(result, Err(Error::DirectorySync));
+        check();
+        let installed = key_check(tmp.path());
         assert!(s.fatal() && s.open.is_none());
         drop(s);
         let mut reopened = load(tmp.path());
@@ -290,6 +262,7 @@ async fn protection_sync_failures_lock_and_stop_at_each_rename() {
                 .await
                 .unwrap();
         }
+        installed();
         assert!(reopened.items().unwrap().contains_key(&id));
     }
 }
@@ -353,6 +326,7 @@ async fn history_outage_preserves_startup_reads_commits_and_lifecycle() {
     let unavailable = call(&mut s, "secret.history", json!({}));
     assert_eq!(unavailable, json!({"rows":[],"history":"degraded"}));
     let id = call(&mut s, "secret.item.create", body())["id"].clone();
+    let check = key_check(root);
     drop(s);
     let mut s = Service::new(load(root));
     assert!(
@@ -365,6 +339,7 @@ async fn history_outage_preserves_startup_reads_commits_and_lifecycle() {
         s.store.unlock_passphrase(pass(2)).await,
         Err(Error::WrongPassphrase)
     );
+    check();
     s.store.unlock_passphrase(pass(1)).await.unwrap();
     assert!(s.store.items().unwrap().contains_key(id.as_str().unwrap()));
     fs::remove_file(&blocked).unwrap();
@@ -379,6 +354,7 @@ async fn history_outage_preserves_startup_reads_commits_and_lifecycle() {
     call(&mut s, "secret.item.delete", json!({"ids":[id]}));
     assert!(s.store.items().unwrap().is_empty());
     assert_eq!(s.events.last().unwrap().1["history"], "degraded");
+    check();
 }
 
 #[tokio::test]
@@ -388,16 +364,20 @@ async fn obsolete_key_cleanup_retries_after_successful_unlock() {
     let mut s = load(root);
     let id = create(&mut s);
     let key = root.join("keys/login.key");
-    disk::FAIL_REMOVE.with(|f| f.set(true));
+    let check = key_check(root);
+    disk::FAIL_MOVE_AT.with(|n| n.set(1));
     s.change_protection(Some(pass(1))).await.unwrap();
+    check();
     assert!(key.exists());
-    disk::FAIL_REMOVE.with(|f| f.set(true));
+    disk::FAIL_MOVE_AT.with(|n| n.set(1));
     drop(s);
     let mut s = load(root);
     s.unlock_passphrase(pass(1)).await.unwrap();
+    check();
     assert!(key.exists() && s.items().unwrap().contains_key(&id));
     s.lock();
     s.unlock_passphrase(pass(1)).await.unwrap();
+    check();
     assert!(!key.exists());
 }
 
@@ -415,12 +395,14 @@ fn directory_sync_failure_is_fatal_after_every_rename() {
         if existing {
             create(&mut s.store);
         }
+        let check = key_check(tmp.path());
         disk::FAIL_SYNC_AT.with(|n| n.set(step));
         let reply = if reset {
             s.handle(&local("prefs"), "secret.reset", &json!({}))
         } else {
             s.handle(&local("app"), "secret.item.create", &body())
         };
+        check();
         assert_eq!(reply.1["error"], "directory_sync");
         assert!(s.store.fatal() && s.store.open.is_none());
         assert_eq!(s.store.unlock_key(), Err(Error::DirectorySync));
@@ -459,10 +441,12 @@ fn external_store_or_key_change_refuses_write_without_overwrite() {
             )
         };
         let before = snapshot();
+        let check = key_check(root);
         assert_eq!(
             items::mutate(&mut s, "secret.item.create", &body()).unwrap_err(),
             expected
         );
+        check();
         assert!(s.open.is_none() && snapshot() == before);
     }
 }

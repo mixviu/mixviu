@@ -19,6 +19,55 @@ pub fn pass(n: u8) -> Zeroizing<Vec<u8>> {
 pub fn load(dir: &Path) -> Store {
     Store::load(dir.join("collection"), dir.join("keys")).unwrap()
 }
+pub fn kept_keys(dir: &Path) -> Vec<crypto::Key> {
+    let keys = dir.join("keys");
+    if !keys.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(keys).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_str().unwrap();
+        if entry.file_type().unwrap().is_file()
+            && (name == "login.key" || name.starts_with("login.key.lost-"))
+        {
+            let bytes = Zeroizing::new(fs::read(entry.path()).unwrap());
+            if let Ok(key) = bytes.as_slice().try_into() {
+                found.push(Zeroizing::new(key));
+            }
+        }
+    }
+    found
+}
+
+// Compare bytes across a fault, regardless of which names the keys now have.
+pub fn key_check(dir: &Path) -> impl Fn() + '_ {
+    let before = kept_keys(dir);
+    move || {
+        let after = kept_keys(dir);
+        assert!(before.iter().all(|key| after.contains(key)));
+    }
+}
+
+pub fn recover_archive(dir: &Path, id: &str) {
+    let stamp = crate::review_tests::archived_stamp(dir);
+    let archived = dir.join(format!("collection/login.mx.lost-{stamp}"));
+    let live = Image::parse(fs::read(dir.join("collection/login.mx")).unwrap()).unwrap();
+    let keys = kept_keys(dir);
+    if live.mode == Mode::Passphrase {
+        assert!(keys.iter().all(|key| live.unlock(key).is_err()));
+    }
+    assert!(keys.iter().any(|key| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let disk = Disk::new(root.join("collection"), root.join("keys")).unwrap();
+        disk.save(&fs::read(&archived).unwrap(), false).unwrap();
+        disk.key_write(key).unwrap();
+        drop(disk);
+        load(root).items().is_ok_and(|items| items.contains_key(id))
+    }));
+}
 pub fn body() -> serde_json::Value {
     json!({"label":"sentinel-label","secret":"c3ludGhldGlj",
     "attributes":{"xdg:schema":"sentinel-schema","username":"sentinel-name"},"content_type":"text/plain"})
@@ -93,6 +142,7 @@ async fn rotation_retires_master_and_credentials_and_preserves_all_items() {
     create(&mut s);
     create(&mut s);
     let originals = s.items().unwrap().clone();
+    let check = key_check(dir);
     let attrs = s.table().unwrap().unwrap().clone();
     for n in 1..=3 {
         let old = s.image.as_ref().unwrap();
@@ -107,6 +157,7 @@ async fn rotation_retires_master_and_credentials_and_preserves_all_items() {
             crypto::derive(pass(n - 1), salt, old.rounds).await.unwrap()
         };
         s.change_protection((n < 3).then(|| pass(n))).await.unwrap();
+        check();
         let new = Image::parse(fs::read(dir.join("collection/login.mx")).unwrap()).unwrap();
         assert_eq!(new.generation, generation + 1);
         assert!(new.salt != salt);
@@ -118,6 +169,7 @@ async fn rotation_retires_master_and_credentials_and_preserves_all_items() {
         drop(s);
         s = load(dir);
         if n < 3 {
+            assert!(kept_keys(dir).iter().all(|key| new.unlock(key).is_err()));
             assert!(!dir.join("keys/login.key").exists());
             assert_eq!(s.state(), "locked");
             assert_eq!(s.change_protection(None).await, Err(Error::Locked));
@@ -143,6 +195,7 @@ async fn corruption_is_distinct_and_never_overwritten() {
     s.change_protection(Some(pass(1))).await.unwrap();
     drop(s);
     let file = dir.join("collection/login.mx");
+    let check = key_check(dir);
     let mut bytes = fs::read(&file).unwrap();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&file, &bytes).unwrap();
@@ -152,6 +205,7 @@ async fn corruption_is_distinct_and_never_overwritten() {
         Err(Error::WrongPassphrase)
     );
     assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::Tampered));
+    check();
     assert_eq!(s.state(), "damaged");
     let history = s.history.query(&json!({"limit":2})).unwrap();
     assert_eq!(history["rows"][0]["data"]["outcome"], "wrong_passphrase");
@@ -163,6 +217,7 @@ async fn corruption_is_distinct_and_never_overwritten() {
     assert_eq!(s.state(), "damaged");
     assert!(items::mutate(&mut s, "secret.item.create", &body()).is_err());
     assert!(fs::read(file).unwrap() == bytes);
+    check();
 }
 #[test]
 fn dumpable_is_zero() {
