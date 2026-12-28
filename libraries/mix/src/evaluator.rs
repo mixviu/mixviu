@@ -243,14 +243,14 @@ pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce
 
 /// One interpolation suffix on a path segment: `[expr]` index or `(args)`
 /// call (09-25 entry — ${a[0]}, ${f()}).
-enum InterpSuffix<'a> {
+pub(crate) enum InterpSuffix<'a> {
     Index(&'a str),
     Call(&'a str),
 }
 
 /// Split an interpolation path on dots that are OUTSIDE `[...]`/`(...)` —
 /// so `m.k[1].x` yields ["m", "k[1]", "x"], not a bogus `k[1` segment.
-fn split_interp_segments(path: &str) -> Vec<&str> {
+pub(crate) fn split_interp_segments(path: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -272,7 +272,7 @@ fn split_interp_segments(path: &str) -> Vec<&str> {
 /// Split one segment into its bare base plus trailing `[...]`/`(...)`
 /// suffixes. The segment text inside the delimiters is handed back for
 /// nested evaluation.
-fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
+pub(crate) fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
     let mut suffixes = Vec::new();
     let mut base_end = segment.len();
     let bytes = segment.as_bytes();
@@ -7920,6 +7920,24 @@ impl Evaluator {
         Ok(())
     }
 
+    /// The numeric `for` fast path handles a lone mutating builtin inline.
+    /// Lint uses the same shape because only this path applies the event guard.
+    pub(crate) fn numeric_loop_list_mutation(body: &[Stmt]) -> Option<(&str, &str, Option<&Expr>)> {
+        let [stmt] = body else { return None };
+        let StmtKind::Expression(Expr::FunctionCall { name, args }) = &stmt.kind else {
+            return None;
+        };
+        let Some(Expr::Variable(target)) = args.first() else {
+            return None;
+        };
+        let value = match name.as_str() {
+            "push" => Some(args.get(1).filter(|arg| Self::is_expr_sync(arg))?),
+            "pop" | "shift" => None,
+            _ => return None,
+        };
+        Some((name, target, value))
+    }
+
     /// Return the RHS of the EXACT `$name = $name .. rhs` shape (the
     /// self-concat accumulator), else None. Left-associativity means a
     /// chained `$s = $s .. a .. b` does NOT match (its outer left operand
@@ -9536,44 +9554,7 @@ impl Evaluator {
                     // plus call_mutating_builtin once more — two heap
                     // allocs × 20000 = ~40k Box::pin worth of overhead.
                     // This branch dispatches inline.
-                    let mut_body: Option<(&str, &str, Option<&Expr>)> = if body.len() == 1 {
-                        if let StmtKind::Expression(Expr::FunctionCall {
-                            name: fn_name,
-                            args: fn_args,
-                        }) = &body[0].kind
-                        {
-                            if matches!(fn_name.as_str(), "push" | "pop" | "shift") {
-                                if let Some(Expr::Variable(target)) = fn_args.first() {
-                                    let val_expr = if fn_name.as_str() == "push" {
-                                        fn_args.get(1)
-                                    } else {
-                                        None
-                                    };
-                                    if fn_name.as_str() != "push" || val_expr.is_some() {
-                                        let val_sync = match val_expr {
-                                            Some(e) => Self::is_expr_sync(e),
-                                            None => true,
-                                        };
-                                        if val_sync {
-                                            Some((fn_name.as_str(), target.as_str(), val_expr))
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                    let mut_body = Self::numeric_loop_list_mutation(body);
 
                     // Fast path 3: body is a single `[IndexAssignment]`
                     // with sync-evaluable index and value. table bench's

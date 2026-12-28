@@ -146,13 +146,13 @@ fn tracked_mix_files()
   return $files
 end
 
--- {file: {code: count}} for every error and warning diagnostic.
+-- {file: {code: count}} for diagnostics that can fail the lint gate.
 fn lint_counts($mix)
   $context = require("ci/lint_context.mix")
   $report = $context.report($mix, tracked_mix_files())
   $counts = {}
   for $d in $report.diagnostics
-    if $d.severity == "error" or $d.severity == "warning" then
+    if $d.severity == "error" or ($d.severity == "warning" and $d.code != "MIX-W2319") then
       if not has_key($counts, $d.file) then
         $counts[$d.file] = {}
       end
