@@ -121,11 +121,24 @@ check(model().status=="App catalogue unavailable","a check without an answer lea
 $state.note=""
 check(model().status=="Could not check for updates","a check without an answer says so")
 $calls.release_rc=0
+$was=map($catalogue,fn($row)=$row.status)
+for $i=0 to len($catalogue)-1 $catalogue[$i].status="error: offline" end
+$state.note="App catalogue unavailable"
+$state.check_due=0
+check_updates()
+check(model().status=="Could not check for updates","an answer that every app failed is an answer too")
+for $i=0 to len($catalogue)-1 $catalogue[$i].status=$was[$i] end
+$apps=$registry
+$registry=[]
+refresh()
+check(len(checkable())==0 and model().status=="","with no app left to check, the message goes")
+$registry=$apps
+refresh()
 $catalogue[0].status="current"
+$state.unchecked="Could not check for updates"
 $state.check_due=0
 check_updates()
 check(model().status=="","a clean check takes the message away")
-$catalogue[0].status="current"
 $catalogue[1].status="current"
 $state.entries=collect().value.entries
 check(model().update_all=="","Update all goes away once everything is current")

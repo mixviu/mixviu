@@ -174,6 +174,7 @@ fn refresh()
   $state.entries = $got.value.entries
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
+  if len(checkable()) == 0 then $state.unchecked = "" end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
   return publish_view()
 end
@@ -204,7 +205,7 @@ fn check_updates()
     else "Could not check " .. len($missed) .. " of " .. len($payload.apps) .. " apps for updates" end
   $state.check_due = monotonic() + (len($missed) == 0 ? 21600 : 600)
   -- A list that got no answer while the check ran was no outage.
-  if len($missed) < len($payload.apps) then $state.note = "" end
+  if $code == 0 then $state.note = "" end
   schedule()
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
 end
