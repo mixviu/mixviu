@@ -192,8 +192,6 @@ pub fn page_keys(ui: &Ui, viewport: egui::Rect) {
     if room <= 0.0
         || !ui.is_enabled()
         || !ui.clip_rect().is_positive()
-        // `consume_key` would ignore Shift and Alt.
-        || ui.input(|i| i.modifiers.any())
         || egui::Popup::is_any_open(ui.ctx())
         || ui.memory(|m| m.top_modal_layer()) != Some(ui.layer_id())
     {
@@ -214,7 +212,17 @@ pub fn page_keys(ui: &Ui, viewport: egui::Rect) {
         if (in_text && matches!(key, Key::Home | Key::End)) || (target - from).abs() < 0.5 {
             continue;
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+        // `consume_key` would take the key with Shift or Alt too.
+        let pressed = |event: &egui::Event| {
+            matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+                if *k == key && modifiers.is_none())
+        };
+        let taken = ui.input_mut(|i| {
+            let count = i.events.len();
+            i.events.retain(|event| !pressed(event));
+            i.events.len() < count
+        });
+        if taken {
             to = target;
         }
     }
@@ -972,12 +980,16 @@ mod tests {
     }
 
     fn press(key: Key) -> Vec<egui::Event> {
+        press_with(key, Modifiers::NONE)
+    }
+
+    fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
         let event = |pressed| egui::Event::Key {
             key,
             physical_key: None,
             pressed,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers,
         };
         vec![event(true), event(false)]
     }
@@ -1037,10 +1049,9 @@ mod tests {
     #[test]
     fn a_list_out_of_sight_leaves_the_page_keys_to_the_body() {
         let ctx = Context::default();
-        let draw = |events, modifiers| {
+        let draw = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(window(720.0)),
-                modifiers,
                 events,
                 ..Default::default()
             };
@@ -1069,21 +1080,24 @@ mod tests {
         };
         let settle = || {
             for _ in 0..3 {
-                draw(vec![], Modifiers::NONE);
+                draw(vec![]);
             }
-            draw(vec![], Modifiers::NONE)
+            draw(vec![])
         };
         let before = settle();
-        draw(press(Key::PageDown), Modifiers::SHIFT);
-        assert_eq!(settle(), before, "Shift and Page Down");
-        draw(press(Key::PageDown), Modifiers::NONE);
+        // Shift is up again by the end of the frame: the event still has it.
+        for modifiers in [Modifiers::SHIFT, Modifiers::ALT] {
+            draw(press_with(Key::PageDown, modifiers));
+            assert_eq!(settle(), before, "{modifiers:?} and Page Down");
+        }
+        draw(press(Key::PageDown));
         let page = settle();
         assert!(page.0 < before.0, "the body did not move");
         assert_eq!(page.1, 0.0, "the list moved out of sight");
 
         // In sight, the list goes first and the body keeps still.
         for _ in 0..8 {
-            draw(press(Key::PageDown), Modifiers::NONE);
+            draw(press(Key::PageDown));
             settle();
             if settle().1 > 0.0 {
                 break;
@@ -1091,7 +1105,7 @@ mod tests {
         }
         let shown = settle();
         assert!(shown.1 > 0.0, "the list never took a key");
-        draw(press(Key::PageUp), Modifiers::NONE);
+        draw(press(Key::PageUp));
         let back = settle();
         assert_eq!(back, (shown.0, 0.0), "Page Up in the list");
     }
