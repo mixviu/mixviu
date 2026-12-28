@@ -10,6 +10,9 @@ const A:&str="a@alpha.example.com";
 const B:&str="b@beta.example.com";
 const CHILD:&str="jmap::chat::tests::nodes::server";
 
+mod failures;
+mod checks;
+
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 #[ignore="child process of the node tests"]
 async fn server()->Result<()>{
@@ -161,7 +164,7 @@ impl Node {
     }
 
     async fn lines(&self,who:&str,id:&Value)->Result<Value>{
-        Ok(self.api(who,"Chat/lines",json!({"chatId":id})).await?["lines"].clone())
+        Ok(self.api(who,"Chat/lines",json!({"chatId":id,"limit":200})).await?["lines"].clone())
     }
 
     async fn nodes(&self)->Result<Value>{
