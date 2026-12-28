@@ -137,8 +137,8 @@ fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
         return;
     };
     // What is here already is read at once, so a caller that sent before it was
-    // refused gets the reply even when no permit is left. One request at most:
-    // a caller that keeps sending can't hold the accept loop.
+    // refused gets the reply even when no permit is left. One request at most,
+    // here and below together: a caller that keeps sending costs no more.
     let mut unread = [0; 4096];
     let mut left = REQUEST_LIMIT;
     while left > 0 {
@@ -159,7 +159,12 @@ fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
     };
     tokio::spawn(async move {
         let _ = tokio::time::timeout(REFUSAL, async {
-            while matches!(stream.read(&mut unread).await, Ok(read) if read > 0) {}
+            while left > 0 {
+                match stream.read(&mut unread).await {
+                    Ok(read) if read > 0 => left = left.saturating_sub(read),
+                    _ => break,
+                }
+            }
         })
         .await;
         drop(permit);
