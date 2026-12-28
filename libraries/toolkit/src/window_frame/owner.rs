@@ -83,8 +83,7 @@ impl FollowerOwner {
             let changed = d.get_temp::<Corners>(key).unwrap_or_default() != corners;
             d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
-            let shown =
-                crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
+            let shown = crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
             !hide && (was_hidden || changed || shown)
         });
         if repaint {
