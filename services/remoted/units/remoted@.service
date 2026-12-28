@@ -15,3 +15,6 @@ NoNewPrivileges=yes
 KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure
+
+[Install]
+WantedBy=session@%i.target

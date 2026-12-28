@@ -41,10 +41,10 @@ mod node_config;
 #[cfg(target_os = "linux")]
 mod parent_death;
 mod paths;
-mod repl;
-mod repl_editor;
 #[cfg(all(feature = "serve", feature = "service-builtins"))]
 mod remote_service;
+mod repl;
+mod repl_editor;
 mod result_fd;
 mod script_meta;
 pub mod script_worker;
