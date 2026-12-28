@@ -12,10 +12,18 @@ use std::sync::{
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static TARGETS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+/// Names that became targets since the worker last looked. A target that left
+/// and returned in between leaves the set as it was, so only this shows it.
+/// Lock order: `TARGETS`, then this.
+static ARRIVED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 static TARGETS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn targets(targets: BTreeSet<String>) {
     let mut current = TARGETS.lock().unwrap();
     if *current != targets {
+        ARRIVED
+            .lock()
+            .unwrap()
+            .extend(targets.difference(&current).cloned());
         *current = targets;
         TARGETS_CHANGED.notify_one();
     }
@@ -187,7 +195,11 @@ pub(crate) async fn run(
     // Set by a notice that carried `reregistered`, so a new target needs no
     // registry read. A reconnect or an older noded clears it.
     let mut noticed = false;
-    let mut watched_targets = TARGETS.lock().unwrap().clone();
+    let mut watched_targets = {
+        let current = TARGETS.lock().unwrap();
+        ARRIVED.lock().unwrap().clear();
+        current.clone()
+    };
     #[cfg(test)]
     let mut checkpoints: Vec<IncomingCommand> = Vec::new();
     loop {
@@ -416,25 +428,34 @@ pub(crate) async fn run(
         }
         tokio::select! {
             _ = TARGETS_CHANGED.notified() => {
-                let current = TARGETS.lock().unwrap().clone();
-                if watched_targets != current {
+                let (current, arrived) = {
+                    let current = TARGETS.lock().unwrap();
+                    let arrived = std::mem::take(&mut *ARRIVED.lock().unwrap());
+                    (current.clone(), arrived)
+                };
+                // `arrived` also holds a target that left and returned while
+                // the worker was busy. It may have restarted meanwhile, and a
+                // notice or a read taken while it was away passed it over.
+                if watched_targets != current || !arrived.is_empty() {
+                    // Nothing followed the form of a target that was away, so
+                    // the next full read must find it new.
+                    incarnations.retain(|name, _| {
+                        current.contains(name) && !arrived.contains(name)
+                    });
                     if noticed && !registry_dirty {
                         // noded says itself which names registered again, so
                         // the roster is the one of its last notice: a new
                         // target that is present has its bar read, one that
                         // left is forgotten, and noded is asked nothing.
-                        for target in current
-                            .difference(&watched_targets)
-                            .filter(|name| services.contains(*name))
+                        for target in arrived
+                            .iter()
+                            .filter(|name| current.contains(*name) && services.contains(*name))
                         {
                             bars_dirty.insert(target.clone());
                             presentation_retry = None;
                             presentation_delay = std::time::Duration::from_secs(1);
                         }
                         bars_dirty.retain(|name| current.contains(name));
-                        // Nothing follows its form from here, so the next full
-                        // read must find it new, as a read would have left it.
-                        incarnations.retain(|name, _| current.contains(name));
                     } else {
                         registry_dirty = true;
                         registry_retry = None;
@@ -1357,6 +1378,40 @@ mod tests {
         targets(BTreeSet::from(["example-app".into()]));
         drop(paused);
         desk.app.wait("example-app.ui.titlebar.form", 2).await;
+    }
+    #[tokio::test]
+    async fn notice_field_target_that_returns_unseen_is_read_again() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        // No await in between: the worker wakes once and finds the same set.
+        targets(BTreeSet::new());
+        targets(BTreeSet::from(["example-app".into()]));
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1).await;
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            2,
+            "a target that returned is read once"
+        );
+    }
+    #[tokio::test]
+    async fn notice_field_absent_target_that_returns_unseen_is_read_again() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        // No notice carried the field yet, so noded is asked.
+        targets(BTreeSet::new());
+        targets(BTreeSet::from(["example-app".into()]));
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2).await;
+        assert_eq!(
+            desk.app.count("example-app.ui.titlebar.form"),
+            2,
+            "a target that returned is read once"
+        );
     }
     #[tokio::test]
     async fn notice_field_new_target_after_a_gap_reads_the_registry() {
