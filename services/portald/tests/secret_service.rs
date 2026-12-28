@@ -842,10 +842,12 @@ async fn prompt_lifecycle_and_fault_states() {
     })
     .await;
 
+    let deadline_start = tokio::time::Instant::now();
     let p = unlock_prompt(&conn).await;
     let prompt = proxy(&conn, p.as_str(), PROMPT).await;
     let mut signals = prompt.receive_signal("Completed").await.unwrap();
     completed(&mut signals, Duration::from_secs(130)).await;
+    assert!(deadline_start.elapsed() >= Duration::from_secs(119));
     let p = unlock_prompt(&conn).await;
     let prompt = proxy(&conn, p.as_str(), PROMPT).await;
     let mut signals = prompt.receive_signal("Completed").await.unwrap();

@@ -100,8 +100,13 @@ async fn refresh(
         .map(str::to_owned);
     if registration != status.registration {
         face.store_binding.store(false, Ordering::Release);
-        let _order = face.prompt_order.lock().await;
-        face.dismiss_where(conn, |_| true, false).await;
+        // Disconnect and disappearance already settle the old prompts.
+        // After that, the first registration observation may follow a new
+        // Unlock on the replacement store.
+        if status.registration.is_some() {
+            let _order = face.prompt_order.lock().await;
+            face.dismiss_where(conn, |_| true, false).await;
+        }
         status.snapshot = None;
         status.queried = None;
         status.registration = registration;
