@@ -60,8 +60,11 @@ async fn get_secrets(
     let mut requested: BTreeSet<_> = {
         let objects = face.objects.lock().await;
         objects.cipher(who, session)?;
-        items.iter().filter_map(item_id)
-            .filter(|id| !skip_unknown || objects.items.contains(*id)).collect()
+        items
+            .iter()
+            .filter_map(item_id)
+            .filter(|id| !skip_unknown || objects.items.contains(*id))
+            .collect()
     };
     if requested.is_empty() || props.0["state"] == "absent" {
         return if skip_unknown {
@@ -112,47 +115,48 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(Variant<'static>, OwnedObjectPath)> {
         bounded(async {
-        let owner = self.0.objects.lock().await.track_owner(sender(&header)?);
-        let who = self.0.ready(&header, conn).await?;
-        self.0.health(who).await?;
-        let mut objects = self.0.objects.lock().await;
-        if !self.0.owned.load(Ordering::Acquire) || !owner.load(Ordering::Acquire) {
-            return Err(Error::unavailable());
-        }
-        if objects.sessions.len() >= 256
-            || objects.sessions.values().filter(|s| s.owner == who).count() >= 16
-        {
-            return Err(Error::failed(
-                "The Secret Service session limit was reached.",
-            ));
-        }
-        let (output, cipher) = match algorithm {
-            "plain" => (Variant::new(""), Cipher::Plain),
-            "dh-ietf1024-sha256-aes128-cbc-pkcs7" => {
-                let peer = Vec::<u8>::try_from(input).map_err(|_| Error::invalid())?;
-                let (public, key) =
-                    secrets_crypto::exchange(&peer).map_err(|_| Error::invalid())?;
-                (Variant::new(public.to_vec()), Cipher::Aes(key))
+            let owner = self.0.objects.lock().await.track_owner(sender(&header)?);
+            let who = self.0.ready(&header, conn).await?;
+            self.0.health(who).await?;
+            let mut objects = self.0.objects.lock().await;
+            if !self.0.owned.load(Ordering::Acquire) || !owner.load(Ordering::Acquire) {
+                return Err(Error::unavailable());
             }
-            _ => return Err(Error::unsupported()),
-        };
-        objects.serial += 1;
-        let prefix =
-            conn.unique_name().ok_or_else(Error::unavailable)?.as_str()[1..].replace('.', "_");
-        let p = path(format!("{ROOT}/session/s{prefix}_{}", objects.serial));
-        conn.object_server()
-            .at(&p, SessionObject(self.0.clone(), p.clone()))
-            .await
-            .map_err(internal)?;
-        objects.sessions.insert(
-            p.clone(),
-            Session {
-                owner: who.to_owned(),
-                cipher,
-            },
-        );
-        Ok((output, p))
-        }).await
+            if objects.sessions.len() >= 256
+                || objects.sessions.values().filter(|s| s.owner == who).count() >= 16
+            {
+                return Err(Error::failed(
+                    "The Secret Service session limit was reached.",
+                ));
+            }
+            let (output, cipher) = match algorithm {
+                "plain" => (Variant::new(""), Cipher::Plain),
+                "dh-ietf1024-sha256-aes128-cbc-pkcs7" => {
+                    let peer = Vec::<u8>::try_from(input).map_err(|_| Error::invalid())?;
+                    let (public, key) =
+                        secrets_crypto::exchange(&peer).map_err(|_| Error::invalid())?;
+                    (Variant::new(public.to_vec()), Cipher::Aes(key))
+                }
+                _ => return Err(Error::unsupported()),
+            };
+            objects.serial += 1;
+            let prefix =
+                conn.unique_name().ok_or_else(Error::unavailable)?.as_str()[1..].replace('.', "_");
+            let p = path(format!("{ROOT}/session/s{prefix}_{}", objects.serial));
+            conn.object_server()
+                .at(&p, SessionObject(self.0.clone(), p.clone()))
+                .await
+                .map_err(internal)?;
+            objects.sessions.insert(
+                p.clone(),
+                Session {
+                    owner: who.to_owned(),
+                    cipher,
+                },
+            );
+            Ok((output, p))
+        })
+        .await
     }
 
     #[zbus(out_args("unlocked", "locked"))]
@@ -162,9 +166,7 @@ impl Service {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(Paths, Paths)> {
-        bounded(async {
-        search(&self.0, conn, &header, attributes).await
-        }).await
+        bounded(async { search(&self.0, conn, &header, attributes).await }).await
     }
 
     #[zbus(out_args("unlocked", "prompt"))]
@@ -175,64 +177,74 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(Paths, OwnedObjectPath)> {
         bounded(async {
-        let owner = self.0.objects.lock().await.track_owner(sender(&header)?);
-        let who = self.0.ready(&header, conn).await?;
-        self.0.health(who).await?;
-        let collection = objects
-            .iter()
-            .any(|p| matches!(p.as_str(), LOGIN | DEFAULT));
-        let mut requested: BTreeSet<_> = {
-            let served = self.0.objects.lock().await;
-            objects.iter().filter_map(item_id).filter(|id| served.items.contains(*id)).collect()
-        };
-        if !collection && requested.is_empty() {
-            return Ok((Vec::new(), path("/")));
-        }
-        let _prompt_order = self.0.prompt_order.lock().await;
-        let body = if collection {
-            json!({})
-        } else {
-            json!({"ids":requested})
-        };
-        let reply = match self.0.store(who, "secret.unlock", body).await {
-            Err(Error::NoSuchObject(_)) if !collection => {
-                let (unlocked, locked) = self.0.search(who, json!({})).await?;
-                let present: BTreeSet<_> = unlocked.into_iter().chain(locked).collect();
-                requested.retain(|id| present.contains(*id));
-                if requested.is_empty() {
-                    return Ok((Vec::new(), path("/")));
+            let owner = self.0.objects.lock().await.track_owner(sender(&header)?);
+            let who = self.0.ready(&header, conn).await?;
+            self.0.health(who).await?;
+            let collection = objects
+                .iter()
+                .any(|p| matches!(p.as_str(), LOGIN | DEFAULT));
+            let mut requested: BTreeSet<_> = {
+                let served = self.0.objects.lock().await;
+                objects
+                    .iter()
+                    .filter_map(item_id)
+                    .filter(|id| served.items.contains(*id))
+                    .collect()
+            };
+            if !collection && requested.is_empty() {
+                return Ok((Vec::new(), path("/")));
+            }
+            let _prompt_order = self.0.prompt_order.lock().await;
+            let body = if collection {
+                json!({})
+            } else {
+                json!({"ids":requested})
+            };
+            let reply = match self.0.store(who, "secret.unlock", body).await {
+                Err(Error::NoSuchObject(_)) if !collection => {
+                    let (unlocked, locked) = self.0.search(who, json!({})).await?;
+                    let present: BTreeSet<_> = unlocked.into_iter().chain(locked).collect();
+                    requested.retain(|id| present.contains(*id));
+                    if requested.is_empty() {
+                        return Ok((Vec::new(), path("/")));
+                    }
+                    self.0
+                        .store(who, "secret.unlock", json!({"ids":requested}))
+                        .await?
                 }
-                self.0.store(who, "secret.unlock", json!({"ids":requested})).await?
+                reply => reply?,
+            };
+            let mut served = self.0.objects.lock().await;
+            if let Some(prompt) = reply.0.get("prompt") {
+                let id = prompt
+                    .as_str()
+                    .filter(|id| valid_id(id))
+                    .ok_or_else(Error::unavailable)?;
+                if !owner.load(Ordering::Acquire) || !self.0.owned.load(Ordering::Acquire) {
+                    drop(served);
+                    let _ = self
+                        .0
+                        .store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), true)
+                        .await;
+                    return Err(Error::unavailable());
+                }
+                let p = served.new_prompt(&self.0, conn, id, who).await?;
+                return Ok((Vec::new(), p));
             }
-            reply => reply?,
-        };
-        let mut served = self.0.objects.lock().await;
-        if let Some(prompt) = reply.0.get("prompt") {
-            let id = prompt
-                .as_str()
-                .filter(|id| valid_id(id))
-                .ok_or_else(Error::unavailable)?;
-            if !owner.load(Ordering::Acquire) || !self.0.owned.load(Ordering::Acquire) {
-                drop(served);
-                let _ = self.0.store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), true).await;
-                return Err(Error::unavailable());
+            let unlocked = ids(&reply.0["unlocked"])?;
+            for id in &unlocked {
+                served.add_item(&self.0, conn, id).await?;
             }
-            let p = served.new_prompt(&self.0, conn, id, who).await?;
-            return Ok((Vec::new(), p));
-        }
-        let unlocked = ids(&reply.0["unlocked"])?;
-        for id in &unlocked {
-            served.add_item(&self.0, conn, id).await?;
-        }
-        let paths = objects
-            .into_iter()
-            .filter(|p| {
-                matches!(p.as_str(), LOGIN | DEFAULT)
-                    || item_id(p).is_some_and(|id| unlocked.iter().any(|i| i == id))
-            })
-            .collect();
-        Ok((paths, path("/")))
-        }).await
+            let paths = objects
+                .into_iter()
+                .filter(|p| {
+                    matches!(p.as_str(), LOGIN | DEFAULT)
+                        || item_id(p).is_some_and(|id| unlocked.iter().any(|i| i == id))
+                })
+                .collect();
+            Ok((paths, path("/")))
+        })
+        .await
     }
 
     #[zbus(out_args("locked", "prompt"))]
@@ -243,25 +255,26 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(Paths, OwnedObjectPath)> {
         bounded(async {
-        let who = self.0.ready(&header, conn).await?;
-        if self.0.health(who).await?.0["protection"] == "key-file" {
-            return Ok((Vec::new(), path("/")));
-        }
-        let paths: Paths = {
-            let served = self.0.objects.lock().await;
-            objects
-            .into_iter()
-            .filter(|p| {
-                matches!(p.as_str(), LOGIN | DEFAULT)
-                    || item_id(p).is_some_and(|id| served.items.contains(id))
-            })
-            .collect()
-        };
-        if !paths.is_empty() {
-            self.0.store(who, "secret.lock", json!({})).await?;
-        }
-        Ok((paths, path("/")))
-        }).await
+            let who = self.0.ready(&header, conn).await?;
+            if self.0.health(who).await?.0["protection"] == "key-file" {
+                return Ok((Vec::new(), path("/")));
+            }
+            let paths: Paths = {
+                let served = self.0.objects.lock().await;
+                objects
+                    .into_iter()
+                    .filter(|p| {
+                        matches!(p.as_str(), LOGIN | DEFAULT)
+                            || item_id(p).is_some_and(|id| served.items.contains(id))
+                    })
+                    .collect()
+            };
+            if !paths.is_empty() {
+                self.0.store(who, "secret.lock", json!({})).await?;
+            }
+            Ok((paths, path("/")))
+        })
+        .await
     }
 
     async fn get_secrets(
@@ -272,9 +285,10 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<Secrets> {
         bounded(async {
-        let who = self.0.ready(&header, conn).await?;
-        get_secrets(&self.0, who, &items, &session, true).await
-        }).await
+            let who = self.0.ready(&header, conn).await?;
+            get_secrets(&self.0, who, &items, &session, true).await
+        })
+        .await
     }
 
     async fn read_alias(
@@ -284,9 +298,10 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<OwnedObjectPath> {
         bounded(async {
-        self.0.health(self.0.ready(&header, conn).await?).await?;
-        Ok(path(if name == "default" { LOGIN } else { "/" }))
-        }).await
+            self.0.health(self.0.ready(&header, conn).await?).await?;
+            Ok(path(if name == "default" { LOGIN } else { "/" }))
+        })
+        .await
     }
 
     async fn set_alias(
@@ -297,13 +312,14 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
         bounded(async {
-        self.0.health(self.0.ready(&header, conn).await?).await?;
-        if name == "default" && collection.as_str() == LOGIN {
-            Ok(())
-        } else {
-            Err(Error::unsupported())
-        }
-        }).await
+            self.0.health(self.0.ready(&header, conn).await?).await?;
+            if name == "default" && collection.as_str() == LOGIN {
+                Ok(())
+            } else {
+                Err(Error::unsupported())
+            }
+        })
+        .await
     }
 
     #[zbus(out_args("collection", "prompt"))]
@@ -315,12 +331,13 @@ impl Service {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
         bounded(async {
-        self.0.health(self.0.ready(&header, conn).await?).await?;
-        if alias == "session" {
-            return Err(Error::unsupported());
-        }
-        Ok((path(LOGIN), path("/")))
-        }).await
+            self.0.health(self.0.ready(&header, conn).await?).await?;
+            if alias == "session" {
+                return Err(Error::unsupported());
+            }
+            Ok((path(LOGIN), path("/")))
+        })
+        .await
     }
 
     // The property declarations provide introspection. The Properties
@@ -346,10 +363,11 @@ impl Collection {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<Paths> {
         bounded(async {
-        let (mut unlocked, locked) = search(&self.0, conn, &header, attributes).await?;
-        unlocked.extend(locked);
-        Ok(unlocked)
-        }).await
+            let (mut unlocked, locked) = search(&self.0, conn, &header, attributes).await?;
+            unlocked.extend(locked);
+            Ok(unlocked)
+        })
+        .await
     }
 
     #[zbus(out_args("item", "prompt"))]
@@ -362,34 +380,45 @@ impl Collection {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
         bounded(async {
-        let who = self.0.ready(&header, conn).await?;
-        self.0.health(who).await?;
-        let session = secret.session.clone();
-        let mut body = self.0.objects.lock().await.cipher(who, &session)?.decode(secret)?;
-        let label = properties
-            .remove(ITEM_LABEL)
-            .map(String::try_from)
-            .transpose().map_err(|_| Error::invalid())?.unwrap_or_default();
-        body.0["label"] = label.into();
-        let attributes = properties
-            .remove(ITEM_ATTRIBUTES)
-            .map(Attributes::try_from)
-            .transpose().map_err(|_| Error::invalid())?.unwrap_or_default();
-        body.0["attributes"] = json!(attributes);
-        body.0["replace"] = replace.into();
-        let reply = self
-            .0
-            .store(who, "secret.item.create", body.0.take())
-            .await?;
-        let id = reply.0["id"]
-            .as_str()
-            .filter(|id| valid_id(id))
-            .ok_or_else(Error::unavailable)?;
-        let mut objects = self.0.objects.lock().await;
-        objects.cipher(who, &session)?;
-        objects.add_item(&self.0, conn, id).await?;
-        Ok((item_path(id), path("/")))
-        }).await
+            let who = self.0.ready(&header, conn).await?;
+            self.0.health(who).await?;
+            let session = secret.session.clone();
+            let mut body = self
+                .0
+                .objects
+                .lock()
+                .await
+                .cipher(who, &session)?
+                .decode(secret)?;
+            let label = properties
+                .remove(ITEM_LABEL)
+                .map(String::try_from)
+                .transpose()
+                .map_err(|_| Error::invalid())?
+                .unwrap_or_default();
+            body.0["label"] = label.into();
+            let attributes = properties
+                .remove(ITEM_ATTRIBUTES)
+                .map(Attributes::try_from)
+                .transpose()
+                .map_err(|_| Error::invalid())?
+                .unwrap_or_default();
+            body.0["attributes"] = json!(attributes);
+            body.0["replace"] = replace.into();
+            let reply = self
+                .0
+                .store(who, "secret.item.create", body.0.take())
+                .await?;
+            let id = reply.0["id"]
+                .as_str()
+                .filter(|id| valid_id(id))
+                .ok_or_else(Error::unavailable)?;
+            let mut objects = self.0.objects.lock().await;
+            objects.cipher(who, &session)?;
+            objects.add_item(&self.0, conn, id).await?;
+            Ok((item_path(id), path("/")))
+        })
+        .await
     }
 
     async fn delete(
@@ -398,9 +427,10 @@ impl Collection {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<OwnedObjectPath> {
         bounded(async {
-        self.0.health(self.0.ready(&header, conn).await?).await?;
-        Err(Error::unsupported())
-        }).await
+            self.0.health(self.0.ready(&header, conn).await?).await?;
+            Err(Error::unsupported())
+        })
+        .await
     }
 
     #[zbus(property)]
@@ -441,19 +471,14 @@ impl Item {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<Secret> {
         bounded(async {
-        let who = self.face.ready(&header, conn).await?;
-        let p = item_path(&self.id);
-        get_secrets(
-            &self.face,
-            who,
-            std::slice::from_ref(&p),
-            &session,
-            false,
-        )
-        .await?
-        .remove(&p)
-        .ok_or_else(Error::missing)
-        }).await
+            let who = self.face.ready(&header, conn).await?;
+            let p = item_path(&self.id);
+            get_secrets(&self.face, who, std::slice::from_ref(&p), &session, false)
+                .await?
+                .remove(&p)
+                .ok_or_else(Error::missing)
+        })
+        .await
     }
 
     async fn set_secret(
@@ -463,17 +488,24 @@ impl Item {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
         bounded(async {
-        let who = self.face.ready(&header, conn).await?;
-        self.face.health(who).await?;
-        let session = secret.session.clone();
-        let mut body = self.face.objects.lock().await.cipher(who, &session)?.decode(secret)?;
-        body.0["id"] = json!(self.id);
-        self.face
-            .store(who, "secret.item.set", body.0.take())
-            .await?;
-        self.face.objects.lock().await.cipher(who, &session)?;
-        Ok(())
-        }).await
+            let who = self.face.ready(&header, conn).await?;
+            self.face.health(who).await?;
+            let session = secret.session.clone();
+            let mut body = self
+                .face
+                .objects
+                .lock()
+                .await
+                .cipher(who, &session)?
+                .decode(secret)?;
+            body.0["id"] = json!(self.id);
+            self.face
+                .store(who, "secret.item.set", body.0.take())
+                .await?;
+            self.face.objects.lock().await.cipher(who, &session)?;
+            Ok(())
+        })
+        .await
     }
 
     async fn delete(
@@ -482,13 +514,14 @@ impl Item {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<OwnedObjectPath> {
         bounded(async {
-        let who = self.face.ready(&header, conn).await?;
-        self.face.health(who).await?;
-        self.face
-            .store(who, "secret.item.delete", json!({"ids":[self.id]}))
-            .await?;
-        Ok(path("/"))
-        }).await
+            let who = self.face.ready(&header, conn).await?;
+            self.face.health(who).await?;
+            self.face
+                .store(who, "secret.item.delete", json!({"ids":[self.id]}))
+                .await?;
+            Ok(path("/"))
+        })
+        .await
     }
 
     #[zbus(property(emits_changed_signal = "invalidates"))]
@@ -536,14 +569,15 @@ impl SessionObject {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
         bounded(async {
-        let who = self.0.ready(&header, conn).await?;
-        let mut objects = self.0.objects.lock().await;
-        objects.cipher(who, &self.1)?;
-        objects.sessions.remove(&self.1);
-        drop(objects);
-        server.remove::<Self, _>(&self.1).await.map_err(internal)?;
-        Ok(())
-        }).await
+            let who = self.0.ready(&header, conn).await?;
+            let mut objects = self.0.objects.lock().await;
+            objects.cipher(who, &self.1)?;
+            objects.sessions.remove(&self.1);
+            drop(objects);
+            server.remove::<Self, _>(&self.1).await.map_err(internal)?;
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -555,9 +589,7 @@ impl Prompt {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
-        bounded(async {
-        self.finish(false, &header, conn).await
-        }).await
+        bounded(async { self.finish(false, &header, conn).await }).await
     }
 
     async fn dismiss(
@@ -565,9 +597,7 @@ impl Prompt {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
-        bounded(async {
-        self.finish(true, &header, conn).await
-        }).await
+        bounded(async { self.finish(true, &header, conn).await }).await
     }
 
     #[zbus(signal)]
@@ -583,22 +613,43 @@ impl Prompt {
         let who = self.face.ready(header, conn).await?;
         let pending = {
             let mut objects = self.face.objects.lock().await;
-            if !objects.prompts.get(&self.id).is_some_and(|p| p.owner == who) {
+            if !objects
+                .prompts
+                .get(&self.id)
+                .is_some_and(|p| p.owner == who)
+            {
                 return Err(Error::missing());
             }
-            if dismiss { objects.prompts.remove(&self.id) } else { None }
+            if dismiss {
+                objects.prompts.remove(&self.id)
+            } else {
+                None
+            }
         };
         if let Some(pending) = pending {
             Objects::complete(conn, &self.id, pending, true, Vec::new()).await?;
-            self.face.store_direct(who, "secret.prompt.cancel", json!({"prompt":self.id}), false).await?;
+            self.face
+                .store_direct(
+                    who,
+                    "secret.prompt.cancel",
+                    json!({"prompt":self.id}),
+                    false,
+                )
+                .await?;
             return Ok(());
         }
-        let result = self.face.store(who, "secret.prompt.show", json!({"prompt":self.id})).await;
+        let result = self
+            .face
+            .store(who, "secret.prompt.show", json!({"prompt":self.id}))
+            .await;
         if result.is_err() {
             let pending = self.face.objects.lock().await.prompts.remove(&self.id);
             if let Some(pending) = pending.filter(|p| p.owner == who) {
                 Objects::complete(conn, &self.id, pending, true, Vec::new()).await?;
-                let _ = self.face.store_direct(who, "secret.prompt.cancel", json!({"prompt":self.id}), true).await;
+                let _ = self
+                    .face
+                    .store_direct(who, "secret.prompt.cancel", json!({"prompt":self.id}), true)
+                    .await;
             }
         }
         if matches!(result, Err(Error::PromptUnavailable(_))) {
@@ -736,15 +787,16 @@ impl Properties {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<OwnedValue> {
         bounded(async {
-        self.read(interface, &header, conn)
-            .await?
-            .remove(name)
-            .ok_or_else(|| {
-                Error::Dbus(zbus::fdo::Error::UnknownProperty(
-                    "Unknown Secret Service property.".into(),
-                ))
-            })
-        }).await
+            self.read(interface, &header, conn)
+                .await?
+                .remove(name)
+                .ok_or_else(|| {
+                    Error::Dbus(zbus::fdo::Error::UnknownProperty(
+                        "Unknown Secret Service property.".into(),
+                    ))
+                })
+        })
+        .await
     }
 
     async fn get_all(
@@ -753,9 +805,7 @@ impl Properties {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<PropertiesMap> {
-        bounded(async {
-        self.read(interface, &header, conn).await
-        }).await
+        bounded(async { self.read(interface, &header, conn).await }).await
     }
 
     async fn set(
@@ -767,32 +817,41 @@ impl Properties {
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
         bounded(async {
-        let who = self.face.ready(&header, conn).await?;
-        if interface != self.interface {
-            return Err(Error::Dbus(zbus::fdo::Error::UnknownInterface("Unknown Secret Service interface.".into())));
-        }
-        let body = match (interface, name) {
-            (ITEM, "Label") => {
-                let id = self.id.as_deref().ok_or_else(Error::missing)?;
-                let label = String::try_from(value).map_err(|_| Error::invalid())?;
-                json!({"id":id,"label":label})
+            let who = self.face.ready(&header, conn).await?;
+            if interface != self.interface {
+                return Err(Error::Dbus(zbus::fdo::Error::UnknownInterface(
+                    "Unknown Secret Service interface.".into(),
+                )));
             }
-            (ITEM, "Attributes") => {
-                let id = self.id.as_deref().ok_or_else(Error::missing)?;
-                let attributes = Attributes::try_from(value).map_err(|_| Error::invalid())?;
-                json!({"id":id,"attributes":attributes})
-            }
-            (ITEM, "Locked" | "Created" | "Modified")
-            | (COLLECTION, "Items" | "Label" | "Locked" | "Created" | "Modified")
-            | (SERVICE, "Collections") => return Err(Error::Dbus(zbus::fdo::Error::PropertyReadOnly(
-                "The Secret Service property is read-only.".into(),
-            ))),
-            _ => return Err(Error::Dbus(zbus::fdo::Error::UnknownProperty("Unknown Secret Service property.".into()))),
-        };
-        self.face.health(who).await?;
-        self.face.store(who, "secret.item.set", body).await?;
-        Ok(())
-        }).await
+            let body = match (interface, name) {
+                (ITEM, "Label") => {
+                    let id = self.id.as_deref().ok_or_else(Error::missing)?;
+                    let label = String::try_from(value).map_err(|_| Error::invalid())?;
+                    json!({"id":id,"label":label})
+                }
+                (ITEM, "Attributes") => {
+                    let id = self.id.as_deref().ok_or_else(Error::missing)?;
+                    let attributes = Attributes::try_from(value).map_err(|_| Error::invalid())?;
+                    json!({"id":id,"attributes":attributes})
+                }
+                (ITEM, "Locked" | "Created" | "Modified")
+                | (COLLECTION, "Items" | "Label" | "Locked" | "Created" | "Modified")
+                | (SERVICE, "Collections") => {
+                    return Err(Error::Dbus(zbus::fdo::Error::PropertyReadOnly(
+                        "The Secret Service property is read-only.".into(),
+                    )));
+                }
+                _ => {
+                    return Err(Error::Dbus(zbus::fdo::Error::UnknownProperty(
+                        "Unknown Secret Service property.".into(),
+                    )));
+                }
+            };
+            self.face.health(who).await?;
+            self.face.store(who, "secret.item.set", body).await?;
+            Ok(())
+        })
+        .await
     }
 
     #[zbus(signal)]

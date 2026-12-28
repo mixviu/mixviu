@@ -20,7 +20,11 @@ enum Command {
     /// Serve the login collection on the session bus.
     Secrets {
         /// Require the broker for this system unit's instance.
-        #[arg(long, conflicts_with = "allow_unbound_test_broker", required_unless_present = "allow_unbound_test_broker")]
+        #[arg(
+            long,
+            conflicts_with = "allow_unbound_test_broker",
+            required_unless_present = "allow_unbound_test_broker"
+        )]
         require_broker_unit: bool,
         /// Permit an unbound test broker on a private synthetic session.
         #[arg(long)]

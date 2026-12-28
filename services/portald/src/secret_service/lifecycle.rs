@@ -109,13 +109,17 @@ async fn refresh(
     if status.registration.is_none() {
         return Err(Error::unavailable());
     }
-    if !compare && !*face.stalled.borrow() && status
-        .queried
-        .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
+    if !compare
+        && !*face.stalled.borrow()
+        && status
+            .queried
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
     {
         return Ok(());
     }
-    let props = face.store_direct(who, "secret.props.get", json!({}), true).await?;
+    let props = face
+        .store_direct(who, "secret.props.get", json!({}), true)
+        .await?;
     let state = props.0["state"].as_str().ok_or_else(Error::unavailable)?;
     let generation = props.0["generation"]
         .as_u64()
@@ -125,11 +129,24 @@ async fn refresh(
         if matches!(state, "absent" | "locked" | "unlocked") {
             let previous = face.objects.lock().await.items.clone();
             let (unlocked, locked) = face.search(who, json!({})).await?;
-            face.objects.lock().await.reconcile(face, conn, &previous, unlocked.into_iter().chain(locked).collect()).await?;
+            face.objects
+                .lock()
+                .await
+                .reconcile(
+                    face,
+                    conn,
+                    &previous,
+                    unlocked.into_iter().chain(locked).collect(),
+                )
+                .await?;
         }
         if face.owned.load(Ordering::Acquire) {
             collection_changed(conn).await?;
-            if status.snapshot.as_ref().is_none_or(|(old, last)| old != state || last.checked_add(1) != Some(generation)) {
+            if status
+                .snapshot
+                .as_ref()
+                .is_none_or(|(old, last)| old != state || last.checked_add(1) != Some(generation))
+            {
                 let paths: Paths = face
                     .objects
                     .lock()

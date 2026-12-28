@@ -311,8 +311,12 @@ async fn real_clients_and_interface_contract() {
         native
             .call("portald-secrets", "portald-secrets.status", Json::Null)
             .await
-            .is_ok_and(|s| s["name_conflict"] == true && s["allow_unbound_test_broker"] == true
-                && s["broker_unit_binding"] == false && s["store_broker_unit_binding"] == false)
+            .is_ok_and(|s| {
+                s["name_conflict"] == true
+                    && s["allow_unbound_test_broker"] == true
+                    && s["broker_unit_binding"] == false
+                    && s["store_broker_unit_binding"] == false
+            })
     })
     .await;
     blocker.release_name(NAME).await.unwrap();
@@ -449,30 +453,59 @@ async fn real_clients_and_interface_contract() {
     let session = plain(&service).await;
     // CreateItem defaults each omitted property, but distinguishes bad types.
     let (empty, _): (OwnedObjectPath, OwnedObjectPath) = collection
-        .call("CreateItem", &(Dictionary::new(), wire(&session, VALUE), false))
-        .await.unwrap();
+        .call(
+            "CreateItem",
+            &(Dictionary::new(), wire(&session, VALUE), false),
+        )
+        .await
+        .unwrap();
     let empty_props = proxy(&conn, empty.as_str(), PROPERTIES).await;
     let label: OwnedValue = empty_props.call("Get", &(ITEM, "Label")).await.unwrap();
-    let attrs: OwnedValue = empty_props.call("Get", &(ITEM, "Attributes")).await.unwrap();
+    let attrs: OwnedValue = empty_props
+        .call("Get", &(ITEM, "Attributes"))
+        .await
+        .unwrap();
     assert!(String::try_from(label).unwrap().is_empty());
-    assert!(HashMap::<String, String>::try_from(attrs).unwrap().is_empty());
+    assert!(
+        HashMap::<String, String>::try_from(attrs)
+            .unwrap()
+            .is_empty()
+    );
     let empty_item = proxy(&conn, empty.as_str(), ITEM).await;
     let _: OwnedObjectPath = empty_item.call("Delete", &()).await.unwrap();
     let mut wrong = Dictionary::new();
-    wrong.insert("org.freedesktop.Secret.Item.Label".into(), OwnedValue::from(false));
-    expect_error(collection.call::<_, _, (OwnedObjectPath, OwnedObjectPath)>(
-        "CreateItem", &(wrong, wire(&session, VALUE), false)).await, "org.freedesktop.DBus.Error.InvalidArgs");
+    wrong.insert(
+        "org.freedesktop.Secret.Item.Label".into(),
+        OwnedValue::from(false),
+    );
+    expect_error(
+        collection
+            .call::<_, _, (OwnedObjectPath, OwnedObjectPath)>(
+                "CreateItem",
+                &(wrong, wire(&session, VALUE), false),
+            )
+            .await,
+        "org.freedesktop.DBus.Error.InvalidArgs",
+    );
     for (iface, key, error) in [
         (ITEM, "Label", "UnknownInterface"),
         (COLLECTION, "NoProperty", "UnknownProperty"),
         (COLLECTION, "Label", "PropertyReadOnly"),
     ] {
-        expect_error(props.call::<_, _, ()>("Set", &(iface, key, Value::new(false))).await,
-            &format!("org.freedesktop.DBus.Error.{error}"));
+        expect_error(
+            props
+                .call::<_, _, ()>("Set", &(iface, key, Value::new(false)))
+                .await,
+            &format!("org.freedesktop.DBus.Error.{error}"),
+        );
     }
     let item_props = proxy(&conn, item_path.as_str(), PROPERTIES).await;
-    expect_error(item_props.call::<_, _, ()>("Set", &(ITEM, "Attributes", Value::new(false))).await,
-        "org.freedesktop.DBus.Error.InvalidArgs");
+    expect_error(
+        item_props
+            .call::<_, _, ()>("Set", &(ITEM, "Attributes", Value::new(false)))
+            .await,
+        "org.freedesktop.DBus.Error.InvalidArgs",
+    );
     let missing = path(&format!("{LOGIN}/00000000000000000000000000000000"));
     let batch: HashMap<OwnedObjectPath, Wire> = service
         .call(
@@ -507,7 +540,10 @@ async fn real_clients_and_interface_contract() {
         service.call("Lock", &(vec![path(DEFAULT)],)).await.unwrap();
     assert!(locked.is_empty());
     assert!(same.get_secret().await.unwrap() == VALUE);
-    native.call("secret", "secret.lock", json!({})).await.unwrap();
+    native
+        .call("secret", "secret.lock", json!({}))
+        .await
+        .unwrap();
     let hits = dh.search_items(query.clone()).await.unwrap();
     assert!(hits.unlocked.is_empty());
     assert_eq!(hits.locked.len(), 1);
@@ -533,7 +569,13 @@ async fn real_clients_and_interface_contract() {
         LOCKED,
     );
     let (unlocked, prompt): (Paths, OwnedObjectPath) = service
-        .call("Unlock", &(vec![item_path.clone(), path(&format!("{LOGIN}/00000000000000000000000000000000"))],))
+        .call(
+            "Unlock",
+            &(vec![
+                item_path.clone(),
+                path(&format!("{LOGIN}/00000000000000000000000000000000")),
+            ],),
+        )
         .await
         .unwrap();
     assert_eq!(prompt.as_str(), "/");
@@ -549,8 +591,11 @@ async fn real_clients_and_interface_contract() {
     test_secret_tool(&f);
     let offline_session = plain(&service).await;
     f.store.take().unwrap().stop();
-    proxy(&conn, offline_session.as_str(), SESSION).await
-        .call::<_, _, ()>("Close", &()).await.unwrap();
+    proxy(&conn, offline_session.as_str(), SESSION)
+        .await
+        .call::<_, _, ()>("Close", &())
+        .await
+        .unwrap();
     expect_error(
         service
             .call::<_, _, (Paths, Paths)>("SearchItems", &(&query,))
@@ -707,9 +752,13 @@ async fn prompt_lifecycle_and_fault_states() {
     std::fs::rename(&saved_key, &key).unwrap();
     // A failed recovery is shared during the cooldown. The same read
     // eventually succeeds after the matching key is restored.
-    wait(async || service.call::<_, _, (Paths, Paths)>(
-        "SearchItems", &(HashMap::<String, String>::new(),)
-    ).await.is_ok_and(|(unlocked, _)| unlocked.len() == 1)).await;
+    wait(async || {
+        service
+            .call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String, String>::new(),))
+            .await
+            .is_ok_and(|(unlocked, _)| unlocked.len() == 1)
+    })
+    .await;
     f.use_passphrase().await;
     wait(async || {
         native
@@ -812,32 +861,53 @@ async fn searches_recover_key_file_and_passphrase_backups() {
         f.start_face();
         let conn = f.connect().await;
         wait_name(&conn, true).await;
-        let dh = SecretService::connect_with_existing(EncryptionType::Dh, conn.clone()).await.unwrap();
+        let dh = SecretService::connect_with_existing(EncryptionType::Dh, conn.clone())
+            .await
+            .unwrap();
         let query = HashMap::from([("account", ACCOUNT)]);
-        dh.get_default_collection().await.unwrap()
-            .create_item(LABEL, query.clone(), VALUE, true, TYPE).await.unwrap();
+        dh.get_default_collection()
+            .await
+            .unwrap()
+            .create_item(LABEL, query.clone(), VALUE, true, TYPE)
+            .await
+            .unwrap();
         f.store.take().unwrap().stop();
         let dir = f.dir.path().join("var/secret");
         if passphrase {
-            let mut store = secret::Store::load(dir.clone(), f.dir.path().join("etc/secret-key")).unwrap();
-            store.change_protection(Some(Zeroizing::new(b"synthetic-passphrase".to_vec()))).await.unwrap();
+            let mut store =
+                secret::Store::load(dir.clone(), f.dir.path().join("etc/secret-key")).unwrap();
+            store
+                .change_protection(Some(Zeroizing::new(b"synthetic-passphrase".to_vec())))
+                .await
+                .unwrap();
         }
         let db = dir.join("login.mx");
         let backup = dir.join("fixture.backup");
         std::fs::rename(&db, &backup).unwrap();
         f.start_store();
-        wait(async || dh.search_items(query.clone()).await.is_ok_and(|hits| {
-            hits.unlocked.is_empty() && hits.locked.is_empty()
-        })).await;
+        wait(async || {
+            dh.search_items(query.clone())
+                .await
+                .is_ok_and(|hits| hits.unlocked.is_empty() && hits.locked.is_empty())
+        })
+        .await;
         std::fs::rename(backup, db).unwrap();
         let hits = dh.search_items(query).await.unwrap();
         if passphrase {
             assert_eq!(hits.locked.len(), 1);
             assert!(hits.unlocked.is_empty());
             let native = f.native().await;
-            let history = native.call("secret", "secret.history", json!({"limit":100})).await.unwrap();
-            let cancelled = history["rows"].as_array().unwrap().iter()
-                .filter(|row| row["data"]["verb"] == "secret.prompt.cancel" && row["data"]["outcome"] == "ok")
+            let history = native
+                .call("secret", "secret.history", json!({"limit":100}))
+                .await
+                .unwrap();
+            let cancelled = history["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    row["data"]["verb"] == "secret.prompt.cancel" && row["data"]["outcome"] == "ok"
+                })
                 .count();
             assert_eq!(cancelled, 1);
         } else {
@@ -850,20 +920,30 @@ async fn searches_recover_key_file_and_passphrase_backups() {
 
 async fn mock_store(f: &Fixture) -> bus::SupervisedClient {
     bus::SupervisedClient::connect_options("secret", &f.broker.url)
-        .verified_unix(f.broker.options()).bounded_incoming_rpc(64)
-        .connect().await.unwrap()
+        .verified_unix(f.broker.options())
+        .bounded_incoming_rpc(64)
+        .connect()
+        .await
+        .unwrap()
 }
 
 async fn publish(store: &bus::SupervisedClient, topic: &str, body: Json) {
     let event = bus::wire::BusMessage::new()
-        .with_header("command", topic).with_body(&body.to_string());
+        .with_header("command", topic)
+        .with_body(&body.to_string());
     let headers = std::collections::BTreeMap::from([("name".into(), topic.into())]);
-    store.call_with_headers("noded", "topic.publish", &headers, &event.to_wire()).await.unwrap();
+    store
+        .call_with_headers("noded", "topic.publish", &headers, &event.to_wire())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn conflict_and_props_events_reconcile_paths_and_unlock_retries() {
-    use std::sync::{Arc, atomic::{AtomicU8, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
     const A: &str = "11111111111111111111111111111111";
     const B: &str = "22222222222222222222222222222222";
     const C: &str = "33333333333333333333333333333333";
@@ -880,22 +960,32 @@ async fn conflict_and_props_events_reconcile_paths_and_unlock_retries() {
             let items = match phase {
                 0 => vec![A],
                 1 | 4 => vec![B],
-                _ => vec![B,C],
+                _ => vec![B, C],
             };
             let (rc, reply) = match cmd.command.as_str() {
-                "secret.props.get" => (0, json!({"state":"unlocked","generation":if phase >= 3 {4} else {5},"protection":"key-file"})),
+                "secret.props.get" => (
+                    0,
+                    json!({"state":"unlocked","generation":if phase >= 3 {4} else {5},"protection":"key-file"}),
+                ),
                 "secret.search" => (0, json!({"unlocked":items,"locked":[]})),
                 "secret.item.get" => {
                     let body: Json = serde_json::from_str(&cmd.body).unwrap();
-                    let items: Vec<_> = body["ids"].as_array().unwrap().iter()
-                        .map(|id| json!({"id":id,"secret":"eA==","content_type":"text/plain"})).collect();
+                    let items: Vec<_> = body["ids"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|id| json!({"id":id,"secret":"eA==","content_type":"text/plain"}))
+                        .collect();
                     (0, json!({"items":items}))
                 }
                 "secret.unlock" if phase == 3 => {
                     let body: Json = serde_json::from_str(&cmd.body).unwrap();
-                    assert_eq!(body["ids"], json!([B,C]));
+                    assert_eq!(body["ids"], json!([B, C]));
                     state.store(4, Ordering::Release);
-                    (10, json!({"error":"not_found","hint":"A synthetic item went away."}))
+                    (
+                        10,
+                        json!({"error":"not_found","hint":"A synthetic item went away."}),
+                    )
                 }
                 "secret.unlock" => {
                     let body: Json = serde_json::from_str(&cmd.body).unwrap();
@@ -904,15 +994,23 @@ async fn conflict_and_props_events_reconcile_paths_and_unlock_retries() {
                 }
                 _ => panic!("unexpected reconciliation fixture command"),
             };
-            responder_store.respond(&cmd, rc, &reply.to_string()).await.unwrap();
+            responder_store
+                .respond(&cmd, rc, &reply.to_string())
+                .await
+                .unwrap();
         }
     });
     let blocker = f.connect().await;
     blocker.request_name(NAME).await.unwrap();
     f.start_face();
     let native = f.native().await;
-    wait(async || native.call("portald-secrets", "portald-secrets.status", Json::Null)
-        .await.is_ok_and(|s| s["name_conflict"] == true)).await;
+    wait(async || {
+        native
+            .call("portald-secrets", "portald-secrets.status", Json::Null)
+            .await
+            .is_ok_and(|s| s["name_conflict"] == true)
+    })
+    .await;
     // No event announces this change while the other owner holds the name.
     step.store(1, Ordering::Release);
     blocker.release_name(NAME).await.unwrap();
@@ -922,29 +1020,54 @@ async fn conflict_and_props_events_reconcile_paths_and_unlock_retries() {
     let session = plain(&service).await;
     let b = path(&format!("{LOGIN}/{B}"));
     let c = path(&format!("{LOGIN}/{C}"));
-    let first: HashMap<OwnedObjectPath, Wire> = service.call("GetSecrets", &(
-        vec![path(&format!("{LOGIN}/{A}")), b.clone()], session.clone(),
-    )).await.unwrap();
+    let first: HashMap<OwnedObjectPath, Wire> = service
+        .call(
+            "GetSecrets",
+            &(
+                vec![path(&format!("{LOGIN}/{A}")), b.clone()],
+                session.clone(),
+            ),
+        )
+        .await
+        .unwrap();
     assert_eq!(first.keys().collect::<Vec<_>>(), vec![&b]);
     let props = proxy(&conn, b.as_str(), PROPERTIES).await;
     let mut signals = props.receive_signal("PropertiesChanged").await.unwrap();
-    for (phase, generation) in [(2,5), (3,4)] {
+    for (phase, generation) in [(2, 5), (3, 4)] {
         step.store(phase, Ordering::Release);
-        publish(&store, "secret.props.changed", json!({"state":"unlocked","generation":generation})).await;
+        publish(
+            &store,
+            "secret.props.changed",
+            json!({"state":"unlocked","generation":generation}),
+        )
+        .await;
         let msg = received(&mut signals).await;
-        let (_, _, invalidated): (String, Dictionary, Vec<String>) = msg.body().deserialize().unwrap();
-        assert_eq!(invalidated, ["Label","Attributes","Locked","Created","Modified"]);
-        let batch: HashMap<OwnedObjectPath, Wire> = service.call("GetSecrets", &(vec![c.clone()], session.clone())).await.unwrap();
+        let (_, _, invalidated): (String, Dictionary, Vec<String>) =
+            msg.body().deserialize().unwrap();
+        assert_eq!(
+            invalidated,
+            ["Label", "Attributes", "Locked", "Created", "Modified"]
+        );
+        let batch: HashMap<OwnedObjectPath, Wire> = service
+            .call("GetSecrets", &(vec![c.clone()], session.clone()))
+            .await
+            .unwrap();
         assert!(batch.contains_key(&c));
     }
-    let (unlocked, _): (Paths, OwnedObjectPath) = service.call("Unlock", &(vec![b.clone(),c],)).await.unwrap();
+    let (unlocked, _): (Paths, OwnedObjectPath) = service
+        .call("Unlock", &(vec![b.clone(), c],))
+        .await
+        .unwrap();
     assert_eq!(unlocked, vec![b]);
     responder.abort();
 }
 
 #[tokio::test]
 async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
-    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
     use tokio::sync::Notify;
     const TOKEN: &str = "11112222333344445555666677778888";
     let Some(mut f) = Fixture::new() else { return };
@@ -975,7 +1098,10 @@ async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
                 }
                 _ => panic!("unexpected prompt gap fixture command"),
             };
-            responder_store.respond(&cmd, 0, &reply.to_string()).await.unwrap();
+            responder_store
+                .respond(&cmd, 0, &reply.to_string())
+                .await
+                .unwrap();
         }
     });
     f.start_face();
@@ -985,8 +1111,15 @@ async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
     let prompt = proxy(&conn, p.as_str(), PROMPT).await;
     let mut signals = prompt.receive_signal("Completed").await.unwrap();
     hold.store(true, Ordering::Release);
-    publish(&store, "secret.props.changed", json!({"state":"locked","generation":1})).await;
-    tokio::time::timeout(Duration::from_secs(3), held.notified()).await.unwrap();
+    publish(
+        &store,
+        "secret.props.changed",
+        json!({"state":"locked","generation":1}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), held.notified())
+        .await
+        .unwrap();
     // Fill the face's bounded topic lane while its refresh waits for props.
     for _ in 0..160 {
         publish(&store, "secret.changed", json!({"kind":"changed","ids":[]})).await;
@@ -994,15 +1127,27 @@ async fn a_delivery_gap_dismisses_and_cancels_a_pending_prompt_once() {
     release.notify_one();
     completed(&mut signals, Duration::from_secs(8)).await;
     wait(async || cancels.load(Ordering::Acquire) == 1).await;
-    publish(&store, "secret.prompt.done", json!({"prompt":TOKEN,"dismissed":true,"unlocked":[]})).await;
-    assert!(tokio::time::timeout(Duration::from_millis(150), signals.next()).await.is_err());
+    publish(
+        &store,
+        "secret.prompt.done",
+        json!({"prompt":TOKEN,"dismissed":true,"unlocked":[]}),
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), signals.next())
+            .await
+            .is_err()
+    );
     assert_eq!(cancels.load(Ordering::Acquire), 1);
     responder.abort();
 }
 
 #[tokio::test]
 async fn ten_waiters_fail_together_and_probe_reopens_the_store() {
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     let Some(mut f) = Fixture::new() else { return };
     let store = mock_store(&f).await;
     let mut commands = store.deliveries_bounded().unwrap();
@@ -1015,7 +1160,9 @@ async fn ten_waiters_fail_together_and_probe_reopens_the_store() {
                 continue;
             }
             let reply = match cmd.command.as_str() {
-                "secret.props.get" => json!({"state":"unlocked","generation":1,"protection":"key-file"}),
+                "secret.props.get" => {
+                    json!({"state":"unlocked","generation":1,"protection":"key-file"})
+                }
                 "secret.search" => json!({"unlocked":[],"locked":[]}),
                 _ => panic!("unexpected timeout fixture command"),
             };
@@ -1032,25 +1179,56 @@ async fn ten_waiters_fail_together_and_probe_reopens_the_store() {
         clients.push(f.connect().await);
     }
     hanging.store(true, Ordering::Release);
-    tokio::time::timeout(Duration::from_secs(6), futures_util::future::join_all(clients.iter().map(|client| async {
-        let service = proxy(client, ROOT, SERVICE).await;
-        expect_error(service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String,String>::new(),)).await, FAILED);
-    }))).await.expect("ten callers waited more than six seconds");
-    tokio::time::timeout(Duration::from_millis(450),
-        proxy(&conn, session.as_str(), SESSION).await.call::<_, _, ()>("Close", &()),
-    ).await.unwrap().unwrap();
-    let refused = tokio::time::timeout(Duration::from_millis(450),
-        service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String,String>::new(),)),
-    ).await.expect("the failed store was called again before the probe");
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        futures_util::future::join_all(clients.iter().map(|client| async {
+            let service = proxy(client, ROOT, SERVICE).await;
+            expect_error(
+                service
+                    .call::<_, _, (Paths, Paths)>(
+                        "SearchItems",
+                        &(HashMap::<String, String>::new(),),
+                    )
+                    .await,
+                FAILED,
+            );
+        })),
+    )
+    .await
+    .expect("ten callers waited more than six seconds");
+    tokio::time::timeout(
+        Duration::from_millis(450),
+        proxy(&conn, session.as_str(), SESSION)
+            .await
+            .call::<_, _, ()>("Close", &()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let refused = tokio::time::timeout(
+        Duration::from_millis(450),
+        service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String, String>::new(),)),
+    )
+    .await
+    .expect("the failed store was called again before the probe");
     expect_error(refused, FAILED);
     hanging.store(false, Ordering::Release);
-    wait(async || service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String,String>::new(),)).await.is_ok()).await;
+    wait(async || {
+        service
+            .call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String, String>::new(),))
+            .await
+            .is_ok()
+    })
+    .await;
     responder.abort();
 }
 
 #[tokio::test]
 async fn five_second_budget_includes_successive_store_calls() {
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     let Some(mut f) = Fixture::new() else { return };
     let store = Arc::new(mock_store(&f).await);
     let mut commands = store.deliveries_bounded().unwrap();
@@ -1067,7 +1245,9 @@ async fn five_second_budget_includes_successive_store_calls() {
                 }
                 let (rc, reply) = match cmd.command.as_str() {
                     "secret.props.get" => (0, json!({"state":"unlocked","generation":1})),
-                    "secret.search" if delayed => (10, json!({"error":"changed","hint":"Synthetic retry."})),
+                    "secret.search" if delayed => {
+                        (10, json!({"error":"changed","hint":"Synthetic retry."}))
+                    }
                     "secret.search" => (0, json!({"unlocked":[],"locked":[]})),
                     "secret.unlock" => (0, json!({"unlocked":[]})),
                     _ => panic!("unexpected budget fixture command"),
@@ -1082,9 +1262,12 @@ async fn five_second_budget_includes_successive_store_calls() {
     let service = proxy(&conn, ROOT, SERVICE).await;
     delaying.store(true, Ordering::Release);
     let started = tokio::time::Instant::now();
-    let result = tokio::time::timeout(Duration::from_millis(5500),
-        service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String,String>::new(),)),
-    ).await.expect("whole-call timeout was exceeded");
+    let result = tokio::time::timeout(
+        Duration::from_millis(5500),
+        service.call::<_, _, (Paths, Paths)>("SearchItems", &(HashMap::<String, String>::new(),)),
+    )
+    .await
+    .expect("whole-call timeout was exceeded");
     expect_error(result, FAILED);
     assert!(started.elapsed() >= Duration::from_millis(4950));
     responder.abort();
@@ -1120,7 +1303,12 @@ async fn answered_prompt_exports_items_before_completion() {
             if cmd.command == "secret.unlock" {
                 // The store can complete before its Unlock reply arrives.
                 for _ in 0..2 {
-                    publish(&store, "secret.prompt.done", json!({"prompt":token,"dismissed":false,"unlocked":[id]})).await;
+                    publish(
+                        &store,
+                        "secret.prompt.done",
+                        json!({"prompt":token,"dismissed":false,"unlocked":[id]}),
+                    )
+                    .await;
                 }
             }
             store.respond(&cmd, 0, &reply.to_string()).await.unwrap();

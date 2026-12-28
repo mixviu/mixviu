@@ -17,7 +17,10 @@ use std::{
 
 use bus::native_client::{BrokerUnit, NodedClient, VerifiedConnection};
 use serde_json::{Value, json};
-use tokio::{sync::{Mutex, RwLock, watch}, time::Instant};
+use tokio::{
+    sync::{Mutex, RwLock, watch},
+    time::Instant,
+};
 use zbus::{Connection, message::Header, zvariant::OwnedObjectPath};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -53,7 +56,9 @@ impl zbus::DBusError for Error {
             Self::IsLocked(_) => "org.freedesktop.Secret.Error.IsLocked",
             Self::NoSuchObject(_) => "org.freedesktop.Secret.Error.NoSuchObject",
             Self::NoSession(_) => "org.freedesktop.Secret.Error.NoSession",
-            Self::PromptUnavailable(_) | Self::Recoverable(_) | Self::Timeout => "org.freedesktop.DBus.Error.Failed",
+            Self::PromptUnavailable(_) | Self::Recoverable(_) | Self::Timeout => {
+                "org.freedesktop.DBus.Error.Failed"
+            }
             Self::Dbus(error) => return error.name(),
         };
         zbus::names::ErrorName::from_static_str_unchecked(name)
@@ -178,11 +183,16 @@ struct Face {
 }
 
 async fn bounded<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(Duration::from_secs(5), call).await.map_err(|_| Error::Timeout)?
+    tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .map_err(|_| Error::Timeout)?
 }
 
 fn recoverable(code: &Value) -> bool {
-    matches!(code.as_str(), Some("changed" | "io" | "key_missing" | "unsafe_permissions"))
+    matches!(
+        code.as_str(),
+        Some("changed" | "io" | "key_missing" | "unsafe_permissions")
+    )
 }
 
 impl Face {
@@ -204,7 +214,9 @@ impl Face {
         let binding = props["broker_unit_binding"].as_bool() == Some(true);
         self.store_binding.store(binding, Ordering::Release);
         if self.require_store_binding && !binding {
-            return Err(Error::failed("The login collection has not verified its broker unit."));
+            return Err(Error::failed(
+                "The login collection has not verified its broker unit.",
+            ));
         }
         Ok(())
     }
@@ -227,7 +239,8 @@ impl Face {
         drop(body);
         let reply = self.store_request(command, &bytes, false).await;
         if matches!(reply, Err(Error::Recoverable(_)))
-            || command == "secret.props.get" && reply.as_ref().is_ok_and(|p| recoverable(&p.0["state"]))
+            || command == "secret.props.get"
+                && reply.as_ref().is_ok_and(|p| recoverable(&p.0["state"]))
         {
             self.recover(who, sequence).await?;
             return self.store_request(command, &bytes, false).await;
@@ -235,7 +248,13 @@ impl Face {
         reply
     }
 
-    async fn store_direct(&self, who: &str, command: &str, body: Value, probe: bool) -> Result<Json> {
+    async fn store_direct(
+        &self,
+        who: &str,
+        command: &str,
+        body: Value,
+        probe: bool,
+    ) -> Result<Json> {
         let mut body = Json(body);
         body.0["on_behalf_of"] = json!({"sender": who});
         let bytes = Zeroizing::new(body.0.to_string());
@@ -250,7 +269,9 @@ impl Face {
         }
         let props = command == "secret.props.get";
         if !props && self.require_store_binding && !self.store_binding.load(Ordering::Acquire) {
-            return Err(Error::failed("The login collection has not verified its broker unit."));
+            return Err(Error::failed(
+                "The login collection has not verified its broker unit.",
+            ));
         }
         let result = tokio::select! {
             biased;
@@ -269,7 +290,8 @@ impl Face {
                 self.check_store_binding(&reply.0)?;
             }
             if probe && props {
-                self.stalled.send_if_modified(|stalled| std::mem::replace(stalled, false));
+                self.stalled
+                    .send_if_modified(|stalled| std::mem::replace(stalled, false));
             }
             return Ok(reply);
         }
@@ -298,13 +320,20 @@ impl Face {
             return Ok(());
         }
         let result = async {
-            let reply = self.store_direct(who, "secret.unlock", json!({}), false).await?;
+            let reply = self
+                .store_direct(who, "secret.unlock", json!({}), false)
+                .await?;
             if let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id)) {
-                self.store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), false).await?;
+                self.store_direct(who, "secret.prompt.cancel", json!({"prompt":id}), false)
+                    .await?;
             }
             Ok(())
-        }.await;
-        *recovery = result.as_ref().err().map(|error: &Error| (Instant::now(), error.clone()));
+        }
+        .await;
+        *recovery = result
+            .as_ref()
+            .err()
+            .map(|error: &Error| (Instant::now(), error.clone()));
         self.recovered.fetch_add(1, Ordering::Release);
         result
     }
@@ -366,7 +395,10 @@ fn production_requires_an_explicit_checked_store() {
         assert!(face.check_store_binding(&props).is_err());
         assert!(!face.store_binding.load(Ordering::Acquire));
     }
-    assert!(face.check_store_binding(&json!({"broker_unit_binding":true})).is_ok());
+    assert!(
+        face.check_store_binding(&json!({"broker_unit_binding":true}))
+            .is_ok()
+    );
     assert!(face.store_binding.load(Ordering::Acquire));
     assert!(Face::new(false).check_store_binding(&json!({})).is_ok());
 }
@@ -385,7 +417,10 @@ async fn rpc(
     .await
     .map_err(|_| Error::Timeout)?;
     let (rc, bytes, _) = result.map_err(|error| {
-        if matches!(error.downcast_ref::<bus::ClientError>(), Some(bus::ClientError::Timeout { .. })) {
+        if matches!(
+            error.downcast_ref::<bus::ClientError>(),
+            Some(bus::ClientError::Timeout { .. })
+        ) {
             Error::Timeout
         } else {
             Error::unavailable()
@@ -412,7 +447,10 @@ fn ids(value: &Value) -> Result<Vec<String>> {
 
 pub fn run(require_broker_unit: bool, allow_unbound_test_broker: bool) -> anyhow::Result<()> {
     use anyhow::Context;
-    anyhow::ensure!(require_broker_unit != allow_unbound_test_broker, "select exactly one broker binding mode");
+    anyhow::ensure!(
+        require_broker_unit != allow_unbound_test_broker,
+        "select exactly one broker binding mode"
+    );
     let limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

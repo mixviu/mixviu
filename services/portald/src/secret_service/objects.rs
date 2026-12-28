@@ -219,7 +219,6 @@ impl Objects {
             .await;
         signal.and(remove.map(|_| ())).map_err(internal)
     }
-
 }
 
 impl Face {
@@ -231,17 +230,26 @@ impl Face {
     ) {
         let matching = {
             let mut objects = self.objects.lock().await;
-            let ids: Vec<_> = objects.prompts.iter().filter(|(_, p)| predicate(p))
-                .map(|(id, _)| id.clone()).collect();
-            ids.into_iter().filter_map(|id| objects.prompts.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
+            let ids: Vec<_> = objects
+                .prompts
+                .iter()
+                .filter(|(_, p)| predicate(p))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| objects.prompts.remove(&id).map(|p| (id, p)))
+                .collect::<Vec<_>>()
         };
         futures_util::future::join_all(matching.into_iter().map(|(id, pending)| async move {
             let owner = pending.owner.clone();
             let _ = Objects::complete(conn, &id, pending, true, Vec::new()).await;
             if cancel_remote {
-                let _ = self.store_direct(&owner, "secret.prompt.cancel", json!({"prompt":id}), true).await;
+                let _ = self
+                    .store_direct(&owner, "secret.prompt.cancel", json!({"prompt":id}), true)
+                    .await;
             }
-        })).await;
+        }))
+        .await;
     }
 }
 
