@@ -311,7 +311,10 @@ fn corner_reregistered_unrelated_leaves_tips_and_previews_alone() {
     state.window_previews = true;
     // Another service arrived; the field says the compositor did not move.
     assert!(!state.registry_changed("comp", &registry(&["comp"], &["comp", "other"], &[]), false));
-    assert!(state.window_previews, "nothing is read again, so previews stand");
+    assert!(
+        state.window_previews,
+        "nothing is read again, so previews stand"
+    );
     drop(state);
     assert!(!tip_visible(&mut program, "DP-1"));
     assert_eq!(wakes(), 1, "an unrelated registration wakes nothing");
