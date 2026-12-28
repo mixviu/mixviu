@@ -117,6 +117,7 @@ $sentence="beta doesn’t accept chat from this desk. Its operator has to allow 
 open_chat([line(1),line(2,"waiting",why("notAllowed")),line(3,"waiting",why("notAllowed"))])
 check("the sentence",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
 event(line(2))
+check("it stays while another line waits",[$scene.model($s).show_notice,$scene.model($s).notice.initial],[true,$sentence])
 event(line(3))
 check("it goes",$scene.model($s).show_notice,false)
 open_chat([line(1),line(2,"waiting",why("notAllowed"))],false)
@@ -130,8 +131,15 @@ go({kind:"open",account:"a",chatId:"c"})
 answer({list:[merge(row(120),{stuck:{lineId:"line-5",seq:5,state:"waiting",reason:why("notAllowed")}})]})
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
 check("an old line, not allowed",[$scene.model($s).notice.initial,current().running],[$sentence,nil])
-event(line(5))
-check("an old line has arrived",$scene.model($s).show_notice,false)
+$refused=$s
+for $now in [line(5),line(5,"failed",why("gone")),line(5,"waiting",why("away"))]
+  $s=$refused
+  event($now)
+  check("an old line is "..$now.state.." now",$scene.model($s).show_notice,false)
+end
+$s=$refused
+event(line(5,"waiting",why("notAllowed")))
+check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
 open_chat([line(1)],false)
 check("which stays without a reason",$scene.model($s).notice.initial,"You can’t reach this person by chat.")
 
