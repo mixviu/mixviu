@@ -381,7 +381,9 @@ impl Home {
             return Err(Refusal::Recipient.into());
         }
         let mut revision = list.revision;
-        if apply.is_some() && let Some(event) = change {
+        if apply.is_some()
+            && let Some(event) = change
+        {
             revision += 1;
             tx.execute("INSERT INTO chat_groups VALUES(?1,?2) ON CONFLICT(chat_id) DO UPDATE SET revision=excluded.revision",params![id,revision])?;
             tx.execute(
