@@ -2,10 +2,11 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! BUS-013 Unix WebSocket endpoint, sharing Axum's HTTP/WS stack.
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use axum::extract::connect_info::Connected;
@@ -14,28 +15,54 @@ use bus::native_session::TransportIdentity;
 use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Clone)]
-pub(crate) struct UnixPeer(pub Option<TransportIdentity>);
+pub(crate) struct UnixPeer {
+    pub transport: Option<TransportIdentity>,
+    pub pidfd: Option<Arc<OwnedFd>>,
+}
+
+/// Linux 6.5. Like hostd, use the socket's original peer, never pidfd_open(pid).
+pub(crate) fn peer_pidfd(stream: &UnixStream) -> Option<OwnedFd> {
+    const SO_PEERPIDFD: libc::c_int = 77;
+    let mut fd: libc::c_int = -1;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the socket is borrowed and fd has exactly len writable bytes.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            SO_PEERPIDFD,
+            (&raw mut fd).cast(),
+            &mut len,
+        )
+    };
+    // SAFETY: successful SO_PEERPIDFD transfers a fresh descriptor to us.
+    (rc == 0 && fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
 
 impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
     fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
         // Called immediately after accept, before HTTP parsing. Linux
         // SO_PEERCRED is a connect-time snapshot, never refreshed after setuid.
-        match stream.io().peer_cred() {
+        let transport = match stream.io().peer_cred() {
             Err(error) => {
                 tracing::error!(%error, "Unix SO_PEERCRED failed; refusing upgrade");
-                Self(None)
+                None
             }
             Ok(cred) => match cred.pid().and_then(|pid| u32::try_from(pid).ok()) {
                 None => {
                     tracing::error!("Unix SO_PEERCRED has no usable PID; refusing upgrade");
-                    Self(None)
+                    None
                 }
-                Some(peer_pid) => Self(Some(TransportIdentity::LocalUnix {
+                Some(peer_pid) => Some(TransportIdentity::LocalUnix {
                     uid: cred.uid(),
                     gid: cred.gid(),
                     peer_pid,
-                })),
+                }),
             },
+        };
+        Self {
+            transport,
+            pidfd: peer_pidfd(stream.io()).map(Arc::new),
         }
     }
 }
