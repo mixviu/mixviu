@@ -56,6 +56,7 @@ async fn get(
     {
         return Err(error("requestTooLarge", "Too many chat IDs."));
     }
+    let rule = store.groups.settings.0.borrow().clone();
     let store = store.clone();
     let db = db.conn.clone();
     let (view, viewer, peers, lists) = tokio::task::spawn_blocking(move || {
@@ -67,7 +68,9 @@ async fn get(
             .prepare_cached(
                 "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                     substr(password,1,1)='!' FROM accounts
-             WHERE chat_key IN (SELECT value FROM json_each(?1))",
+             WHERE chat_key IN (SELECT value FROM json_each(?1))
+             UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone'
+             FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
             )?
             .query_map([keys], member_row)?
             .map(|row| row.map(|peer| (peer.key.clone(), peer)))
@@ -105,7 +108,13 @@ async fn get(
             continue;
         }
         let peer = peers.get(key);
-        let can_chat = if let Some(peer) = peer {
+        let can_chat = if key.contains('@') {
+            peer.is_some_and(|p| !p.locked)
+                && !rule.unreadable
+                && rule
+                    .node(domain(key))
+                    .is_some_and(|node| rule.neighbours.contains(node))
+        } else if let Some(peer) = peer {
             let peer_domain = domain(&peer.address).to_ascii_lowercase();
             admitted_for_groups(
                 &viewer,
@@ -187,6 +196,8 @@ async fn lines(db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: Value)
             |db, seq, row| {
                 if let Some(map) = &addresses {
                     groups::decorate(db, &id, seq, row, map)?
+                } else {
+                    groups::peer::reason(db, &id, seq, row)?;
                 }
                 Ok(())
             },
@@ -333,6 +344,9 @@ pub(super) fn apply_patch_locked(
                 .unwrap_or_else(PoisonError::into_inner);
             return groups::discard(db, store, account, id, patch, &line_id.to_string());
         };
+        if chat.peer_key.contains('@') {
+            return store.patch_chat(account, id, patch, None, Some(&[]));
+        }
         let (sender, peer) = {
             let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
             (
@@ -399,6 +413,11 @@ async fn lookup(
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
     let to = address.clone();
+    let remote = {
+        let rule = store.groups.settings.0.borrow();
+        rule.node(domain(&address))
+            .is_some_and(|n| rule.neighbours.contains(n))
+    };
     let (sender, peer) = tokio::task::spawn_blocking(move || {
         let mut conn = conn
             .lock()
@@ -424,12 +443,24 @@ async fn lookup(
             "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
             params![account, now],
         )?;
-        let members = (member(&tx, "id", account)?, member(&tx, "email", to)?);
+        let members = (
+            member(&tx, "id", account)?,
+            if remote {
+                None
+            } else {
+                member(&tx, "email", to)?
+            },
+        );
         tx.commit()?;
         Ok::<_, anyhow::Error>(members)
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
+    if remote {
+        let remote = groups::peer::lookup(db, store, domains, sender, address).await?;
+        tokio::time::sleep_until(deadline).await;
+        return Ok(remote);
+    }
     if !admitted(domains, &sender, &address, peer.as_ref()).await? {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
@@ -507,6 +538,26 @@ pub(in crate::jmap) async fn mixed_query(
                                 group: Some(group),
                             },
                         );
+                        continue;
+                    }
+                    if key.contains('@') {
+                        if let Some(peer) = conn
+                            .query_row(
+                                "SELECT address,name FROM chat_people WHERE full_key=?1",
+                                [key],
+                                |r| {
+                                    Ok(PeerSummary {
+                                        email: r.get(0)?,
+                                        name: r.get(1)?,
+                                        group: None,
+                                    })
+                                },
+                            )
+                            .optional()
+                            .map_err(|e| mds::Error::Other(e.to_string()))?
+                        {
+                            peers.insert(key.clone(), peer);
+                        }
                         continue;
                     }
                     if let Some(peer) = member(&conn, "chat_key", key)

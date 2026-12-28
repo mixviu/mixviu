@@ -19,6 +19,8 @@ use maild_bayesian::{ClassifierConfig, DefaultClassifier, storage::InMemoryBacke
 use mds::{ContainerAttrs, ContainerEvent, ContainerId, ItemId, SqliteCasMds};
 use serde_json::json;
 
+mod nodes;
+
 const ALICE: &str = "alice@example.com";
 const BOB: &str = "bob@example.com";
 

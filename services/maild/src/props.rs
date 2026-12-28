@@ -12,6 +12,7 @@ mod account_guard_store;
 pub mod account_overrides;
 pub mod accounts;
 pub mod aliases;
+pub(crate) mod chat_neighbours;
 pub mod domains;
 pub mod engine_config;
 pub mod retention;

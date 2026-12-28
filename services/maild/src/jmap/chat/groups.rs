@@ -447,6 +447,7 @@ impl Home {
     }
 }
 
+pub(crate) mod peer;
 mod queue;
 pub(crate) use queue::{Queues, resume};
 #[inline]
@@ -565,8 +566,8 @@ impl Home {
     // completion. No accounts lookup runs inside the store transaction.
     fn complete(&self, account: i32, id: &str) -> Result<()> {
         let pending=self.store.read_chat(account,|db|{
-            db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info
-                WHERE chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
+            db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info JOIN mail_chats USING(chat_id)
+                WHERE kind='group' AND chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
                 .map_err(sql)?.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;

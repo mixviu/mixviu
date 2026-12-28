@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use tokio::sync::{Notify, mpsc, oneshot};
 
-type Route = (i32, String, String);
+pub(super) type Route = (i32, String, String);
 // None is a nudge: look again, but keep the delay. Otherwise sweeps would
 // hold a route in its own task, and refused sends would reset its delay.
 type Done = Option<oneshot::Sender<()>>;
@@ -31,6 +31,8 @@ impl Queues {
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    pub(crate) peers: peer::Peers,
+    pub(crate) settings: crate::props::chat_neighbours::Settings,
     lanes: [Mutex<()>; 32],
     // Readers file concurrently. Discard takes the writer before checking
     // receipts and cancelling rows, so no copy can land behind its answer.
@@ -148,6 +150,22 @@ impl Parcel {
 }
 
 impl Home {
+    pub(super) fn refresh_routes(&self) {
+        let routes: Vec<_> = self
+            .store
+            .groups
+            .active
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|r| r.2.contains('@'))
+            .cloned()
+            .collect();
+        for route in routes {
+            self.signal(route, None);
+        }
+    }
+
     // Keep registration and successful removal in the sender lane with
     // the scan, so a later failure cannot lose its wake as a retry exits.
     pub(super) fn routes_in_lane(&self, account: i32, id: &str) -> Result<Vec<String>> {
@@ -360,6 +378,10 @@ impl Home {
     }
 
     fn sweep_route(&self, route: Route) -> bool {
+        if route.2.contains('@') {
+            self.signal(route, None);
+            return false;
+        }
         let active = &self.store.groups.active;
         let rx = {
             let mut routes = active.lock().unwrap_or_else(PoisonError::into_inner);
@@ -399,7 +421,16 @@ impl Home {
                 callers.extend(done);
             }
             let (home, key) = (self.clone(), route.clone());
+            let permit = if let Some((_, domain)) = route.2.split_once('@') {
+                Some(
+                    home.peer_slot(domain.split('.').next().unwrap_or_default())
+                        .await,
+                )
+            } else {
+                None
+            };
             let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 let waiting = home.drain(&key);
                 #[cfg(test)]
                 home.store.groups.checkpoint("drained", key.0);
@@ -416,7 +447,7 @@ impl Home {
             for done in callers.drain(..) {
                 let _ = done.send(());
             }
-            if !waiting || delay >= SWEEP_SECONDS {
+            if !waiting || (delay >= SWEEP_SECONDS && !route.2.contains('@')) {
                 let mut active = self
                     .store
                     .groups
@@ -444,7 +475,7 @@ impl Home {
                     }
                     callers.extend(done);
                 }
-                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay*=2
+                ()=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(SWEEP_SECONDS)
             }
             #[cfg(test)]
             self.store
@@ -462,7 +493,7 @@ impl Home {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.store.read_chat(*account,|db|{
             let mut stmt=db.prepare_cached(
-                "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash
+                "SELECT c.topic,q.seq,i.sender,i.sent_id,i.revision,i.event,p.parent_id,b.blob_hash,c.peer_key
                  FROM mail_chat_copies q JOIN mail_chats c USING(chat_id)
                  JOIN mail_chat_line_info i USING(chat_id,seq)
                  JOIN mail_chat_lines l USING(chat_id,seq)
@@ -472,7 +503,7 @@ impl Home {
             let Some(r)=rows.next().map_err(sql)? else{return Ok(None)};
             let seq=r.get(1).map_err(sql)?;
             Ok(Some(Parcel{
-                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:String::new()},
+                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:r.get(8).map_err(sql)?},
                 seq,actor:serde_json::from_str(&r.get::<_,String>(2).map_err(sql)?).map_err(sql)?,
                 sent:r.get(3).map_err(sql)?,revision:r.get(4).map_err(sql)?,
                 event:r.get::<_,Option<String>>(5).map_err(sql)?.as_deref().map(serde_json::from_str).transpose().map_err(sql)?,
@@ -484,6 +515,29 @@ impl Home {
 
     fn drain(&self, route: &Route) -> Result<bool> {
         let (account, id, key) = route;
+        if key.contains('@') {
+            let mut quiet = false;
+            while let Some(p) = self.oldest(route)? {
+                if self.park(route) {
+                    return Ok(false);
+                }
+                let (waiting, filed) = self.forward(
+                    *account,
+                    key,
+                    &p.chat,
+                    p.seq,
+                    &p.actor,
+                    &p.sent,
+                    p.hash.as_deref(),
+                    quiet,
+                )?;
+                if waiting {
+                    return Ok(!self.park(route));
+                }
+                quiet |= filed;
+            }
+            return Ok(false);
+        }
         loop {
             let _delivery = self
                 .store
