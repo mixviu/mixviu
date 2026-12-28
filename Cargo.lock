@@ -8798,14 +8798,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remote-ftps-fixture"
-version = "0.1.2"
-dependencies = [
- "rustls",
- "time",
-]
-
-[[package]]
 name = "render-gles"
 version = "0.1.2"
 dependencies = [
