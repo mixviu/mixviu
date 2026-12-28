@@ -342,7 +342,7 @@ fn corner_reregistered_listed_keeps_a_waiting_tip_hidden() {
 
 #[test]
 fn corner_reregistered_roster_judges_arrival_not_old() {
-    let mut program = panel_tips();
+    let program = panel_tips();
     let mut state = program.state.lock().unwrap();
     let present = ["comp", "other"];
     // The compositor left while this shell watched.

@@ -253,9 +253,7 @@ pub async fn collect(
             names.iter().map(|name| (*name).clone()).collect(),
             names
                 .iter()
-                .filter_map(|name| {
-                    Some(((*name).clone(), r[*name].registration_id()?.to_owned()))
-                })
+                .filter_map(|name| Some(((*name).clone(), r[*name].registration_id()?.to_owned())))
                 .collect(),
         )
     };
@@ -618,7 +616,8 @@ impl ChangeBus {
         }
         last_emit.insert(key.to_string(), Instant::now());
         if t.path.as_str() == REGISTERED {
-            self.publish_registered(&t.old, &t.new, &t.cause, &t.ids).await;
+            self.publish_registered(&t.old, &t.new, &t.cause, &t.ids)
+                .await;
         } else {
             self.publish_changed(&t.path, &t.old, &t.new, &t.cause)
                 .await;
