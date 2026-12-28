@@ -7,6 +7,7 @@ $ops = require("../../scripts/neighbour_ops.mix")
 $mix = realpath("/proc/self/exe")
 $root = trim(run_argv_must(["mktemp", "-d"]))
 $baseline = args()[0] ?? "93ff25ae0"
+$noded = args()[1] ?? "/opt/mix/bin/noded"
 
 fn compare($name, $new, $old)
   if not $new then raise("REVIEW", $name .. " failed on the revised command") end
@@ -51,7 +52,6 @@ try
   chmod($root, 0o700)
 
   $probe = $repo .. "/neighbour_probe.mix"
-  $noded = "/opt/mix/bin/noded"
   $allow = {node:"beta", account:"daemon", service:"probe", commands:["probe.count"], note:"ordinary allow"}
   $loaded = merge($allow, {transport:"ws-d2"})
   compare("Missing transport", refusal(fn() = $ops.startup_check([$allow], $noded, $probe), "Add transport"),
@@ -75,8 +75,8 @@ try
     $old_ops.startup_check([$loaded], [], $noded, $root .. "/neighbour_probe.mix")
     print("Root startup worked with user namespaces refused, on both revisions.")
   else
-    print("This worker allows root to make a user namespace. Root startup without requesting one passed on the revised command.")
     $ops.startup_check([$loaded], $noded, $probe)
+    print("This worker allows root to make a user namespace. Root startup without requesting one passed on the revised command.")
   end
 finally
   chmod($root, 0o700)

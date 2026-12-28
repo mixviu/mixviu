@@ -147,12 +147,8 @@ end
 fn startup_check($allows, $bin, $helper, $unshare=system_tool("unshare"))
   check_transports($allows)
   $tools = {mount:system_tool("mount"), ln:system_tool("ln"), chroot:system_tool("chroot")}
-  $code = read_file($helper)
-  $source = '$probe_code = ' .. data_encode($code) .. "\n" ..
-    '$probe_tools = ' .. data_encode($tools) .. "\n" ..
-    '$probe_input = ' .. data_encode(json_encode($allows)) .. "\n" .. $code
-  $r = run_argv([$unshare, "-nmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), "-", $bin],
-    {clear_env:true, stdin:$source, timeout:7})
+  $r = run_argv([$unshare, "-nmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
+    {clear_env:true, stdin:json_encode({tools:$tools, allow:$allows}), timeout:7})
   if not $r.ok then
     $why = if $r.exit_code == 41 then "This noded doesn't know chat between machines yet."
       elif $r.exit_code == 42 then "The private noded did not become ready."

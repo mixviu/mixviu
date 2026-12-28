@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- lint: globals probe_code probe_input probe_tools
 -- Namespace init. The private root and every child disappear with it.
 $bin_dir = "/opt/mix/bin"
 if len(args()) == 1 then
   if pid() != 1 then raise("PROBE", "Run the startup check in a private PID namespace") end
+  $input = json_parse(read_stdin())
   $jail = "/dev/shm"
-  $mount = $probe_tools.mount
+  $mount = $input.tools.mount
   run_argv_must([$mount, "-t", "tmpfs", "tmpfs", $jail])
   for $dir in ["/usr", "/proc", "/dev", "/etc", "/scratch/var", "/scratch/run", "/scratch/home", "/scratch/log", $bin_dir]
     mkdir($jail .. $dir, {parents:true})
@@ -17,7 +17,7 @@ if len(args()) == 1 then
     if exists("/" .. $name) then
       mkdir($jail .. "/usr/" .. $name)
       run_argv_must([$mount, "-o", "bind,ro", "/" .. $name, $jail .. "/usr/" .. $name])
-      run_argv_must([$probe_tools.ln, "-s", "usr/" .. $name, $jail .. "/" .. $name])
+      run_argv_must([$input.tools.ln, "-s", "usr/" .. $name, $jail .. "/" .. $name])
     end
   end
   for $device in ["null", "urandom"]
@@ -31,9 +31,9 @@ if len(args()) == 1 then
     write_file($target, "")
     run_argv_must([$mount, "-o", "bind,ro", $bin.path, $target])
   end
-  write_file($jail .. "/scratch/probe.mix", $probe_code)
-  $result = run_argv([$probe_tools.chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
-    {stdin:$probe_input, timeout:5})
+  write_file($jail .. "/scratch/probe.mix", read_file($0))
+  $result = run_argv([$input.tools.chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
+    {stdin:json_encode($input.allow), timeout:5})
   print_raw($result.stdout)
   eprint_raw($result.stderr)
   exit($result.exit_code)
