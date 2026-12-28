@@ -65,7 +65,9 @@ fn refresh()
   if $visible and $offset == 0 and $state.featured != nil then
     $featured = $state.notify.rows[to_string($state.featured.id)]
     if $featured != nil then
-      -- Cards that came since go above it; it stays, however old it is.
+      -- It is first in the first page that shows it. Cards that come later go
+      -- above it; it stays, however old it is.
+      if $state.featured.newest == nil then $state.featured.newest = $newest end
       $others = filter($page, fn($n) = $n.id != $state.featured.id)
       $page = concat(filter($others, fn($n) = $n.id > $state.featured.newest), [$featured], filter($others, fn($n) = $n.id <= $state.featured.newest))
     end
@@ -227,7 +229,7 @@ end
 on notes.feature
   $id = $r.event_args($event).id
   if $event.headers.from == "scene-toast" and type($id) == "number" and $id > 0 then
-    $state.featured = {id: $id, newest: $state.newest}
+    $state.featured = {id: $id}
     $state.offset = 0
     $state.arrivals = $state.arrivals + 1
     $state.live = false
