@@ -19,6 +19,7 @@ use crate::{
 pub enum CredentialKind {
     Password,
     AgentKey,
+    /// An unencrypted key file read by OpenSSH.
     KeyFile,
 }
 
@@ -132,6 +133,9 @@ pub struct Endpoint {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthSelection {
     pub kind: CredentialKind,
+    /// Native provider profile selector. SFTP uses the SSH config alias.
+    /// OpenSSH reads the selected unencrypted file via `IdentityFile`
+    /// with `IdentitiesOnly=yes` for key-file authentication.
     pub profile_ref: Option<String>,
 }
 
@@ -211,6 +215,13 @@ pub enum ConnectOutcome {
 /// A continuation bound to the checked peer. The service calls accept only
 /// after authorising and consuming the matching, single-use dialog answer.
 /// Refusal and expiry drop the continuation and cannot start login.
+///
+/// FTPS closes the probe connection before waiting. Accept connects again
+/// and verifies the same leaf, including its signature and dates, before
+/// login or a password read. SFTP keeps the credential-free OpenSSH child
+/// waiting at its bound askpass prompt. After acceptance OpenSSH records
+/// the key and the provider starts a separate strict working connection.
+///
 /// Slice every network wait with [`Step::network_wait`] and check the step
 /// again when it wakes. Apply the same trust and password rules as connect
 /// with the newly accepted binding.
@@ -227,10 +238,11 @@ pub trait PendingConnect: Send {
 pub trait Provider: Send + Sync {
     fn descriptor(&self) -> Descriptor;
 
-    /// With a binding, log in only after the checked peer matches it. FTPS
-    /// also checks the pinned leaf's signature and dates. Without a binding,
-    /// log in only after a public CA and host-name check (FTPS) or OpenSSH
-    /// strict verification against an already trusted host key (SFTP).
+    /// With a binding, FTPS checks the pinned leaf's identity, signature
+    /// and dates. SFTP passes the resolved options to OpenSSH and requires
+    /// its strict host-key check. The provider never compares SSH keys.
+    /// Without a binding, require a public CA and host-name check (FTPS)
+    /// or OpenSSH strict verification against an already trusted key (SFTP).
     /// Otherwise return `Waiting` for an eligible enrolment or an error.
     /// Changed or revoked peers fail closed. Read no password on these paths.
     ///
@@ -349,8 +361,18 @@ pub enum RenameMode {
 pub enum RenameOutcome {
     Renamed,
     TargetExists,
+    /// The server confirmed the source is absent.
+    NotFound,
+    PermissionDenied,
+    /// Other definite server refusal.
     Refused,
     Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MkdirOutcome {
+    Created,
     Unknown,
 }
 
@@ -403,16 +425,19 @@ impl WriteCompletion {
 
 /// Slice every network wait with [`Step::network_wait`] and check the step
 /// again when it wakes. This includes data I/O, reply waits and close.
+/// An idle session may already be gone. When detected before sending, the
+/// next operation fails with `Disconnected` and the service reconnects.
+/// Apply the mutation outcome rules if the request may have been sent.
+/// This interface has no keepalive call.
 pub trait Session: Send {
     fn identity(&self) -> &SessionIdentity;
     fn capabilities(&self) -> Capabilities;
     fn capabilities_at(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Capabilities>;
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>>;
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata>;
-    /// Success confirms creation. On error the directory may exist. Stat
-    /// the exact path before any retry to establish its current state.
-    /// A later stat cannot establish who created it.
-    fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()>;
+    /// A lost or unclear reply after a possible send returns `Ok(Unknown)`.
+    /// The directory may exist. A later stat establishes current state only.
+    fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome>;
     /// `Err` means the rename request was never sent. Once it may have been
     /// sent, a lost or unclear reply, including cancellation and deadline
     /// expiry, returns `Ok(RenameOutcome::Unknown)`.

@@ -16,24 +16,25 @@ path. Only `NOT_FOUND` establishes absence.
 FTPS opens a control channel with explicit TLS. A matching pin with valid
 signature and dates, or a successful unpinned public CA and name check,
 permits login. The provider reads the password once from the native source
-after that check. A pin challenge can suspend login. Certificate review
+after that check. A pin challenge closes the probe connection. Acceptance
+opens a new connection and verifies the same leaf before login. Certificate review
 takes the resolved pin and returns the fresh check after closing the
 connection. The service owns the old/new comparison and its wire mapping.
 Binary REST fits offset-to-EOF reads. Ordinary FTPS uses plain rename and
 reports no atomic no-clobber capability.
 
-SFTP opens a managed OpenSSH subsystem session. Host-key enrolment suspends
-connect before authentication, with a continuation for the checked peer.
-Login requires a match to the supplied known_hosts binding or a key that
-OpenSSH already trusts when no binding is supplied.
+SFTP opens a managed OpenSSH subsystem session. Its credential-free enrolment
+child waits for the authorised host-key answer. OpenSSH writes known_hosts
+and verifies the peer on the separate strict working connection. The binding
+carries OpenSSH options and the accepted key's type and fingerprint for display.
 The session owns the SFTP requests and negotiated limits. READ offsets fit
 the same native sink API. The rename capabilities reflect the semantics
 verified for that session, including any negotiated replacement extension.
 
 File bytes flow through native sources and sinks. Only typed completion
 evidence reaches the service, including the confirmed server size of a
-completed temporary upload. Lost rename and delete replies produce an
-unknown outcome for the service to settle. Queue downloads can use a file sink directly.
+completed temporary upload. Lost rename, delete and mkdir replies produce
+an unknown outcome for the service to settle. Queue downloads can use a file sink directly.
 The chooser and cache can supply their own native sink after blobd pinning
 is available. The fake is available to this crate's tests and to consumers
 that enable `test-support` in a dev-dependency. Product dependencies use
