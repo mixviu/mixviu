@@ -428,26 +428,47 @@ fn rename_file(
     to: &BytePath,
     mode: RenameMode,
 ) -> RenameOutcome {
-    match lookup(files, from) {
-        Ok(Node::File(_)) => {}
-        Ok(_) => return RenameOutcome::Unsupported,
+    let source_is_file = match lookup(files, from) {
+        Ok(node) => matches!(node, Node::File(_)),
         Err(ProviderError::NotFound) => return RenameOutcome::NotFound,
         Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
         Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
         Err(_) => return RenameOutcome::Refused,
+    };
+    let mut prefix = from.as_bytes().to_vec();
+    prefix.push(b'/');
+    if from.as_bytes() == b"/" || to.as_bytes().starts_with(&prefix) {
+        return RenameOutcome::Refused;
     }
     match new_path(files, to) {
         Ok(()) => {}
         Err(ProviderError::Exists) if mode == RenameMode::NoClobber => {
             return RenameOutcome::TargetExists;
         }
-        Err(ProviderError::Exists) if matches!(lookup(files, to), Ok(Node::File(_))) => {}
+        Err(ProviderError::Exists)
+            if source_is_file && matches!(lookup(files, to), Ok(Node::File(_))) => {}
         Err(ProviderError::Permission) => return RenameOutcome::PermissionDenied,
         Err(ProviderError::Protocol) => return RenameOutcome::Unknown,
         Err(_) => return RenameOutcome::Refused,
     }
+    let children: Result<Vec<_>> = files
+        .keys()
+        .filter(|path| path.as_bytes().starts_with(&prefix))
+        .map(|old| {
+            let mut moved = to.as_bytes().to_vec();
+            moved.extend_from_slice(&old.as_bytes()[from.as_bytes().len()..]);
+            Ok((old.clone(), BytePath::new(moved)?))
+        })
+        .collect();
+    let Ok(children) = children else {
+        return RenameOutcome::Refused;
+    };
     let node = files.remove(from).unwrap();
     files.insert(to.clone(), node);
+    for (old, moved) in children {
+        let node = files.remove(&old).unwrap();
+        files.insert(moved, node);
+    }
     RenameOutcome::Renamed
 }
 
@@ -520,9 +541,6 @@ impl Session for FakeSession {
         step: &Step<'_>,
     ) -> Result<RenameOutcome> {
         step.check()?;
-        if mode == RenameMode::Plain {
-            return Ok(RenameOutcome::Unsupported);
-        }
         let reply = rename_file(&mut self.files.lock().unwrap(), from, to, mode);
         Ok(match self.mutation_reply.wait(step) {
             Ok(()) => reply,
