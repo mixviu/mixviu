@@ -698,8 +698,9 @@ fn close_places_waits_for_the_last_window_and_uses_the_snapshot_key() {
     assert_eq!(row["app_id"], raw_app);
     let live_b = move_for_close(&bus, &row, 520);
 
-    // This takes a snapshot without arming the close guard.
-    bus.call(SERVICE, "comp.window.keep_above", target(&live_a));
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    // Clear the snapshot guard without touching the pair's saved places.
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id": "unused"}));
     let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
     assert_eq!(before["apps"][app].as_array().unwrap().len(), 2, "{before}");
     assert!(before["apps"].get(raw_app).is_none(), "{before}");
@@ -717,6 +718,7 @@ fn close_places_waits_for_the_last_window_and_uses_the_snapshot_key() {
     assert!(after["apps"].get(raw_app).is_none(), "{after}");
     let rows = &after["apps"][app];
     assert_eq!(rows.as_array().unwrap().len(), 1, "{after}");
+    assert!(rows[0].get("open_at_shutdown").is_none(), "{after}");
     assert_saved_geometry(rows, &live_b, (200, 160));
 }
 
@@ -847,9 +849,7 @@ fn close_places_limits_app_ids_to_256_bytes() {
         assert_eq!(saved["apps"].get(&app).is_some(), fits, "{saved}");
         if !fits {
             let _client = place_window(&process, &app);
-            let row = window(&bus, SERVICE, &app);
-            // A keep-above save uses the snapshot builder without arming the guard.
-            bus.call(SERVICE, "comp.window.keep_above", target(&row));
+            bus.call(SERVICE, "comp.windows.snapshot", json!({}));
             let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
             assert!(saved["apps"].get(&app).is_some(), "{saved}");
         }
@@ -931,9 +931,78 @@ fn close_places_forget_survives_another_apps_save() {
     bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
     let b = window(&bus, SERVICE, other);
     bus.call(SERVICE, "comp.window.keep_above", target(&b));
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
     let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
     assert!(saved["apps"].get(app).is_none(), "{saved}");
     assert_eq!(saved["apps"][other][0]["keep_above"], true, "{saved}");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_keeps_a_personal_title_bar_choice() {
+    let app = "close-places-title-bar";
+    let bus = Bus::start(app);
+    let process = process::spawn_preferences(app, &bus.url, json!({"decorations_ssd": true}));
+    bus.ready(SERVICE);
+    let socket = process.root.join("wayland-headless-test");
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut client = pattern::Pattern::sized(stream, app, (180, 140), true);
+    client.wait_callback(0);
+    let row = window(&bus, SERVICE, app);
+    let mut args = target(&row);
+    args["show"] = json!(false);
+    args["remember"] = json!(false);
+    let reply = bus.call(SERVICE, "comp.window.decorations", args);
+    assert_eq!(reply["title_bar"], "hidden", "{reply}");
+    client.destroy_window();
+    let saved = remembered_after_close(&bus, &[&row["id"]]);
+    assert_eq!(saved["apps"][app][0]["title_bar"], false, "{saved}");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_fullscreen_saves_the_floating_restore_place() {
+    let app = "close-places-fullscreen";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut client = place_window(&process, app);
+    client.allow_resize();
+    let live = move_for_close(&bus, &window_truth(&bus)[0], 320);
+    let reply = bus.call(SERVICE, "comp.window.fullscreen", target(&live));
+    assert_eq!(reply["changed"], true, "{reply}");
+    assert_ne!(window_truth(&bus)[0]["x"], live["x"]);
+    client.destroy_window();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    let rows = &saved["apps"][app];
+    assert_eq!(rows[0]["placement"], "floating", "{saved}");
+    assert_saved_geometry(rows, &live, (180, 140));
+    assert!(rows[0].get("title_bar").is_none(), "{saved}");
+    assert!(rows[0].get("open_at_shutdown").is_none(), "{saved}");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_leaves_saved_split_specs_alone() {
+    let app = "close-places-splits";
+    let bus = Bus::start(app);
+    // An extra field makes a rewrite from the compositor's split model visible.
+    let splits = json!([{
+        "output": "headless-0", "workspace": 1,
+        "spec": {"layout": "split", "fraction": 0.7, "fill": false},
+        "extra": true
+    }]);
+    let prefs = json!({"remembered_tile_splits": splits});
+    let process = process::spawn_preferences(app, &bus.url, prefs);
+    bus.ready(SERVICE);
+    let mut client = place_window(&process, app);
+    let row = window(&bus, SERVICE, app);
+    client.destroy_window();
+    let saved = remembered_after_close(&bus, &[&row["id"]]);
+    assert_eq!(saved["apps"][app][0]["app_id"], app, "{saved}");
+    let bytes = fs::read(process.root.join("preferences.json")).unwrap();
+    let prefs: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(prefs["remembered_tile_splits"], splits);
 }
 
 #[test]
@@ -956,14 +1025,17 @@ fn close_places_keeps_floating_geometry_under_maximized_and_tiled_windows() {
             args["slot"] = json!(slot);
         }
         bus.call(SERVICE, "comp.window.place_as", args);
-        // This uses the snapshot row builder without arming the shutdown guard.
-        bus.call(SERVICE, "comp.window.keep_above", target(&live));
+        bus.call(SERVICE, "comp.windows.snapshot", json!({}));
         let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
         let mut expected = before["apps"][app][0].clone();
         assert_eq!(expected["placement"], placement, "{expected}");
         assert_eq!(expected["slot"], json!(slot), "{expected}");
         assert_saved_geometry(&before["apps"][app], &live, (180, 140));
         expected.as_object_mut().unwrap().remove("saved_at");
+        assert_eq!(
+            expected.as_object_mut().unwrap().remove("open_at_shutdown"),
+            Some(json!(true))
+        );
 
         bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
         client.destroy_window();
@@ -993,10 +1065,18 @@ fn save_then_close_one(label: &str) -> (Bus, process::Process, pattern::Pattern,
 
 #[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
-fn keep_above_keeps_the_closed_apps_places() {
+fn keep_above_is_saved_at_the_next_snapshot() {
     let (bus, _process, _b, before) = save_then_close_one("places-keep");
+    let unchanged = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert_eq!(unchanged, before);
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
     let after = bus.call(SERVICE, "comp.windows.remembered", json!({}));
-    assert_eq!(after["apps"]["places-a"], before["apps"]["places-a"]);
+    let mut closed = before["apps"]["places-a"].clone();
+    closed[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("open_at_shutdown");
+    assert_eq!(after["apps"]["places-a"], closed);
     assert_eq!(after["apps"]["places-b"][0]["keep_above"], true);
 }
 

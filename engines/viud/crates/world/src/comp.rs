@@ -72,6 +72,7 @@ use crate::window::interface::record::window::LoopWindow;
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
+const MAX_SAVED_TILE_SPLITS: usize = 256;
 
 #[cfg(test)]
 mod placement_marker_tests {
@@ -210,7 +211,7 @@ pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
         .map(|id| config::app_id::canonical(id))
 }
 
-/// Build a remembered row from the caller's resolved window and size.
+/// Prefer the logical slot to the caller's live or last drawn client size.
 /// At close, the last drawn bounds choose the output: the live ones are empty
 /// after a null buffer, and lose the window inset once the toplevel is gone.
 pub fn place_row(
@@ -236,20 +237,24 @@ pub fn place_row(
             let bbox = drawn_bounds.or_else(|| space.state.element_bbox(window))?;
             geometry::stable_output(&space.state, bbox).map(|o| o.name())
         });
-    let geometry = saved.map_or_else(
-        || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
-        |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}),
-    );
-    let (kind, slot) = if window.is_fullscreen() {
-        ("maximized", None)
+    let geometry = if placement.constrained() {
+        saved
+            .filter(|g| g.w > 0 && g.h > 0)
+            .map(|g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}))
     } else {
-        match placement {
-            Placement::Floating => ("floating", None),
-            Placement::Maximized { .. } => ("maximized", None),
-            Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
-        }
+        let size = crate::camera::transform::translate::slot::size_of(window).unwrap_or(size);
+        let (location, size) = window.fullscreen().map_or((location, size), |restore| {
+            (restore.restore_loc, restore.restore_size)
+        });
+        (size.w > 0 && size.h > 0)
+            .then(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}))
     };
-    json!({
+    let (kind, slot) = match placement {
+        Placement::Floating => ("floating", None),
+        Placement::Maximized { .. } => ("maximized", None),
+        Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
+    };
+    let mut row = json!({
         "keep_above": record.keep_above(),
         "all_workspaces": record.all_workspaces(),
         "app_id": app_id,
@@ -258,7 +263,13 @@ pub fn place_row(
         "slot": slot,
         "float_geometry": geometry,
         "output": output,
-    })
+    });
+    // Rules and app preferences have their own storage. Keep a personal choice
+    // even when the compositor is currently drawing no title bar.
+    if let Some(show) = decor::title_bar::choices(window).person {
+        row["title_bar"] = json!(show);
+    }
+    row
 }
 
 /// Renderer surface state is committed protocol state; this imports no pixels.
@@ -1191,6 +1202,53 @@ impl CompState {
             .get(&(output.to_owned(), workspace))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let specs = self
+            .tile_specs
+            .iter()
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count);
+        // Keep the live layout first if new splits push the saved set over
+        // the cap. The other rows may belong to displays still to be seen.
+        let splits: Vec<_> = specs
+            .clone()
+            .filter(|((output, _), _)| self.usable.contains_key(output))
+            .chain(specs.filter(|((output, _), _)| !self.usable.contains_key(output)))
+            .take(MAX_SAVED_TILE_SPLITS)
+            .map(|((output, workspace), spec)| {
+                serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
+            })
+            .collect();
+        serde_json::Value::Array(splits)
+    }
+
+    pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        // Outputs may be mapped in stages or absent for a whole session.
+        // A work-area refresh only retires a split on known removal.
+        for row in splits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_SAVED_TILE_SPLITS)
+        {
+            let Some(output) = row["output"].as_str().filter(|name| {
+                name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+            }) else {
+                continue;
+            };
+            let Some(workspace) = row["workspace"]
+                .as_u64()
+                .filter(|index| (1..=u64::from(self.workspaces.count)).contains(index))
+            else {
+                continue;
+            };
+            if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
+                self.tile_specs
+                    .entry((output.into(), workspace as u32))
+                    .or_insert(spec);
+            }
+        }
     }
 
     pub fn has_tile_layout(&self) -> bool {

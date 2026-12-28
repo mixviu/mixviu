@@ -32,6 +32,14 @@ const fn applets(path: &'static str) -> K {
 }
 
 pub(super) const KEYS: &[K] = &[
+    k(
+        "shell.edges.<edge>.mode",
+        Enum(&["hidden", "pinned", "docked"]),
+        D::Null,
+    )
+    .applied("viu")
+    .tier("internal")
+    .used_when("Panel mode for this edge. Null uses the scene default. Currently inactive."),
     // Empty declaration retains admission order; unlisted live pages follow it.
     k(
         "shell.panels.<panel>.pages",
@@ -52,7 +60,7 @@ pub(super) const KEYS: &[K] = &[
     .constraints(&["panel_edges"]),
     k(
         "shell.panels.<panel>.edge",
-        Enum(&["top", "bottom", "left", "right"]),
+        Enum(super::EDGES),
         D::ByCapture(&[
             ("top", D::Text("top")),
             ("bottom", D::Text("bottom")),

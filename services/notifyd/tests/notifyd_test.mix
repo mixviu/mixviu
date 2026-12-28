@@ -146,7 +146,7 @@ try
   check("expired after its timeout", saw("notification.closed " .. to_string($e.v.id) .. " expired"))
   check("get shows expired, never an action", call("notify.get", {id: $e.v.id}).v.outcome.kind == "expired")
   $late = call("notify.action", {id: $e.v.id, action: "ok"})
-  check("a click after expiry is refused", $late.rc == 15)
+  check("a click after expiry is refused", $late.rc == 15 and code($late.v) == "EXPIRED")
 
   -- close_all closes passive notes, leaves questions open.
   $open_q = call("notify.send", {summary: "Still asking", urgency: "low", actions: [{id: "ok", label: "OK"}]})
@@ -191,6 +191,12 @@ try
   $closed = call("notify.close", {id: $open_q.v.id})
   $ninth = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]})
   check("closing a question, the other way in the hint, makes room", $closed.rc == 0 and $ninth.rc == 0)
+  -- One-way, as agentd withdraws a card.
+  $emitted = $ninth.v.id
+  emit notify notify.close body=json_encode({id: $emitted})
+  check("a one-way close is published", saw("notification.closed " .. to_string($emitted) .. " closed"))
+  check("a one-way close is remembered", call("notify.get", {id: $emitted}).v.outcome.kind == "closed")
+  check("a one-way close makes room", call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]}).rc == 0)
   check("explicit invalid urgency remains strict", call("notify.send", {summary: "Invalid urgency", urgency: "info", level: "warning"}).rc == 10)
   end
 finally

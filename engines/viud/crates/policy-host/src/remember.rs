@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Window places for session startup, updated on snapshots and ordinary closes.
+//! Window places saved on close and session snapshots with workspace splits.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -7,20 +7,54 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use world::comp::closed_places::{MAX_APPS, MAX_WINDOWS};
 use world::state::Loop;
 
+const WINDOWS: &str = "remembered_windows";
+const SPLITS: &str = "remembered_tile_splits";
+
 /// Whether we wrote the places, and how many apps we kept without a window.
 pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
-    let now = capture(lp);
-    let saved = read();
-    if wipes(&now, &saved) {
-        return Ok((false, saved.as_object().unwrap().len()));
-    }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let (places, kept) = merge(now, saved, stamp);
-    store(places)?;
-    Ok((true, kept))
+    let (fields, replaced, kept) = snapshot_fields(
+        capture(lp),
+        read(),
+        stamp,
+        lp.inner.comp.saved_tile_splits(),
+    );
+    model::environment::preference::base::save_fields(fields)?;
+    Ok((replaced, kept))
+}
+
+pub fn snapshot_fields(
+    now: Value,
+    saved: Value,
+    stamp: u64,
+    splits: Value,
+) -> (serde_json::Map<String, Value>, bool, usize) {
+    let replaced = !wipes(&now, &saved);
+    let (places, kept) = if replaced {
+        merge(now, saved, stamp)
+    } else {
+        let kept = saved.as_object().unwrap().len();
+        (saved, kept)
+    };
+    (
+        serde_json::Map::from_iter([(WINDOWS.into(), places), (SPLITS.into(), splits)]),
+        replaced,
+        kept,
+    )
+}
+
+pub fn restore(comp: &mut world::comp::CompState) {
+    let splits = model::environment::preference::base::read_field(SPLITS);
+    restore_fields(comp, &read(), &splits.unwrap_or(Value::Null));
+}
+
+pub fn restore_fields(comp: &mut world::comp::CompState, windows: &Value, splits: &Value) {
+    comp.restore_tile_splits(splits);
+    comp.expected
+        .restore_session(windows, comp.workspaces.count);
 }
 
 /// Replace whole lists for open apps. All rows of an app share a stamp, so
@@ -31,22 +65,41 @@ fn merge(now: Value, saved: Value, stamp: u64) -> (Value, usize) {
     };
     for row in apps.values_mut().filter_map(Value::as_array_mut).flatten() {
         row["saved_at"] = json!(stamp);
+        row["open_at_shutdown"] = json!(true);
     }
     let mut closed: Vec<_> = saved
         .into_iter()
         .filter(|(id, _)| !apps.contains_key(id))
         .collect();
-    closed.sort_by_key(|(_, rows)| std::cmp::Reverse(rows[0]["saved_at"].as_u64()));
+    closed.sort_by_key(|(_, rows)| {
+        std::cmp::Reverse(rows.get(0).and_then(|r| r["saved_at"].as_u64()))
+    });
     closed.truncate(MAX_APPS.saturating_sub(apps.len()));
+    for row in closed
+        .iter_mut()
+        .filter_map(|(_, rows)| rows.as_array_mut())
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        row.remove("open_at_shutdown");
+    }
     let kept = closed.len();
     apps.extend(closed);
     (Value::Object(apps), kept)
 }
 
 /// The apps unit asks for a snapshot before closing its windows. A second
-/// save during shutdown could shorten the list for a partly closed app.
+/// window capture could shorten the list for a partly closed app. The split
+/// specs can still change between that snapshot and compositor shutdown.
 pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
+        let splits = lp.inner.comp.saved_tile_splits();
+        if model::environment::preference::base::read_field(SPLITS).as_ref() != Some(&splits) {
+            model::environment::preference::base::save_fields(serde_json::Map::from_iter([(
+                SPLITS.into(),
+                splits,
+            )]))?;
+        }
         model::info!("window places: saved as the apps stopped");
     } else if snapshot(lp)?.0 {
         model::info!("window places: saved at shutdown; the apps did not ask for it first");
@@ -134,12 +187,12 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
         *rows != prior
     });
     let places = (!apps.is_empty()).then(|| {
-        // Stamp the changed lists through merge. A close preserves all other
-        // apps, even if an older file is already over capacity.
-        let (Value::Object(updated), _) = merge(Value::Object(apps), json!({}), stamp) else {
-            unreachable!("merge returns an object");
-        };
-        saved.extend(updated);
+        // Only snapshots mark windows open at shutdown. Replace each changed
+        // list outright, including any old shutdown markers for this app.
+        for row in apps.values_mut().filter_map(Value::as_array_mut).flatten() {
+            row["saved_at"] = json!(stamp);
+        }
+        saved.extend(apps);
         Value::Object(saved)
     });
     CloseUpdate { places, skipped }
@@ -258,9 +311,7 @@ pub fn capture_windows(
 }
 
 pub fn read() -> Value {
-    read_places(model::environment::preference::base::read_field(
-        "remembered_windows",
-    ))
+    read_places(model::environment::preference::base::read_field(WINDOWS))
 }
 
 fn read_places(field: Option<Value>) -> Value {
@@ -284,7 +335,7 @@ fn drop_titles(saved: &mut Value) {
 
 pub fn store(value: Value) -> Result<(), String> {
     model::environment::preference::base::save_fields(serde_json::Map::from_iter([(
-        "remembered_windows".into(),
+        WINDOWS.into(),
         value,
     )]))
 }
@@ -315,6 +366,19 @@ mod tests {
             json!([{"app_id": "term", "workspace": 3, "saved_at": 10}])
         );
         assert_eq!(places["other"], old["other"]);
+    }
+
+    #[test]
+    fn close_clears_shutdown_membership_even_when_the_place_is_unchanged() {
+        let (saved, _) = merge(json!({"term": [term_at(1)]}), json!({}), 7);
+        assert_eq!(saved["term"][0]["open_at_shutdown"], true);
+        for old in [json!({}), saved] {
+            let places = close_update(old, vec![term_at(1)], 10).places.unwrap();
+            assert_eq!(
+                places["term"],
+                json!([{"app_id": "term", "workspace": 1, "saved_at": 10}])
+            );
+        }
     }
 
     #[test]
@@ -415,16 +479,19 @@ mod tests {
     #[test]
     fn snapshot_keeps_closed_apps_and_dates_only_open_windows() {
         let saved = json!({
-            "prefs": [{"workspace": 2, "saved_at": 7}, {"workspace": 3, "saved_at": 7}],
+            "prefs": [{"workspace": 2, "saved_at": 7, "open_at_shutdown": true}, {"workspace": 3, "saved_at": 7}],
             "term": [{"workspace": 4, "saved_at": 8}]
         });
         let now = json!({"term": [{"workspace": 1}, {"workspace": 2}]});
         let (places, kept) = merge(now, saved.clone(), 10);
-        assert_eq!(places["prefs"], saved["prefs"]);
+        assert_eq!(
+            places["prefs"],
+            json!([{"workspace": 2, "saved_at": 7}, {"workspace": 3, "saved_at": 7}])
+        );
         assert_eq!(kept, 1);
         assert_eq!(
             places["term"],
-            json!([{"workspace": 1, "saved_at": 10}, {"workspace": 2, "saved_at": 10}])
+            json!([{"workspace": 1, "saved_at": 10, "open_at_shutdown": true}, {"workspace": 2, "saved_at": 10, "open_at_shutdown": true}])
         );
     }
 
@@ -432,7 +499,10 @@ mod tests {
     fn snapshot_replaces_all_three_saved_windows_with_one() {
         let saved = json!({"term": [{"workspace": 1}, {"workspace": 2}, {"workspace": 3}]});
         let (places, kept) = merge(json!({"term": [{"workspace": 4}]}), saved, 10);
-        assert_eq!(places["term"], json!([{"workspace": 4, "saved_at": 10}]));
+        assert_eq!(
+            places["term"],
+            json!([{"workspace": 4, "saved_at": 10, "open_at_shutdown": true}])
+        );
         assert_eq!(kept, 0);
     }
 
@@ -451,7 +521,10 @@ mod tests {
         assert_eq!(places.as_object().unwrap().len(), 64);
         assert_eq!(kept, 4);
         for i in 0..60 {
-            assert_eq!(places[format!("open{i}")], json!([{"saved_at": 0}]));
+            assert_eq!(
+                places[format!("open{i}")],
+                json!([{"saved_at": 0, "open_at_shutdown": true}])
+            );
         }
         for i in [0, 3, 5, 7] {
             let id = format!("closed{i}");

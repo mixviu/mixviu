@@ -366,6 +366,12 @@ fn install_local_release($p,$action)
   return local_release_source($p.opts,$hint)
 end
 
+-- A refusal that already names the install command to run is complete.
+fn refuse_release($message,$error,$hint)
+  if $error.code == "QUICKSTART_REFUSAL" and contains($message,$install_command) then raise($error.code,$message) end
+  refuse("RELEASE",$message .. ". Retry with " .. $hint)
+end
+
 fn install_stage_release($p,$stage,$source_dir,$action="create",$download=nil)
   $local = if $p.opts["release-dir"] != nil then install_local_release($p,$action) else nil end
   $metadata = nil
@@ -548,8 +554,8 @@ fn install_upgrade($opts,$node,$io)
       if $requested == nil then refuse("VERSION","Expected a release version such as " .. $install_version) end
       install_stage_release({opts:$opts,version:$version},$stage,$io.source_dir,"upgrade",$io.download_revocations)
       $io.say("Verified MixViu " .. $version)
-    catch $message
-      refuse("RELEASE",$message .. ". Retry with " .. $hint)
+    catch $message,$error
+      refuse_release($message,$error,$hint)
     end
     if trim($pct(["status",$id],30)) != "status: running" then
       refuse("CT","CT " .. $id .. " must be running to read its session. Run sudo pct start " .. $id .. ", then " .. $hint)
@@ -674,7 +680,7 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   try
     install_stage_release($p,$stage,$source_dir)
   catch $message,$error
-    refuse("RELEASE",$message .. ". Retry with " .. install_hint($o,"create"))
+    refuse_release($message,$error,install_hint($o,"create"))
   end
   $guest = $guest_source
   if $guest == nil then
@@ -836,7 +842,9 @@ catch $message,$error
 end
 if not $install_module then
   try
-    install_main(args(),dirname(script_path()))
+    -- mixit runs this embedded, with no script file and nothing beside it.
+    $script = script_path()
+    install_main(args(),if $script == nil then nil else dirname($script) end)
   catch $message,$error
     if $error.code != "QUICKSTART_REFUSAL" then raise($error.code,$message) end
     eprint($message)
