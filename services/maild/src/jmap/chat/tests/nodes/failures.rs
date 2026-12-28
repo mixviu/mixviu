@@ -233,12 +233,13 @@ async fn a_filing_on_hold_blocks_no_other_line() -> Result<()> {
     paused?;
     assert_eq!(result?["state"], "waiting");
     // Another person's line is filed while the first is held after its filing.
-    let other = a.send("c", &start("d@beta.example.com", "meanwhile")).await?;
+    let d = "d@beta.example.com";
+    let other = a.send("c", &start(d, "meanwhile")).await?;
     let chat = other["chatId"].clone();
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        let lines = b.api("d", "Chat/lines", json!({"chatId":&chat})).await?;
-        if lines["lines"].as_array().unwrap().len() == 1 {
+        let chats = b.api("d", "Chat/get", json!({})).await?;
+        if chats["list"].as_array().unwrap().len() == 1 {
             break;
         }
         anyhow::ensure!(Instant::now() < until, "the other line waited for the held one");

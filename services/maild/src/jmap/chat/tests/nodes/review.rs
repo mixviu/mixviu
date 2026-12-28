@@ -786,8 +786,10 @@ async fn two_first_lines_of_one_person_make_one_chat() -> Result<()> {
     a.mail.stop();
     let peer = a.connect("maild").await?;
     let (one, two) = tokio::join!(
-        peer.client().call("maild.beta", LINE, packet(&from, addr, &to)),
-        peer.client().call("maild.beta", LINE, packet(&from, addr, &to)),
+        peer.client()
+            .call("maild.beta", LINE, packet(&from, addr, &to)),
+        peer.client()
+            .call("maild.beta", LINE, packet(&from, addr, &to)),
     );
     for answer in [one, two] {
         assert_eq!(answer?["to"][0]["state"], "filed");
@@ -836,7 +838,11 @@ async fn an_arrived_line_ends_the_doubled_wait() -> Result<()> {
     fs::write(b.root.join("clock"), "122000")?;
     let begin = Instant::now();
     until(async || Ok(lines_at(&b, "b", &id).await? == 122)).await?;
-    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    assert!(
+        begin.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begin.elapsed()
+    );
     a.drained().await?;
     let lines = b.lines("b", &id).await?;
     let texts: Vec<_> = lines
@@ -871,7 +877,11 @@ async fn an_unreadable_setting_is_no_answer_for_an_away_node() -> Result<()> {
     fs::remove_file(fault)?;
     rule(&a, "mesh").await?;
     let calls = a.root.join("calls");
-    let hellos = || fs::read_to_string(&calls).unwrap_or_default().contains(HELLO);
+    let hellos = || {
+        fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains(HELLO)
+    };
     until(async || Ok(hellos())).await?;
     fs::remove_file(&calls)?;
     a.start("").await?;
