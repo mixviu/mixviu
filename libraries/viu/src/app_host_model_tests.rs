@@ -96,6 +96,9 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     let request = next_open(URL);
     assert!(clicked.platform_output.commands.is_empty());
     clicked.drop_without_applying_deltas();
+    // Remove the pointer so the Markdown hover tooltip cannot appear in
+    // the frames used to inspect the host's error line.
+    frame(vec![egui::Event::PointerGone], false, &[]).drop_without_applying_deltas();
     request
         .reply
         .send((14, json!({"error": "not_found", "message": URL})))
