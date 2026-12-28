@@ -14,6 +14,22 @@ try
   if len(filter($errors, fn($d) = contains($d.message, "ratchet_missing_function"))) != 1 then
     raise("LINT_CONTROL", "undefined function escaped lint")
   end
+  -- The remote service's own names: known in its scripts, unknown elsewhere.
+  $remote = $context.vocabulary($mix).remote
+  $scripts = $root .. "/services/remoted/scripts"
+  mkdir($root .. "/services")
+  mkdir($root .. "/services/remoted")
+  mkdir($scripts)
+  $inside = $scripts .. "/state.mix"
+  $outside = $root .. "/other.mix"
+  $call = if len($remote) > 0 then $remote[0] else "remote_absent" end
+  write_file($inside, $call .. "()\nratchet_missing_function()\n")
+  write_file($outside, $call .. "()\n")
+  $errors = filter($context.report($mix, [$inside, $outside]).diagnostics, fn($d) = $d.code == "MIX-E1102")
+  if len($errors) != (if len($remote) > 0 then 2 else 3 end) then raise("LINT_CONTROL", json_encode($errors)) end
+  if len(filter($errors, fn($d) = contains($d.message, "ratchet_missing_function"))) != 1 then
+    raise("LINT_CONTROL", "undefined function escaped lint in the remote service")
+  end
   print("lint context: host accepted; unknown, shell host call and remote host call refused")
 finally
   remove_dir($root)
