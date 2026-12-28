@@ -24,6 +24,7 @@ fn open_pane($s,$e)
   $address=key($e.account,$e.chatId)
   $slot=$s.routes[$address] ?? $address
   $p=$s.panes[$slot] ?? pane($e.account,$e.chatId)
+  if $e.parentId!=nil then $p.parentId=$e.parentId end
   $again=$s.active!=$slot or not $p.capable
   if $again then
     $p.capable=true
@@ -97,6 +98,8 @@ fn meta($p,$row)
     $p.note="This chat is no longer available."
     return $p
   end
+  $p.parentId=$row.parentId
+  if ($p.parent ?? {}).id!=$row.parentId then $p.parent=nil end
   $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
@@ -227,7 +230,11 @@ fn plan($p,$active,$focused)
     return {op:"set",purpose:"discard",args:{chatId:$p.id,patch:{discard:$p.pending.lineId}}}
   end
   if $p.id==nil then return nil end
-  if $p.meta_due then return {op:"get",purpose:"meta",args:{ids:[$p.id]}} end
+  if $p.meta_due then
+    $ids=[$p.id]
+    if $p.parentId!=nil then push($ids,$p.parentId) end
+    return {op:"get",purpose:"meta",args:{ids:$ids}}
+  end
   if $p.window!=nil then return $p.window end
   -- Without a first page there is nothing to refresh: ask for that page again.
   if $p.reload and not $p.loaded then
@@ -251,6 +258,11 @@ fn schedule($s,$slot,$effects,$now)
   $p=$s.panes[$slot]
   $request=plan($p,$slot==$s.active and $s.form==nil,$s.focused)
   if $request!=nil then
+    -- A direct open by ID can be the first place we learn the parent.
+    if $request.op=="lines" and not $p.loaded and $p.parentId!=nil and $p.parent_checked!=$p.parentId then
+      $request.args.parent=$p.parentId
+      $p.parent_checked=$p.parentId
+    end
     $s.serial=$s.serial+1
     $request=merge($request,{kind:"request",slot:$slot,ticket:$s.serial,account:$p.account,document:$p.document})
     $p.running=$request
@@ -289,6 +301,10 @@ fn schedule($s,$slot,$effects,$now)
 end
 
 fn apply_page($p,$r,$q)
+  if $r.parent!=nil then
+    $shape.need($r.parent.id==$p.parentId)
+    $p.parent=$shape.row($r.parent,true)
+  end
   $shape.page($r,$q.args,($p.meta ?? {}).kind=="group")
   if $q.purpose=="sync" then
     $scan=$p.scan
@@ -358,9 +374,18 @@ fn apply_page($p,$r,$q)
   return $p
 end
 
-fn apply_meta($p,$body)
-  $shape.need(type($body.list)=="list" and len($body.list)<=1)
-  $row=$body.list[0]
+fn apply_meta($p,$body,$ids=nil)
+  $ids=$ids ?? [$p.id]
+  $shape.need(type($body.list)=="list" and len($body.list)<=len($ids))
+  for $entry in $body.list
+    $shape.need(contains($ids,$entry.id))
+  end
+  if len($ids)==2 then
+    $p.parent_checked=$ids[1]
+    $p.parent=filter($body.list,fn($entry)=$entry.id==$ids[1])[0]
+    if $p.parent!=nil then $shape.row($p.parent,true) end
+  end
+  $row=filter($body.list,fn($entry)=$entry.id==$p.id)[0]
   if $row!=nil then
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
@@ -439,7 +464,7 @@ fn discarded($p,$body)
 end
 fn succeeded($p,$r,$q)
   if $q.op=="lines" then return apply_page($p,$r,$q) end
-  if $q.purpose=="meta" then return apply_meta($p,$r) end
+  if $q.purpose=="meta" then return apply_meta($p,$r,$q.args.ids) end
   if $q.purpose=="events" then return apply_events($p,$r,$q) end
   if $q.purpose=="send" then return sent($p,$r) end
   if $q.purpose=="discard" then return discarded($p,$r) end

@@ -326,7 +326,8 @@ fn chat_owner_open($id,$match=nil)
   $known=($wire_data[$active] ?? {}).chat_ids ?? {}
   $known[$owned_chat.key($active,$id)]=true
   $wire_data[$active]=merge($wire_data[$active] ?? {},{chat_ids:$known})
-  chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match})
+  $row=$owned_chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$owned_chat.key($active,$id))
+  chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match,parentId:($row ?? {}).parentId})
   chat_owner_session($active)
   chat_owner_update({kind:"focus",focused:true})
   return {rc:0,body:{chatId:$id}}
@@ -336,6 +337,7 @@ fn chat_owner_intent($input)
   -- $event belongs to the host inside a handler, and is read-only there.
   $act=$owned_chat_scene.intent($chat_state,$input)
   if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  if $act.kind=="parent" then return chat_owner_command("email.chat.open",{id:$act.id,account:$active}) end
   if contains(["submit","member_add","confirm_change"],$act.kind) then $act.lineId=uuid() end
   chat_owner_update($act)
   return {rc:0,body:{}}

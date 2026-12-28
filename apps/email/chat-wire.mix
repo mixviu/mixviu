@@ -162,6 +162,12 @@ end
 fn dispatch($entry,$session,$op,$args,$transport)
   $support=support($session)
   if not $support.read then raise("CAPABILITY_CHANGED","Chat is unavailable.") end
+  if $op=="lines" and $args.parent!=nil then
+    $page=delete($args,"parent")
+    $ids=[$args.parent]
+    $parts=exchange($entry,$session,[["Chat/lines",$page],["Chat/get",{ids:$ids}]],false,2097152,$transport)
+    return merge($shape.page($parts[0],$page),{parent:get_answer($parts[1],$ids).list[0]})
+  end
   if $op=="events" then return events($entry,$session,$args,$transport) end
   if $op=="live" then
     $calls=[["Chat/get",{ids:$args.ids}]]

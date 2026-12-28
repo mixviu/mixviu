@@ -143,6 +143,12 @@ fn editor_text($text)
   -- Leave room for a replacement character if the prefix ends inside UTF-8.
   return bytes_to_string(slice(string_to_bytes($text),0,65533),{lossy:true})
 end
+fn link_text($row)
+  if $row==nil then return "" end
+  if trim($row.topic)!="" then return "from "..brief($groups.clean($row.topic)) end
+  $who=if $row.kind=="group" then $groups.names($row.members) else $groups.person($row.peer,[]) end
+  return "from the chat with "..brief($who)
+end
 fn people_rows($p)
   $rows=[]
   $q=$p.question
@@ -222,6 +228,7 @@ fn model($state)
   if $people then $scroll={document:$generation..":people:"..(($p.question ?? {}).id ?? "")} end
   $hint=if $state.groups then "Addresses, separated by commas" else "Address" end
   $model={
+    parent:button("chat-parent",link_text($p.parent)),has_parent:$state.groups==true and $p.parent!=nil,
     people:icon_button("chat-people",if $people then "Back to chat" else "People" end,"users"),has_people:$has_people,
     show_add_person:$people and $groups.can_change($p) and $p.question==nil,
     member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
@@ -253,7 +260,7 @@ fn model($state)
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
     new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat." or contains(lower($f.note ?? ""),"write an email")
   }
-  for $item in ["people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
+  for $item in ["parent","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
@@ -285,6 +292,7 @@ fn intent($state,$input,$line_id=nil)
   $p=$state.panes[$slot ?? ""]
   if $p==nil or $input.context!=pane_context($state) then return nil end
   if $state.groups and $p.meta!=nil then
+    if $id=="chat-parent" and $action=="activate" and $p.parent!=nil then return {kind:"parent",id:$p.parent.id} end
     if $id=="chat-people" and $action=="activate" then return {kind:"people"} end
     if $p.people and not contains(["chat-retry","chat-discard"],$id) then
       if $id=="chat-member" and $action=="set" and type($value)=="string" then return {kind:"member_input",text:$value} end
@@ -339,12 +347,13 @@ fn nodes()
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
     "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
     -- The requester is not in the foot: that part is measured, which draws it twice.
-    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-chooser"]},
+    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-parent","chat-chooser"]},
     "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-people","chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
       children:["chat-address","chat-new-topic","chat-start","chat-new-note","chat-new-email"]},
     "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
+    "chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
     "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
