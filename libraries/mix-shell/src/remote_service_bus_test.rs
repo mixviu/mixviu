@@ -1217,7 +1217,13 @@ async fn queue_real_proftpd_settles_changed_names_and_unreachable_peer() {
         return;
     };
     let program = Path::new(&program);
-    for evidence in ["wrong_extent", "alien_target", "alien_final", "missing_both", "unreachable"] {
+    for evidence in [
+        "wrong_extent",
+        "alien_target",
+        "alien_final",
+        "missing_both",
+        "unreachable",
+    ] {
         let mut fixture = Fixture::new();
         fixture.real_ftps = true;
         fixture.fault = Some("intent");
