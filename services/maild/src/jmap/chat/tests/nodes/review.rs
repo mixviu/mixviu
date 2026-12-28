@@ -651,7 +651,12 @@ async fn a_call_of_another_version_shows_the_node_is_back() -> Result<()> {
         sleep(Duration::from_millis(100)).await;
     }
     let calls = a.root.join("calls");
-    until(async || Ok(fs::read_to_string(&calls).unwrap_or_default().contains(LINE))).await?;
+    until(async || {
+        Ok(fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains(LINE))
+    })
+    .await?;
     Ok(())
 }
 
