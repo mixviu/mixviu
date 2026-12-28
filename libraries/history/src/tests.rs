@@ -224,6 +224,48 @@ fn failed_prune_gap_preserves_rows_and_reports_degradation() {
 }
 
 #[test]
+fn covered_prune_retries_on_later_appends_without_a_second_gap() {
+    let (_temp, mut history) = fixture();
+    operation(&mut history, "expired");
+    let old = history.segment.clone();
+    private(&old, false).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    history.day.clear();
+    operation(&mut history, "anchor");
+    history.day.clear();
+    history.blocked_unlink = Some(old.clone());
+    operation(&mut history, "gap first");
+    assert!(old.exists());
+    history.day.clear();
+    operation(&mut history, "retry at rotation");
+    let page = history.query(Query::default()).unwrap();
+    assert_eq!(page.history, "ok");
+    let gaps: Vec<_> = page.rows.iter().filter(|row| row.data["reason"] == "prune").collect();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].data["dropped"], 2);
+    assert!(old.exists());
+    history.blocked_unlink = None;
+    operation(&mut history, "retry without rotation");
+    assert!(!old.exists());
+}
+
+#[test]
+fn older_empty_segments_are_pruned_without_losing_the_sequence_anchor() {
+    let (_temp, mut history) = fixture();
+    let before = operation(&mut history, "anchor");
+    let anchor = history.segment.clone();
+    let old_empty = history.dir.join("0000.jsonl");
+    let new_empty = history.dir.join("9999.jsonl");
+    private(&old_empty, true).unwrap();
+    private(&new_empty, true).unwrap();
+    history.day.clear();
+    let after = operation(&mut history, "rotate");
+    assert!(after > before);
+    assert!(!old_empty.exists());
+    assert!(new_empty.exists());
+    assert!(anchor.exists());
+}
+
+#[test]
 fn clock_rollback_does_not_reorder_selection_or_reuse_sequences() {
     let (_temp, mut history) = fixture();
     let today = SystemTime::now();

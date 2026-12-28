@@ -8,8 +8,8 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
     time::{Duration, Instant},
@@ -35,6 +35,8 @@ const PAGE_BYTES: usize = 256 * 1024;
 const PAGE_OVERHEAD: usize = 512;
 const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(120);
+const HANDLE_LIMIT: usize = 128;
+const CLEANUP_WAIT: Duration = Duration::from_secs(5);
 
 type Result<T> = std::result::Result<T, ErrorCode>;
 
@@ -68,6 +70,7 @@ impl CredentialSource for FixtureCredentials {
 struct SessionSlot {
     closed: AtomicBool,
     browse: Mutex<Browse>,
+    _permit: HandlePermit,
 }
 
 #[cfg(not(test))]
@@ -121,7 +124,13 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     })).collect::<Vec<_>>();
     #[cfg(test)]
     let fixture_credentials = credentials.clone();
-    let native = Arc::new(Native::new(registry, Box::new(credentials)));
+    // A retiring generation can still be destroying handles after reload.
+    static LIMITS: OnceLock<HandleLimits> = OnceLock::new();
+    let native = Arc::new(Native::new(
+        registry,
+        Box::new(credentials),
+        LIMITS.get_or_init(HandleLimits::default).clone(),
+    ));
     let reaper = Arc::clone(&native);
     evaluator.register(
         "remote_reap",
@@ -407,6 +416,7 @@ struct Native {
     credentials: Box<dyn CredentialSource>,
     sessions: Mutex<HashMap<String, Arc<SessionSlot>>>,
     pending: Mutex<HashMap<String, Pending>>,
+    limits: HandleLimits,
     // All sessions together share the 16 snapshot slots.
     snapshots: Arc<std::sync::atomic::AtomicUsize>,
     cleanup: Cleanup,
@@ -418,6 +428,42 @@ struct Browse {
     // Drop unfinished listings before their control session.
     listings: HashMap<String, Snapshot>,
     session: Box<dyn Session>,
+    #[cfg(test)]
+    _drop_probe: Option<DropProbe>,
+}
+
+#[cfg(test)]
+struct DropProbe(Option<Box<dyn FnOnce() + Send>>);
+
+#[cfg(test)]
+impl Drop for DropProbe {
+    fn drop(&mut self) {
+        self.0.take().unwrap()();
+    }
+}
+
+#[derive(Clone, Default)]
+struct HandleLimits {
+    sessions: Arc<AtomicUsize>,
+    questions: Arc<AtomicUsize>,
+}
+
+// The permit follows the provider handle through retirement and destruction.
+struct HandlePermit(Arc<AtomicUsize>);
+
+impl HandlePermit {
+    fn reserve(count: &Arc<AtomicUsize>) -> Result<Self> {
+        count
+            .try_update(Relaxed, Relaxed, |n| (n < HANDLE_LIMIT).then_some(n + 1))
+            .map_err(|_| ErrorCode::Busy)?;
+        Ok(Self(Arc::clone(count)))
+    }
+}
+
+impl Drop for HandlePermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 struct Snapshot {
@@ -440,25 +486,33 @@ struct Pending {
     acceptable: bool,
     session_id: String,
     cancelled: Arc<AtomicBool>,
-    continuation: Option<Box<dyn PendingConnect>>,
+    continuation: Option<Continuation>,
+}
+
+struct Continuation {
+    handle: Box<dyn PendingConnect>,
+    #[cfg(test)]
+    _drop_probe: Option<DropProbe>,
+    _permit: HandlePermit,
 }
 
 enum Retired {
     Session(Arc<SessionSlot>),
-    Pending(Box<dyn PendingConnect>),
+    Pending(Continuation),
 }
 
 // Provider drops can reap children. Keep that work off the event loop,
 // including when all native worker slots are in use.
 struct Cleanup {
     sender: Option<mpsc::Sender<Retired>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    finished: Mutex<mpsc::Receiver<()>>,
 }
 
 impl Cleanup {
     fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
-        let thread = std::thread::Builder::new()
+        let (done, finished) = mpsc::channel();
+        std::thread::Builder::new()
             .name("remote-cleanup".into())
             .spawn(move || {
                 for retired in receiver {
@@ -467,23 +521,43 @@ impl Cleanup {
                         Retired::Pending(pending) => drop(pending),
                     }
                 }
+                let _ = done.send(());
             })
             .expect("start remote cleanup");
         Self {
             sender: Some(sender),
-            thread: Some(thread),
+            finished: Mutex::new(finished),
         }
     }
 
     fn retire(&self, handle: Retired) {
         let _ = self.sender.as_ref().unwrap().send(handle);
     }
+
+    fn cancel(&self, pending: Pending) {
+        pending.cancelled.store(true, Relaxed);
+        if let Some(continuation) = pending.continuation {
+            self.retire(Retired::Pending(continuation));
+        }
+    }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         drop(self.sender.take());
-        let _ = self.thread.take().unwrap().join();
+        let _ = self.finished.get_mut().unwrap().recv_timeout(CLEANUP_WAIT);
+    }
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        for (_, slot) in self.sessions.get_mut().unwrap().drain() {
+            slot.closed.store(true, Relaxed);
+            self.cleanup.retire(Retired::Session(slot));
+        }
+        for (_, pending) in self.pending.get_mut().unwrap().drain() {
+            self.cleanup.cancel(pending);
+        }
     }
 }
 
@@ -492,12 +566,13 @@ fn code(error: ProviderError) -> ErrorCode {
 }
 
 impl Native {
-    fn new(registry: Registry, credentials: Box<dyn CredentialSource>) -> Self {
+    fn new(registry: Registry, credentials: Box<dyn CredentialSource>, limits: HandleLimits) -> Self {
         Self {
             registry,
             credentials,
             sessions: Mutex::default(),
             pending: Mutex::default(),
+            limits,
             snapshots: Arc::default(),
             cleanup: Cleanup::new(),
             #[cfg(test)]
@@ -617,10 +692,7 @@ impl Native {
         let Some(pending) = waiting.remove(id) else {
             return false;
         };
-        pending.cancelled.store(true, Relaxed);
-        if let Some(continuation) = pending.continuation {
-            self.cleanup.retire(Retired::Pending(continuation));
-        }
+        self.cleanup.cancel(pending);
         true
     }
 
@@ -690,9 +762,10 @@ impl Native {
     fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
         let caps = session.capabilities();
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions.len() >= 128 || sessions.contains_key(&id) {
+        if sessions.contains_key(&id) {
             return Err(ErrorCode::Busy);
         }
+        let permit = HandlePermit::reserve(&self.limits.sessions)?;
         sessions.insert(
             id.clone(),
             Arc::new(SessionSlot {
@@ -700,7 +773,10 @@ impl Native {
                 browse: Mutex::new(Browse {
                     session,
                     listings: HashMap::new(),
+                    #[cfg(test)]
+                    _drop_probe: None,
                 }),
+                _permit: permit,
             }),
         );
         Ok(json!({"session_id": id, "effective_caps": caps}))
@@ -805,9 +881,10 @@ impl Native {
                 details["host"] = json!(endpoint.host);
                 details["port"] = json!(endpoint.port);
                 let mut waiting = self.pending.lock().unwrap();
-                if waiting.len() >= 128 {
+                if waiting.contains_key(&challenge_id) {
                     return Err(ErrorCode::Busy);
                 }
+                let permit = HandlePermit::reserve(&self.limits.questions)?;
                 waiting.insert(
                     challenge_id.clone(),
                     Pending {
@@ -815,7 +892,12 @@ impl Native {
                         acceptable,
                         session_id: session,
                         cancelled: Arc::default(),
-                        continuation: Some(pending),
+                        continuation: Some(Continuation {
+                            handle: pending,
+                            #[cfg(test)]
+                            _drop_probe: None,
+                            _permit: permit,
+                        }),
                     },
                 );
                 Ok(
@@ -849,6 +931,7 @@ impl Native {
         };
         let result = if accept {
             continuation
+                .handle
                 .accept(self.credentials.as_ref(), &step)
                 .and_then(|session| {
                     step.check()?;
@@ -994,7 +1077,7 @@ mod tests {
         registry.register(Box::new(provider)).unwrap();
         let credentials = Credentials::default();
         (
-            Native::new(registry, Box::new(credentials.clone())),
+            Native::new(registry, Box::new(credentials.clone()), HandleLimits::default()),
             logins,
             credentials,
         )
@@ -1026,6 +1109,45 @@ mod tests {
                     .any(|extension| extension == name)
             );
         }
+    }
+
+    #[test]
+    fn queued_and_active_drops_hold_the_session_and_question_limits() {
+        let (native, _, _) = fixture();
+        let pin = json!(CertificateRecord::from(&FakeProvider::certificate().identity));
+        let connect = |index: usize, pin: &Json| {
+            dispatch(&native, json!({
+                "op": "connect", "challenge": format!("question-{index}"), "session": format!("session-{index}"),
+                "site": {"id": "site", "scheme": "r1", "host": "files.example.org",
+                    "port": 21, "user": "viewer", "kind": "password",
+                    "profile_ref": null, "pin": pin, "review": false}
+            }))
+        };
+        for index in 0..HANDLE_LIMIT {
+            connect(index, &pin).unwrap();
+            connect(index, &Json::Null).unwrap();
+        }
+        let (started, dropping) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        native.slot("session-0").unwrap().browse.lock().unwrap()._drop_probe =
+            Some(DropProbe(Some(Box::new(move || {
+                started.send(()).unwrap();
+                let _ = blocked.recv_timeout(Duration::from_secs(10));
+            }))));
+        assert!(native.drop_session("session-0"));
+        dropping.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(native.drop_session("session-1"));
+        assert!(native.drop_challenge("question-0"));
+        assert_eq!(connect(HANDLE_LIMIT, &pin), Err(ErrorCode::Busy));
+        assert_eq!(connect(HANDLE_LIMIT, &Json::Null), Err(ErrorCode::Busy));
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while native.limits.questions.load(Relaxed) == HANDLE_LIMIT {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        connect(HANDLE_LIMIT, &pin).unwrap();
+        connect(HANDLE_LIMIT, &Json::Null).unwrap();
     }
 
     #[test]

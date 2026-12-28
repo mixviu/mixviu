@@ -31,7 +31,7 @@ end
 
 fn change_endpoint($old, $next)
   return ($old.scheme != $next.scheme or $old.host != $next.host or $old.port != $next.port
-    or $old.user != $next.user or $old.auth.kind != $next.auth.kind)
+    or $old.user != $next.user or not deep_eq($old.auth, $next.auth))
 end
 
 fn started($state, $op)
@@ -85,7 +85,7 @@ fn change_site($state, $id, $params)
     return {state: $state, error_code: "IO"}
   end
   if $old != nil then
-    if $forget or not deep_eq($site.auth, $old.auth) then
+    if $forget then
       $state = $s.retire_site($state, $site.site_id)
     else
       for $session in keys($state.sessions)

@@ -49,8 +49,9 @@ fn note_call($state, $action, $kind, $code)
   $key = $action .. "/" .. $code
   $now = monotonic()
   if ($state.refusals[$key] ?? -60) + 60 <= $now then
-    $state.refusals[$key] = $now
-    $s.record($state, {op_id: uuid(), site_id: nil, action: $action, error_code: $code}, $kind)
+    if $s.record($state, {op_id: uuid(), site_id: nil, action: $action, error_code: $code}, $kind) then
+      $state.refusals[$key] = $now
+    end
   end
   return $state
 end

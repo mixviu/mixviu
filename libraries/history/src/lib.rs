@@ -7,6 +7,7 @@ use datetime::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -58,6 +59,9 @@ pub struct History {
     torn: bool,
     dropped: u64,
     prune_pending: bool,
+    covered_prunes: HashSet<PathBuf>,
+    #[cfg(test)]
+    blocked_unlink: Option<PathBuf>,
     #[cfg(test)]
     fail_first_write: bool,
 }
@@ -77,6 +81,9 @@ impl History {
             torn: false,
             dropped: 0,
             prune_pending: false,
+            covered_prunes: HashSet::new(),
+            #[cfg(test)]
+            blocked_unlink: None,
             #[cfg(test)]
             fail_first_write: false,
         }
@@ -147,6 +154,7 @@ impl History {
     fn prune_plan(&self, files: Vec<PathBuf>, now: SystemTime) -> io::Result<(Vec<PathBuf>, u64)> {
         let mut total = 0;
         let mut keep_newest = true;
+        let mut newest_file = true;
         let mut paths = Vec::new();
         let mut dropped = 0;
         for path in files.into_iter().rev() {
@@ -154,7 +162,17 @@ impl History {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 result => result?,
             };
-            if !metadata.is_file() || metadata.len() == 0 {
+            if !metadata.is_file() {
+                continue;
+            }
+            let newest = std::mem::replace(&mut newest_file, false);
+            if self.covered_prunes.contains(&path) {
+                continue;
+            }
+            if metadata.len() == 0 {
+                if !newest {
+                    paths.push(path);
+                }
                 continue;
             }
             let age = now.duration_since(metadata.modified()?).unwrap_or_default();
@@ -174,6 +192,22 @@ impl History {
             }
         }
         Ok((paths, dropped))
+    }
+
+    fn retry_prunes(&mut self) {
+        let before = self.covered_prunes.len();
+        self.covered_prunes.retain(|path| {
+            #[cfg(test)]
+            if self.blocked_unlink.as_ref() == Some(path) {
+                return true;
+            }
+            fs::remove_file(path).is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+        });
+        if self.covered_prunes.len() < before {
+            // The gap is already durable. A crash before directory sync can
+            // bring an unlinked name back, and the next run may count it again.
+            let _ = sync_parent(&self.segment);
+        }
     }
 
     fn rotate(&mut self, day: &str) {
@@ -223,6 +257,7 @@ impl History {
         now: SystemTime,
     ) -> io::Result<u64> {
         self.recover()?;
+        self.retry_prunes();
         let ts = DateTime::<Utc>::from(now).to_rfc3339_opts(SecondsFormat::Millis, true);
         let day = &ts[..10];
         let mut prune = None;
@@ -242,13 +277,8 @@ impl History {
         {
             self.gap(node, "prune", Some(dropped), &ts)?;
             self.prune_pending = false;
-            for path in paths {
-                match fs::remove_file(path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    result => result?,
-                }
-            }
-            sync_parent(&self.segment)?;
+            self.covered_prunes.extend(paths);
+            self.retry_prunes();
         }
         if self.dropped != 0 {
             self.gap(node, "write_failure", Some(self.dropped), &ts)?;

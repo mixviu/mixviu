@@ -19,6 +19,11 @@ history write blocks mutations and accepting trust until writes recover.
 Reads and disconnect still work. History contains operation and site IDs,
 action names and fixed codes.
 
+Prune gaps are durable before unlink. A crash between the gap and unlink
+can count the same rows again on restart. If the process crashes while
+the disk refuses writes, the startup gap marks the boundary and the lost
+rows have no separate gap.
+
 Same-UID local clients can operate the service. Agents can discover actions
 and providers. Only the broker-stamped `dopus` name can fetch and answer a
 trust question, with the answer bound to the fetching connection and the
@@ -31,6 +36,10 @@ cannot prove a person answered. PR 6 adds that proof in the dialog.
 
 Disconnect and retirement remove native handles without reserving a worker.
 On reload or stop remoted drops sessions, listings and pending connections.
+Each generation counts handles awaiting destruction against its session
+and question limits. On retirement it waits up to five seconds for its
+cleanup thread. The thread continues any remaining work while the process
+is alive.
 Each provider must prove that dropping closes its socket and kills and reaps
 its child within a bound, without waiting for the network.
 

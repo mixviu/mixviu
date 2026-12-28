@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use super::{FixtureCredentials, Native};
+use super::{DropProbe, FixtureCredentials, Native};
 use ::bus::native_client::{NodedClient, UnixConnectOutcome, VerifiedConnection};
 use mix::{
     error::MixError,
@@ -62,6 +62,25 @@ pub(super) fn install_fixture(
                 }),
                 "disconnect_next" => {
                     native.fixture.disconnect_next.store(true, Relaxed);
+                    json!({})
+                }
+                "watch_drop" => {
+                    let MixValue::List(args) = arg else { panic!("expected session and marker") };
+                    let [MixValue::String(id), MixValue::String(marker)] = args.as_slice() else {
+                        panic!("expected session and marker");
+                    };
+                    let started = format!("{marker}.start");
+                    let release = format!("{marker}.release");
+                    let done = format!("{marker}.done");
+                    native.slot(id).unwrap().browse.lock().unwrap()._drop_probe =
+                        Some(DropProbe(Some(Box::new(move || {
+                            fs::write(started, std::thread::current().name().unwrap()).unwrap();
+                            let deadline = Instant::now() + Duration::from_secs(15);
+                            while !Path::new(&release).is_file() && Instant::now() < deadline {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            fs::write(done, "").unwrap();
+                        }))));
                     json!({})
                 }
                 "omit_acceptability" => {
@@ -138,6 +157,7 @@ on remote.fixture
   $arg = $event.args.arg
   $body = if $cmd == "receipt" then $state.receipts[$arg]
     elif $cmd == "connection" then $event.headers.broker_connection
+    elif $cmd == "run" then $state.run
     else remote_fixture($cmd, $arg) end
   reply(0, json_encode($body))
 end
@@ -247,8 +267,12 @@ impl Drop for Fixture {
 }
 
 async fn raw(client: &NodedClient, command: &str, args: Value) -> Option<(u8, Value)> {
+    raw_text(client, command, &args.to_string()).await
+}
+
+async fn raw_text(client: &NodedClient, command: &str, args: &str) -> Option<(u8, Value)> {
     let (rc, body, _) = client
-        .call_with_headers_raw_within("remote", command, &BTreeMap::new(), &args.to_string(), WAIT)
+        .call_with_headers_raw_within("remote", command, &BTreeMap::new(), args, WAIT)
         .await
         .ok()?;
     Some((
@@ -423,6 +447,14 @@ async fn fake_provider_bus_round_trip() {
         "auth":{"kind":"password","profile_ref":null}
     });
     let site = execute(client, "sites.add", params.clone()).await;
+    let reordered = format!(
+        r#"{{"params":{{"auth":{{"profile_ref":null,"kind":"password"}},"start":{{"utf8":"/video"}},"user":"viewer","port":21,"host":"files.example.org","scheme":"r1","label":"Fixture site","request_id":{}}},"id":"sites.add"}}"#,
+        params["request_id"]
+    );
+    assert_eq!(
+        raw_text(client, "remote.execute", &reordered).await,
+        Some((0, site.clone()))
+    );
     let receipt = control(client, "receipt", params["request_id"].clone()).await;
     assert_eq!(receipt.as_object().unwrap().len(), 2);
     assert_eq!(receipt["digest"].as_str().unwrap().len(), 64);
@@ -813,6 +845,107 @@ async fn site_edits_rebind_or_cancel_questions_and_close_late_logins() {
     assert_eq!(wait_op(client, &late, false).await["error_code"], "STALE");
     control(client, "hold", json!(false)).await;
     wait_handles(client, 0).await;
+}
+
+#[tokio::test]
+async fn reload_waits_for_fast_cleanup_and_leaves_slow_cleanup_running() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let root = fixture.dir.path();
+    for (marker, slow) in [("fast-drop", false), ("slow-drop", true)] {
+        let site = add_site(client, "r1", "password").await;
+        let session = login(client, &site).await;
+        let run = control(client, "run", Value::Null).await;
+        let release = root.join(format!("{marker}.release"));
+        let done = root.join(format!("{marker}.done"));
+        control(client, "watch_drop", json!([session, marker])).await;
+        if !slow {
+            // Hold the destructor for part of the reload so the test can
+            // distinguish waiting for completion from leaving it detached.
+            let release = release.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                fs::write(release, "").unwrap();
+            });
+        }
+        let started = Instant::now();
+        assert_eq!(raw(client, "RELOAD", json!({})).await.unwrap().0, 0);
+        tokio::time::timeout(Duration::from_millis(6200), async {
+            loop {
+                if let Some((0, current)) =
+                    raw(client, "remote.fixture", json!({"cmd":"run","arg":null})).await
+                    && current.is_string() && current != run
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("reload waited beyond the cleanup budget");
+        assert_eq!(
+            fs::read_to_string(root.join(format!("{marker}.start"))).unwrap(),
+            "remote-cleanup"
+        );
+        assert_eq!(done.exists(), !slow);
+        if slow {
+            assert!(started.elapsed() >= super::CLEANUP_WAIT);
+            fs::write(release, "").unwrap();
+            tokio::time::timeout(WAIT, async {
+                while !done.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn refusal_is_recorded_as_soon_as_history_recovers() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    add_site(client, "r1", "password").await;
+    let root = fixture.dir.path().join("mix/remoted");
+    fs::rename(root.join("history"), root.join("saved-history")).unwrap();
+    fs::write(root.join("history"), "").unwrap();
+    let params = json!({"cursor":null,"limit":1});
+    assert_eq!(call(client, "queue.list", params.clone()).await.1["error_code"], "UNSUPPORTED");
+    fs::remove_file(root.join("history")).unwrap();
+    fs::rename(root.join("saved-history"), root.join("history")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(call(client, "queue.list", params.clone()).await.1["error_code"], "UNSUPPORTED");
+    }
+    let (rc, journal) = raw(client, "remote.history", json!({"limit":100})).await.unwrap();
+    assert_eq!(rc, 0, "{journal}");
+    let rows = journal["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["data"]["action"] == "queue.list" && row["data"]["code"] == "UNSUPPORTED").count(), 1);
+    assert!(rows.iter().any(|row| row["data"]["reason"] == "write_failure"));
+}
+
+#[tokio::test]
+async fn a_profile_only_change_forgets_the_password_and_certificate_pin() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    let session = login(client, &site).await;
+    assert!(session.is_string());
+    let params = json!({"cursor":null,"limit":20});
+    assert!(execute(client, "sites.list", params.clone()).await["sites"][0]["trust_ref"].is_string());
+    execute(client, "sites.edit", json!({
+        "request_id":req(),"site_id":site["site_id"],"if_rev":1,
+        "changes":{"auth":{"kind":"password","profile_ref":"example-profile"}},
+    })).await;
+    wait_handles(client, 0).await;
+    assert_eq!(control(client, "has_password", site["site_id"].clone()).await["has_password"], false);
+    assert!(execute(client, "sites.list", params).await["sites"][0]["trust_ref"].is_null());
+    let ticket = connect(client, &site, 2).await;
+    assert_eq!(question(client, &ticket).await["kind"], "trust");
 }
 
 #[tokio::test]
