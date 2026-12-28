@@ -9,7 +9,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
-$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: []}
 $tabs = ["mixviu", "craft", "other"]
@@ -25,20 +25,28 @@ fn running_ids()
   return $ids
 end
 
+fn drop_icons()
+  $state.icons = {}
+  $state.icon_run = $state.icon_run + 1
+end
+
+-- What was lost before a gap can be a new icon theme, and the mark comes with
+-- whichever event is next.
+fn heard($event)
+  if $event.headers.gap == "true" then drop_icons() end
+end
+
 fn icon_path($name, $theme = "")
   if $name == nil or $name == "" then return "" end
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
+    $run = $state.icon_run
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
-    -- No such icon (14) is an answer to keep. A failed call or an answer
-    -- without a path is not.
-    if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then
-      $state.icons[$key] = $hit.value.path
-    elif $hit.rc == 14 then
-      $state.icons[$key] = ""
-    else
-      return ""
-    end
+    $path = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    -- No such icon (14) is an answer to keep. A failed call, an answer without
+    -- a path, or one asked for before the icons were dropped is not.
+    if ($path != "" or $hit.rc == 14) and $run == $state.icon_run then $state.icons[$key] = $path end
+    return $path
   end
   return $state.icons[$key]
 end
@@ -524,6 +532,7 @@ on launcher async
   $r.respond($r.popup($ctx, "toggle"))
 end
 on scenes.changed
+  heard($event)
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
   if $open and not $state.open then
@@ -532,12 +541,14 @@ on scenes.changed
   $state.open = $open
 end
 on releases.changed
+  heard($event)
   -- Somebody else may have settled what the last check missed, so ask again.
   -- A check announces nothing itself, so this can't go round.
   if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
   schedule()
 end
 on releases.progress
+  heard($event)
   $a = $r.event_args($event)
   if type($a.app) == "string" and $a.app == $state.busy then
     $state.phase = to_string($a.phase ?? "")
@@ -545,6 +556,7 @@ on releases.progress
   end
 end
 on apps.exited
+  heard($event)
   $a = $r.event_args($event)
   if $a.reason == "exit" and ($a.exit_code ?? 0) != 0 then
     $state.result = "Could not run " .. to_string($a.id ?? "application") .. " (exit " .. to_string($a.exit_code) .. ")"
@@ -555,9 +567,9 @@ on apps.exited
   end
 end
 on apps.changed
-  -- Hiding an entry changes no artwork, and each icon is a call of its own. A
-  -- gap can hide a change that does.
-  if $event.headers.gap == "true" or $r.event_args($event).reason != "hidden_entries" then $state.icons = {} end
+  heard($event)
+  -- Hiding an entry changes no artwork, and each icon is a call of its own.
+  if $r.event_args($event).reason != "hidden_entries" then drop_icons() end
   schedule()
 end
 on props.changed
@@ -571,7 +583,7 @@ on props.changed
   -- needs only the two that the list comes from, as opening it reads both
   -- again. An open one looks each time: another name can hide a quick restart.
   if $state.ready and not $state.open and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
-  if $apps then $state.icons = {} end
+  if $apps then drop_icons() end
   -- It can also hide that the panel opened or closed.
   if $gap and $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
   if not $state.ready and ($gap or $a.path == "services.registered") then

@@ -171,8 +171,18 @@ for $reason in ["reload", "watch", "icon_theme"]
   check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
 end
 check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {gap: "true"}}, $apps), {reads: 1, icons: 0}), "a gap before a hidden entry may hide a new icon theme")
+for $name, $handler in {releases: fn($event) = ui_releases_changed($event), progress: fn($event) = ui_releases_progress($event)}
+  check(seen({args: {}, headers: {gap: "true"}}, $handler).icons == 0, "a gap on " .. $name .. " may hide a new icon theme")
+  check(seen({args: {}, headers: {}}, $handler).icons == 1, $name .. " alone changes no icon")
+end
 $state.icons = {}
 $good = $r.call
+$r.call = fn($t, $c, $a) = overtaken()
+fn overtaken()
+  drop_icons()
+  return {ok: true, rc: 0, value: {path: "/icons/old/calc.svg"}}
+end
+check(icon_path("calc") == "/icons/old/calc.svg" and len(keys($state.icons)) == 0, "an answer from before the icons were dropped is not kept")
 $r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {}}
 check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "a call that failed is asked again")
 $r.call = fn($t, $c, $a) = {ok: true, rc: 0, value: {}}
