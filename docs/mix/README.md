@@ -41,6 +41,7 @@ Use [gotchas](gotchas.md) for examples checked against the binary.
 - **[higher-order functions](hof.md)** — `map`/`filter`/`reduce`/`sort_by`/`group_by`/…
 - **[bulk rows](rows.md)** — bounded indexed projections, filtering, sorting and metadata batches.
 - **[errors & exit handling](errors.md)** — `try`/`catch`/`die`/`panic`, `run_rc().rc`, timeouts.
+- **[provide](provide.md)** — swap builtins for fakes in a test.
 
 ## Builtins & I/O
 
