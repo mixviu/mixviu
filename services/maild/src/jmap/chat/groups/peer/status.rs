@@ -10,12 +10,14 @@ impl Home {
             let now = now_ms();
             // The same refusal is noted once a minute, as contact notes its
             // rows, so a neighbour cannot push out the rows about reachability.
-            let noted = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_peer_history
-                 WHERE node=?1 AND action=?2 AND reason=?3 AND at>?4)",
-                params![node, action, reason, now - 60_000],
-                |r| r.get::<_, bool>(0),
-            )?;
+            // A change of reachability always gets its row.
+            let noted = action != "reachability"
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_peer_history
+                     WHERE node=?1 AND action=?2 AND reason=?3 AND at>?4)",
+                    params![node, action, reason, now - 60_000],
+                    |r| r.get::<_, bool>(0),
+                )?;
             if noted {
                 return Ok(());
             }
