@@ -211,9 +211,8 @@ fn model($state)
     else "" end
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
-  -- The details come before the page. A chat between two needs no more to know why it can’t be reached.
-  $reason=if not $has_pane or $p.available or (not $p.loaded and ($p.meta==nil or $p.group)) then "" else $why end
-  if ($p.group and $p.loaded and not $p.available) or $p.gone==true then $reason=$why end
+  -- Only the details say whether anybody can be reached, and they come before the page.
+  $reason=if not $has_pane or $p.available or ($p.meta==nil and $p.gone!=true) then "" else $why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end

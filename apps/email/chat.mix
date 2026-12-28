@@ -252,7 +252,7 @@ fn blocked($p,$enabled,$text)
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then
     $why=$reasons.note($p)
-    return if $why!="" then $why else $reasons.unreachable((($p.meta ?? {}).stuck ?? {}).reason) end
+    return if $why!="" then $why else $reasons.unreachable($reasons.cause($p)) end
   end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end

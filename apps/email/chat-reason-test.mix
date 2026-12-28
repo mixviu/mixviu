@@ -222,6 +222,24 @@ answer({list:[merge(row(2,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",r
 check("before the page",[$scene.model($s).notice.initial,$scene.model($s).show_blocked],["beta is away. Try again later or write an email.",false])
 answer({error_code:"CHAT_TRANSPORT"},10)
 check("without the page",$scene.model($s).notice.initial,"Couldn’t load the chat. beta is away. Try again later or write an email.")
+-- The named line has gone out since, and the page knows why the next one waits.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(3,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2),line(3,"waiting",why("update"))],lastSeq:3,more:false})
+check("the page names the next",$scene.model($s).notice.initial,"beta needs an update first. Write an email.")
+-- Without the details nobody knows whether the person can be reached.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({error_code:"CHAT_TRANSPORT"},10)
+answer({chatId:"c",lines:[line(1)],lastSeq:1,more:false})
+check("no details",$scene.model($s).notice.initial,"Couldn’t load the chat.")
+-- A group with nobody else in it says so without its page too.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(2,false),{kind:"group",parentId:nil,left:false,peer:{email:nil,name:nil,available:false},members:[{id:"m1",email:"me@example.com",name:nil,me:true,available:true}]})]})
+answer({error_code:"CHAT_TRANSPORT"},10)
+check("a group without its page",$scene.model($s).notice.initial,"Couldn’t load the chat. There’s nobody else here. Add somebody to chat.")
 -- A Discard brings new details as well.
 open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting")])
 go({kind:"discard"})
@@ -259,6 +277,7 @@ answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting"
 $tail[99]=line(120,"waiting",why("away"))
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
 check("away, and not to be reached",$scene.model($s).notice.initial,"beta is away. Try again later or write an email.")
+$s.panes[$s.active].lines=[]
 $s.panes[$s.active].meta.stuck.reason=why("mailboxFull")
 check("full, and not to be reached",$scene.model($s).notice.initial,"Their mailbox is full. Try again later.")
 $s=$refused

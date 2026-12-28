@@ -42,6 +42,13 @@ fn note($p)
   end
   return ""
 end
+-- Why my first waiting line waits. The page knows, or the details when that line is older.
+fn cause($p)
+  for $line in $p.lines ?? []
+    if $line.mine and $line.state=="waiting" and is_map($line.reason) then return $line.reason end
+  end
+  return (($p.meta ?? {}).stuck ?? {}).reason
+end
 fn unreachable($why)
   if is_map($why) then
     if $why.code=="notAllowed" then return refused($why) end
