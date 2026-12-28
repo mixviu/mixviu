@@ -221,7 +221,9 @@ fn binding_numbers($ts)
   return filter(range(0,len($ts)-1),fn($i)=numeric($ts[$i]))
 end
 
-fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
+-- $in_binding: the source is a binding's text. $bound_port alone can't say so:
+-- it is "" for a binding that has no key, such as one in a list.
+fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",$in_binding=false)
   $lexed=tokenize($source,$json); $ts=$lexed.tokens; $os=owners($ts,$lexed.lines)
   $record_ids=record_ids($ts)
   $on_length=contains(length_keys(),$bound_port) and len($ts)>0
@@ -246,7 +248,8 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
       if $t != "(" and not ($t=="{" and len($frames)==1 and $prev!="=" and $prev!=":" and $os[$i]=="scene") then $path=concat($path,[$label]) end
     elif contains(["}","]",")"],$t) and len($frames)>0 then
       $frame = $frames[len($frames)-1]
-      if $frame.close != $t then raise("SCENE_SCAN","unbalanced container in " .. $file) end
+      -- The numbers of a binding with a wrong bracket are all counted above.
+      if $frame.close != $t and not $in_binding then raise("SCENE_SCAN","unbalanced container in " .. $file) end
       $path = $frame.path; $frames=take($frames,len($frames)-1)
     end
     $port = ""; $kind = ""; $value = nil
@@ -273,8 +276,8 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
         $kind="token"; $value=$v
         $port=if ($prev==":" or $prev=="=") and re_match(interior($ts[$i-2]),'^[a-zA-Z_]\w*$') then interior($ts[$i-2]) else "value" end
       -- A string inside a binding is text, whatever it starts with.
-      elif starts_with($v,"=") and $bound_port=="" then
-        $inner = scan(substr($v,1),$file,false,concat($path,["expression:" .. $port]),$port)
+      elif starts_with($v,"=") and not $in_binding then
+        $inner = scan(substr($v,1),$file,false,concat($path,["expression:" .. $port]),$port,true)
         for $r in $inner; $r.owner=$os[$i]; $r.id=json_encode([$r.file,$r.owner,$r.node,$r.port,$r.kind,0]); push($out,$r); end
       end
     end

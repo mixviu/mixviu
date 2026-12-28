@@ -78,10 +78,20 @@ for $case in [
   ["$x.n eq '={]' ? 9 : 16",[9,16],"a string in a binding is text, not a binding"],
   ["$x ? '= 9' : 16",[16],"nor is the number in it a length"],
   ["min(4,$x.h)",[4],"a binding the grammar refuses counts every number"],
-  ["$x.n > 3 ? 9",[3,9],"so does one that stops half-way"]
+  ["$x.n > 3 ? 9",[3,9],"so does one that stops half-way"],
+  ["(9]",[9],"so does one with a wrong bracket, and the check goes on"]
 ]
   verify(deep_eq(counted($case[0]),$case[1]),"binding: " .. $case[2] .. ": " .. json_encode(counted($case[0])))
 end
+-- A binding in a list has no key of its own.
+verify(len(literal_rows("node:{items:[\"= $x ? '=(]' : 16\"]}"))==0,"a string in a binding in a list is text, whatever its brackets")
+verify(len(literal_rows("node:{items:[\"= $x ? '=height: 28' : 16\"]}"))==0,"nor does it hold a key and a length")
+try
+  $s.scan("node:{items:[(9]}"); $stopped=false
+catch $message,$error
+  $stopped=$error.code=="SCENE_SCAN"
+end
+verify($stopped,"a wrong bracket in the file itself still stops the check")
 verify(len(bound("$x ? 9 : 16","label"))==0,"a binding on a port that is not a length")
 verify(deep_eq(map(bound("$x ? size : 3","height"),fn($r)=$r.port),["height"]),"a branch belongs to the bound port, not to the word before the colon")
 $a=bound("$x ? 9 : 16")
