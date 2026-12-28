@@ -137,24 +137,38 @@ fn resolve(db: &Connection, addresses: &[String]) -> Result<Vec<Person>> {
         .collect()
 }
 
-// Called on a blocking thread. Resolve each domain once for the entire set.
-fn check_set(runtime: &::props::Runtime, db: &Connection, people: &[Person]) -> Result<()> {
+#[derive(Default)]
+struct Policy(std::collections::HashMap<String, String>);
+
+impl Policy {
+    fn load(&mut self, home: &Home, address: &str) -> Result<()> {
+        let d = domain(address);
+        if !self.0.contains_key(d) {
+            let answer = tokio::runtime::Handle::current().block_on(group(&home.domains, d))?;
+            #[cfg(test)]
+            home.store.groups.checkpoint("policy", 0);
+            self.0.insert(d.to_owned(), answer);
+        }
+        Ok(())
+    }
+
+    fn get(&self, address: &str) -> Result<&str> {
+        self.0
+            .get(domain(address))
+            .map(String::as_str)
+            .ok_or_else(|| Refusal::Recipient.into())
+    }
+}
+
+fn check_set(policy: &Policy, db: &Connection, people: &[Person]) -> Result<()> {
     if people.len() > LIMIT {
         return Err(Refusal::Full.into());
     }
     let mut members = Vec::new();
-    let mut groups = std::collections::HashMap::new();
     for p in people {
         let m = member(db, "chat_key", &p.key)?
             .filter(|m| m.address == p.email)
             .ok_or(Refusal::Recipient)?;
-        let d = domain(&p.email);
-        if !groups.contains_key(d) {
-            groups.insert(
-                d,
-                tokio::runtime::Handle::current().block_on(group(runtime, d))?,
-            );
-        }
         members.push(m);
     }
     for (i, a) in members.iter().enumerate() {
@@ -164,8 +178,8 @@ fn check_set(runtime: &::props::Runtime, db: &Connection, people: &[Person]) -> 
                     a,
                     &b.address,
                     Some(b),
-                    &groups[domain(&a.address)],
-                    &groups[domain(&b.address)],
+                    policy.get(&a.address)?,
+                    policy.get(&b.address)?,
                 )?
             {
                 return Err(Refusal::Recipient.into());
@@ -197,21 +211,54 @@ impl Home {
         change: Option<&Change>,
         apply: bool,
     ) -> Result<Audience> {
-        let gate = apply.then(|| {
-            self.store
-                .groups
-                .membership(id)
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-        });
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if apply && let Some((revision,people))=tx.query_row(
+        // The sender lane serialises replay. A committed audience needs no
+        // fresh policy answer, even after a crash or a later list change.
+        if apply && let Some((revision,people))=self.conn()?.query_row(
             "SELECT revision,recipients FROM chat_group_changes WHERE chat_id=?1 AND actor=?2 AND line_id=?3",
             params![id,actor.key,line], |r|Ok((r.get(0)?,r.get::<_,String>(1)?))).optional()? {
             return Ok(Audience{revision,people:serde_json::from_str(&people)?})
         }
         let start = matches!(change, Some(Change::Start(_)));
+        let mut policy = Policy::default();
+        policy.load(self, &actor.email)?;
+        if let Some(Change::Start(add) | Change::Add(add)) = change {
+            for p in add {
+                policy.load(self, &p.email)?;
+            }
+        }
+        let (gate, mut conn) = loop {
+            // A concurrent add can introduce another domain while props is
+            // answering. Retry discovery without holding either lock.
+            let adding = matches!(change, Some(Change::Add(_)));
+            let snapshot = if adding {
+                List::read(&*self.conn()?, id)?
+            } else {
+                None
+            };
+            if let Some(list) = &snapshot {
+                for seat in list.active() {
+                    policy.load(self, &seat.address)?;
+                }
+            }
+            let gate = apply.then(|| {
+                self.store
+                    .groups
+                    .membership(id)
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+            let conn = self.conn()?;
+            if adding {
+                let revision: Option<i64> = conn
+                    .query_row("SELECT revision FROM chat_groups WHERE chat_id=?1", [id], |r| r.get(0))
+                    .optional()?;
+                if revision != snapshot.map(|list| list.revision) {
+                    continue;
+                }
+            }
+            break (gate, conn);
+        };
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut list = match (List::read(&tx, id)?, start) {
             (None, true) => List {
                 revision: 0,
@@ -267,12 +314,10 @@ impl Home {
         match change {
             Some(Change::Start(add) | Change::Add(add)) => {
                 people.extend_from_slice(add);
-                check_set(&self.domains, &tx, &people)?;
+                check_set(&policy, &tx, &people)?;
             }
             other => {
-                if !tokio::runtime::Handle::current()
-                    .block_on(may_send(&self.domains, &sender.address))?
-                {
+                if policy.get(&sender.address)?.is_empty() {
                     return Err(Refusal::Recipient.into());
                 }
                 if let Some(Change::Remove(out)) = other {

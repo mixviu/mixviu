@@ -3,6 +3,36 @@
 use super::*;
 use crate::jmap::types::JmapMethodError;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_policy_leaves_accounts_free() {
+    let f = Fixture::new().await;
+    create_account(&f.db, C);
+    for send in [false, true] {
+        let (wait, go) = f.store.groups.pause_at("policy", 0);
+        let held = async {
+            if send {
+                f.send(f.alice, first(&[BOB, C])).await;
+            } else {
+                f.chat_call(f.alice, "Chat/lookup", json!({"to":[BOB,C]}))
+                    .await
+                    .unwrap();
+            }
+        };
+        let other = async {
+            wait.await.unwrap();
+            let answer = f.chat_call(f.bob, "Chat/lookup", json!({"to":[ALICE,C]}));
+            let result = tokio::time::timeout(Duration::from_secs(2), answer).await;
+            go.send(()).unwrap();
+            assert_eq!(result.unwrap().unwrap()["available"], true);
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(held, other);
+        })
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn refused_sends_and_both_lookups_spend_the_budget() {
     let f = Fixture::new().await;

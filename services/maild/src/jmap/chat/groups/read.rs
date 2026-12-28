@@ -102,12 +102,19 @@ pub(in crate::jmap::chat) async fn lookup(
                  |r|r.get::<_,String>(0)).optional().map_err(sql))?;
             return Ok(json!({"chatId":chat}))
         }
-        let conn=home.conn()?;
         let check=(||->Result<()>{
             if to.is_empty(){return Err(Refusal::Recipient.into())}
-            let mut people=resolve(&conn,&to)?;
-            people.push(Person::from(&member(&conn,"id",account)?.ok_or(Refusal::Recipient)?));
-            check_set(&home.domains,&conn,&people)
+            let people = {
+                let conn = home.conn()?;
+                let mut people = resolve(&conn, &to)?;
+                people.push(Person::from(&member(&conn, "id", account)?.ok_or(Refusal::Recipient)?));
+                people
+            };
+            let mut policy = Policy::default();
+            for p in &people {
+                policy.load(&home, &p.email)?;
+            }
+            check_set(&policy, &*home.conn()?, &people)
         })();
         match check {
             Ok(())=>Ok(json!({"available":true,"chatId":null})),
