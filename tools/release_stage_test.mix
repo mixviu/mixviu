@@ -170,7 +170,8 @@ try
   $r = run_argv(concat([$mix],$install))
   if $r.ok or not contains($r.stderr,"SIGNATURE") or exists($tmp .. "/prefix.versions") then raise("TEST","wrong namespace accepted") end
   write_file($tmp .. "/assets/SHA256SUMS.sig", $sig)
-  $quickstart = ["share/quickstart/try-mixviu.mix","--dry-run","--test-root",$tmp .. "/host","--headless-host","--release-dir",$tmp .. "/assets","--trust-file",$tmp .. "/allowed_signers"]
+  -- The set staged above, whatever release the quickstart installs by default.
+  $quickstart = ["share/quickstart/try-mixviu.mix","--version","1.0.0-preview.1","--dry-run","--test-root",$tmp .. "/host","--headless-host","--release-dir",$tmp .. "/assets","--trust-file",$tmp .. "/allowed_signers"]
   mkdir($tmp .. "/host/etc",{parents:true})
   mkdir($tmp .. "/host/sys/class/tty/tty0",{parents:true})
   write_file($tmp .. "/host/etc/os-release","ID=debian\n")
