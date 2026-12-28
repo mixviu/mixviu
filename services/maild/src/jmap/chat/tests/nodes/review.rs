@@ -4,6 +4,8 @@ use super::*;
 
 const LINE: &str = "maild.peer.line";
 const PERSON: &str = "maild.peer.person";
+const HELLO: &str = "maild.peer.hello";
+const WITHDRAW: &str = "maild.peer.withdraw";
 
 fn say(id: &Value, text: &str) -> Value {
     json!({"id":id,"lineId":Uuid::new_v4(),"text":text})
@@ -245,35 +247,43 @@ async fn sender_budget_counts_locked_and_missing_targets() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
-async fn node_budget_counts_refused_calls() -> Result<()> {
+async fn node_budget_counts_every_call() -> Result<()> {
     let (mut a, b, _root) = pair().await?;
     let me = key(&a, A)?;
     a.mail.stop();
     let peer = a.connect("maild").await?;
+    let empty = json!({"v":1,"kind":"pair"});
     let unknown = json!({"v":1,"kind":"pair","address":"missing@beta.example.com",
         "from":{"key":me,"email":A}});
     for i in 0..600 {
         if i == 1 {
             fs::write(b.root.join("clock"), "50000")?;
         }
-        let (command, body, expected) = if i % 10 == 0 {
-            (PERSON, unknown.clone(), "unavailable")
-        } else {
-            (LINE, json!({"v":1,"kind":"pair"}), "invalid")
+        let (command, body, expected) = match i % 10 {
+            0 => (PERSON, unknown.clone(), "unavailable"),
+            1..=3 => (HELLO, empty.clone(), ""),
+            4..=6 => (WITHDRAW, empty.clone(), "update"),
+            _ => (LINE, empty.clone(), "invalid"),
         };
-        let refusal = peer
-            .client()
-            .call("maild.beta", command, body)
-            .await
-            .unwrap_err();
-        assert_eq!(refusal.to_string(), expected);
+        let answer = peer.client().call("maild.beta", command, body).await;
+        assert_eq!(
+            answer.err().map(|e| e.to_string()).unwrap_or_default(),
+            expected
+        );
         sleep(Duration::from_millis(5)).await;
     }
-    for (offset, expected) in [(50000, "rate"), (61000, "unavailable"), (61000, "rate")] {
+    for (offset, command, expected) in [
+        (50000, PERSON, "rate"),
+        (50000, LINE, "rate"),
+        (50000, HELLO, "rate"),
+        (50000, WITHDRAW, "rate"),
+        (61000, PERSON, "unavailable"),
+        (61000, PERSON, "rate"),
+    ] {
         fs::write(b.root.join("clock"), offset.to_string())?;
         let refusal = peer
             .client()
-            .call("maild.beta", PERSON, unknown.clone())
+            .call("maild.beta", command, unknown.clone())
             .await
             .unwrap_err();
         assert_eq!(refusal.to_string(), expected);
@@ -317,6 +327,14 @@ async fn denied_target_states_are_indistinguishable() -> Result<()> {
             json!({"key":target,"state":"later","reason":"notAllowed"})
         );
     }
+    // Even a line that is already here says nothing until chat is allowed.
+    assert_eq!(
+        peer.client()
+            .call("maild.beta", LINE, filed.clone())
+            .await?["to"][0]["reason"],
+        "notAllowed"
+    );
+    rule(&b, "mesh").await?;
     assert_eq!(
         peer.client().call("maild.beta", LINE, filed).await?["to"][0]["state"],
         "filed"
