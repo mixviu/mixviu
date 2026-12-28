@@ -476,6 +476,70 @@ fn a_long_grid_or_text_scrolls_in_one_place() {
 }
 
 #[test]
+fn the_page_keys_scroll_every_kind_of_long_dialog() {
+    let items: Value = (0..60)
+        .map(|i| {
+            json!({"label":format!("Item {i}"),"choices":[
+                {"id":format!("open-{i}"),"label":format!("Open {i}"),"enabled":true}]})
+        })
+        .collect();
+    let grid: Value = (0..60)
+        .map(|i| json!({"label":format!("Row {i}"),"shortcut":"F1"}))
+        .collect();
+    for (kind, layout, value, last) in [
+        ("grid", "", grid, "Row 59"),
+        ("shortcuts", "", sixty_shortcuts(), "Command 59"),
+        ("items", "", items.clone(), "Item 59"),
+        ("items", "inline", items.clone(), "Item 59"),
+        ("items", "selectable", items, "Open 59"),
+    ] {
+        let when = format!("{kind} {layout}");
+        let mut h = fixture("gold", "", Value::Null, choices());
+        h.state_mut().widget.initial["row_layout"] = json!(layout);
+        h.state_mut().widget.initial[kind] = value;
+        h.run_steps(4);
+        // The keyboard is on Save, as when a person opens the dialog.
+        assert!(
+            h.get_by_label("Save").accesskit_node().is_focused(),
+            "{when}"
+        );
+        let save = h.get_by_label("Save").rect();
+        let top = h.get_by_label(last).rect();
+        assert!(top.top() > save.bottom(), "{when}: nothing to scroll");
+
+        h.key_press(Key::PageDown);
+        h.run_steps(3);
+        let page = h.get_by_label(last).rect();
+        assert!(page.top() < top.top(), "{when}: Page Down");
+        h.key_press(Key::End);
+        h.run_steps(3);
+        let end = h.get_by_label(last).rect();
+        assert!(end.bottom() <= save.top(), "{when}: {end:?} under {save:?}");
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(h.get_by_label(last).rect(), top, "{when}: Home");
+        assert!(h.state().events.is_empty(), "{when}: a key answered");
+    }
+}
+
+#[test]
+fn a_field_above_a_long_list_keeps_home_and_end() {
+    let list = (0..60)
+        .map(|i| json!({"id":format!("c-{i}"),"label":format!("Command {i}"),"enabled":true}))
+        .collect();
+    let mut h = fixture("gold", "form", json!(""), list);
+    h.state_mut().widget.initial["choice_layout"] = json!("list");
+    h.run_steps(4);
+    for (key, scrolls) in [(Key::End, false), (Key::PageDown, true), (Key::Home, false)] {
+        let before = h.state().widgets.geometry["dialog.choice.c-3"];
+        h.key_press(key);
+        h.run_steps(3);
+        let after = h.state().widgets.geometry["dialog.choice.c-3"];
+        assert_eq!(after != before, scrolls, "{key:?}");
+    }
+}
+
+#[test]
 fn default_item_grid_formats_shortcuts_and_keeps_unknown_text() {
     let mut h = fixture("gold", "", Value::Null, json!([]));
     h.state_mut().widget.initial["items"] = json!([
