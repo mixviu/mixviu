@@ -28,7 +28,11 @@ impl Node {
             Self::File(bytes) => (EntryType::File, Some(bytes.len() as u64)),
             Self::Failure(code) => return Err(*code),
         };
-        Ok(Metadata { kind: Some(kind), size, ..Metadata::default() })
+        Ok(Metadata {
+            kind: Some(kind),
+            size,
+            ..Metadata::default()
+        })
     }
 }
 
@@ -44,7 +48,10 @@ impl FakeProvider {
         let files = BTreeMap::from([
             (path(b"/"), Node::Directory),
             (path(b"/video"), Node::Directory),
-            (path(b"/video/\xff"), Node::File(b"fixture file payload".to_vec())),
+            (
+                path(b"/video/\xff"),
+                Node::File(b"fixture file payload".to_vec()),
+            ),
             (path(b"/refused"), Node::Failure(ErrorCode::RemoteRefused)),
             (path(b"/denied"), Node::Failure(ErrorCode::Permission)),
             (path(b"/broken"), Node::Failure(ErrorCode::Protocol)),
@@ -123,14 +130,19 @@ impl Provider for FakeProvider {
             }
             _ => {
                 let challenge = match request.auth.kind {
-                    CredentialKind::Password => TrustChallenge::CertificatePin(Box::new(new_certificate())),
-                    CredentialKind::AgentKey | CredentialKind::KeyFile => {
-                        TrustChallenge::HostKey { fingerprint_sha256: [3; 32] }
+                    CredentialKind::Password => {
+                        TrustChallenge::CertificatePin(Box::new(new_certificate()))
                     }
+                    CredentialKind::AgentKey | CredentialKind::KeyFile => TrustChallenge::HostKey {
+                        fingerprint_sha256: [3; 32],
+                    },
                 };
                 Ok(ConnectOutcome::Waiting {
                     challenge,
-                    pending: Box::new(FakePending { session, login_attempts: Arc::clone(&self.login_attempts) }),
+                    pending: Box::new(FakePending {
+                        session,
+                        login_attempts: Arc::clone(&self.login_attempts),
+                    }),
                 })
             }
         }
@@ -229,7 +241,10 @@ impl Session for FakeSession {
             .filter(|(name, _)| parent(name).as_ref() == Some(path))
             .map(|(path, node)| {
                 let name = path.as_bytes().rsplit(|&byte| byte == b'/').next().unwrap();
-                Ok(ListingEntry { name: ByteName::new(name.to_vec())?, meta: node.metadata()? })
+                Ok(ListingEntry {
+                    name: ByteName::new(name.to_vec())?,
+                    meta: node.metadata()?,
+                })
             })
             .collect::<Result<_>>()?;
         Ok(Box::new(FakeListing(entries)))
@@ -304,11 +319,15 @@ impl Session for FakeSession {
         };
         let offset = match extent {
             ReadExtent::Full => 0,
-            ReadExtent::OffsetToEof(offset) => usize::try_from(offset).map_err(|_| ErrorCode::Argument)?,
+            ReadExtent::OffsetToEof(offset) => {
+                usize::try_from(offset).map_err(|_| ErrorCode::Argument)?
+            }
         };
         let bytes = bytes.get(offset..).ok_or(ErrorCode::Argument)?;
         sink.write_all(bytes).map_err(|_| ErrorCode::Io)?;
-        Ok(ReadCompletion { bytes: bytes.len() as u64 })
+        Ok(ReadCompletion {
+            bytes: bytes.len() as u64,
+        })
     }
 
     fn write_temporary(
@@ -327,7 +346,10 @@ impl Session for FakeSession {
         let node = Node::File(bytes);
         let temporary = node.metadata()?;
         files.insert(path.clone(), node);
-        Ok(WriteCompletion { bytes: count, temporary })
+        Ok(WriteCompletion {
+            bytes: count,
+            temporary,
+        })
     }
 
     fn close(self: Box<Self>, step: &Step<'_>) -> Result<()> {
@@ -359,6 +381,9 @@ impl Listing for FakeListing {
             entries.push(self.0.pop_front().unwrap());
             bytes_left -= cost;
         }
-        Ok(ListingPage { entries, more: !self.0.is_empty() })
+        Ok(ListingPage {
+            entries,
+            more: !self.0.is_empty(),
+        })
     }
 }

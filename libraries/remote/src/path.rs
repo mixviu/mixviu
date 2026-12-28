@@ -45,11 +45,9 @@ impl<'de> Deserialize<'de> for ByteString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let bytes = match WireBytes::<String>::deserialize(deserializer)? {
             WireBytes::Utf8(text) => text.into_bytes(),
-            WireBytes::B64(encoded) if encoded.len() <= MAX_BYTES.div_ceil(3) * 4 => {
-                STANDARD
-                    .decode(encoded)
-                    .map_err(|_| de::Error::custom("invalid padded standard Base64"))?
-            }
+            WireBytes::B64(encoded) if encoded.len() <= MAX_BYTES.div_ceil(3) * 4 => STANDARD
+                .decode(encoded)
+                .map_err(|_| de::Error::custom("invalid padded standard Base64"))?,
             WireBytes::B64(_) => return Err(de::Error::custom("byte string is too long")),
         };
         Self::new(bytes).map_err(|_| de::Error::custom("byte string is too long"))
@@ -62,7 +60,7 @@ pub struct BytePath(ByteString);
 
 impl BytePath {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        Self::try_from(ByteString::new(bytes)?)
+        Self::try_from(ByteString::new(bytes)?).map_err(|_| ErrorCode::Argument)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -91,7 +89,7 @@ pub struct ByteName(ByteString);
 
 impl ByteName {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        Self::try_from(ByteString::new(bytes)?)
+        Self::try_from(ByteString::new(bytes)?).map_err(|_| ErrorCode::Argument)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
