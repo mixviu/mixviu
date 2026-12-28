@@ -197,7 +197,25 @@ check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "an answer witho
 $r.call = fn($t, $c, $a) = {ok: false, rc: 14, value: {error: "not_found"}}
 check(icon_path("calc") == "" and len(keys($state.icons)) == 1, "an icon that is not there is asked for once")
 $r.call = $good
-$r.ensure_ready = fn($c, $was) = $was
-check(seen(notice($base, concat($base, ["calc"])), $props, false).reads == 1 and $state.ready, "while the loader is not ready, any registration is a reason to look")
+-- The loader can be ready later than the launcher, with the panel open already.
+$r.ensure_ready = fn($c, $was) = true
+$r.popup_snapshot = fn($c) = true
+for $name, $handler in {registration: fn($event) = ui_props_changed(notice($base, concat($base, ["calc"]))), running: fn($event) = ui_props_changed({args: {path: "apps.running"}, headers: {}}), apps: $apps, releases: fn($event) = ui_releases_changed($event), refresh: fn($event) = refresh()}
+  $state.open = false
+  seen({args: {}, headers: {}}, $handler, false)
+  check($state.ready and $state.open, $name .. " finds the loader ready and the panel open")
+end
+$state.open = false
+seen({args: {}, headers: {}}, $apps)
+check(not $state.open, "a launcher that is ready does not ask about its panel each time")
+$r.popup_snapshot = fn($c) = nil
+$state.open = true
+seen({args: {}, headers: {}}, $apps, false)
+check($state.open, "no answer about the panel leaves it as it was")
+$r.ensure_ready = fn($c, $was) = false
+$r.popup_snapshot = fn($c) = true
+$state.open = false
+seen({args: {}, headers: {}}, $apps, false)
+check(not $state.ready and not $state.open, "a loader that is not ready is not asked for the panel")
 print("PASS launcher reads again only when its own services come back")
 ')
