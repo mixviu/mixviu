@@ -170,13 +170,25 @@ $s=$chat.new(false)
 go({kind:"open",account:"a",chatId:"c"})
 answer({list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
 answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
-check("the page loads after the details",[$scene.model($s).show_notice,title("line-120")],[true,"You · Waiting: beta doesn’t accept chat from this desk"])
+check("the page loads after the details",[$scene.model($s).show_notice,title("line-120")],[false,"You · Waiting: beta is away"])
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
-answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]}})
-check("the details are newer",[$scene.model($s).show_notice,title("line-120")],[false,"You · Waiting: beta is away"])
+answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("notAllowed")}})]}})
+check("the details are newer",[$scene.model($s).show_notice,title("line-120")],[true,"You · Waiting: beta doesn’t accept chat from this desk"])
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:120})
 answer({chatId:"c",pages:[],meta:{list:[merge(row(120),{stuck:{lineId:"line-120",seq:120,state:"waiting",reason:why("update")}})]}})
 check("also about the named line itself",title("line-120"),"You · Waiting: beta needs an update first")
+-- The page was read after the details, so what it says of the named line counts.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(3,false),{stuck:{lineId:"line-2",seq:2,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:[line(1),line(2,"waiting",why("update")),line(3,"waiting",why("away"))],lastSeq:3,more:false})
+check("the page is newer",[$scene.model($s).notice.initial,title("line-2"),title("line-3")],
+  ["beta needs an update first. Write an email.","You · Waiting: beta needs an update first","You · Waiting: beta needs an update first"])
+-- A Discard brings new details as well.
+open_chat([line(1),line(2,"failed",why("tooLarge")),line(3,"waiting")])
+go({kind:"discard"})
+answer(merge(row(3),{discard:"discarded",stuck:{lineId:"line-3",seq:3,state:"waiting",reason:why("away")}}))
+check("the next one after a Discard",title("line-3"),"You · Waiting: beta is away")
 -- A named failed line that arrives after all, by Retry: the next is asked for too.
 $s=$refused
 $s.panes[$s.active].meta.stuck.state="failed"

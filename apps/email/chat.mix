@@ -117,6 +117,7 @@ fn meta($p,$row)
   end
   $p.to=$row.peer.email ?? $p.to
   $p.topic=$row.topic
+  if $row.stuck!=nil then $p=same_reason($p,$row.stuck) end
   return $p
 end
 fn ready($pending)
@@ -155,6 +156,16 @@ fn same_reason($p,$first)
     $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>=$first.seq then merge($line,{reason:$first.reason}) else $line end)
   end
   return $p
+end
+-- A page was read after the details. If it has the line they name, it knows better; if that line is older, they do.
+fn agree($p)
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck==nil or not $shape.waits($stuck) then return $p end
+  $line=filter($p.lines,fn($old)=$old.seq==$stuck.seq)[0]
+  if $line==nil then return if $stuck.seq<=$p.lower then same_reason($p,$stuck) else $p end end
+  if not $shape.waits($line) then return $p end
+  $p.meta.stuck.reason=$line.reason
+  return same_reason($p,$line)
 end
 fn exact($p,$seq,$line)
   if $line!=nil then
@@ -425,7 +436,6 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil then $p=same_reason($p,$row.stuck) end
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
@@ -512,7 +522,7 @@ fn discarded($p,$body)
   return $p
 end
 fn succeeded($p,$r,$q)
-  if $q.op=="lines" then return apply_page($p,$r,$q) end
+  if $q.op=="lines" then return agree(apply_page($p,$r,$q)) end
   if $q.purpose=="meta" then return apply_meta($p,$r,$q.args.ids) end
   if $q.purpose=="events" then return apply_events($p,$r,$q) end
   if $q.purpose=="send" then return sent($p,$r) end
