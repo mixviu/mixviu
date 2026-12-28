@@ -297,7 +297,7 @@ fn composer_command($key,$id)
   if $id=="file.quit" then return composer_quit() end
   if $id=="file.close" or $id=="compose.close" then return composer_close($key) end
   if $composers[$key].parked==true and $id!="compose.open" and not starts_with($id,"view.") then return wire_refuse("DISABLED","That command cannot run now") end
-  if $id=="compose.attach" then $composers[$key].chooser=true;$composers[$key].chooser_instance=($composers[$key].chooser_instance ?? 0)+1;return {rc:0,body:{executed:$id}} end
+  if $id=="compose.attach" then $composers[$key].document_mode=nil;$composers[$key].chooser=true;$composers[$key].chooser_instance=($composers[$key].chooser_instance ?? 0)+1;return {rc:0,body:{executed:$id}} end
   if contains(["compose.open","compose.save_as"],$id) then
     if $composers[$key].busy then return wire_refuse("BUSY","Sending…") end
     $composers[$key].document_mode=if $id=="compose.open" then "open" else "save" end
