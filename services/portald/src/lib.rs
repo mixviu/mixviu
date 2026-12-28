@@ -13,6 +13,8 @@ pub mod notifications;
 pub mod openuri;
 pub mod portal;
 pub mod screencast;
+pub mod secret_service;
+mod secrets_crypto;
 pub mod service;
 pub mod status;
 

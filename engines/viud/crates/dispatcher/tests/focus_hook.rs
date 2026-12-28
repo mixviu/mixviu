@@ -36,6 +36,12 @@ fn production_keyboard_focus_uses_the_hook() {
                         && line.contains("pad.set_focus(")
                     {
                         // Tablet-pad focus is not keyboard focus.
+                    } else if relative
+                        == std::path::Path::new("crates/world/src/comp/placement_menu.rs")
+                        && line == "handle.set_focus(data, focus, serial);"
+                    {
+                        // The window menu's keyboard grab passes on a focus
+                        // change that the hook already made.
                     } else {
                         panic!(
                             "keyboard focus bypasses hook: {}:{}: {line}",

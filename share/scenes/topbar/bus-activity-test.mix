@@ -113,7 +113,7 @@ print(json_encode($pairs))
   $update = replace_must($update, 'task_start("topbar.update", "{}")', "$state.tasks = $state.tasks + 1")
   $minute = "fn minute()" .. before(after($source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
   $change = "fn changed()" .. before(after($source, 'on "settingsd.desktop.keys.default.time"'), "on restart async")
-  $scenes = 'fn scenes($event)' .. before(after($source, "on scenes.changed"), 'on "shell.panel.changed"')
+  $scenes = 'fn scenes($event)' .. before(after($source, "on scenes.changed"), "on props.changed")
   $arrival = "fn apps_here()" .. before(after($source, "fn apps_here()"), "fn retry_clicks()")
   $inventory = "$OPEN = {}" .. before(after($source, "$OPEN = {}"), "fn popup_selection(")
   write_file($probe, '

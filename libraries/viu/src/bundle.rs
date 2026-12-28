@@ -96,6 +96,9 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsSelection {
+    /// Use the scoped delta follower for both shared and declared settings.
+    #[serde(skip_serializing)]
+    pub scoped: bool,
     pub keys: Vec<String>,
     pub prefixes: Vec<String>,
     #[serde(skip)]
@@ -454,14 +457,16 @@ impl Bundle {
             return Err("behaviour escapes bundle".into());
         }
         // JSON is valid Mix data except null (arguments are strings only).
+        // All of it goes on the file's own first line, so that the lines an
+        // error names are the file's.
         let args_source = format!(
-            "$app_args = json_parse({})\n",
+            "$app_args = json_parse({}); ",
             serde_json::to_string(&serde_json::to_string(args).unwrap())
                 .unwrap()
                 .replace("${", "\\${"),
         );
         let source = format!(
-            "{args_source}$app_startup = json_parse(\"{{}}\")\n{}",
+            "{args_source}$app_startup = json_parse(\"{{}}\"); {}",
             std::fs::read_to_string(&path).map_err(|e| e.to_string())?
         );
         let startup = manifest

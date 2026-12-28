@@ -196,18 +196,22 @@ fn the_wheel_scrolls_beside_short_rows_without_widening_the_dialog() {
 #[test]
 fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
     let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
-    for layout in ["inline", "selectable", "grid"] {
+    for layout in ["inline", "selectable", "grid", "shortcuts"] {
         for body in ["", text.as_str()] {
             let mut h = fixture("gold", "", Value::Null, json!([]));
             let least = h.state().widgets.geometry["dialog"].width();
             h.state_mut().widget.initial["body"] = json!(body);
-            h.state_mut().widget.initial["row_layout"] = json!(layout);
-            h.state_mut().widget.initial["items"] = (0..60)
-                .map(|i| {
-                    json!({"label":format!("Item {i}"),"choices":[
-                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
-                })
-                .collect();
+            if layout == "shortcuts" {
+                h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+            } else {
+                h.state_mut().widget.initial["row_layout"] = json!(layout);
+                h.state_mut().widget.initial["items"] = (0..60)
+                    .map(|i| {
+                        json!({"label":format!("Item {i}"),"choices":[
+                            {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                    })
+                    .collect();
+            }
             for step in 0..6 {
                 h.run_steps(1);
                 assert_eq!(
@@ -224,19 +228,23 @@ fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
 #[test]
 fn the_bar_of_a_list_stays_clear_of_the_bar_of_the_text_above_it() {
     let lines = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
-    for layout in ["selectable", "grid"] {
+    for layout in ["selectable", "grid", "shortcuts"] {
         // Wide text makes the dialog wider than its least width.
         for first in ["Short".to_owned(), "Wide text ".repeat(30)] {
             let mut h = fixture("gold", "", Value::Null, json!([]));
             assert!(h.ctx.global_style().spacing.scroll.allocated_width() > 0.0);
             h.state_mut().widget.initial["body"] = json!(format!("{first}\n{lines}"));
-            h.state_mut().widget.initial["row_layout"] = json!(layout);
-            h.state_mut().widget.initial["items"] = (0..60)
-                .map(|i| {
-                    json!({"label":format!("Item {i}"),"choices":[
-                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
-                })
-                .collect();
+            if layout == "shortcuts" {
+                h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+            } else {
+                h.state_mut().widget.initial["row_layout"] = json!(layout);
+                h.state_mut().widget.initial["items"] = (0..60)
+                    .map(|i| {
+                        json!({"label":format!("Item {i}"),"choices":[
+                            {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                    })
+                    .collect();
+            }
             h.run_steps(6);
             let dialog = h.state().widgets.geometry["dialog"];
             wheel_down(&mut h, dialog.center());
@@ -260,30 +268,41 @@ fn the_bar_of_a_list_stays_clear_of_the_bar_of_the_text_above_it() {
 #[test]
 fn a_list_below_more_text_than_fits_can_still_be_reached() {
     let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
-    for layout in ["inline", "selectable", "grid"] {
+    for layout in ["inline", "selectable", "grid", "shortcuts"] {
         let mut h = fixture("gold", "", Value::Null, choices());
         h.state_mut().widget.initial["body"] = json!(text);
-        h.state_mut().widget.initial["row_layout"] = json!(layout);
-        h.state_mut().widget.initial["items"] = (0..60)
-            .map(|i| {
-                json!({"label":format!("Item {i}"),"choices":[
-                    {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
-            })
-            .collect();
+        if layout == "shortcuts" {
+            h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+        } else {
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+            h.state_mut().widget.initial["items"] = (0..60)
+                .map(|i| {
+                    json!({"label":format!("Item {i}"),"choices":[
+                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                })
+                .collect();
+        }
+        let row = |h: &Harness<'static, Fixture>, i: usize| {
+            if layout == "shortcuts" {
+                h.get_by_label(&format!("Command {i}")).rect()
+            } else {
+                h.state().widgets.geometry[&format!("dialog.choice.open-{i}")]
+            }
+        };
         h.run_steps(4);
         let save = h.get_by_label("Save").rect();
         let dialog = h.state().widgets.geometry["dialog"];
         // Over the text the wheel brings up the list, then over the list its rows.
         wheel_down(&mut h, dialog.center());
         if layout != "inline" {
-            let first = h.state().widgets.geometry["dialog.choice.open-0"];
+            let first = row(&h, 0);
             assert!(
                 first.bottom() <= save.top(),
                 "{layout}: {first:?} below {save:?}"
             );
             wheel_down(&mut h, first.center());
         }
-        let last = h.state().widgets.geometry["dialog.choice.open-59"];
+        let last = row(&h, 59);
         assert!(
             last.bottom() <= save.top(),
             "{layout}: {last:?} below {save:?}"
@@ -331,17 +350,75 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
     );
 }
 
-#[test]
-fn a_shortcut_list_reopens_at_its_top() {
-    let mut h = fixture("gold", "", Value::Null, choices());
-    h.state_mut().widget.initial["shortcuts"] = (0..60_u8)
+fn sixty_shortcuts() -> Value {
+    (0..60_u8)
         .map(|i| {
             let modifier = ["ctrl", "alt", "ctrl+shift"][usize::from(i / 26)];
             let key = char::from(b'A' + i % 26);
             json!({"id":format!("command-{i}"),"label":format!("Command {i}"),
                 "enabled":true,"keys":[format!("{modifier}+{key}")]})
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_wheel_scrolls_beside_a_shortcut_list_without_widening_the_dialog() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    let width = h.state().widgets.geometry["dialog"].width();
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+    h.run_steps(4);
+    let dialog = h.state().widgets.geometry["dialog"];
+    assert_eq!(dialog.width(), width);
+    let row = h.get_by_label("Command 3").rect();
+    let at = egui::pos2(dialog.right() - 30.0, row.center().y);
+    wheel_down(&mut h, at);
+    let last = h.get_by_label("Command 59").rect();
+    let save = h.get_by_label("Save").rect();
+    assert!(last.bottom() <= save.top(), "{last:?} below {save:?}");
+    let bar = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+    assert!(
+        bar.left() > at.x && bar.right() <= dialog.right(),
+        "{bar:?} in {dialog:?}"
+    );
+}
+
+#[test]
+fn a_short_dialog_keeps_the_footer_below_a_single_shortcut_list() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    h.set_size(egui::vec2(800.0, 400.0));
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+    h.state_mut().widget.initial["footer"] = json!("The end");
+    reopen(&mut h);
+    h.run_steps(4);
+    let bars = h
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .count();
+    let row = h.get_by_label("Command 3").rect();
+    let footer = h.get_by_label("The end").rect();
+    let save_before = h.get_by_label("Save").rect();
+    wheel_down(&mut h, row.center());
+    let last = h.get_by_label("Command 59").rect();
+    let save = h.get_by_label("Save").rect();
+    let dialog = h.state().widgets.geometry["dialog"];
+    assert!(dialog.contains_rect(footer));
+    assert_eq!(save, save_before);
+    assert_eq!(bars, 1);
+    assert_eq!(h.get_by_label("The end").rect(), footer);
+    assert!(
+        last.bottom() <= footer.top() && footer.bottom() <= save.top(),
+        "last {last:?}, footer {footer:?}, Save {save:?}"
+    );
+    assert_eq!(
+        h.query_all_by_role(egui::accesskit::Role::ScrollBar)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_shortcut_list_reopens_at_its_top() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
     h.run_steps(4);
     let row = h.get_by_label("Command 3").rect();
     let save = h.get_by_label("Save").rect();
@@ -395,6 +472,70 @@ fn a_long_grid_or_text_scrolls_in_one_place() {
         let end = h.get_by_label("The end").rect();
         assert!(end.bottom() <= save.top(), "{key}: {end:?} under {save:?}");
         assert_eq!(h.get_by_label("Save").rect(), save, "{key}");
+    }
+}
+
+#[test]
+fn the_page_keys_scroll_every_kind_of_long_dialog() {
+    let items: Value = (0..60)
+        .map(|i| {
+            json!({"label":format!("Item {i}"),"choices":[
+                {"id":format!("open-{i}"),"label":format!("Open {i}"),"enabled":true}]})
+        })
+        .collect();
+    let grid: Value = (0..60)
+        .map(|i| json!({"label":format!("Row {i}"),"shortcut":"F1"}))
+        .collect();
+    for (kind, layout, value, last) in [
+        ("grid", "", grid, "Row 59"),
+        ("shortcuts", "", sixty_shortcuts(), "Command 59"),
+        ("items", "", items.clone(), "Item 59"),
+        ("items", "inline", items.clone(), "Item 59"),
+        ("items", "selectable", items, "Open 59"),
+    ] {
+        let when = format!("{kind} {layout}");
+        let mut h = fixture("gold", "", Value::Null, choices());
+        h.state_mut().widget.initial["row_layout"] = json!(layout);
+        h.state_mut().widget.initial[kind] = value;
+        h.run_steps(4);
+        // The keyboard is on Save, as when a person opens the dialog.
+        assert!(
+            h.get_by_label("Save").accesskit_node().is_focused(),
+            "{when}"
+        );
+        let save = h.get_by_label("Save").rect();
+        let top = h.get_by_label(last).rect();
+        assert!(top.top() > save.bottom(), "{when}: nothing to scroll");
+
+        h.key_press(Key::PageDown);
+        h.run_steps(3);
+        let page = h.get_by_label(last).rect();
+        assert!(page.top() < top.top(), "{when}: Page Down");
+        h.key_press(Key::End);
+        h.run_steps(3);
+        let end = h.get_by_label(last).rect();
+        assert!(end.bottom() <= save.top(), "{when}: {end:?} under {save:?}");
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(h.get_by_label(last).rect(), top, "{when}: Home");
+        assert!(h.state().events.is_empty(), "{when}: a key answered");
+    }
+}
+
+#[test]
+fn a_field_above_a_long_list_keeps_home_and_end() {
+    let list = (0..60)
+        .map(|i| json!({"id":format!("c-{i}"),"label":format!("Command {i}"),"enabled":true}))
+        .collect();
+    let mut h = fixture("gold", "form", json!(""), list);
+    h.state_mut().widget.initial["choice_layout"] = json!("list");
+    h.run_steps(4);
+    for (key, scrolls) in [(Key::End, false), (Key::PageDown, true), (Key::Home, false)] {
+        let before = h.state().widgets.geometry["dialog.choice.c-3"];
+        h.key_press(key);
+        h.run_steps(3);
+        let after = h.state().widgets.geometry["dialog.choice.c-3"];
+        assert_eq!(after != before, scrolls, "{key:?}");
     }
 }
 
@@ -577,6 +718,31 @@ fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
     h.key_press(Key::Enter);
     h.run_steps(2);
     assert_eq!(h.state().events[0].value["value"], "éλ");
+}
+
+#[test]
+fn a_confirmation_is_centred_with_one_row_of_buttons_and_answers_keys() {
+    for (key, answer) in [(Key::Enter, "accept"), (Key::Escape, "cancel")] {
+        let mut h = fixture("gold", "", Value::Null, choices());
+        let mut confirm = Widget::new("confirm", "dialog", "", json!(true));
+        confirm.properties = json!({"text":"Open confirmation…","title":"Confirm","body":"Go on?"});
+        h.state_mut().widget = confirm;
+        h.run_steps(4);
+        let accept = h.state().widgets.geometry["confirm.Accept"];
+        let cancel = h.state().widgets.geometry["confirm.Cancel"];
+        assert_eq!(accept.center().y, cancel.center().y, "one row");
+        let title = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Confirm")
+            .rect();
+        let middle = (title.left() + accept.max.x.max(cancel.max.x)) / 2.0;
+        assert!((middle - 400.0).abs() < 2.0, "{title:?} {accept:?}");
+        assert!(title.top() > 100.0, "clear of the title bar: {title:?}");
+        h.state_mut().events.clear();
+        h.key_press(key);
+        h.run_steps(2);
+        let said: Vec<_> = h.state().events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(said, [answer]);
+    }
 }
 
 #[test]
