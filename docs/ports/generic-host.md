@@ -12,8 +12,8 @@ wait for answers `reply(0, json_encode({rest: true}))`: the ticks stop until
 another event (a topic, a job, a timer or input) has been handled.
 `$event.args.hidden` is true while the compositor says that nobody can see the
 window (minimised, fully covered or on no screen). Leave out what is only for
-the eye, such as reading a service again; ticks go on, so the first one after
-the window is shown can catch up. It is false when the compositor has not said.
+the eye, such as reading a service again. When the window is shown again a tick
+comes at once, also after `{rest: true}`, to catch up. It is false when the compositor has not said.
 Arguments arrive as `$app_args`. Behaviour paths stay within the bundle.
 `--service`, `--comp`, `--noded-url`, `--app-id` and `--title` are host
 options removed before application argument parsing. `--` ends host option

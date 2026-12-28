@@ -692,6 +692,8 @@ end
     // Shown again, it is told at once, not when the next tick is due.
     host.tick = Some(Duration::from_secs(60));
     host.next_tick = Instant::now() + Duration::from_secs(60);
+    // Also when the application had nothing left to do and its ticks rest.
+    host.tick_rests = true;
     ctx.data_mut(|d| d.insert_temp(key, false));
     until(&mut host, "seen");
 }

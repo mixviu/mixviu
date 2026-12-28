@@ -2037,10 +2037,13 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
+        let hidden = toolkit::decorations::window_hidden(ctx);
+        // Someone looks at the window again: its state is as old as the rest.
+        let shown = self.tick_hidden && !hidden;
+        if shown {
+            self.tick_rests = false;
+        }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
-            let hidden = toolkit::decorations::window_hidden(ctx);
-            // Someone looks at the window again: its state is as old as the rest.
-            let shown = self.tick_hidden && !hidden;
             if self.ready
                 && (shown || Instant::now() >= self.next_tick)
                 && self.inflight.is_empty()

@@ -46,6 +46,10 @@ if not deep_eq(answer($wait,"history",10,nil).rings["cpu.busy"],[9]) then raise(
 -- The history was asked for and lost, as when the Bus drops: it is asked for again.
 $gap=$wait;$gap.history_seeded=true
 if asked($gap,$fetch.poll($gap))!=3 or $fetch.poll($gap).fresh!=nil then raise("SHOWN","New readings wait for ever for a history that was lost") end
+$due=$wait;$due.history_seeded=true;$due.inflight.history={ticket:9,id:"example"}
+$due=$fetch.owed($due)
+if $due.history_seeded or $due.fresh!=nil or $due.inflight.history!=nil or not deep_eq($due.rings["cpu.busy"],[9]) then raise("SHOWN","A refresh takes over the minute that is owed") end
+if not deep_eq($fetch.owed($seen),$seen) then raise("SHOWN","A refresh with nothing owed asks for no history") end
 -- Paused: the window's state is still followed, and nothing is asked.
 $held=$rest;$held.paused=true
 $held=$fetch.tick($held,false)

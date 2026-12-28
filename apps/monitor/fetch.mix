@@ -67,6 +67,12 @@ fn rested($s)
   $s.fresh=nil
   return $s
 end
+-- A refresh that waits for its answers asks for the minute itself, when owed.
+fn owed($s)
+  if $s.fresh==nil then return $s end
+  $s=rested(cancel($s,"history"));$s.history_seeded=false
+  return $s
+end
 fn requery($s)
   if $s.tab!="Processes" then return $s end
   $s=cancel($s,"processes");return start($s,"processes","monitord.processes",$core.query($s))
