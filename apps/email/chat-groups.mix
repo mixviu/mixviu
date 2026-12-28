@@ -16,6 +16,37 @@ fn person($m,$members)
   end
   return $name
 end
+fn by_email($members,$email)
+  return filter($members,fn($m)=lower($m.email)==lower($email))[0]
+end
+fn change_text($line,$members)
+  $event=$line.event
+  $targets=$event.add ?? $event.remove
+  $people=concat($members,$targets,[$line.from])
+  $actor=if $line.mine then "You" else person($line.from,$people) end
+  if $event.remove!=nil and len($targets)==1 and $targets[0].email==$line.from.email then
+    return $actor.." left"
+  end
+  $names=[]
+  for $target in $targets
+    $you=$target.me==true or (by_email($members,$target.email) ?? {}).me==true
+    push($names,if $you then "You" else person($target,$people) end)
+  end
+  $who=join($names,", ")
+  return if $event.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
+end
+fn delivery($line,$members,$fallback)
+  $c=$line.copies
+  if $c==nil or $c.of==0 then return $fallback end
+  if $c.delivered==$c.of then return "Delivered" end
+  $parts=["Delivered to "..to_string($c.delivered).." of "..to_string($c.of)]
+  for $m in $c.missing
+    $name=person(by_email($members,$m.email) ?? $m,$members)
+    push($parts,if $m.state=="waiting" then "waiting for "..$name
+      elif $m.state=="gone" then $name.."’s account is gone" else "couldn’t deliver to "..$name end)
+  end
+  return join($parts," · ")
+end
 fn others($members)
   return filter($members,fn($m)=not $m.me)
 end

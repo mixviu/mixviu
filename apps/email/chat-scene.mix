@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
+$groups=require("chat-groups.mix")
 $dates=require("dates.mix")
 -- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
@@ -75,7 +76,7 @@ fn day_name($at,$now)
   return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
 end
 -- Every line with its time at the right, and a row that names each new day.
-fn line_rows($lines,$name,$enabled,$match,$transfers,$now)
+fn line_rows($lines,$name,$enabled,$match,$transfers,$now,$members=[])
   $rows=[]
   $day=""
   for $line in $lines
@@ -85,16 +86,21 @@ fn line_rows($lines,$name,$enabled,$match,$transfers,$now)
       push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
-    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end))
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end,$members))
   end
   return $rows
 end
-fn message_rows($line,$name,$enabled,$match,$transfers,$time)
+fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
   $id=$line.lineId
   $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
-  $title=if $line.mine then "You · "..$status[$line.state] else $name end
-  $rows=[{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time}]
+  $title=if $line.mine then "You · "..$groups.delivery($line,$members,$status[$line.state])
+    elif $line.from!=nil then $groups.person($line.from,$members) else $name end
+  $rows=[]
+  if $line.event!=nil then
+    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10})
+  end
+  push($rows,{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time})
   if $line.text!="" then push($rows,{id:"text:"..$row,kind:"text",text:$line.text}) end
   $i=0
   for $file in $line.files ?? []
@@ -146,12 +152,14 @@ fn model($state)
   $address=$p.to ?? ""
   $name=(($p.meta ?? {}).peer ?? {}).name ?? $address
   if $name=="" then $name="Other person" end
+  $members=($p.meta ?? {}).members ?? []
+  if len($members)>0 then $address=$groups.names($members) end
   $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
   $text=$p.draft ?? ""
   $pending=$p.pending ?? {}
   $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
   if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
-  $rows=line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time())
+  $rows=line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time(),$members)
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
     elif $pending.state=="failed" then "The line couldn’t be sent."
