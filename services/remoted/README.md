@@ -53,6 +53,8 @@ field for a suppressed count.
 
 Each run keeps up to 20,000 receipts for at least ten minutes after their operations end, refuses new requests while the limit is full of protected receipts, and treats a repeat after eviction as new.
 
+Queue admission receipts have a separate limit of 20,000 and expire only after 30 days and after their last item or tombstone is pruned. The queue keeps up to 5,000 tombstones and prunes the oldest eligible ones first. Tombstones that still record a partial or leftover stay addressable.
+
 `remote.op` is held off in product builds. The test route uses the store's
 topic publisher. An unverified loopback TCP subscriber can receive those
 metadata frames, and generic broker subscriptions do not enforce verified

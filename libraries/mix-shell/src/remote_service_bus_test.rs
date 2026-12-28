@@ -1277,6 +1277,66 @@ async fn queue_publication_crash_matrix() {
 }
 
 #[tokio::test]
+async fn queue_padded_list_leaves_existing_target_untouched() {
+    let Some(program) = std::env::var_os("REMOTED_PROOF_FTPS_FIXTURE") else {
+        println!("Queue padded LIST proof skipped: REMOTED_PROOF_FTPS_FIXTURE is unset");
+        return;
+    };
+    let mut fixture = Fixture::new();
+    fixture.real_ftps = true;
+    let server = fixture.dir.path().join("server");
+    let target = server.join("data/target");
+    let ready = server.join("ready");
+    fs::create_dir_all(server.join("certs")).unwrap();
+    fs::create_dir(server.join("data")).unwrap();
+    fs::write(&target, b"existing target").unwrap();
+    fs::write(server.join("fixture-password"), proftpd::PASSWORD).unwrap();
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    fs::write(server.join("certs/valid.der"), identity.cert.der()).unwrap();
+    fs::write(server.join("certs/valid.key"), identity.key_pair.serialize_der()).unwrap();
+    let _server = sftp_openssh::FixtureChild(
+        Command::new(program)
+            .arg(&server)
+            .arg(&ready)
+            .args(["--no-mlsd", "--pad-list"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + WAIT;
+    let port: u16 = loop {
+        if let Ok(text) = fs::read_to_string(&ready)
+            && let Ok(port) = text.trim().parse()
+        {
+            break port;
+        }
+        assert!(Instant::now() < deadline, "FTPS fixture did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = execute(client, "sites.add", json!({
+        "request_id":req(),"label":"Padded LIST","scheme":"ftps","host":"127.0.0.1","port":port,
+        "user":"fixture","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
+    })).await;
+    login(client, &site).await;
+    let source = fixture.dir.path().join("source");
+    fs::write(&source, b"move source").unwrap();
+    let destination = json!({"scheme":"ftps","site_id":site["site_id"],"path":{"utf8":"/target"}});
+    let admitted = execute(client, "queue.add", json!({
+        "request_id":req(),"kind":"move","entries":[{"source":local_operand(&source),"destination":destination}]
+    })).await;
+    let row = wait_queue(client, &admitted["item_ids"][0], "failed").await;
+    assert_eq!(row["error_code"], "PROTOCOL");
+    assert_eq!(fs::read(source).unwrap(), b"move source");
+    assert_eq!(fs::read(target).unwrap(), b"existing target");
+    let events = fs::read_to_string(server.join("events")).unwrap();
+    assert!(events.lines().any(|line| line == "LIST"));
+    assert!(!events.lines().any(|line| matches!(line, "STOR" | "RNFR" | "RNTO" | "DELE")));
+}
+
+#[tokio::test]
 async fn queue_real_proftpd_publication_and_recovery() {
     let Some(program) = std::env::var_os("REMOTE_FTPS_PROFTPD") else {
         println!("Queue ProFTPD proof skipped: REMOTE_FTPS_PROFTPD is unset");

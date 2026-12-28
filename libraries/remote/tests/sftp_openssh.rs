@@ -620,7 +620,7 @@ impl Drop for Scratch {
     }
 }
 
-pub(crate) struct FixtureChild(Child);
+pub(crate) struct FixtureChild(pub(crate) Child);
 
 impl Drop for FixtureChild {
     fn drop(&mut self) {
