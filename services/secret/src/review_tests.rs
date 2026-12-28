@@ -28,6 +28,100 @@ pub(crate) fn archived_stamp(root: &Path) -> String {
 }
 
 #[test]
+fn unsafe_key_directory_is_distinct_and_recoverable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let keys = dir.join("keys");
+    disk::directory(&keys).unwrap();
+    let mode = |bits| fs::set_permissions(&keys, fs::Permissions::from_mode(bits)).unwrap();
+    let mut s = Service::new(load(dir));
+    mode(0o755);
+    let (_, reply) = s.handle(&local("app"), "secret.item.create", &body());
+    assert_eq!(reply["error"], "unsafe_permissions");
+    mode(0o700);
+    let id = create(&mut s.store);
+    drop(s);
+    mode(0o755);
+    let mut s = load(dir);
+    assert_eq!(s.state(), "unsafe_permissions");
+    assert_eq!(s.unlock_key(), Err(Error::Unsafe));
+    mode(0o700);
+    s.unlock_key().unwrap();
+    assert!(s.items().unwrap().contains_key(&id));
+}
+
+#[test]
+fn unreadable_key_or_uncertain_archive_preserves_spare() {
+    for case in ["key", "permissions", "malformed", "unrelated"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        create(&mut load(root));
+        let disk = disk::Disk::new(root.join("collection"), root.join("keys")).unwrap();
+        let lost = disk.dir.join("login.mx.lost-1");
+        let key = disk.key_dir.join("login.key");
+        match case {
+            "key" => fs::write(&key, [0; 7]).unwrap(),
+            "permissions" => {
+                fs::copy(disk.dir.join("login.mx"), &lost).unwrap();
+                fs::set_permissions(&lost, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            "malformed" => {
+                disk::private(&lost, true).unwrap();
+            }
+            _ => {
+                let other = tempfile::tempdir().unwrap();
+                create(&mut load(other.path()));
+                fs::copy(other.path().join("collection/login.mx"), &lost).unwrap();
+            }
+        }
+        let original = fs::read(&key).unwrap();
+        disk.key_remove().unwrap();
+        assert!(!key.exists() && !disk.key_dir.join("login.key.lost-1").exists());
+        let spare = fs::read_dir(&disk.key_dir).unwrap().next().unwrap().unwrap().path();
+        assert!(fs::read(spare).unwrap() == original);
+    }
+}
+
+#[tokio::test]
+async fn paired_and_passphrase_archives_allow_unlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = load(root);
+    create(&mut s);
+    s.reset().unwrap();
+    let stamp = archived_stamp(root);
+    let archived = root.join(format!("keys/login.key.lost-{stamp}"));
+    let original = fs::read(&archived).unwrap();
+    create(&mut s);
+    let lost = root.join("collection/login.mx.lost-1");
+    disk::private(&lost, true).unwrap();
+    fs::write(lost, b"MXSECRET\x01\x00\x01").unwrap();
+    s.change_protection(Some(pass(1))).await.unwrap();
+    assert_eq!(fs::read_dir(root.join("keys")).unwrap().count(), 1);
+    assert!(fs::read(archived).unwrap() == original);
+}
+
+#[tokio::test]
+async fn archive_failure_preserves_commits_and_refuses_disable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = load(dir);
+    let id = create(&mut s);
+    let login = dir.join("collection/login.mx");
+    fs::copy(&login, dir.join("collection/login.mx.lost-1")).unwrap();
+    disk::FAIL_SYNC_AT.with(|n| n.set(2));
+    s.change_protection(Some(pass(1))).await.unwrap();
+    let committed = fs::read(&login).unwrap();
+    s.lock();
+    disk::FAIL_SYNC_AT.with(|n| n.set(1));
+    s.unlock_passphrase(pass(1)).await.unwrap();
+    assert!(s.items().unwrap().contains_key(&id));
+    disk::FAIL_SYNC_AT.with(|n| n.set(1));
+    assert_eq!(s.change_protection(None).await, Err(Error::DirectorySync));
+    assert!(dir.join("keys/login.key").exists() && fs::read(login).unwrap() == committed);
+}
+
+#[test]
 fn reset_create_and_recover_lost_pair() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -286,17 +380,14 @@ async fn obsolete_key_cleanup_retries_after_successful_unlock() {
     let mut s = load(root);
     let id = create(&mut s);
     let key = root.join("keys/login.key");
-    let extra = root.join("extra");
     disk::FAIL_REMOVE.with(|f| f.set(true));
     s.change_protection(Some(pass(1))).await.unwrap();
     assert!(key.exists());
-    // The private-file check refuses to unlink a multiply linked file.
-    fs::hard_link(&key, &extra).unwrap();
+    disk::FAIL_REMOVE.with(|f| f.set(true));
     drop(s);
     let mut s = load(root);
     s.unlock_passphrase(pass(1)).await.unwrap();
     assert!(key.exists() && s.items().unwrap().contains_key(&id));
-    fs::remove_file(extra).unwrap();
     s.lock();
     s.unlock_passphrase(pass(1)).await.unwrap();
     assert!(!key.exists());

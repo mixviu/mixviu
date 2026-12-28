@@ -67,6 +67,7 @@ impl Error {
                 "Interactive unlock is unavailable. Cancel this prompt with secret.prompt.cancel."
             }
             Self::KeyMissing => "Restore the matching private key file and call secret.unlock.",
+            Self::Unsafe => "Check ownership and permissions. Use 0700 for directories and 0600 for files.",
             Self::Tampered => "Restore a verified backup of this collection.",
             Self::Locked => "Call secret.unlock first.",
             Self::Forbidden => {

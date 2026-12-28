@@ -47,6 +47,7 @@ impl Store {
     pub fn state(&self) -> &'static str {
         match (self.fault, &self.image, &self.open) {
             (Some(Error::KeyMissing), _, _) => "key_missing",
+            (Some(Error::Unsafe), _, _) => "unsafe_permissions",
             (Some(_), _, _) => "damaged",
             (_, None, _) => "absent",
             (_, _, None) => "locked",
@@ -79,7 +80,7 @@ impl Store {
         match image.unlock(key) {
             Ok(open) => {
                 if image.mode == Mode::Passphrase {
-                    let _ = self.disk.key_remove(false);
+                    let _ = self.disk.key_remove();
                 }
                 self.open = Some(open);
                 self.fault = None;
@@ -95,7 +96,7 @@ impl Store {
     }
     pub fn unlock_key(&mut self) -> Result<()> {
         if let Some(e) = self.fault
-            && e != Error::KeyMissing
+            && !matches!(e, Error::KeyMissing | Error::Unsafe)
         {
             return Err(e);
         }
@@ -201,14 +202,14 @@ impl Store {
         let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
         self.unchanged()?;
         if mode == Mode::KeyFile {
-            self.disk.key_remove(true)?;
+            self.written(self.disk.key_remove())?;
             self.written(self.disk.key_write(&kek))?;
         }
         self.written(self.disk.save(&next.bytes, true))?;
         self.image = Some(next);
         self.open.as_mut().unwrap().0 = new_keys;
         if mode == Mode::Passphrase {
-            let _ = self.disk.key_remove(false);
+            let _ = self.disk.key_remove();
         }
         self.history.lifecycle("change_protection", "ok");
         Ok(())

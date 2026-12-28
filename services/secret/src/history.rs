@@ -58,10 +58,13 @@ impl History {
         files.sort();
         Ok(files)
     }
-    fn rotate(&mut self, day: &str) -> Result<()> {
+    fn prune(&mut self, files: Vec<PathBuf>) -> Result<()> {
         let mut total = 0;
-        for path in self.files()?.into_iter().rev() {
-            let meta = path.symlink_metadata()?;
+        for path in files.into_iter().rev() {
+            let meta = match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
             if !meta.is_file() {
                 continue;
             }
@@ -69,12 +72,21 @@ impl History {
                 .duration_since(meta.modified()?)
                 .unwrap_or_default();
             if age > Duration::from_secs(30 * 86400) || total + meta.len() > KEEP {
-                fs::remove_file(path)?;
+                if let Err(e) = fs::remove_file(path) {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    return Err(e.into());
+                }
                 self.gap = true;
             } else {
                 total += meta.len()
             }
         }
+        Ok(())
+    }
+    fn rotate(&mut self, day: &str) -> Result<()> {
+        self.prune(self.files()?)?;
         self.day = day.to_owned();
         self.name = format!(
             "{}-{}-{}.jsonl",
@@ -152,4 +164,18 @@ impl History {
         rows.reverse();
         Ok(json!({"rows":rows}))
     }
+}
+
+#[test]
+fn vanished_segment_does_not_interrupt_pruning() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = History::new(temp.path().join("history"));
+    let old = h.dir.join("a.jsonl");
+    let gone = h.dir.join("z.jsonl");
+    disk::private(&old, true).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    disk::private(&gone, true).unwrap();
+    let files = h.files().unwrap();
+    fs::remove_file(gone).unwrap();
+    h.prune(files).unwrap();
+    assert!(h.gap && !old.exists());
 }

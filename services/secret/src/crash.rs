@@ -26,7 +26,11 @@ async fn child() {
         return;
     };
     let mut s = load(std::path::Path::new("."));
-    if s.state() == "locked" && operation != "reset" {
+    if operation == "disable_archive" {
+        // Leave cleanup to the pre-commit path under test.
+        crate::disk::FAIL_REMOVE.with(|f| f.set(true));
+    }
+    if s.state() == "locked" && !matches!(operation.as_str(), "reset" | "verify") {
         s.unlock_passphrase(pass(1)).await.unwrap()
     }
     REMAINING.store(
@@ -39,7 +43,8 @@ async fn child() {
         }
         "enable" => s.change_protection(Some(pass(1))).await.unwrap(),
         "change" => s.change_protection(Some(pass(2))).await.unwrap(),
-        "disable" => s.change_protection(None).await.unwrap(),
+        "disable" | "disable_archive" => s.change_protection(None).await.unwrap(),
+        "verify" => s.unlock_passphrase(pass(1)).await.unwrap(),
         "reset" => s.reset().unwrap(),
         _ => panic!("unexpected operation"),
     }
@@ -114,6 +119,79 @@ async fn kill_passphrase_reset_retires_obsolete_key_first() {
         recovered.unlock_passphrase(pass(1)).await.unwrap();
         assert!(recovered.items().unwrap().contains_key(&old));
     }
+}
+
+#[tokio::test]
+async fn kill_archive_move_on_verify_enable_and_disable() {
+    let backup = tempfile::tempdir().unwrap();
+    let mut protected = load(backup.path());
+    let restored = create(&mut protected);
+    protected.change_protection(Some(pass(1))).await.unwrap();
+    let passphrase_copy = backup.path().join("collection/login.mx");
+    for op in ["verify", "enable", "disable_archive"] {
+        for step in 1..=3 {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let old = create(&mut load(dir));
+            let login = dir.join("collection/login.mx");
+            let key = dir.join("keys/login.key");
+            let original = fs::read(&key).unwrap();
+            let saved = dir.join("saved");
+            fs::copy(&login, &saved).unwrap();
+            kill(dir, "reset", 1);
+            let stamp = crate::review_tests::archived_stamp(dir);
+            let archived = dir.join(format!("keys/login.key.lost-{stamp}"));
+            let (source, expected) = if op == "enable" {
+                (&saved, &old)
+            } else {
+                (&passphrase_copy, &restored)
+            };
+            fs::copy(source, &login).unwrap();
+            // Enable writes its new image before the three archive checkpoints.
+            kill(dir, op, step + if op == "enable" { 5 } else { 0 });
+            assert_eq!(archived.exists(), step >= 2);
+            assert_eq!(key.exists(), step == 1);
+            let mut live = load(dir);
+            live.unlock_passphrase(pass(1)).await.unwrap();
+            assert!(live.items().unwrap().contains_key(expected));
+            drop(live);
+            assert!(!key.exists() && fs::read(&archived).unwrap() == original);
+            fs::rename(archived, key).unwrap();
+            fs::rename(dir.join(format!("collection/login.mx.lost-{stamp}")), login).unwrap();
+            assert!(load(dir).items().unwrap().contains_key(&old));
+        }
+    }
+}
+
+#[tokio::test]
+async fn damaged_archive_recovers_with_saved_key_and_undamaged_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let old = create(&mut load(dir));
+    let login = dir.join("collection/login.mx");
+    let key = dir.join("keys/login.key");
+    let original = fs::read(&key).unwrap();
+    let backup = fs::read(&login).unwrap();
+    kill(dir, "reset", 1);
+    let stamp = crate::review_tests::archived_stamp(dir);
+    let lost = dir.join(format!("collection/login.mx.lost-{stamp}"));
+    let mut damaged = backup.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&lost, damaged).unwrap();
+    let mut live = load(dir);
+    create(&mut live);
+    assert!(fs::read(&key).unwrap() == original);
+    live.change_protection(Some(pass(1))).await.unwrap();
+    drop(live);
+    assert!(!key.exists());
+    let spare = fs::read_dir(dir.join("keys")).unwrap().next().unwrap().unwrap().path();
+    assert!(spare.file_name().unwrap().to_str().unwrap().starts_with("login.key.lost-"));
+    assert_ne!(spare, dir.join(format!("keys/login.key.lost-{stamp}")));
+    assert!(fs::read(&spare).unwrap() == original);
+    fs::write(&lost, backup).unwrap();
+    fs::rename(spare, key).unwrap();
+    fs::rename(lost, login).unwrap();
+    assert!(load(dir).items().unwrap().contains_key(&old));
 }
 
 async fn exercise(op: &str, steps: usize) {

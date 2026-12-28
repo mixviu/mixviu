@@ -118,6 +118,33 @@ fn read_image(path: &Path) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
+
+enum ArchiveUse {
+    Unneeded,
+    Uncertain,
+    Match(PathBuf),
+}
+
+// Only a recognised passphrase header rules out a dependency without
+// authenticating the body. Any failure leaves the answer uncertain.
+fn opens_archive(mut file: impl Read, key: &Key) -> Result<bool> {
+    let mut prefix = [0; 11];
+    file.read_exact(&mut prefix)?;
+    if Mode::read(&mut crate::codec::Reader(&prefix))? == Mode::Passphrase {
+        return Ok(false);
+    }
+    let mut bytes = prefix.to_vec();
+    file.take((MAX + 1 - prefix.len()) as u64).read_to_end(&mut bytes)?;
+    Image::parse(bytes)?.unlock(key)?;
+    Ok(true)
+}
+
+#[test]
+fn passphrase_archive_reads_only_mode_prefix() {
+    let mut file = std::io::Cursor::new(b"MXSECRET\x01\x00\x01unread body");
+    assert!(!opens_archive(&mut file, &Key::default()).unwrap());
+    assert_eq!(file.position(), 11);
+}
 fn replace(path: &Path, bytes: &[u8], existing: bool) -> Result<()> {
     let temp = path.with_added_extension("pending");
     discard_temp(&temp)?;
@@ -185,8 +212,8 @@ impl Disk {
         present(&path)?.then(|| read_image(&path)).transpose()
     }
     pub fn key_read(&self) -> Result<Key> {
+        directory(&self.key_dir)?;
         let read = || -> Result<Key> {
-            directory(&self.key_dir)?;
             let mut f = private(&self.key(), false)?;
             if f.metadata()?.len() != 32 {
                 return Err(Error::KeyMissing);
@@ -198,7 +225,7 @@ impl Disk {
         read().map_err(|_| Error::KeyMissing)
     }
     pub fn initial_key(&self) -> Result<Key> {
-        directory(&self.key_dir).map_err(|_| Error::KeyMissing)?;
+        directory(&self.key_dir)?;
         if fs::canonicalize(&self.key_dir)? == fs::canonicalize(&self.dir)? {
             return Err(Error::Unsafe);
         }
@@ -207,40 +234,57 @@ impl Disk {
             // A previous first use may have died just after rename.
             private(&self.key(), false)?.sync_all()?;
             sync_parent(&self.key())?;
-            if !self.finish_reset(&key)? {
+            let ArchiveUse::Match(path) = self.archive_use(&key)? else {
                 return Ok(key);
-            }
+            };
+            self.archive_key(&path)?;
         }
         let key = crypto::new_key()?;
         self.key_write(&key)?;
         Ok(key)
     }
-    fn finish_reset(&self, key: &Key) -> Result<bool> {
+    fn archive_use(&self, key: &Key) -> Result<ArchiveUse> {
+        let mut usage = ArchiveUse::Unneeded;
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(stamp) = name.to_str().and_then(|s| s.strip_prefix("login.mx.lost-")) else {
                 continue;
             };
-            if stamp.parse::<u64>().is_err() || !entry.file_type()?.is_file() {
+            if stamp.parse::<u64>().is_err() {
                 continue;
             }
             let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
             if present(&lost_key)? {
                 continue;
             }
-            let Ok(image) = Image::parse(read_image(&entry.path())?) else {
+            if !entry.file_type()?.is_file() {
+                usage = ArchiveUse::Uncertain;
                 continue;
-            };
-            if image.mode == Mode::KeyFile && image.unlock(key).is_ok() {
-                // The first rename may have survived without its directory sync.
-                sync_rename(&entry.path())?;
-                checkpoint();
-                archive(&self.key(), &lost_key, true)?;
-                return Ok(true);
+            }
+            match private(&entry.path(), false).and_then(|file| opens_archive(file, key)) {
+                Ok(true) => return Ok(ArchiveUse::Match(lost_key)),
+                Ok(false) => {}
+                Err(_) => usage = ArchiveUse::Uncertain,
             }
         }
-        Ok(false)
+        Ok(usage)
+    }
+    fn archive_key(&self, path: &Path) -> Result<()> {
+        // An interrupted reset may have missed the collection directory sync.
+        sync_rename(&self.login())?;
+        checkpoint();
+        archive(&self.key(), path, true)
+    }
+    fn spare_key_path(&self) -> Result<PathBuf> {
+        let mut stamp = datetime::Utc::now().timestamp_millis();
+        loop {
+            let path = self.key_dir.join(format!("login.key.lost-{stamp}"));
+            if !present(&path)? && !present(&self.dir.join(format!("login.mx.lost-{stamp}")))? {
+                return Ok(path);
+            }
+            stamp += 1;
+        }
     }
     pub fn key_write(&self, key: &Key) -> Result<()> {
         directory(&self.key_dir)?;
@@ -263,21 +307,29 @@ impl Disk {
         }
         Ok(true)
     }
-    pub fn key_remove(&self, replacing: bool) -> Result<()> {
+    pub fn key_remove(&self) -> Result<()> {
         #[cfg(test)]
         if FAIL_REMOVE.with(|f| f.replace(false)) {
             return Err(Error::Io);
         }
-        if self.key_present()? {
-            if !replacing {
-                private(&self.key(), false)?;
-            }
-            fs::remove_file(self.key())?;
-            checkpoint();
-            sync_parent(&self.key())?;
-            checkpoint();
+        if !self.key_present()? {
+            return Ok(());
         }
-        Ok(())
+        let usage = match self.key_read() {
+            Ok(key) => self.archive_use(&key)?,
+            Err(_) => ArchiveUse::Uncertain,
+        };
+        match usage {
+            ArchiveUse::Match(path) => self.archive_key(&path),
+            ArchiveUse::Uncertain => self.archive_key(&self.spare_key_path()?),
+            ArchiveUse::Unneeded => {
+                fs::remove_file(self.key())?;
+                checkpoint();
+                sync_parent(&self.key())?;
+                checkpoint();
+                Ok(())
+            }
+        }
     }
     pub fn save(&self, bytes: &[u8], existing: bool) -> Result<()> {
         replace(&self.login(), bytes, existing)
