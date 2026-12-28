@@ -59,4 +59,11 @@ load_chat($pair)
 equal(command_chat("add",{id:"p"}).body.form,true)
 equal(show_chat().address.initial,$ann.email)
 equal($chat_state.form.parentId,"p")
+-- Mix keeps this name for itself inside a handler, where all of this runs. A
+-- script may set it, so no other test notices.
+for $path in glob(path_join(dirname(script_path()),"*.mix"))
+  if not ends_with($path,"-test.mix") and re_match(read_file($path),"(?m)(^|;|then|else|do)\\s*\\$event\\s*=[^=]") then
+    raise("TEST",basename($path).." sets $event")
+  end
+end
 print("Group commands, discovery, acting account, links and text-free delivery info pass")

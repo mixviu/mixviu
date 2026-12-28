@@ -160,20 +160,20 @@ fn by_email($members,$email)
   return filter($members,fn($m)=lower($m.email)==lower($email))[0]
 end
 fn change_text($line,$members)
-  $event=$line.event
-  $targets=$event.add ?? $event.remove
+  $change=$line.event
+  $targets=$change.add ?? $change.remove
   $people=concat($members,$targets,[$line.from])
   $actor=if $line.mine then "You" else person($line.from,$people) end
-  if $event.remove!=nil and len($targets)==1 and $targets[0].email==$line.from.email then
+  if $change.remove!=nil and len($targets)==1 and $targets[0].email==$line.from.email then
     return $actor.." left"
   end
   $names=[]
   for $target in $targets
     $you=any($members,fn($m)=$m.me and is_self($target,$m))
-    push($names,if $you then "You" else person($target,$people) end)
+    push($names,if $you then "you" else person($target,$people) end)
   end
   $who=join($names,", ")
-  return if $event.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
+  return if $change.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
 end
 fn delivery($line,$members,$fallback)
   if $line.reason!=nil then return "The change wasn’t made" end

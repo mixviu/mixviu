@@ -29,6 +29,7 @@ fn column($row)
   return $view.rows("local",{ids:["e"],chats:{e:$row}},[],fn($stamp)="Today")[0].cells[1]
 end
 equal(column($group),"Ann, Bob")
+equal(column(merge($group,{left:true,members:[]})),"You’re out")
 $live=require("chat-live.mix")
 equal($live.sort_values("e",$group,nil,"from").primary,"me, ann, bob")
 $six=merge($group,{members:concat($group.members,[
@@ -43,7 +44,7 @@ end
 $then=merge($theirs,{from:{email:$ann.email,name:"Anne\n\u{202e}\u{2028}"}})
 equal(line_words(merge($then,{event:{add:[$bob]}})),["Anne added Bob","Anne","Yes"])
 equal(line_words(merge($then,{event:{remove:[$bob]}}))[0],"Anne took Bob out")
-equal(line_words(merge($then,{event:{remove:[$me]}}))[0],"Anne took You out")
+equal(line_words(merge($then,{event:{remove:[$me]}}))[0],"Anne took you out")
 equal(line_words(merge($theirs,{event:{remove:[$ann]}}))[0],"Ann left")
 equal(line_words(merge($mine,{event:{remove:[$me]}}))[0],"You left")
 equal(line_words(merge($mine,{copies:{of:5,delivered:4,missing:$mine.copies.missing}}))[0],"You · Delivered to 4 of 5 · waiting for Bob")

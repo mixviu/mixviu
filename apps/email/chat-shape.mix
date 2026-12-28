@@ -51,9 +51,9 @@ fn group_fields($line,$group=nil)
   -- A change that wasn’t made is no change.
   need($line.reason==nil or (string_ok($line.reason,4096) and $line.event==nil))
   if $line.event!=nil then
-    $event=$line.event
-    need(type($event)=="map" and (($event.add!=nil)!=($event.remove!=nil)))
-    $people=$event.add ?? $event.remove
+    $change=$line.event
+    need(type($change)=="map" and (($change.add!=nil)!=($change.remove!=nil)))
+    $people=$change.add ?? $change.remove
     need(type($people)=="list" and len($people)>0 and len($people)<=6 and all($people,fn($m)=person_ok($m) and id_ok($m.id)))
   end
   $c=$line.copies
