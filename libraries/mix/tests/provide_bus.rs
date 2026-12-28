@@ -130,7 +130,7 @@ async fn timeout_is_checked_and_taken_out() {
 
 #[tokio::test]
 async fn a_failed_send_is_an_answer() {
-    for rc in [10, -1, -2, -3] {
+    for rc in [10, -1, -2, -3, i32::MAX, i32::MIN] {
         let out = run(&with_send(
             &format!("{{rc: {rc}, result: \"no\", reply: nil}}"),
             "send \"a\" b.c\nprint($rc)\nprint($result)\nprint($reply)",
@@ -157,6 +157,8 @@ async fn any_other_answer_is_refused() {
         ("{rc: 0, result: 1, reply: 1, extra: 1}", "got 'extra'"),
         ("{rc: \"0\", result: 1, reply: 1}", "whole number"),
         ("{rc: 0.5, result: 1, reply: 1}", "whole number"),
+        ("{rc: 2147483648, result: 1, reply: 1}", "whole number"),
+        ("{rc: -2147483649, result: 1, reply: 1}", "whole number"),
     ] {
         for call in ["send \"a\" b.c", "publish(\"t\", \"b\")", "clip_get()"] {
             let (code, msg) = refusal(&with_send(answer, call)).await;
@@ -262,6 +264,40 @@ async fn the_clipboard_goes_to_the_send_fake_as_its_message() {
     )
     .await;
     assert!(end.unwrap_err().to_string().contains("EMPTY"));
+}
+
+/// Two mistakes at once: the missing Bus is named first, as it always was.
+#[tokio::test]
+async fn without_a_block_the_clipboard_asks_for_a_bus_first() {
+    const BAD: &str = "clip_get(\"a\", \"b\")";
+    let end = run_on(BAD, None).await.unwrap_err().to_string();
+    assert!(end.contains("requires a local Bus connection"), "{end}");
+    let bus = Rc::new(RealBus::default());
+    let end = run_on(BAD, Some(bus.clone())).await.unwrap_err();
+    assert!(end.to_string().contains("expected selection"), "{end}");
+    // Inside a block the fake needs no Bus, so the arguments are what is wrong.
+    let end = run_on(&with_send(OK, BAD), None).await.unwrap_err();
+    assert!(end.to_string().contains("expected selection"), "{end}");
+    assert_eq!(*bus.0.borrow(), Vec::<String>::new());
+}
+
+/// The code under test may catch these; the block must fail all the same.
+#[tokio::test]
+async fn a_caught_refusal_or_bad_answer_fails_the_block() {
+    for (answer, call, code) in [
+        (OK, "emit \"a\" b.c", "PROVIDE_UNFAKED"),
+        (OK, "port_exists(\"a\")", "PROVIDE_UNFAKED"),
+        ("nil", "send \"a\" b.c", "PROVIDE_REPLY"),
+        ("nil", "clip_get()", "PROVIDE_REPLY"),
+    ] {
+        let (got, msg) = refusal(&with_send(
+            answer,
+            &format!("try\n {call}\n catch $e\n end"),
+        ))
+        .await;
+        assert_eq!(got, code, "{call}: {msg}");
+        assert!(msg.ends_with("raises it as it ends"), "{call}: {msg}");
+    }
 }
 
 #[tokio::test]
