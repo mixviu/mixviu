@@ -248,6 +248,14 @@ fn one_enumeration_obeys_both_page_budgets_and_rejects_oversized_entry() {
     let encoded = serde_json::to_vec(&[second, last]).unwrap();
     assert_eq!(second.encoded_len().unwrap() + last.encoded_len().unwrap() + 1, encoded.len() - 2);
 
+    let two_entries = first.entries()[0].encoded_len().unwrap() + second.encoded_len().unwrap();
+    for (encoded_bytes, expected) in [(two_entries, 1), (two_entries + 1, 2)] {
+        let mut listing = session.list(&path(b"/video"), &step).unwrap();
+        let page = listing.next_page(PageBudget { entries: 200, encoded_bytes }, &step).unwrap();
+        assert_eq!(page.entries().len(), expected);
+        assert!(page.more());
+    }
+
     let mut listing = session.list(&path(b"/video"), &step).unwrap();
     assert!(matches!(
         listing.next_page(PageBudget { entries: 200, encoded_bytes: 1 }, &step),
@@ -513,6 +521,7 @@ fn blocked_wait_polls_cancellation_and_deadline_after_send() {
     let source = path(b"/video/\xff");
     let target = path(b"/video/target");
     polls.store(0, Ordering::Relaxed);
+    let cancelled = Step { deadline: Instant::now() + Duration::from_secs(1), ..cancelled };
     assert_eq!(
         session.rename(&source, &target, RenameMode::NoClobber, &cancelled),
         Ok(RenameOutcome::Unknown)

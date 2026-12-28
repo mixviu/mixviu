@@ -4,8 +4,8 @@
 /// The native result excludes service-only codes.
 ///
 /// ```compile_fail
-/// use remote::{ErrorCode, RenameOutcome, Result};
-/// fn rename() -> Result<RenameOutcome> { Err(ErrorCode::PublicationUncertain) }
+/// use remote::{ProviderError, RenameOutcome, Result};
+/// fn rename() -> Result<RenameOutcome> { Err(ProviderError::PublicationUncertain) }
 /// ```
 pub type Result<T> = std::result::Result<T, ProviderError>;
 

@@ -42,7 +42,8 @@ impl Secret {
     }
 }
 
-/// Native password store access. Implementations fetch without caching.
+/// Native password store access. Implementations fetch without caching
+/// and bound store I/O using [`Step::network_wait`].
 pub trait CredentialSource: Send + Sync {
     fn password(&self, credential: &CredentialHandle, step: &Step<'_>) -> Result<Secret>;
 }

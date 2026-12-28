@@ -189,10 +189,11 @@ impl Step<'_> {
     /// Check the step and bound one network wait by 50 ms and the deadline.
     pub fn network_wait(&self) -> Result<Duration> {
         self.check()?;
-        Ok(self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .min(Self::MAX_NETWORK_WAIT))
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ProviderError::Timeout);
+        }
+        Ok(remaining.min(Self::MAX_NETWORK_WAIT))
     }
 }
 
@@ -406,7 +407,8 @@ pub trait Session: Send {
     fn list(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Box<dyn Listing>>;
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata>;
     /// Success confirms creation. On error the directory may exist. Stat
-    /// the exact path to establish its current state before any retry.
+    /// the exact path before any retry to establish its current state.
+    /// A later stat cannot establish who created it.
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<()>;
     /// `Err` means the rename request was never sent. Once it may have been
     /// sent, a lost or unclear reply, including cancellation and deadline
