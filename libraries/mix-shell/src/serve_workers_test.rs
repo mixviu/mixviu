@@ -78,7 +78,14 @@ on worker.progress
   append_file("progress", $generation .. ":" .. $event.args.data.mode .. ":" .. $event.args.data.tick .. chr(10))
 end
 on worker.terminal async
-  sleep(0.02)
+  if $event.args.data.mode == "fence" then
+    append_file("terminal-sleep", $generation .. chr(10))
+    while not is_file("release-terminal")
+      sleep(0.02)
+    end
+  else
+    sleep(0.02)
+  end
   append_file("terminal", $generation .. ":" .. $event.args.data.mode .. chr(10))
 end
 on lifecycle.commit
@@ -310,6 +317,65 @@ sleep(0.5)
         fixture.read("terminal"),
         "boot:transfer\nreloaded:publication\n"
     );
+}
+
+#[tokio::test]
+async fn requests_during_terminal_sleep_on_stop_time_out() {
+    for signal in [libc::SIGTERM, libc::SIGQUIT] {
+        let mut fixture = Fixture::start().await;
+        fixture.worker("fence").await;
+        let before = fixture.read("pings");
+        let stop = fixture.signal(signal);
+        fixture.until("terminal-sleep", "boot").await;
+        let reply = tokio::time::timeout(
+            Duration::from_millis(100),
+            fixture.connection.client().call(SERVICE, "proof.ping", json!({})),
+        )
+        .await;
+        assert!(reply.is_err(), "queued request got a reply: {reply:?}");
+        std::fs::write(fixture.path("release-terminal"), "").unwrap();
+        fixture.exited(stop, START_LIMIT).await;
+        assert_eq!(fixture.read("pings"), before);
+        assert_eq!(fixture.read("terminal"), "boot:fence\n");
+        let error = fixture.call("proof.ping", json!({})).await.unwrap_err();
+        assert!(error.contains("not found"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn reload_answers_requests_queued_during_prep_and_terminal_sleep() {
+    let mut fixture = Fixture::start().await;
+    fixture.worker("fence").await;
+    let candidate = format!(
+        "{SOURCE}\nappend_file(\"trace\", \"preparing\" .. chr(10))\nsleep(0.25)\n"
+    );
+    std::fs::write(fixture.path("service.mix"), candidate).unwrap();
+    let before = fixture.read("pings");
+    fixture.call("RELOAD", json!({})).await.unwrap();
+    fixture.until("trace", "preparing").await;
+    let during_terminal = async {
+        fixture.until("terminal-sleep", "boot").await;
+        let request = fixture.call("proof.ping", json!({}));
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut request)
+                .await
+                .is_err()
+        );
+        std::fs::write(fixture.path("release-terminal"), "").unwrap();
+        request.await
+    };
+    let (preparing, draining) = tokio::join!(
+        fixture.call("proof.ping", json!({})),
+        during_terminal,
+    );
+    for reply in [preparing, draining] {
+        assert_eq!(reply.unwrap(), json!({"generation": "reloaded"}));
+    }
+    assert_eq!(fixture.read("pings"), before + "reloaded\nreloaded\n");
+    assert_eq!(fixture.read("terminal"), "boot:fence\n");
+    let stop = fixture.signal(libc::SIGTERM);
+    fixture.exited(stop, CALL_LIMIT).await;
 }
 
 #[tokio::test]

@@ -685,19 +685,16 @@ bad edit can do is a logged revert. Things to know:
   when the live generation loaded. `lifecycle.uptime_s`/`started_at` keep
   reporting the PROCESS, so a reloaded citizen is not mistaken for a
   crash+restart.
-- **The not-yet-committed generation serves live traffic during its init.**
-  A top-level `sleep()` dispatches events, so a new init body that runs
-  before it commits (or before it fails) can already answer requests — a
-  revert un-registers its handlers and cancels its async tasks, but it
-  cannot un-answer a request the rejected code already replied to, nor undo
-  its substrate side effects (props writes, `subscribe`, file writes,
-  spawned externals). "Resumes with state intact" is a guarantee about the
-  evaluator, not the substrate: keep a reloadable citizen's init idempotent,
-  and do irreversible work in a handler, not at top level.
-- The `rc:0` reply races the swap by design: a follow-up sent immediately
-  queues at the broker and is answered by whichever evaluator holds the
-  pump. To observe which generation went live, poll `lifecycle.generation`
-  (above) — not `HELP`/`INFO`, which cannot tell a swap from a revert.
+- **Incoming Bus events wait through candidate preparation and retirement.**
+  A candidate's top-level `sleep()` can still dispatch native events. Keep
+  its initialisation passive and put work that depends on a Bus handler or
+  subscription delivery in `on lifecycle.commit` or a later handler.
+  Outbound calls can still receive their correlated replies.
+- The `rc:0` acknowledges preparation. Follow-up requests stay on the
+  shared connection, subject to its queue limits and the caller's timeout.
+  The new evaluator admits them after a committed swap. If preparation
+  fails, the resumed evaluator admits them instead. Poll
+  `lifecycle.generation` to observe a committed swap.
 - Topic subscriptions made by the old top-level persist on the shared
   connection; a re-subscribing new top-level may duplicate delivery
   (v1 limitation — avoid reloading citizens that `subscribe`, or make
@@ -712,9 +709,9 @@ a handover: the old generation's children must be retired BEFORE the new
 generation starts its own, and a failed candidate must leave them running.
 The runtime provides three pieces, and a loader adopts them together:
 
-- **`is_reload_candidate()`** is true only while the replacement's top-level
-  executes (false at initial boot, in plain scripts, and in every committed
-  generation). The candidate must prepare passive state — read and
+- **`is_reload_candidate()`** is true during preparation and until the
+  replacement takes over. It is false at initial boot, in plain scripts and
+  in committed generations. The candidate must prepare passive state — read and
   validate, no starts, no spawns, no stopping old behaviour, no persisted
   writes. A raise reverts to the old evaluator, its state and children
   intact.
@@ -754,7 +751,7 @@ proper daemon across broker churn:
 - **Connection events.** `on bus.disconnected` reports loss of the last delivered `bus.connected` generation through `$event.args.generation`, without polling. It is delivered once, before any newer `bus.connected`, even when a drop and reconnect coalesce. Connections never delivered as connected produce no disconnect; clean shutdown and `QUIT` produce none. See [native events](#native-events-and-generation-lifetime) for an example.
 - **No outbound queue while disconnected.** An outbound `send` while disconnected fails fast with a typed transport error — an outage is surfaced to the caller, never absorbed behind a buffer.
 - **Initial-connect budget is fatal.** If the *first* connect+register budget is exhausted (no reachable broker at start), `--serve` exits non-zero so a misconfigured citizen fails fast under systemd rather than spinning silently.
-- **Graceful shutdown.** `SIGTERM` (the systemd stop signal), `SIGQUIT`, Ctrl-C, the Ch02 `QUIT` universal, and the self-initiated `quit()` builtin all converge on one path. Admission closes and the runtime drains native workers before deregistering the service and giving in-flight Bus handlers their existing grace. The deregistration budget bounds exit even if the broker stalls. `QUIT` replies before starting this sequence.
+- **Graceful shutdown.** `SIGTERM` (the systemd stop signal), `SIGQUIT`, Ctrl-C, the Ch02 `QUIT` universal, and the self-initiated `quit()` builtin all converge on one path. Admission closes and the runtime drains native workers before deregistering the service and giving in-flight Bus handlers their existing grace. Requests routed to the process after admission closes remain unanswered and reach the caller's timeout. Once deregistered, new requests receive `SERVICE_NOT_FOUND`. `QUIT` replies before starting this sequence.
 
 ```mix
 send statecache QUIT       -- replies rc:0, then the citizen deregisters and exits 0
@@ -762,7 +759,7 @@ send statecache QUIT       -- replies rc:0, then the citizen deregisters and exi
 
 ### Native workers
 
-A native extension in a service can obtain the evaluator's
+A native extension in the `mixd` service runtime can obtain the evaluator's
 `worker_registrar()` and reserve a worker before launching native work.
 Each generation has up to 128 workers, including terminal records still
 being delivered. Each sender reserves two slots. New progress replaces
@@ -776,10 +773,14 @@ Mix handles `worker.progress` and `worker.terminal` locally. Both receive
 native payload). The sender exposes sticky cancellation by polling or
 awaiting it. On stop or a committed reload, the retiring evaluator stops
 admitting Bus requests and new workers, cancels each worker and dispatches
-native events for up to 5 seconds. It proceeds as soon as all terminal
-handlers complete. Workers still active at the deadline lose their route
-to Mix. A reload candidate may start workers from `on lifecycle.commit`
-after the old generation retires.
+native events for up to 5 seconds, with queued terminal records ahead of
+progress. It proceeds as soon as all terminal handlers complete. Workers
+still active at the deadline lose their route to Mix. The 5-second bound
+depends on handlers yielding to the runtime. A handler that never yields
+holds a reload. On SIGTERM or SIGQUIT, the process backstop still forces
+shutdown, starting after 20 seconds by default or the configured
+`MIX_SIGTERM_BACKSTOP_SECS`. A reload candidate may start workers from
+`on lifecycle.commit` after the old generation retires.
 
 Logs go to **journald** under systemd. When `mix --serve` runs **interactively**
 (stderr is a terminal) they also go straight to that terminal, so a foreground

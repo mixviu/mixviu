@@ -215,16 +215,27 @@ impl Workers {
                 if until_empty && pending.slots.is_empty() {
                     return None;
                 }
-                let id = pending
+                let stopping = pending.stopping;
+                let mut ready = pending
                     .slots
                     .range((Excluded(pending.last), Unbounded))
                     .chain(pending.slots.range(..=pending.last))
-                    .find(|(_, slot)| slot.progress.is_some() || slot.terminal.is_some())
-                    .map(|(&id, _)| id);
+                    .filter(|(_, slot)| slot.progress.is_some() || slot.terminal.is_some());
+                // A queued terminal can finish the drain. Give it the
+                // remaining time before dispatching any progress handlers.
+                let chosen = if stopping {
+                    ready.min_by_key(|(_, slot)| slot.terminal.is_none())
+                } else {
+                    ready.next()
+                };
+                let id = chosen.map(|(&id, _)| id);
                 if let Some(id) = id {
                     pending.last = id;
                     let slot = pending.slots.get_mut(&id).unwrap();
-                    let (command, data, terminal) = match slot.progress.take() {
+                    let progress = slot.progress.take();
+                    let (command, data, terminal) = match progress
+                        .filter(|_| !stopping || slot.terminal.is_none())
+                    {
                         Some(data) => (PROGRESS, data, None),
                         None => (
                             TERMINAL,
@@ -288,6 +299,10 @@ mod tests {
     struct Service;
 
     impl ServeRuntime for Service {
+        fn supports_native_workers(&self) -> bool {
+            true
+        }
+
         fn handle_reserved(
             &self,
             _: &str,
@@ -298,6 +313,29 @@ mod tests {
         ) -> Option<ReservedOutcome> {
             None
         }
+    }
+
+    #[test]
+    fn runtime_without_opt_in_has_no_worker_registrar() {
+        // An implementation with the default capability can be linked
+        // into a build where Cargo has unified the native-workers feature.
+        struct Local;
+        impl ServeRuntime for Local {
+            fn handle_reserved(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+                _: &[(&str, Option<&str>)],
+                _: bool,
+            ) -> Option<ReservedOutcome> {
+                None
+            }
+        }
+
+        let mut eval = Evaluator::new();
+        eval.set_serve_runtime(Rc::new(Local));
+        assert!(eval.worker_registrar().is_none());
     }
 
     #[tokio::test]
@@ -334,6 +372,24 @@ end
                 ));
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn retirement_dispatches_ready_terminal_before_progress() {
+        let workers = Arc::new(Workers::default());
+        let registrar = WorkerRegistrar(Arc::downgrade(&workers));
+        let worker = registrar.register().unwrap();
+        let finishing = registrar.register().unwrap();
+        assert!(worker.progress(json!(1)));
+        assert!(finishing.progress(json!(2)));
+        assert!(finishing.finish(json!({"done": true})));
+
+        workers.cancel();
+        let (event, delivery) = workers.next(true).await.unwrap();
+        assert_eq!(event.command, TERMINAL);
+        drop(delivery);
+        let (event, _) = workers.next(true).await.unwrap();
+        assert_eq!(event.command, PROGRESS);
     }
 
     #[tokio::test]

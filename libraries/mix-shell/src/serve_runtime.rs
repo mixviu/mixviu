@@ -509,6 +509,10 @@ impl PropTree for MixServeRuntime {
 }
 
 impl ServeRuntime for MixServeRuntime {
+    fn supports_native_workers(&self) -> bool {
+        cfg!(feature = "service-builtins")
+    }
+
     fn publish_commands<'a>(
         &'a self,
         handlers: &'a [(String, Option<mix::ast::HandlerKind>)],
