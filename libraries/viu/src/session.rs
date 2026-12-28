@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only desktop profile follower on one owned Mix worker, sharing the
-//! application's native Bus identity. Hints coalesce; idle has no timer.
+//! application's native Bus identity. Scoped subscriptions preserve event order.
 use crate::bundle::SettingsSelection;
 use crate::runtime::{BackendFactory, Program, Runtime, Wake};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ pub struct Session {
     pending: Option<u64>,
     causes: BTreeSet<&'static str>,
     hints: BTreeMap<String, Value>,
+    notices: Vec<Value>,
     selector: SettingsSelection,
     retry: Option<Instant>,
     pub snapshot: Value,
@@ -45,6 +46,7 @@ fn shared_selection(app: &str) -> SettingsSelection {
         prefixes.extend([format!("apps.{app}"), format!("keymaps.{app}")]);
     }
     SettingsSelection {
+        scoped: false,
         keys: Vec::new(),
         prefixes,
         registry_error: None,
@@ -71,10 +73,24 @@ impl Session {
         wake: Wake,
         backend: BackendFactory,
     ) -> Result<Self, String> {
+        let runtime = if declared.scoped {
+            let scoped = include_str!("../../settings/mix/scoped.mix").replace(
+                "require(\"default-profile.mix\")",
+                &json!(settings::session::DEFAULT_PROFILE).to_string(),
+            );
+            include_str!("../mix/session-scoped.mix")
+                .replace(
+                    "$scoped=require(\"../../settings/mix/scoped.mix\")",
+                    &scoped,
+                )
+                .replace("$scoped.", "")
+        } else {
+            include_str!("../mix/session-runtime.mix").into()
+        };
         let source = format!(
             "{}\n{}",
             include_str!("../mix/session.mix"),
-            include_str!("../mix/session-runtime.mix")
+            runtime
                 .replace("$session=require(\"session.mix\")", "")
                 .replace("$session.session_", "session_")
         );
@@ -123,7 +139,12 @@ impl Session {
                 citizen: app.into(),
             })
             .map_err(|e| format!("{e:?}"))?;
-        let shared = shared_selection(app);
+        let mut shared = shared_selection(app);
+        if declared.scoped {
+            // Keep import markers explicit, including a never-seen (null) marker.
+            shared.prefixes.retain(|prefix| prefix != "state");
+            shared.prefixes.push("state.appearance".into());
+        }
         let mut declared = declared.clone();
         declared.keys.retain(|key| !shared.covers(key));
         declared.prefixes.retain(|prefix| !shared.covers(prefix));
@@ -151,6 +172,7 @@ impl Session {
             pending: Some(pending),
             causes: BTreeSet::new(),
             hints: BTreeMap::new(),
+            notices: Vec::new(),
             selector,
             retry: None,
             snapshot: json!({}),
@@ -158,7 +180,37 @@ impl Session {
             retain_appearance_on_loss: false,
         })
     }
+    pub(crate) fn notice(&mut self, notice: &crate::native_bus::Notice) {
+        let topic = notice.command.as_str();
+        if !self.selector.scoped {
+            self.hint(topic, &notice.args);
+            return;
+        }
+        if matches!(topic, "bus.connected" | "bus.disconnected") {
+            self.notices.clear();
+        } else if !matches!(topic, "bus.overflow" | "noded.props.changed")
+            && !topic.starts_with(settings::topics::DELTA_TOPIC_PREFIX)
+        {
+            return;
+        }
+        // Buffer while the Mix worker is reading. A single repair covers
+        // overflow, but keep the connection edge that establishes the scope.
+        if self.notices.len() >= 64 {
+            self.notices
+                .retain(|n| n["command"] == "bus.connected" || n["command"] == "bus.disconnected");
+            self.notices.push(json!({"command":"bus.overflow"}));
+        }
+        self.notices.push(json!({
+            "command":topic,"args":notice.args,"headers":notice.headers
+        }));
+    }
     pub fn hint(&mut self, topic: &str, body: &Value) {
+        if self.selector.scoped {
+            if topic == "theme.changed" {
+                self.causes.insert("theme");
+            }
+            return;
+        }
         if let Some(prefix) = topic.strip_prefix("settingsd.desktop.keys.default.") {
             if self.selector.overlaps(prefix) {
                 self.hints.insert(
@@ -222,13 +274,16 @@ impl Session {
             self.retry = None;
             self.causes.insert("retry");
         }
-        if self.pending.is_none() && (!self.causes.is_empty() || !self.hints.is_empty()) {
-            let args = json!({"causes":self.causes,"hints":self.hints});
+        if self.pending.is_none()
+            && (!self.causes.is_empty() || !self.hints.is_empty() || !self.notices.is_empty())
+        {
+            let args = json!({"causes":self.causes,"hints":self.hints,"notices":self.notices});
             match self.worker.event("session.read".into(), args) {
                 Ok(seq) => {
                     self.pending = Some(seq);
                     self.causes.clear();
                     self.hints.clear();
+                    self.notices.clear();
                 }
                 Err(error) => self.error = format!("{error:?}"),
             }
@@ -280,6 +335,8 @@ mod tests {
                 assert_eq!((target, command), ("settingsd", "settings.get"));
                 let payload = crate::runtime::to_json(body)?;
                 let request = payload.get("body").unwrap_or(&payload);
+                let decoded = request.as_str().map(|s| serde_json::from_str(s).unwrap());
+                let request = decoded.as_ref().unwrap_or(request);
                 let attempt = {
                     let mut requests = self.requests.lock().unwrap();
                     requests.push(request.clone());
@@ -326,7 +383,7 @@ mod tests {
                 Ok((
                     0,
                     crate::runtime::from_json(json!({
-                        "binding":request["binding"],"incarnation":"test","revision":"9007199254740993","values":values
+                        "status":"current","binding":request["binding"],"incarnation":"test","revision":"9007199254740993","values":values
                     }))?,
                 ))
             })
@@ -423,9 +480,18 @@ mod tests {
                 }
                 assert!(session.deadline().is_none());
             };
-            session.hint("bus.connected", &json!({"service":app}));
+            session.notice(&crate::native_bus::Notice {
+                command: "bus.connected".into(),
+                args: json!({"service":app}),
+                headers: BTreeMap::new(),
+            });
             settle(&mut session);
             let snapshot = &session.snapshot["state"]["values"];
+            if declared.scoped && legacy {
+                assert!(snapshot.is_null());
+                assert_eq!(requests.lock().unwrap().len(), 1);
+                continue;
+            }
             if legacy {
                 assert!(snapshot.get(key).is_none());
                 assert!(requests.lock().unwrap()[1].get("prefixes").is_none());
@@ -455,6 +521,25 @@ mod tests {
             );
             let count = requests.lock().unwrap().len();
             assert_eq!(count, if legacy || refused.is_some() { 2 } else { 1 });
+            if declared.scoped {
+                let binding = &session.snapshot["state"]["binding"];
+                let topic = settings::topics::delta_topic(binding["profile"].as_str().unwrap());
+                session.notice(&crate::native_bus::Notice {
+                    command: topic.clone(),
+                    headers: BTreeMap::from([
+                        ("topic".into(), topic),
+                        ("broker_service".into(), "settingsd".into()),
+                    ]),
+                    args: json!({"schema":1,"binding":binding,"incarnation":"test",
+                        "prev":"9007199254740993","revision":"9007199254740994",
+                        "changed":{"ced.editor.light":false,"appearance.mode":"dark"}}),
+                });
+                settle(&mut session);
+                assert_eq!(session.snapshot["state"]["values"][key], false);
+                assert_eq!(session.snapshot["appearance"]["mode"], "dark");
+                assert_eq!(requests.lock().unwrap().len(), 1);
+                continue;
+            }
             session.hint(
                 "settingsd.desktop.keys.default.appearance",
                 &json!({"incarnation":"test","changed_at":"9007199254740993"}),
