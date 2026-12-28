@@ -754,11 +754,32 @@ proper daemon across broker churn:
 - **Connection events.** `on bus.disconnected` reports loss of the last delivered `bus.connected` generation through `$event.args.generation`, without polling. It is delivered once, before any newer `bus.connected`, even when a drop and reconnect coalesce. Connections never delivered as connected produce no disconnect; clean shutdown and `QUIT` produce none. See [native events](#native-events-and-generation-lifetime) for an example.
 - **No outbound queue while disconnected.** An outbound `send` while disconnected fails fast with a typed transport error — an outage is surfaced to the caller, never absorbed behind a buffer.
 - **Initial-connect budget is fatal.** If the *first* connect+register budget is exhausted (no reachable broker at start), `--serve` exits non-zero so a misconfigured citizen fails fast under systemd rather than spinning silently.
-- **Graceful shutdown.** `SIGTERM` (the systemd stop signal), Ctrl-C, the Ch02 `QUIT` universal, and the self-initiated `quit()` builtin all converge on **one** path: stop accepting new requests, let in-flight handlers a bounded grace to finish, **deregister** the service name (bounded so a wedged broker can't hang exit), then exit `0`. If the grace is exceeded or deregister fails, the process exits non-zero so systemd records an unclean stop and the broker registry doesn't retain a dead name. `QUIT` is **not** a no-op — it drives this exact sequence.
+- **Graceful shutdown.** `SIGTERM` (the systemd stop signal), `SIGQUIT`, Ctrl-C, the Ch02 `QUIT` universal, and the self-initiated `quit()` builtin all converge on one path. Admission closes and the runtime drains native workers before deregistering the service and giving in-flight Bus handlers their existing grace. The deregistration budget bounds exit even if the broker stalls. `QUIT` replies before starting this sequence.
 
 ```mix
 send statecache QUIT       -- replies rc:0, then the citizen deregisters and exits 0
 ```
+
+### Native workers
+
+A native extension in a service can obtain the evaluator's
+`worker_registrar()` and reserve a worker before launching native work.
+Each generation has up to 128 workers, including terminal records still
+being delivered. Each sender reserves two slots. New progress replaces
+unread progress, and completion has its own slot even when progress is
+full. Sending never waits for Mix to make space. A worker that drops its
+sender before calling `finish` delivers a terminal with
+`data.code = "WORKER_ABANDONED"`.
+
+Mix handles `worker.progress` and `worker.terminal` locally. Both receive
+`$event.args.worker` (the handle as a string) and `$event.args.data` (the
+native payload). The sender exposes sticky cancellation by polling or
+awaiting it. On stop or a committed reload, the retiring evaluator stops
+admitting Bus requests and new workers, cancels each worker and dispatches
+native events for up to 5 seconds. It proceeds as soon as all terminal
+handlers complete. Workers still active at the deadline lose their route
+to Mix. A reload candidate may start workers from `on lifecycle.commit`
+after the old generation retires.
 
 Logs go to **journald** under systemd. When `mix --serve` runs **interactively**
 (stderr is a terminal) they also go straight to that terminal, so a foreground
@@ -805,6 +826,10 @@ The `mix` binary never `setuid`s itself — identity is assigned by systemd via
 resource limits are unit-file concerns; the serve runtime provides only the
 in-process behaviour systemd can't (registration, reconnect, handler isolation,
 graceful deregister).
+
+A unit hosting native workers must set `TimeoutStopSec` longer than
+5 seconds. Allow additional time for the existing deregistration,
+in-flight handler and child cleanup budgets.
 
 ---
 

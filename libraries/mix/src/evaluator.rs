@@ -6363,7 +6363,80 @@ impl Evaluator {
     /// pre-dispatch — author `on` handlers naming those commands are
     /// shadowed by design (DECIDED §7-Q4: runtime wins).
     pub fn set_serve_runtime(&mut self, runtime: Rc<dyn ServeRuntime>) {
-        self.globals.borrow_mut().serve_runtime = Some(runtime);
+        let mut globals = self.globals.borrow_mut();
+        globals.serve_runtime = Some(runtime);
+        #[cfg(feature = "native-workers")]
+        globals.native_events.workers.get_or_insert_with(Default::default);
+    }
+
+    /// Registration is available only to the native host of a Mix service.
+    #[cfg(feature = "native-workers")]
+    pub fn worker_registrar(&self) -> Option<crate::native_workers::WorkerRegistrar> {
+        self.globals
+            .borrow()
+            .native_events
+            .workers
+            .as_ref()
+            .map(|workers| crate::native_workers::WorkerRegistrar(Arc::downgrade(workers)))
+    }
+
+    /// Cancel the retiring generation's workers and keep dispatching local
+    /// native events. The caller has stopped the Bus pump before entering.
+    #[cfg(feature = "native-workers")]
+    pub async fn drain_native_workers(&mut self) {
+        let (workers, queue) = {
+            let globals = self.globals.borrow();
+            let Some(workers) = globals.native_events.workers.clone() else {
+                return;
+            };
+            (workers, globals.native_events.queue.clone())
+        };
+        workers.cancel();
+        if workers.is_live() {
+            // A process shutdown signal may have interrupted the old pump.
+            // Terminal handlers need to run against a usable evaluator.
+            self.globals.borrow().interrupted.store(false, Ordering::Relaxed);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            let drain = async {
+                while tokio::time::Instant::now() < deadline {
+                    tokio::select! {
+                        biased;
+                        record = workers.next() => {
+                            let Some((event, terminal)) = record else { break };
+                            self.dispatch_worker_event(event, terminal).await?;
+                        }
+                        event = queue.next(None) => self.dispatch_event(event?).await?,
+                    }
+                }
+                Ok::<_, MixError>(())
+            };
+            if let Ok(Err(error)) = tokio::time::timeout_at(deadline, drain).await {
+                tracing::warn!(%error, "native worker drain failed");
+            }
+        }
+        workers.retire();
+    }
+
+    #[cfg(feature = "native-workers")]
+    async fn dispatch_worker_event(
+        &mut self,
+        event: IncomingEvent,
+        terminal: Option<crate::native_workers::TerminalDelivery>,
+    ) -> MixResult<()> {
+        if let Some(terminal) = terminal {
+            // A shutdown select can drop the pump midway through a dispatch.
+            // Keep a terminal delivery alive independently until it finishes
+            // or the generation's drain deadline aborts it.
+            let mut invocation = self.for_invocation();
+            terminal.start(async move {
+                if let Err(error) = invocation.dispatch_event_inner(event, true).await {
+                    tracing::warn!(%error, "native worker terminal dispatch failed");
+                }
+            });
+            Ok(())
+        } else {
+            self.dispatch_event_inner(event, false).await
+        }
     }
 
     /// Stop HTTP waits before draining a terminating citizen. Does not affect
@@ -6387,7 +6460,12 @@ impl Evaluator {
     /// exactly during candidate preparation, and false for the initial boot,
     /// plain scripts and every committed generation.
     pub fn set_reload_candidate(&mut self, candidate: bool) {
-        self.globals.borrow_mut().reload_candidate = candidate;
+        let mut globals = self.globals.borrow_mut();
+        globals.reload_candidate = candidate;
+        #[cfg(feature = "native-workers")]
+        if let Some(workers) = &globals.native_events.workers {
+            workers.set_candidate(candidate);
+        }
     }
 
     /// Queue the one post-swap `lifecycle.commit` event for this generation.
@@ -6954,6 +7032,21 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
+        #[cfg(feature = "native-workers")]
+        if crate::native_workers::is_worker_event(&event.command)
+            && self.globals.borrow().serve_runtime.is_some()
+        {
+            self.refuse_unknown_command(&event).await;
+            return Ok(());
+        }
+        self.dispatch_event_inner(event, false).await
+    }
+
+    async fn dispatch_event_inner(
+        &mut self,
+        event: IncomingEvent,
+        inline_class_c: bool,
+    ) -> MixResult<()> {
         // Snapshot the handler chain for this command. An empty (or
         // missing) entry list is the fast no-handler path: drop the
         // message on the floor without taking any scheduler permit and
@@ -7117,6 +7210,14 @@ impl Evaluator {
                     let g = self.globals.borrow();
                     (g.task_registry.clone(), g.scheduler.clone())
                 };
+                if inline_class_c {
+                    // The native terminal delivery already runs in a tracked
+                    // task. Hold the worker slot until its async chain ends.
+                    task_eval
+                        .run_handlers_for(event, entries, handle, registration, Some(scheduler))
+                        .await;
+                    return Ok(());
+                }
 
                 // Reserve the task id BEFORE the spawn so the closure
                 // can bake it in (for self-removal on normal
@@ -7179,6 +7280,14 @@ impl Evaluator {
                     .handlers
                     .iter()
                     .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
+                    .filter(|(name, _)| {
+                        #[cfg(feature = "native-workers")]
+                        if crate::native_workers::is_worker_event(name) {
+                            return false;
+                        }
+                        let _ = name;
+                        true
+                    })
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
                         // declares it a query.
@@ -7274,6 +7383,8 @@ impl Evaluator {
                 self.globals.borrow().bus_handler.clone()
             };
             let native = self.globals.borrow().native_events.queue.clone();
+            #[cfg(feature = "native-workers")]
+            let workers = self.globals.borrow().native_events.workers.clone();
             let has_native_sources = self.globals.borrow_mut().native_events.has_sources();
             if bus_handler.is_none() && !has_native_sources {
                 break "no_handler";
@@ -7292,6 +7403,21 @@ impl Evaluator {
             let event = tokio::select! {
                 _ = quit_notify.notified() => continue,
                 ev = native.next(None) => Some(ev?),
+                record = async {
+                    #[cfg(feature = "native-workers")]
+                    if let Some(workers) = &workers {
+                        return workers.next().await;
+                    }
+                    std::future::pending().await
+                } => {
+                    #[cfg(feature = "native-workers")]
+                    if let Some((event, terminal)) = record {
+                        self.dispatch_worker_event(event, terminal).await?;
+                    }
+                    #[cfg(not(feature = "native-workers"))]
+                    let () = record;
+                    continue;
+                }
                 ev = async {
                     match &bus_handler {
                         Some(handler) => handler.next_incoming().await,
@@ -14738,7 +14864,16 @@ impl Evaluator {
                                 // Any refactor that violates any of these three
                                 // properties silently breaks the select! — read
                                 // the comments, don't just rearrange the code.
-                                let handler = { self.globals.borrow().bus_handler.clone() };
+                                let handler = {
+                                    let globals = self.globals.borrow();
+                                    // A replacement prepares with the shared
+                                    // connection but cannot admit its requests.
+                                    if globals.reload_candidate {
+                                        None
+                                    } else {
+                                        globals.bus_handler.clone()
+                                    }
+                                };
                                 let native = self.globals.borrow().native_events.queue.clone();
                                 let families = {
                                     let g = self.globals.borrow();
