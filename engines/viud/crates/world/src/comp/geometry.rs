@@ -1010,8 +1010,8 @@ fn refresh_floating_titles(
     let mut deferred = std::collections::HashMap::new();
     let mut moves = Vec::new();
     for window in space.elements() {
-        let Some(id) =
-            SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
+        let Some(id) = SurfaceHandle::of_window(window)
+            .and_then(|handle| comp.registry.id_for_handle(&handle))
         else {
             continue;
         };
@@ -1035,6 +1035,8 @@ fn refresh_floating_titles(
         let previous = comp
             .deferred_titlebars
             .get(&id)
+            .filter(|(output, _)| *output == name)
+            .map(|(_, bounds)| bounds)
             .or_else(|| comp.usable.get(&name));
         let (Some(&old), Some(&new)) = (previous, usable.get(&name)) else {
             continue;
@@ -1053,7 +1055,7 @@ fn refresh_floating_titles(
         }
         if to != area.loc {
             if blocked(id) {
-                deferred.insert(id, old);
+                deferred.insert(id, (name, old));
             } else {
                 moves.push((window.clone(), to));
             }

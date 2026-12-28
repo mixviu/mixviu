@@ -330,7 +330,11 @@ fn docked_bar_lifts_a_floating_x11_title_without_resizing() {
     space.map_element(window.clone(), (300, 4), false);
     slot::set_expected_size(&window, (420, 560).into());
     geometry::refresh_usable(&mut host.comp, space, &[]);
-    host.comp.reserved.entry(host.output.name()).or_default().top = 40;
+    host.comp
+        .reserved
+        .entry(host.output.name())
+        .or_default()
+        .top = 40;
     geometry::refresh_usable(&mut host.comp, space, &[]);
     assert_eq!(
         slot::rect(space, &window),
