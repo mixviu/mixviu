@@ -43,6 +43,7 @@ acceptance.
 
 SFTP requires OpenSSH 8.7 or newer and trusts the person's OpenSSH config and processes running as the same user.
 OpenSSH handles `Match exec`, `Include`, `KnownHostsCommand` and `SendEnv` as it usually does, including for jump hosts.
+`SendEnv` can forward only `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL` and `XDG_RUNTIME_DIR` from the inherited service environment.
 
 Key-file profiles select one `IdentityFile`. Agent profiles use agent keys
 and refuse profiles that also load identity files. ProxyJump profiles must

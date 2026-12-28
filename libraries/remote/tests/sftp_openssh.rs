@@ -27,6 +27,14 @@ use remote::{
 use remote::{HostKeyIdentity, KnownHostsOptions, KnownHostsRef, TrustBinding};
 
 const ACCOUNT: &str = "fixture-sftp";
+const FIXTURE_ENV: [(&str, &str); 6] = [
+    ("HOME", "/home/user"),
+    ("USER", "fixture-user"),
+    ("LOGNAME", "fixture-login"),
+    ("PATH", "/usr/bin:/home/user/fixture-bin"),
+    ("SHELL", "/bin/sh"),
+    ("XDG_RUNTIME_DIR", "/home/user/fixture-runtime"),
+];
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
@@ -82,6 +90,8 @@ fn main() -> ExitCode {
     let exe = std::env::current_exe().unwrap();
     let status = Command::new("/usr/bin/bwrap")
         .env_clear()
+        .envs(FIXTURE_ENV)
+        .env("MIXD_FIXTURE_SERVICE_ONLY", "fixture-value")
         .args([
             "--unshare-user",
             "--uid",
@@ -130,6 +140,13 @@ fn main() -> ExitCode {
 }
 
 fn protocol_peer(mode: &str, args: &[OsString]) {
+    if mode == "none" {
+        for (key, value) in FIXTURE_ENV {
+            assert_eq!(std::env::var(key).as_deref(), Ok(value));
+        }
+        assert!(std::env::var_os("MIXD_FIXTURE_SERVICE_ONLY").is_none());
+        assert_eq!(std::env::var("LC_ALL").as_deref(), Ok("C"));
+    }
     if args.iter().any(|arg| arg == "-G") {
         println!(
             "hostname 127.0.0.1\nuser fixture-sftp\nport 22\nhostkeyalias none\nidentityfile /home/user/fixture-key"
@@ -1034,6 +1051,7 @@ fn remote_path(path: &Path) -> BytePath {
 }
 
 fn exercise(root: &Path) {
+    assert_eq!(std::env::var("MIXD_FIXTURE_SERVICE_ONLY").as_deref(), Ok("fixture-value"));
     assert_eq!(
         Command::new("/usr/bin/id")
             .arg("-un")

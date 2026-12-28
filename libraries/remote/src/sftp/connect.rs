@@ -29,6 +29,7 @@ const SOCKET: &str = "MIXD_SFTP_ASKPASS_SOCKET";
 const ASKPASS_MODE: &str = "MIXD_SFTP_ASKPASS";
 const MAX_CONFIG: usize = 64 * 1024;
 const MAX_PROMPT: usize = 2048;
+const INHERITED_ENV: &[&str] = &["HOME", "USER", "LOGNAME", "PATH", "SHELL", "XDG_RUNTIME_DIR"];
 const MANAGED: &[&str] = &[
     "-oControlPath=none",
     "-oControlMaster=no",
@@ -103,6 +104,11 @@ impl SftpProvider {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.ssh);
         command.env_clear().env("LC_ALL", "C");
+        for &key in INHERITED_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         if let Some(config) = &self.config {
             command.arg("-F").arg(config);
         }

@@ -29,6 +29,7 @@ struct Wire {
     consumed: usize,
     limits: Limits,
     atomic: bool,
+    retired: bool,
 }
 
 impl Wire {
@@ -45,6 +46,7 @@ impl Wire {
                 handles: 0,
             },
             atomic: false,
+            retired: false,
         }
     }
 
@@ -105,7 +107,11 @@ impl Wire {
     fn receive(&mut self, step: &Step<'_>) -> Result<(u64, Payload)> {
         let packet = self.packet(step)?;
         let (context, reply) = self.requests.receive(&packet)?;
-        Ok((context, Payload::from(reply)?))
+        if matches!(reply, Reply::Status(status) if !settled_status(status)) {
+            self.retired = true;
+        }
+        let reply = Payload::from(reply).inspect_err(|_| self.retired = true)?;
+        Ok((context, reply))
     }
 
     fn call(&mut self, request: Request<'_>, step: &Step<'_>) -> Result<Payload> {
@@ -125,6 +131,16 @@ impl Wire {
             Payload::Handle(handle) => Ok(handle),
             other => Err(reply_error(other.as_reply())),
         }
+    }
+
+    fn transfer<T>(
+        &mut self,
+        request: Request<'_>,
+        step: &Step<'_>,
+        operation: impl FnOnce(&mut Self, &[u8]) -> Result<T>,
+    ) -> Result<T> {
+        let handle = self.handle(request, step)?;
+        operation(self, &handle).inspect_err(|_| self.retired = true)
     }
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
@@ -215,13 +231,11 @@ fn reply_error(reply: Reply<'_>) -> ProviderError {
     }
 }
 
-fn needs_close(error: ProviderError) -> bool {
+fn settled_status(status: Status) -> bool {
     matches!(
-        error,
-        ProviderError::Cancelled
-            | ProviderError::Timeout
-            | ProviderError::Disconnected
-            | ProviderError::Protocol
+        status,
+        Status::Ok | Status::Eof | Status::NoSuchFile | Status::PermissionDenied
+            | Status::Failure | Status::Unsupported
     )
 }
 
@@ -229,6 +243,18 @@ enum Slot {
     Ready(Box<Wire>),
     Listing,
     Gone,
+}
+
+impl Slot {
+    fn restore(&mut self, wire: Box<Wire>) {
+        // prepare records the id before the first write and receive removes
+        // it only after the entire, matching reply is validated.
+        *self = if !wire.retired && wire.requests.pending.is_empty() && wire.consumed == wire.buffer.len() {
+            Self::Ready(wire)
+        } else {
+            Self::Gone
+        };
+    }
 }
 
 pub(super) struct SftpSession {
@@ -253,7 +279,11 @@ impl SftpSession {
                 error
             });
         }
-        Ok(Self {
+        Ok(Self::established(wire, identity))
+    }
+
+    fn established(wire: Wire, identity: SessionIdentity) -> Self {
+        Self {
             identity,
             capabilities: Capabilities {
                 read: wire.limits.read_size() != 0,
@@ -266,7 +296,7 @@ impl SftpSession {
             },
             leader: Arc::clone(&wire.process.leader),
             slot: Arc::new(Mutex::new(Slot::Ready(Box::new(wire)))),
-        })
+        }
     }
 
     fn take(&self, step: &Step<'_>) -> Result<Box<Wire>> {
@@ -288,9 +318,7 @@ impl SftpSession {
     fn run<T>(&self, step: &Step<'_>, operation: impl FnOnce(&mut Wire) -> Result<T>) -> Result<T> {
         let mut wire = self.take(step)?;
         let result = operation(&mut wire);
-        if !result.as_ref().is_err_and(|&error| needs_close(error)) {
-            *self.slot.lock().unwrap() = Slot::Ready(wire);
-        }
+        self.slot.lock().unwrap().restore(wire);
         result
     }
 
@@ -301,38 +329,17 @@ impl SftpSession {
         unknown: T,
         status_to_outcome: impl FnOnce(Status) -> Result<T>,
     ) -> Result<T> {
-        let mut wire = self.take(step)?;
-        step.check()?;
-        let packet = wire
-            .requests
-            .prepare(request, 0, wire.limits.packet_limit());
-        let packet = match packet {
-            Ok(packet) => packet,
-            Err(error) => {
-                *self.slot.lock().unwrap() = Slot::Ready(wire);
-                return Err(error);
+        self.run(step, |wire| {
+            step.check()?;
+            let packet = wire.requests.prepare(request, 0, wire.limits.packet_limit())?;
+            wire.compact();
+            let reply = wire.process.write(&packet, &mut wire.buffer, INBOX_LIMIT, step)
+                .and_then(|()| wire.receive(step));
+            match reply {
+                Ok((_, Payload::Status(status))) if settled_status(status) => status_to_outcome(status),
+                _ => Ok(unknown),
             }
-        };
-        wire.compact();
-        let reply = wire
-            .process
-            .write(&packet, &mut wire.buffer, INBOX_LIMIT, step)
-            .and_then(|()| wire.receive(step));
-        match reply {
-            Ok((_, Payload::Status(status)))
-                if !matches!(
-                    status,
-                    Status::Other(_)
-                        | Status::BadMessage
-                        | Status::NoConnection
-                        | Status::ConnectionLost
-                ) =>
-            {
-                *self.slot.lock().unwrap() = Slot::Ready(wire);
-                status_to_outcome(status)
-            }
-            _ => Ok(unknown),
-        }
+        })
     }
 }
 
@@ -369,9 +376,7 @@ impl Session for SftpSession {
                 }))
             }
             Err(error) => {
-                if !needs_close(error) {
-                    *self.slot.lock().unwrap() = Slot::Ready(wire);
-                }
+                self.slot.lock().unwrap().restore(wire);
                 Err(error)
             }
         }
@@ -446,9 +451,7 @@ impl Session for SftpSession {
         sink: &mut (dyn Write + Send),
         step: &Step<'_>,
     ) -> Result<ReadCompletion> {
-        let mut wire = self.take(step)?;
-        let mut opened = false;
-        let result = (|| {
+        self.run(step, |wire| {
             let meta = wire.stat(path, step)?;
             if meta.kind != Some(EntryType::File) {
                 return Err(ProviderError::Unsupported);
@@ -461,22 +464,15 @@ impl Session for SftpSession {
                 .size
                 .map(|size| size.checked_sub(offset).ok_or(ProviderError::Integrity))
                 .transpose()?;
-            let handle = wire.handle(Request::OpenRead(path.as_bytes()), step)?;
-            opened = true;
-            let bytes = download(&mut wire, &handle, offset, meta.size, sink, step)?;
-            wire.status(Request::Close(&handle), step)?;
-            if remaining.is_some_and(|size| size != bytes) {
-                return Err(ProviderError::Integrity);
-            }
-            Ok(ReadCompletion { bytes })
-        })();
-        if !result
-            .as_ref()
-            .is_err_and(|&error| opened || needs_close(error))
-        {
-            *self.slot.lock().unwrap() = Slot::Ready(wire);
-        }
-        result
+            wire.transfer(Request::OpenRead(path.as_bytes()), step, |wire, handle| {
+                let bytes = download(wire, handle, offset, meta.size, sink, step)?;
+                wire.status(Request::Close(handle), step)?;
+                if remaining.is_some_and(|size| size != bytes) {
+                    return Err(ProviderError::Integrity);
+                }
+                Ok(ReadCompletion { bytes })
+            })
+        })
     }
 
     fn write_temporary(
@@ -485,9 +481,7 @@ impl Session for SftpSession {
         source: &mut (dyn Read + Send),
         step: &Step<'_>,
     ) -> Result<WriteCompletion> {
-        let mut wire = self.take(step)?;
-        let mut opened = false;
-        let result = (|| {
+        self.run(step, |wire| {
             // v3 OPEN with EXCL reports an opaque failure for an existing file.
             // A positive LSTAT is useful evidence, while EXCL fences the race.
             match wire.stat(path, step) {
@@ -495,19 +489,12 @@ impl Session for SftpSession {
                 Err(ProviderError::NotFound) => (),
                 Err(error) => return Err(error),
             }
-            let handle = wire.handle(Request::OpenTemporary(path.as_bytes()), step)?;
-            opened = true;
-            let bytes = upload(&mut wire, &handle, source, step)?;
-            wire.status(Request::Close(&handle), step)?;
-            WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
-        })();
-        if !result
-            .as_ref()
-            .is_err_and(|&error| opened || needs_close(error))
-        {
-            *self.slot.lock().unwrap() = Slot::Ready(wire);
-        }
-        result
+            wire.transfer(Request::OpenTemporary(path.as_bytes()), step, |wire, handle| {
+                let bytes = upload(wire, handle, source, step)?;
+                wire.status(Request::Close(handle), step)?;
+                WriteCompletion::from_confirmed_stat(bytes, wire.stat(path, step)?)
+            })
+        })
     }
 
     fn close(self: Box<Self>, step: &Step<'_>) -> Result<()> {
@@ -546,7 +533,7 @@ impl Directory {
                         wire.status(Request::Close(&self.handle), step)?;
                         let mut slot = self.slot.lock().unwrap();
                         if matches!(*slot, Slot::Listing) {
-                            *slot = Slot::Ready(self.wire.take().unwrap());
+                            slot.restore(self.wire.take().unwrap());
                         } else {
                             self.wire.take();
                         }
@@ -754,7 +741,36 @@ fn upload(
 
 #[cfg(test)]
 mod tests {
-    use super::Window;
+    use super::*;
+    use crate::{AuthSelection, CredentialKind, Endpoint, SessionRole};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn io_with_an_outstanding_reply_disconnects_the_session() {
+        let step = Step {
+            deadline: Instant::now() + Duration::from_secs(3),
+            cancelled: &|| false,
+        };
+        let process = Process::spawn(&mut Command::new("/usr/bin/cat"), true).unwrap();
+        let mut session = SftpSession::established(Wire::new(process), SessionIdentity {
+            scheme: "sftp",
+            endpoint: Endpoint { host: "fixture.example.org".into(), port: 22, user: "fixture".into() },
+            role: SessionRole::Browse,
+            auth: AuthSelection { kind: CredentialKind::KeyFile, profile_ref: None },
+            credential: None,
+            trust: None,
+        });
+        // The request reaches the child pipe. Inject the I/O failure before
+        // reading any response, as a failed poll would do.
+        let first: Result<()> = session.run(&step, |wire| {
+            wire.send(Request::Lstat(b"/first"), 0, &step).unwrap();
+            Err(ProviderError::Io)
+        });
+        assert_eq!(first, Err(ProviderError::Io));
+        let second = BytePath::new(b"/second".to_vec()).unwrap();
+        assert_eq!(session.stat(&second, &step), Err(ProviderError::Disconnected));
+    }
 
     #[test]
     fn transfer_window_starts_at_128_then_grows_or_backs_off() {

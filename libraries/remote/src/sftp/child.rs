@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{ProviderError, Result, Step};
@@ -13,13 +13,19 @@ use crate::{ProviderError, Result, Step};
 const IO_BUFFER: usize = 8192;
 const MAX_DIAGNOSTIC: usize = 16 * 1024;
 const REAP: Duration = Duration::from_secs(1);
-static REAPER: OnceLock<Result<mpsc::Sender<Child>>> = OnceLock::new();
+static REAPER: Mutex<Option<mpsc::Sender<Child>>> = Mutex::new(None);
 
 fn start_reaper(
+    cache: &Mutex<Option<mpsc::Sender<Child>>>,
     start: impl FnOnce(mpsc::Receiver<Child>) -> io::Result<()>,
 ) -> Result<mpsc::Sender<Child>> {
+    let mut cache = cache.lock().unwrap();
+    if let Some(send) = &*cache {
+        return Ok(send.clone());
+    }
     let (send, recv) = mpsc::channel();
     start(recv).map_err(|_| ProviderError::Unavailable)?;
+    *cache = Some(send.clone());
     Ok(send)
 }
 
@@ -44,7 +50,7 @@ fn reap_children(receiver: mpsc::Receiver<Child>) {
 pub(super) struct Leader {
     child: Mutex<Option<Child>>,
     pid: libc::pid_t,
-    reaper: &'static mpsc::Sender<Child>,
+    reaper: mpsc::Sender<Child>,
 }
 
 impl Leader {
@@ -85,17 +91,12 @@ pub(super) struct Process {
 
 impl Process {
     pub(super) fn spawn(command: &mut Command, pipe_input: bool) -> Result<Self> {
-        let reaper = REAPER
-            .get_or_init(|| {
-                start_reaper(|recv| {
-                    std::thread::Builder::new()
-                        .name("sftp-reaper".into())
-                        .spawn(move || reap_children(recv))?;
-                    Ok(())
-                })
-            })
-            .as_ref()
-            .map_err(|error| *error)?;
+        let reaper = start_reaper(&REAPER, |recv| {
+            std::thread::Builder::new()
+                .name("sftp-reaper".into())
+                .spawn(move || reap_children(recv))?;
+            Ok(())
+        })?;
         command
             .stdin(if pipe_input {
                 Stdio::piped()
@@ -352,8 +353,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reaper_start_failure_is_typed_before_any_child_is_spawned() {
-        let reaper = start_reaper(|_| Err(io::Error::from(io::ErrorKind::WouldBlock)));
-        assert!(matches!(reaper, Err(ProviderError::Unavailable)));
+    fn reaper_start_retries_a_failure_and_caches_success() {
+        let cache = Mutex::new(None);
+        let failed = start_reaper(&cache, |_| Err(io::Error::from(io::ErrorKind::WouldBlock)));
+        assert!(matches!(failed, Err(ProviderError::Unavailable)));
+        let reaper = start_reaper(&cache, |recv| {
+            std::thread::Builder::new().spawn(move || reap_children(recv))?;
+            Ok(())
+        });
+        assert!(reaper.is_ok());
+        assert!(start_reaper(&cache, |_| panic!("the running reaper should be reused")).is_ok());
     }
 }
