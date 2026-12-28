@@ -8809,7 +8809,7 @@ impl Evaluator {
                             .scope
                             .get_value(base)
                             .map(|v| v.into_value())
-                            .or_else(|| std::env::var(base).ok().map(Value::String))
+                            .or_else(|| self.env_fallback(base))
                         {
                             Some(v) => Some(v),
                             None => match coalesce {
@@ -11315,7 +11315,7 @@ impl Evaluator {
                                 self.scope
                                     .get_value(head)
                                     .map(|v| v.into_value())
-                                    .or_else(|| std::env::var(head).ok().map(Value::String))
+                                    .or_else(|| self.env_fallback(head))
                             });
                             let mut val: Value = match resolved {
                                 Some(v) => v,
@@ -16793,6 +16793,17 @@ impl Evaluator {
             }),
             None => Ok(()),
         }
+    }
+
+    /// What `${NAME}` reads when the script has no such variable. A policy that
+    /// denies `Env` leaves the name unbound, so `${NAME ?? default}` still works
+    /// and nothing shows whether the process has it.
+    fn env_fallback(&self, name: &str) -> Option<Value> {
+        let policy = { self.globals.borrow().capability_policy.clone() };
+        if policy.is_some_and(|p| p.check_class(crate::builtins::CapabilityClass::Env).is_err()) {
+            return None;
+        }
+        std::env::var(name).ok().map(Value::String)
     }
 
     /// Like [`check_capability`](Self::check_capability) but gates a

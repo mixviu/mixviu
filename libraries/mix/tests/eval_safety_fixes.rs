@@ -334,6 +334,45 @@ async fn export_allowed_with_process_capability() {
 }
 
 // ---------------------------------------------------------------------------
+// `"${NAME}"` reads the environment for a name the script lacks, so a policy
+// that denies Env must stop it.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn interpolation_reads_the_environment_only_when_env_is_allowed() {
+    // PATH is set wherever cargo runs. The function body and the dotted path
+    // take the fast route, a default takes the other.
+    let allow = |classes: &[CapabilityClass]| {
+        let policy = Rc::new(CategoryAllowList::new(classes));
+        move |e: &mut Evaluator| e.set_capability_policy(policy)
+    };
+    let real = std::env::var("PATH").unwrap();
+    for src in [
+        "print(\"${PATH}\")",
+        "fn f() = \"${PATH}\"\nprint(f())",
+        "print(\"${PATH ?? \"none\"}\")",
+    ] {
+        let out = run(src, |_| ()).await.unwrap();
+        assert_eq!(out.trim_end(), real, "no policy: {src}");
+        let out = run(src, allow(&[CapabilityClass::Env])).await.unwrap();
+        assert_eq!(out.trim_end(), real, "Env allowed: {src}");
+        match run(src, allow(&[CapabilityClass::FsRead])).await {
+            Ok(out) => assert_eq!(out.trim_end(), "none", "{src}"),
+            // The same words as for a name that is nowhere.
+            Err(err) => assert!(err.contains("PATH") && err.contains("undefined"), "{err}"),
+        }
+    }
+    // The script's own variable is not the environment.
+    let out = run(
+        "$PATH = \"mine\"\nprint(\"${PATH}\")\nprint(\"${PATH ?? 1}\")",
+        allow(&[CapabilityClass::FsRead]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, "mine\nmine\n");
+}
+
+// ---------------------------------------------------------------------------
 // data_encode escapes ALL control characters as \u{XXXX} and the
 // strict-data round-trip still holds.
 // ---------------------------------------------------------------------------

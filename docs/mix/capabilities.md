@@ -148,6 +148,8 @@ fn check_class(&self, class: CapabilityClass) -> Result<(), String> {
 }
 ```
 
+`"${NAME}"` falls back to the process environment when the script has no variable of that name. Under a policy that denies `Env` it does not: the name is simply unbound, so `"${NAME}"` raises the usual undefined-variable error and `"${NAME ?? \"x\"}"` gives the default. A leading `~` still expands to the home directory.
+
 `include` and `source` (which read a file off disk) are likewise gated as `FsRead` at the evaluator, not left ungated. The bare `send`/`emit` broker forms are gated `Bus` at their exec sites, and so are the **implicit sends an `address "target" … end` block's body lines desugar to** — a third dispatch site, not a path through `send` — and the **six evaluator-reserved Bus builtins** (`port_exists`, `bus_reconnect`, `noded_register`, `subscribe`, `unsubscribe`, `reply`), which sit outside the BUILTINS table and so failed class resolution open to `Pure` (all since 0.89.0 — before that all of these bypassed the policy entirely). The principle: **every path that reaches host authority is gated**, whether it is a named builtin or a piece of syntax. See [shell dispatch](shell-mode.md) for what `sh`/`$()`/pipes do and [Bus messaging](bus.md) for `send`/`emit`/`on`. For the one-expression embedding entry point that bakes this deny-set into a static pre-execution walk, see [expression evaluation mode](expr-eval.md).
 
 ## Resource caps — the self-protection limits

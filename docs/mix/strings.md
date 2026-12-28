@@ -69,6 +69,9 @@ print("val=${MYVAR}")
 val=fromenv
 ```
 
+A host that embeds Mix can deny the environment (see
+[capabilities](capabilities.md)); `${X}` then sees the scope only.
+
 A name unbound in **both** scope and env is a **runtime error** — the same as
 reading a bare `$X`, so a typo is caught loudly rather than silently splicing
 text:

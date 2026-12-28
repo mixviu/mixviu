@@ -20,6 +20,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Fixed
 
+- `"${NAME}"` no longer reads the process environment when the host's policy
+  denies `Env`. The name is unbound there, so `"${NAME ?? \"x\"}"` gives the
+  default. `env()` was already refused. Scripts run by the `mix` command have
+  no policy and are unchanged.
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
