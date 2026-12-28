@@ -19,6 +19,13 @@ mod_module_files = "deny"
 
 [features]
 test-support = []
+sftp-fixture = []
+
+[[test]]
+name = "sftp_openssh"
+path = "tests/sftp_openssh.rs"
+harness = false
+required-features = ["sftp-fixture"]
 
 [dependencies]
 base64.workspace = true

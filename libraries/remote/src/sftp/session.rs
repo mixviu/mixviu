@@ -347,7 +347,7 @@ impl Session for SftpSession {
         let mut wire = self.take(step)?;
         let result = (|| {
             let meta = wire.stat(path, step)?;
-            if meta.kind.is_some_and(|kind| kind != EntryType::File) { return Err(ProviderError::Unsupported); }
+            if meta.kind != Some(EntryType::File) { return Err(ProviderError::Unsupported); }
             let handle = wire.handle(Request::OpenRead(path.as_bytes()), step)?;
             let offset = match extent { ReadExtent::Full => 0, ReadExtent::OffsetToEof(offset) => offset };
             let bytes = download(&mut wire, &handle, offset, sink, step)?;
