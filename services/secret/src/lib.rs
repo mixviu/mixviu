@@ -35,3 +35,9 @@ pub fn main()->ExitCode{
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod crash;
+#[cfg(test)]
+mod format_tests;
+#[cfg(test)]
+mod service_tests;

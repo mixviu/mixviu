@@ -31,7 +31,7 @@ fn sync_parent(path:&Path)->Result<()>{
 }
 fn checkpoint(){
     #[cfg(test)]
-    crate::tests::checkpoint()
+    crate::crash::checkpoint()
 }
 fn discard_temp(path:&Path)->Result<()>{
     let temp=path.with_extension("pending");
