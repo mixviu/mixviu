@@ -105,11 +105,6 @@ fn listed_entries()
   return concat(filter($state.entries, fn($e) = $e.update != nil), filter($state.entries, fn($e) = $e.update == nil))
 end
 
--- releasesd answers one request at a time, so work sent during a check waits.
-fn work_phase()
-  return $state.phase == "" and $state.checking ? "waiting for the update check" : $state.phase
-end
-
 fn model()
   $rows = []
   for $e in listed_entries()
@@ -133,19 +128,18 @@ fn model()
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
         $selected ? "panel.raised" : ($state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background"),
-        $busy ? (work_phase() == "" ? "Starting…" : work_phase() .. "…") : "", $e.badge == "running" ? "yes" : ""]})
+        $busy ? ($state.phase == "" ? ($state.checking ? "Waiting…" : "Starting…") : $state.phase .. "…") : "", $e.badge == "running" ? "yes" : ""]})
     end
   end
   -- The last operation's result outlives refreshes, but not a stale catalogue:
-  -- its update badges may be wrong. A check keeps releasesd busy, so until it
-  -- ends a list without an answer says nothing.
-  $note = $state.checking ? "" : $state.note
+  -- its update badges may be wrong. releasesd answers one request at a time:
+  -- during a check a list without an answer is no outage, and work waits.
+  $phase = $state.phase == "" and $state.checking ? "waiting for the update check" : $state.phase
   $status = if $state.busy != "" then
-    $state.op .. " " .. $state.busy .. (work_phase() != "" ? ": " .. work_phase() : "") .. "…"
-  elif $note != "" then $note
-  elif $state.result != "" then $state.result
+    $state.op .. " " .. $state.busy .. ($phase != "" ? ": " .. $phase : "") .. "…"
   elif $state.checking then "Checking for updates…"
-  else "" end
+  elif $state.note != "" then $state.note
+  else $state.result end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
   return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
