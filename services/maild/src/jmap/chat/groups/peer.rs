@@ -216,7 +216,7 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let result = if self.over_limit(cmd.caller()) {
+        let result = if self.over_limit(&cmd.caller()) {
             Err("rate")
         } else if matches!(command.as_str(), "maild.nodes" | "maild.history") {
             if matches!(cmd.caller(), Caller::Local(_)) {
