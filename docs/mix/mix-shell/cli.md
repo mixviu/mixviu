@@ -131,7 +131,7 @@ logging tools.
 ## Lint
 
 ```text
-mix lint [--json | --data] [--deny-warnings]
+mix lint [--json | --data] [--needs] [--deny-warnings]
          [--allow-global NAME]... [--allow-function NAME]...
          FILE...
 ```
