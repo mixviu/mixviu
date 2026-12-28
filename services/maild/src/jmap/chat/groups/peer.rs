@@ -687,11 +687,6 @@ impl Home {
         let raw = compose(&sender, &target, &chat.topic, &wire.text, &[])?;
         #[cfg(test)]
         hold_once("size");
-        if raw.len() > self.store.max_message_size
-            || (target.quota > 0 && raw.len() as u64 > target.quota)
-        {
-            return Ok(result("dropped", "tooLarge"));
-        }
         let _lane = self.store.groups.lane(target.account);
         if self
             .store
@@ -706,6 +701,12 @@ impl Home {
         }
         if member(&*self.conn()?, "id", target.account)?.as_ref() != Some(&target) {
             return Ok(result("later", "changed"));
+        }
+        // A retry with a smaller quota must first see an earlier filing.
+        if raw.len() > self.store.max_message_size
+            || (target.quota > 0 && raw.len() as u64 > target.quota)
+        {
+            return Ok(result("dropped", "tooLarge"));
         }
         checkpoint("peer-before-file");
         #[cfg(test)]
