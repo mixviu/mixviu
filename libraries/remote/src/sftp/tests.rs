@@ -67,21 +67,38 @@ fn reads_recorded_version_limits_short_read_and_eof() {
     assert_eq!(limits.read_size(), 32 * 1024);
 
     let cap = limits.packet_limit();
-    requests.prepare(Request::Lstat(b"missing"), (), cap).unwrap();
-    assert_eq!(requests.receive(recorded(2)), Ok(((), Reply::Status(Status::NoSuchFile))));
-    requests.prepare(Request::OpenRead(b"payload"), (), cap).unwrap();
+    requests
+        .prepare(Request::Lstat(b"missing"), (), cap)
+        .unwrap();
+    assert_eq!(
+        requests.receive(recorded(2)),
+        Ok(((), Reply::Status(Status::NoSuchFile)))
+    );
+    requests
+        .prepare(Request::OpenRead(b"payload"), (), cap)
+        .unwrap();
     let (_, Reply::Handle(handle)) = requests.receive(recorded(3)).unwrap() else {
         panic!("expected a handle");
     };
     assert_eq!(handle, [0; 4]);
     assert_eq!(limits.write_size(handle), 32 * 1024);
 
-    requests.prepare(Request::Read(handle, 0, 4), (), cap).unwrap();
+    requests
+        .prepare(Request::Read(handle, 0, 4), (), cap)
+        .unwrap();
     assert_eq!(requests.receive(recorded(4)), Ok(((), Reply::Data(b"abc"))));
-    requests.prepare(Request::Read(handle, 3, 1), (), cap).unwrap();
-    assert_eq!(requests.receive(recorded(5)), Ok(((), Reply::Status(Status::Eof))));
+    requests
+        .prepare(Request::Read(handle, 3, 1), (), cap)
+        .unwrap();
+    assert_eq!(
+        requests.receive(recorded(5)),
+        Ok(((), Reply::Status(Status::Eof)))
+    );
     requests.prepare(Request::Close(handle), (), cap).unwrap();
-    assert_eq!(requests.receive(recorded(6)), Ok(((), Reply::Status(Status::Ok))));
+    assert_eq!(
+        requests.receive(recorded(6)),
+        Ok(((), Reply::Status(Status::Ok)))
+    );
     assert!(requests.pending.is_empty());
 }
 
@@ -91,20 +108,34 @@ fn finds_frame_boundaries_and_rejects_bad_lengths() {
         for end in 0..packet.len() {
             assert_eq!(frame(&packet[..end], MAX_PACKET), Ok(None));
         }
-        assert_eq!(frame(packet, packet.len() - 1), Err(ProviderError::Protocol));
+        assert_eq!(
+            frame(packet, packet.len() - 1),
+            Err(ProviderError::Protocol)
+        );
     }
     let joined = RECORDING.concat();
     let (first, tail) = frame(&joined, MAX_PACKET).unwrap().unwrap();
     assert_eq!(first, recorded(0));
     assert_eq!(tail, &joined[RECORDING[0].len()..]);
     for length in [0, MAX_PACKET as u32 - 3, u32::MAX] {
-        assert_eq!(frame(&length.to_be_bytes(), usize::MAX), Err(ProviderError::Protocol));
+        assert_eq!(
+            frame(&length.to_be_bytes(), usize::MAX),
+            Err(ProviderError::Protocol)
+        );
     }
     let end = RECORDING[0].len() - 1;
-    assert_eq!(version(&RECORDING[0][LENGTH_BYTES..end]), Err(ProviderError::Protocol));
+    assert_eq!(
+        version(&RECORDING[0][LENGTH_BYTES..end]),
+        Err(ProviderError::Protocol)
+    );
     assert_eq!(version(b"\x02\0\0\0\x04"), Err(ProviderError::Protocol));
-    assert_eq!(version(b"\x02\0\0\0\x03\0\0\0\x12limits@openssh.com\0\0\0\x012"),
-        Ok(Extensions { limits: false, posix_rename: false }));
+    assert_eq!(
+        version(b"\x02\0\0\0\x03\0\0\0\x12limits@openssh.com\0\0\0\x012"),
+        Ok(Extensions {
+            limits: false,
+            posix_rename: false
+        })
+    );
     let mut repeated = recorded(0).to_vec();
     repeated.extend_from_slice(b"\0\0\0\x12limits@openssh.com\0\0\0\x011");
     assert_eq!(version(&repeated), Err(ProviderError::Protocol));
@@ -113,84 +144,177 @@ fn finds_frame_boundaries_and_rejects_bad_lengths() {
 #[test]
 fn distinguishes_size_and_preserves_byte_names() {
     let mut requests = Requests::new();
-    requests.prepare(Request::ReadDir(b"\0"), (), MAX_PACKET).unwrap();
+    requests
+        .prepare(Request::ReadDir(b"\0"), (), MAX_PACKET)
+        .unwrap();
     // Two names, both with empty longnames. Only the second has a size field.
     let packet = b"\x68\0\0\0\0\0\0\0\x02\0\0\0\x01\xff\0\0\0\0\0\0\0\0\
         \0\0\0\x02x\xff\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0";
     for end in 0..packet.len() {
-        assert_eq!(requests.receive(&packet[..end]), Err(ProviderError::Protocol));
+        assert_eq!(
+            requests.receive(&packet[..end]),
+            Err(ProviderError::Protocol)
+        );
     }
     let (_, Reply::Names(names)) = requests.receive(packet).unwrap() else {
         panic!("expected names");
     };
     let entries = names.entries().collect::<Result<Vec<_>>>().unwrap();
     assert_eq!(entries[0], (b"\xff".as_slice(), Attrs::default()));
-    assert_eq!(entries[1], (b"x\xff".as_slice(), Attrs { size: Some(0), ..Attrs::default() }));
-    requests.prepare(Request::Lstat(b"/\xff"), (), MAX_PACKET).unwrap();
-    assert_eq!(requests.receive(b"\x69\0\0\0\x01\0\0\0\x10"), Err(ProviderError::Protocol));
+    assert_eq!(
+        entries[1],
+        (
+            b"x\xff".as_slice(),
+            Attrs {
+                size: Some(0),
+                ..Attrs::default()
+            }
+        )
+    );
+    requests
+        .prepare(Request::Lstat(b"/\xff"), (), MAX_PACKET)
+        .unwrap();
+    assert_eq!(
+        requests.receive(b"\x69\0\0\0\x01\0\0\0\x10"),
+        Err(ProviderError::Protocol)
+    );
     let attrs = b"\x69\0\0\0\x01\x80\0\0\x0f\0\0\0\0\0\0\0\x01\
         \0\0\0\x02\0\0\0\x03\0\0\x81\xa4\0\0\0\x04\0\0\0\x05\0\0\0\x01\
         \0\0\0\x01a\0\0\0\x01b";
-    assert_eq!(requests.receive(attrs), Ok(((), Reply::Attrs(Attrs {
-        size: Some(1), owner: Some((2, 3)), mode: Some(0x81a4), mtime: Some(5),
-    }))));
+    assert_eq!(
+        requests.receive(attrs),
+        Ok((
+            (),
+            Reply::Attrs(Attrs {
+                size: Some(1),
+                owner: Some((2, 3)),
+                mode: Some(0x81a4),
+                mtime: Some(5),
+            })
+        ))
+    );
 }
 
 #[test]
 fn routes_replies_without_reusing_ids_and_bounds_outstanding_requests() {
     let mut requests = Requests::new();
     for offset in 0..MAX_REQUESTS {
-        requests.prepare(Request::Write(b"h", offset as u64, b"x"), offset, MAX_PACKET).unwrap();
+        requests
+            .prepare(
+                Request::Write(b"h", offset as u64, b"x"),
+                offset,
+                MAX_PACKET,
+            )
+            .unwrap();
     }
-    assert_eq!(requests.prepare(Request::Close(b"h"), 0, MAX_PACKET), Err(ProviderError::Conflict));
-    assert_eq!(requests.receive(&status(MAX_REQUESTS as u32, 0)), Err(ProviderError::Protocol));
+    assert_eq!(
+        requests.prepare(Request::Close(b"h"), 0, MAX_PACKET),
+        Err(ProviderError::Conflict)
+    );
+    assert_eq!(
+        requests.receive(&status(MAX_REQUESTS as u32, 0)),
+        Err(ProviderError::Protocol)
+    );
     for offset in (0..MAX_REQUESTS).rev() {
         let body = status(offset as u32, 0);
-        assert_eq!(requests.receive(&body), Ok((offset, Reply::Status(Status::Ok))));
+        assert_eq!(
+            requests.receive(&body),
+            Ok((offset, Reply::Status(Status::Ok)))
+        );
         assert_eq!(requests.receive(&body), Err(ProviderError::Protocol));
     }
-    requests.prepare(Request::Close(b"h"), 900, MAX_PACKET).unwrap();
-    assert_eq!(requests.receive(&status(0, 0)), Err(ProviderError::Protocol));
+    requests
+        .prepare(Request::Close(b"h"), 900, MAX_PACKET)
+        .unwrap();
+    assert_eq!(
+        requests.receive(&status(0, 0)),
+        Err(ProviderError::Protocol)
+    );
     let mut trailing = status(MAX_REQUESTS as u32, 0);
     trailing.push(0);
     assert_eq!(requests.receive(&trailing), Err(ProviderError::Protocol));
-    assert_eq!(requests.receive(&status(MAX_REQUESTS as u32, 0)), Ok((900, Reply::Status(Status::Ok))));
+    assert_eq!(
+        requests.receive(&status(MAX_REQUESTS as u32, 0)),
+        Ok((900, Reply::Status(Status::Ok)))
+    );
 
     requests.next = Some(u32::MAX);
-    requests.prepare(Request::Close(b"h"), 901, MAX_PACKET).unwrap();
-    assert_eq!(requests.prepare(Request::Close(b"h"), 902, MAX_PACKET), Err(ProviderError::Disconnected));
-    assert_eq!(requests.receive(&status(u32::MAX, 0)), Ok((901, Reply::Status(Status::Ok))));
+    requests
+        .prepare(Request::Close(b"h"), 901, MAX_PACKET)
+        .unwrap();
+    assert_eq!(
+        requests.prepare(Request::Close(b"h"), 902, MAX_PACKET),
+        Err(ProviderError::Disconnected)
+    );
+    assert_eq!(
+        requests.receive(&status(u32::MAX, 0)),
+        Ok((901, Reply::Status(Status::Ok)))
+    );
 }
 
 #[test]
 fn decodes_every_status_and_requires_the_expected_reply() {
-    let expected = [Status::Ok, Status::Eof, Status::NoSuchFile, Status::PermissionDenied,
-        Status::Failure, Status::BadMessage, Status::NoConnection, Status::ConnectionLost,
-        Status::Unsupported, Status::Other(9)];
+    let expected = [
+        Status::Ok,
+        Status::Eof,
+        Status::NoSuchFile,
+        Status::PermissionDenied,
+        Status::Failure,
+        Status::BadMessage,
+        Status::NoConnection,
+        Status::ConnectionLost,
+        Status::Unsupported,
+        Status::Other(9),
+    ];
     let mut requests = Requests::new();
     for (id, value) in expected.into_iter().enumerate() {
-        let request = if value == Status::Eof { Request::Read(b"h", 0, 1) } else { Request::Close(b"h") };
+        let request = if value == Status::Eof {
+            Request::Read(b"h", 0, 1)
+        } else {
+            Request::Close(b"h")
+        };
         requests.prepare(request, (), MAX_PACKET).unwrap();
-        assert_eq!(requests.receive(&status(id as u32, id as u32)), Ok(((), Reply::Status(value))));
+        assert_eq!(
+            requests.receive(&status(id as u32, id as u32)),
+            Ok(((), Reply::Status(value)))
+        );
     }
-    requests.prepare(Request::Read(b"h", 0, 1), (), MAX_PACKET).unwrap();
-    for bad in [status(10, 0).as_slice(), b"\x66\0\0\0\x0a\0\0\0\x01h", b"\x67\0\0\0\x0a\0\0\0\0",
-        b"\x67\0\0\0\x0a\0\0\0\x02ab"] {
+    requests
+        .prepare(Request::Read(b"h", 0, 1), (), MAX_PACKET)
+        .unwrap();
+    for bad in [
+        status(10, 0).as_slice(),
+        b"\x66\0\0\0\x0a\0\0\0\x01h",
+        b"\x67\0\0\0\x0a\0\0\0\0",
+        b"\x67\0\0\0\x0a\0\0\0\x02ab",
+    ] {
         assert_eq!(requests.receive(bad), Err(ProviderError::Protocol));
     }
-    assert_eq!(requests.receive(b"\x67\0\0\0\x0a\0\0\0\x01a"), Ok(((), Reply::Data(b"a"))));
+    assert_eq!(
+        requests.receive(b"\x67\0\0\0\x0a\0\0\0\x01a"),
+        Ok(((), Reply::Data(b"a")))
+    );
 }
 
 #[test]
 fn encodes_mutations_and_enforces_negotiated_packet_budget() {
     let requests = [
-        (Request::OpenTemporary(b"/\xff"), b"\x03\0\0\0\x09\0\0\0\x02/\xff\0\0\0\x2a\0\0\0\0".as_slice()),
+        (
+            Request::OpenTemporary(b"/\xff"),
+            b"\x03\0\0\0\x09\0\0\0\x02/\xff\0\0\0\x2a\0\0\0\0".as_slice(),
+        ),
         (Request::OpenDir(b"/"), b"\x0b\0\0\0\x09\0\0\0\x01/"),
         (Request::Remove(b"/\xff"), b"\x0d\0\0\0\x09\0\0\0\x02/\xff"),
         (Request::Mkdir(b"/a"), b"\x0e\0\0\0\x09\0\0\0\x02/a\0\0\0\0"),
         (Request::Rmdir(b"/a"), b"\x0f\0\0\0\x09\0\0\0\x02/a"),
-        (Request::Rename(b"/a", b"/b"), b"\x12\0\0\0\x09\0\0\0\x02/a\0\0\0\x02/b"),
-        (Request::PosixRename(b"/a", b"/b"), b"\xc8\0\0\0\x09\0\0\0\x18posix-rename@openssh.com\0\0\0\x02/a\0\0\0\x02/b"),
+        (
+            Request::Rename(b"/a", b"/b"),
+            b"\x12\0\0\0\x09\0\0\0\x02/a\0\0\0\x02/b",
+        ),
+        (
+            Request::PosixRename(b"/a", b"/b"),
+            b"\xc8\0\0\0\x09\0\0\0\x18posix-rename@openssh.com\0\0\0\x02/a\0\0\0\x02/b",
+        ),
     ];
     for (request, expected) in requests {
         let size = expected.len() + LENGTH_BYTES;
@@ -198,18 +322,41 @@ fn encodes_mutations_and_enforces_negotiated_packet_budget() {
         assert_eq!(body(&packet), expected);
         assert_eq!(request.encode(9, size - 1), Err(ProviderError::Protocol));
     }
-    let limits = Limits { packet: 64, read: 40, write: 48, handles: 1 };
+    let limits = Limits {
+        packet: 64,
+        read: 40,
+        write: 48,
+        handles: 1,
+    };
     assert_eq!(limits.packet_limit(), 64);
     assert_eq!(limits.read_size(), 40);
     assert_eq!(limits.write_size(b"h"), 38);
-    assert_eq!(Request::Write(b"h", 0, &[0; 38]).encode(9, 64).unwrap().0.len(), 64);
-    assert_eq!(Request::Write(b"h", 0, &[0; 39]).encode(9, 64), Err(ProviderError::Protocol));
-    let limits = Limits { packet: 32, read: 0, write: 4, handles: 0 };
+    assert_eq!(
+        Request::Write(b"h", 0, &[0; 38])
+            .encode(9, 64)
+            .unwrap()
+            .0
+            .len(),
+        64
+    );
+    assert_eq!(
+        Request::Write(b"h", 0, &[0; 39]).encode(9, 64),
+        Err(ProviderError::Protocol)
+    );
+    let limits = Limits {
+        packet: 32,
+        read: 0,
+        write: 4,
+        handles: 0,
+    };
     assert_eq!(limits.read_size(), 19);
     assert_eq!(limits.write_size(b"h"), 4);
     assert_eq!(limits.write_size(&[0; MAX_HANDLE]), 0);
     let oversize = vec![0; MAX_PACKET];
-    assert_eq!(Request::Write(b"h", 0, &oversize).encode(9, usize::MAX), Err(ProviderError::Protocol));
+    assert_eq!(
+        Request::Write(b"h", 0, &oversize).encode(9, usize::MAX),
+        Err(ProviderError::Protocol)
+    );
 }
 
 #[test]

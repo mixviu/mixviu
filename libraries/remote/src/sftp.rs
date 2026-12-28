@@ -74,13 +74,19 @@ impl Limits {
 
     fn read_size(self) -> usize {
         // DATA: frame length, type, id, and string length.
-        cap(self.read, (32 * 1024).min(self.packet_limit().saturating_sub(13)))
+        cap(
+            self.read,
+            (32 * 1024).min(self.packet_limit().saturating_sub(13)),
+        )
     }
 
     fn write_size(self, handle: &[u8]) -> usize {
         // WRITE: frame length, type, id, handle and its length, offset, data length.
         let overhead = 25usize.saturating_add(handle.len());
-        cap(self.write, (32 * 1024).min(self.packet_limit().saturating_sub(overhead)))
+        cap(
+            self.write,
+            (32 * 1024).min(self.packet_limit().saturating_sub(overhead)),
+        )
     }
 }
 
@@ -221,13 +227,18 @@ struct Cursor<'a>(&'a [u8]);
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, length: usize) -> Result<&'a [u8]> {
-        let (value, tail) = self.0.split_at_checked(length).ok_or(ProviderError::Protocol)?;
+        let (value, tail) = self
+            .0
+            .split_at_checked(length)
+            .ok_or(ProviderError::Protocol)?;
         self.0 = tail;
         Ok(value)
     }
 
     fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {
-        self.take(N)?.try_into().map_err(|_| ProviderError::Protocol)
+        self.take(N)?
+            .try_into()
+            .map_err(|_| ProviderError::Protocol)
     }
 
     fn byte(&mut self) -> Result<u8> {
@@ -324,14 +335,21 @@ impl Request<'_> {
             Self::PosixRename(..) => (200, Expected::Status),
             Self::Limits => (200, Expected::Limits),
         };
-        let mut packet = Packet { bytes: vec![0; LENGTH_BYTES], limit: limit.min(MAX_PACKET) };
+        let mut packet = Packet {
+            bytes: vec![0; LENGTH_BYTES],
+            limit: limit.min(MAX_PACKET),
+        };
         packet.append(&[kind])?;
         packet.append(&id.to_be_bytes())?;
         match self {
             Self::OpenRead(path) | Self::OpenTemporary(path) => {
                 packet.string(path)?;
                 // READ or WRITE | CREAT | EXCL, followed by empty attributes.
-                let flags: u32 = if matches!(self, Self::OpenRead(_)) { 1 } else { 0x2a };
+                let flags: u32 = if matches!(self, Self::OpenRead(_)) {
+                    1
+                } else {
+                    0x2a
+                };
                 packet.append(&flags.to_be_bytes())?;
                 packet.append(&[0; 4])?;
             }
@@ -404,7 +422,10 @@ struct Requests<T> {
 
 impl<T> Requests<T> {
     fn new() -> Self {
-        Self { next: Some(0), pending: BTreeMap::new() }
+        Self {
+            next: Some(0),
+            pending: BTreeMap::new(),
+        }
     }
 
     fn prepare(&mut self, request: Request<'_>, context: T, limit: usize) -> Result<Vec<u8>> {
