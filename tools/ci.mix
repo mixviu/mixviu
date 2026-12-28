@@ -175,6 +175,8 @@ fn stage_remote_fixtures($mix)
   run_step([$tree_mix, "--version"])
   run_step(["cargo", "build", "--locked", "-p", "remote-ftps-fixture"], {}, nil, 600)
   $supervisor = recipe_path("target/debug/remote-fixture-supervise")
+  $supervisor_proof = run_step([$tree_mix, "tools/ci/remote_supervisor_test.mix", $supervisor], {}, nil, 10)
+  if not $supervisor_proof.ok then return end
   $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
   try
     $ssh_proof = run_step([$supervisor, "120", $tree_mix, "tools/ci/remote_ssh.mix", $dir], {}, nil, 130)

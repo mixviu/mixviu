@@ -30,9 +30,9 @@ end
 fn exercise($case, $switches)
   $ready = $dir .. "/" .. $case .. ".port"
   $log = $dir .. "/" .. $case .. ".log"
-  $child = spawn(concat([$server, $dir, $ready], $switches),
-    {die_with_parent: true, stderr: {file: $log}})
+  $child = nil
   try
+    $child = $process.spawn_fixture(concat([$server, $dir, $ready], $switches), $log)
     $port = nil
     for $i = 1 to 100
       if not process_alive($child) then break end
@@ -52,12 +52,12 @@ fn exercise($case, $switches)
     $result = run_argv([$check, $dir, $port, $case], {timeout: 10, stderr: "stdout"})
     if not $result.ok then raise("FTPS_FIXTURE", $result.stdout) end
     print("FTPS " .. $case .. ": pass")
-  catch $error
+  catch $error, $failure
     print("FTPS " .. $case .. ": fail")
-    print(read_file($log))
-    raise("FTPS_FIXTURE", to_string($error))
+    if $child != nil then print($process.log_text($log)) end
+    raise($failure.code, $error, $failure.details ?? {})
   finally
-    $process.stop($child)
+    if $child != nil then $process.stop($child) end
   end
 end
 

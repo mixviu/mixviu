@@ -37,14 +37,16 @@ fn start_server($name, $key, $same_port = nil, $first_port = nil)
     "PermitRootLogin prohibit-password", "PermitUserRC no", "UsePAM no", "AllowUsers " .. $user,
     "LogLevel VERBOSE", "Subsystem sftp internal-sftp", ""
   ], "\n")
+  $busy_ports = []
   for $attempt = 1 to 10
     $port = if $attempt == 1 and $first_port != nil then $first_port else $same_port ?? $process.fresh_port() end
     write_file($config, "Port " .. $port .. "\n" .. $settings)
     $run = $process.listen([$sshd, "-D", "-e", "-f", $config], $log, $log, "Server listening on")
     if $run.pid != nil then
       push($children, $run.pid)
-      return {pid: $run.pid, port: $port}
+      return {pid: $run.pid, port: $port, busy_ports: $busy_ports}
     end
+    push($busy_ports, $port)
     sleep(0.1)
   end
   raise("FIXTURE", read_file($log))
@@ -190,7 +192,9 @@ try
   finally
     tcp_close($occupied)
   end
-  if $target.port == $first_port then raise("FIXTURE", "sshd reused the occupied port") end
+  if len($target.busy_ports) == 0 or $target.busy_ports[0] != $first_port or $target.port == $first_port then
+    raise("FIXTURE", "sshd did not refuse the occupied first port and retry")
+  end
   print("SSH occupied-port retry: pass")
   $port = $target.port
   $server = $target.pid
@@ -222,8 +226,8 @@ try
   report_case("SFTP subsystem", $subsystem.ok and contains($subsystem.stdout, "Remote working directory:"), $subsystem)
 
   $master_options = ["-F", $dir .. "/ssh.conf", "-S", $dir .. "/master"]
-  $master_pid = spawn(concat([$ssh, "-MN"], $master_options, ["target.example"]),
-    {env: $env, clear_env: true, die_with_parent: true, stderr: {file: $dir .. "/master.log"}})
+  $master_pid = $process.spawn_fixture(concat([$ssh, "-MN"], $master_options, ["target.example"]),
+    $dir .. "/master.log", $env)
   push($children, $master_pid)
   for $i = 1 to 100
     if exists($dir .. "/master") then break end
@@ -272,5 +276,5 @@ finally
     run_argv([$ssh, "-F", $dir .. "/ssh.conf", "-S", $dir .. "/master", "-O", "exit", "target.example"],
       {env: $env, clear_env: true, timeout: 2})
   end
-  for $pid in $children $process.stop($pid) end
+  $process.stop_all($children)
 end

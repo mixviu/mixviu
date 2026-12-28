@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$supervisor = args()[0]
+for $case in [{mode: "deadline", status: 124, killed: 2}, {mode: "orphan", status: 0, killed: 1}]
+  $run = run_argv([$supervisor, "2", "env", "--ignore-signal=TERM",
+    $supervisor, "--self-test-child", $case.mode], {timeout: 5, stderr: "stdout"})
+  print($run.stdout)
+  $expected = "no child processes remain, reaped " .. $case.killed .. ", SIGKILL required for " .. $case.killed .. ")"
+  if $run.timed_out or $run.exit_code != $case.status or not contains($run.stdout, $expected) then
+    raise("FIXTURE", "supervisor " .. $case.mode .. " proof failed", $run)
+  end
+  print("Supervisor " .. $case.mode .. ": pass (exit " .. $run.exit_code .. ")")
+end
