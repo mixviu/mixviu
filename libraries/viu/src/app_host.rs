@@ -2037,7 +2037,13 @@ impl Host {
         }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
             if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
-                self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
+                let hidden = toolkit::decorations::window_hidden(ctx);
+                self.dispatch(
+                    "viu.tick".into(),
+                    json!({ "hidden": hidden }),
+                    BTreeMap::new(),
+                    None,
+                );
                 self.next_tick = Instant::now() + tick;
             }
             let wait = self.next_tick.saturating_duration_since(Instant::now());

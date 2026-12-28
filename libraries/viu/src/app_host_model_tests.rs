@@ -661,6 +661,38 @@ end
     }
 }
 
+#[test]
+fn a_tick_says_whether_anyone_can_see_the_window() {
+    let mut bundle = review_bundle(
+        r#"
+$ctx=viu_context();$revision=1
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"none"}}
+on viu.tick
+  $revision=$revision+1
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$revision,value:{label:if $event.args.hidden then "hidden" else "seen" end}}
+end
+"#,
+    );
+    bundle.manifest.tick_ms = Some(100);
+    let mut host = create(bundle, Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let mut until = |label: &str| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while host.view.model()["label"] != label {
+            host.pump(&ctx);
+            assert!(Instant::now() < end, "never {label}: {}", host.error);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // Nothing has said that the window is hidden, so it counts as seen.
+    until("seen");
+    let key = egui::Id::unique(("toolkit.window-hidden", egui::ViewportId::ROOT));
+    ctx.data_mut(|d| d.insert_temp(key, true));
+    until("hidden");
+    ctx.data_mut(|d| d.insert_temp(key, false));
+    until("seen");
+}
+
 fn settle(host: &mut Host, ctx: &egui::Context) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {

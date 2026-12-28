@@ -24,6 +24,27 @@ pub fn follow_occlusion(ctx: &egui::Context) {
     crate::window_frame::hidden_input(ctx);
 }
 
+fn window_hidden_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("toolkit.window-hidden", viewport))
+}
+
+/// What the compositor said last: minimised, covered or on no screen.
+pub(crate) fn set_window_hidden(
+    data: &mut egui::util::IdTypeMap,
+    viewport: egui::ViewportId,
+    hidden: bool,
+) {
+    data.insert_temp(window_hidden_key(viewport), hidden);
+}
+
+/// Nobody can see this window. It needs no opt-in and changes no painting: an
+/// app can use it to leave out work that is only for the eye. It is false when
+/// the compositor has not said, so that work is never left out by mistake.
+pub fn window_hidden(ctx: &egui::Context) -> bool {
+    let key = window_hidden_key(ctx.viewport_id());
+    ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
+}
+
 /// Only opted-in native windows can advance background drive gestures.
 pub(crate) fn background_input(ctx: &egui::Context) -> bool {
     let key = egui::Id::unique(("toolkit.follow-occlusion", ctx.viewport_id()));

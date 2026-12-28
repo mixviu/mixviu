@@ -44,7 +44,7 @@ fn refresh_monitor($s)
     else $s.connections=nil;$s.connections_error=nil end
     $s.history=push($s.history,$snapshot.cpu.busy)
     if len($s.history)>60 then $s.history=slice($s.history,len($s.history)-60) end
-    $s.error=nil;$s.status=if $s.paused then "Paused" else "Live" end;$s.serial=$s.serial+1
+    $s.error=nil;$s.status=$fetch.reading($s);$s.serial=$s.serial+1
   catch $message
     $s.error=$message
   end
@@ -60,7 +60,10 @@ fn watch_monitor($s,$node)
 end
 publish_monitor($state)
 on viu.tick
-  if not $state.paused then $state=$fetch.poll($state);publish_monitor($state) end
+  if $state.paused then return end
+  $rested=$state.hidden
+  $state=$fetch.tick($state,$event.args.hidden==true)
+  if not ($rested and $state.hidden) then publish_monitor($state) end
 end
 on monitor.ping
   reply(0,json_encode({schema:"monitor.v1",version:$ctx.version}))
@@ -147,10 +150,10 @@ on monitor.intent
   publish_monitor($state);reply(0,"{}")
 end
 
+-- Keep the request in the state: a hidden window closes on a later pass, and
+-- a tick or a reply publishes the model again before that.
 on viu.frame.close
-  $model=$core.framed($state)
-  $model.window_close=true
-  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
+  $state.quitting=true;$state.window_close=true;publish_monitor($state)
 end
 on viu.frame.intent
   $origin=$event.args.value.origin ?? (if $event.args.id=="gold-menu" then "menu" else "ui" end)

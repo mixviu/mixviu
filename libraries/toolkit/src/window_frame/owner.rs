@@ -83,6 +83,7 @@ impl FollowerOwner {
             let changed = d.get_temp::<Corners>(key).unwrap_or_default() != corners;
             d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
+            crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
             !hide && (was_hidden || changed)
         });
         if repaint {
@@ -1234,15 +1235,22 @@ mod tests {
             square: false,
             hidden: true,
         };
+        assert!(!crate::decorations::window_hidden(&ctx));
         owner.publish(hide);
         assert!(!suspended());
+        assert!(
+            crate::decorations::window_hidden(&ctx),
+            "known without the opt-in, which only decides about painting"
+        );
         crate::decorations::follow_occlusion(&ctx);
         owner.publish(hide);
         assert!(suspended());
         owner.publish(Decision::default());
         assert!(!suspended());
+        assert!(!crate::decorations::window_hidden(&ctx));
         owner.publish(hide);
         drop(owner);
         assert!(!suspended());
+        assert!(!crate::decorations::window_hidden(&ctx));
     }
 }

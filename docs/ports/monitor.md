@@ -13,7 +13,7 @@ at the tested source below; `last.md` carries the handoff receipt.
 | Live prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
 | Processes | Native striped, resizable virtual table; Name, PID, User, CPU, Memory, Disk and Command line; gold widths, alignment and selected-row text colours |
 | Query and selection | Six sort columns, reverse, name/command-line filter, tree ordering, selection and command-line copy; queries use monitord's unlimited-list contract rather than the former 2,000-row port cap |
-| Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock, refresh while paused, gold paused navigation and independent history/connection requests |
+| Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock that rests while the window is hidden, refresh while paused, gold paused navigation and independent history/connection requests |
 | Performance | CPU overview and logical-processor grids, Memory/swap, disks/filesystems, Network and TCP; Mix composes the gold regions and formats their readings |
 | Charts | Reusable native time-series widget; 60 aligned samples, missing-data gaps, server seeding, legends, hover, pan/zoom/reset and native capacity/rate scales |
 | TCP connections | Top 20 throughput order, known/unknown rates, listener backfill, IPv6 formatting, RTT/retransmits, native table proportions and tooltips |
