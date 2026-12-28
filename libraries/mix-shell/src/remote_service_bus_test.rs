@@ -1293,7 +1293,11 @@ async fn queue_padded_list_leaves_existing_target_untouched() {
     fs::write(server.join("fixture-password"), proftpd::PASSWORD).unwrap();
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     fs::write(server.join("certs/valid.der"), identity.cert.der()).unwrap();
-    fs::write(server.join("certs/valid.key"), identity.key_pair.serialize_der()).unwrap();
+    fs::write(
+        server.join("certs/valid.key"),
+        identity.key_pair.serialize_der(),
+    )
+    .unwrap();
     let _server = sftp_openssh::FixtureChild(
         Command::new(program)
             .arg(&server)
@@ -1316,10 +1320,15 @@ async fn queue_padded_list_leaves_existing_target_untouched() {
     let desktop = fixture.client("dopus").await;
     let client = desktop.client();
     fixture.start(client, false, false).await;
-    let site = execute(client, "sites.add", json!({
-        "request_id":req(),"label":"Padded LIST","scheme":"ftps","host":"127.0.0.1","port":port,
-        "user":"fixture","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
-    })).await;
+    let site = execute(
+        client,
+        "sites.add",
+        json!({
+            "request_id":req(),"label":"Padded LIST","scheme":"ftps","host":"127.0.0.1","port":port,
+            "user":"fixture","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
+        }),
+    )
+    .await;
     login(client, &site).await;
     let source = fixture.dir.path().join("source");
     fs::write(&source, b"move source").unwrap();
@@ -1333,7 +1342,11 @@ async fn queue_padded_list_leaves_existing_target_untouched() {
     assert_eq!(fs::read(target).unwrap(), b"existing target");
     let events = fs::read_to_string(server.join("events")).unwrap();
     assert!(events.lines().any(|line| line == "LIST"));
-    assert!(!events.lines().any(|line| matches!(line, "STOR" | "RNFR" | "RNTO" | "DELE")));
+    assert!(
+        !events
+            .lines()
+            .any(|line| matches!(line, "STOR" | "RNFR" | "RNTO" | "DELE"))
+    );
 }
 
 #[tokio::test]
