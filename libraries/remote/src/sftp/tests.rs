@@ -37,7 +37,7 @@ fn body(packet: &[u8]) -> &[u8] {
     body
 }
 
-fn recorded(index: usize) -> &[u8] {
+fn recorded(index: usize) -> &'static [u8] {
     body(RECORDING[index])
 }
 
