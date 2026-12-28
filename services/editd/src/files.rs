@@ -265,7 +265,8 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
 /// `bad_path` with a hint.
 fn read_error(shown: &str, e: &std::io::Error) -> Refusal {
     use std::io::ErrorKind::{InvalidInput, IsADirectory};
-    if matches!(e.kind(), InvalidInput | IsADirectory) {
+    // An error number is the system's own answer about a file it did read.
+    if e.raw_os_error().is_none() && matches!(e.kind(), InvalidInput | IsADirectory) {
         return bad_path(format!("{shown} {e}")).with("path", shown).with(
             "hint",
             "Only regular files open in the editor. Choose a regular file.",
@@ -498,6 +499,14 @@ mod tests {
             // A path pasted into a command could run something.
             assert!(hint.contains("regular file") && !hint.contains(&shown));
         }
+    }
+
+    #[test]
+    fn a_system_error_is_not_taken_for_a_wrong_kind_of_file() {
+        let e = std::io::Error::from_raw_os_error(libc::EINVAL);
+        let err = read_error("/proc/example", &e);
+        assert_ne!(err.reason.as_deref(), Some("bad_path"));
+        assert!(!err.context.contains_key("hint"));
     }
 
     #[test]
