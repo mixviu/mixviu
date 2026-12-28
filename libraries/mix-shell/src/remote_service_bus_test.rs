@@ -395,6 +395,68 @@ fn location(site: &Value, path: Value) -> Value {
     json!({"site_id": site["site_id"], "scheme": "r1", "path": path})
 }
 
+fn local_operand(path: &Path) -> Value {
+    json!({"scheme":"file","path":{"utf8":path.to_str().unwrap()}})
+}
+
+async fn queue_row(client: &NodedClient, id: &Value) -> Value {
+    execute(client, "queue.list", json!({"cursor":null,"limit":1,"item_id":id})).await["items"][0].clone()
+}
+
+async fn wait_queue(client: &NodedClient, id: &Value, desired: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let row = queue_row(client, id).await;
+        if row["state"] == desired { return row; }
+        assert!(
+            Instant::now() < deadline && !matches!(row["state"].as_str(), Some("failed" | "needs_review" | "cancelled")),
+            "waiting for {desired}: {row}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn queue_download_upload_and_move_round_trip() {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let file = fixture.dir.path().join("private-queue-target");
+    let download = json!({
+        "request_id":req(),"kind":"copy","entries":[{
+            "source":location(&site, json!({"b64":"L3ZpZGVvL/8="})), "destination":local_operand(&file)
+        }]
+    });
+    let ticket = execute(client, "queue.add", download.clone()).await;
+    assert_eq!(execute(client, "queue.add", download).await, ticket);
+    let row = wait_queue(client, &ticket["item_ids"][0], "done").await;
+    assert_eq!(row["source_deleted"], false);
+    assert_eq!(fs::read(&file).unwrap(), b"fixture file payload");
+
+    let target = location(&site, json!({"utf8":"/video/private-upload-target"}));
+    let upload = json!({
+        "request_id":req(),"kind":"move","entries":[{"source":local_operand(&file),"destination":target}]
+    });
+    let ticket = execute(client, "queue.add", upload).await;
+    let row = wait_queue(client, &ticket["item_ids"][0], "done").await;
+    assert_eq!(row["source_deleted"], true);
+    assert!(!file.exists());
+    let back = execute(client, "queue.add", json!({
+        "request_id":req(),"kind":"copy","entries":[{"source":target,"destination":local_operand(&file)}]
+    })).await;
+    wait_queue(client, &back["item_ids"][0], "done").await;
+    assert_eq!(fs::read(&file).unwrap(), b"fixture file payload");
+    let (rc, history) = raw(client, "remote.history", json!({"limit":1000})).await.unwrap();
+    assert_eq!(rc, 0);
+    let history = history.to_string();
+    for private in ["private-queue-target", "private-upload-target", "fixture file payload", "L3ZpZGVvL/8="] {
+        assert!(!history.contains(private), "history exposed {private}");
+    }
+}
+
 #[tokio::test]
 async fn fake_provider_bus_round_trip() {
     let mut fixture = Fixture::new();

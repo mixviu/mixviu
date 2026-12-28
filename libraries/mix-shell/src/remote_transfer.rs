@@ -557,8 +557,8 @@ impl Read for Upload<'_> {
 }
 
 fn upload(handles: &Handles, peer: &mut dyn Session, temporary: &BytePath, source: &Json, worker: &Worker<'_>, step: &Step<'_>) -> Result<Json> {
-    let file = handles.source_file.as_ref().ok_or(ErrorCode::Stale)?;
-    (&file).seek(SeekFrom::Start(0)).map_err(io_code)?;
+    let mut file = handles.source_file.as_ref().ok_or(ErrorCode::Stale)?;
+    file.seek(SeekFrom::Start(0)).map_err(io_code)?;
     let written = peer.write_temporary(temporary, &mut Upload { file, worker }, step)?;
     if observe(Stamp::file(file)) != *source || local_stat(&handles.local) != *source {
         return Err(ProviderError::SourceChanged.into());
