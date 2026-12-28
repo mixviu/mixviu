@@ -75,10 +75,26 @@ pub(crate) fn reason(db: &Connection, id: &str, seq: i64, row: &mut Value) -> md
     Ok(true)
 }
 
+// A first filing and its retries hold the address until remember commits.
+// Only weak references stay here, so an error or panic releases the claim.
+#[derive(Default)]
+struct People(std::collections::HashMap<String, Weak<str>>);
+
+impl People {
+    fn claim(&mut self, p: &Person) -> Option<Arc<str>> {
+        if let Some(address) = self.0.get(&p.key).and_then(Weak::upgrade) {
+            return (address.as_ref() == p.email).then_some(address);
+        }
+        self.0.retain(|_, address| address.strong_count() != 0);
+        let address: Arc<str> = Arc::from(p.email.as_str());
+        self.0.insert(p.key.clone(), Arc::downgrade(&address));
+        Some(address)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Peers {
-    // Serialise admission of new identities through the filing commit.
-    people: Mutex<()>,
+    people: Mutex<People>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
     session: RwLock<Weak<Session>>,
@@ -404,7 +420,7 @@ impl Home {
     }
 
     /// Taken after a panic too: one interrupted filing must not stop every line.
-    fn people(&self) -> std::sync::MutexGuard<'_, ()> {
+    fn people(&self) -> std::sync::MutexGuard<'_, People> {
         self.store
             .groups
             .peers
@@ -582,14 +598,14 @@ impl Home {
         // Held around the checks and around each storing after a filing, never
         // over the filing itself: a line of another neighbour must not wait
         // for it. Taken before the connection, as the storing takes it.
-        let _people = self.people();
+        let mut people = self.people();
         #[cfg(test)]
         if std::env::var_os("MAILD_TEST_ROOT")
             .is_some_and(|root| std::path::Path::new(&root).join("panic-people").exists())
         {
             panic!("fixture: a panic while the people lock is held");
         }
-        let (target, full) = {
+        let (target, full, _claim) = {
             let db = self.conn()?;
             db.execute(
                 "DELETE FROM chat_peer_rate WHERE received<=?1",
@@ -618,6 +634,9 @@ impl Home {
                 Err("rate") => true,
                 Err(code) => return Ok(reject(code)),
             };
+            let Some(claim) = people.claim(&wire.from) else {
+                return Ok(reject("sender"));
+            };
             let Some(m) = member(&db, "chat_key", key)? else {
                 if full {
                     return Ok(too_many());
@@ -630,9 +649,9 @@ impl Home {
                     result("later", "unknown")
                 });
             };
-            (m, full)
+            (m, full, claim)
         };
-        drop(_people);
+        drop(people);
         if full_key(key, &target.address) != to {
             return Ok(if full { too_many() } else { reject("target") });
         }

@@ -266,9 +266,12 @@ impl Home {
         if !valid_sender(&p, node, &rule) {
             return Err(Refusal::Recipient.into());
         }
-        let _people = self.people();
+        let mut people = self.people();
         let db = self.conn()?;
         check_person(&db, &p)?.map_err(|code| Refusal::Peer(code.into(), node.into()))?;
+        let _claim = people
+            .claim(&p)
+            .ok_or_else(|| Refusal::Peer("sender".into(), node.into()))?;
         remember(&db, &p)?;
         Ok(p)
     }
