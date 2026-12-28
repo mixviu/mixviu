@@ -60,6 +60,7 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              sender TEXT NOT NULL, received INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS chat_peer_rate_time ON chat_peer_rate(received);
+         CREATE INDEX IF NOT EXISTS chat_peer_rate_sender ON chat_peer_rate(sender,received);
          CREATE TABLE IF NOT EXISTS chat_peer_history (
              at INTEGER NOT NULL, node TEXT, action TEXT NOT NULL, reason TEXT NOT NULL
          );

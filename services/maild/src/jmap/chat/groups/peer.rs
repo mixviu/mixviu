@@ -79,6 +79,7 @@ pub(crate) fn reason(db: &Connection, id: &str, seq: i64, row: &mut Value) -> md
 pub(crate) struct Peers {
     // Serialise admission of new identities through the filing commit.
     people: Mutex<()>,
+    calls: Mutex<std::collections::HashMap<String, (i64, u16)>>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,
 }
@@ -272,6 +273,14 @@ impl Session {
             || peer.kind != Some(RemoteKind::Intent)
         {
             return Err("allow");
+        }
+        if matches!(cmd.command().command.as_str(), "maild.peer.line" | "maild.peer.person") {
+            let now = now_ms();
+            let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
+            calls.retain(|node, (start, _)| *start > now - 60_000 && rule.neighbours.contains(node));
+            let (_, used) = calls.entry(peer.node.clone()).or_insert((now, 0));
+            if *used >= 600 { return Err("rate"); }
+            *used += 1;
         }
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
         if body["v"] != 1 || body["kind"] != "pair" {
@@ -467,9 +476,18 @@ impl Home {
             return Ok(reject("topic"));
         }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
+        let now = now_ms();
         let _people = self.store.groups.peers.people.lock().unwrap();
         let target = {
             let db = self.conn()?;
+            db.execute("DELETE FROM chat_peer_rate WHERE received<=?1", [now - 60_000])?;
+            if db.query_row(
+                "SELECT count(*) FROM chat_peer_rate WHERE sender=?1 AND received>?2",
+                params![wire.from.key, now - 60_000], |r| r.get::<_, i64>(0),
+            )? >= 60 {
+                return Ok(result("later", "rate"));
+            }
+            db.execute("INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)", params![wire.from.key, now])?;
             match check_person(&db, &wire.from)? {
                 Err("rate") => return Ok(result("later", "rate")),
                 Err(code) => return Ok(reject(code)),
@@ -514,7 +532,6 @@ impl Home {
         if target.locked {
             return Ok(result("later", "locked"));
         }
-        let now = now_ms();
         let sender = remote_member(&wire.from);
         let raw = compose(&sender, &target, &chat.topic, &wire.text, &[])?;
         if raw.len() > self.store.max_message_size
@@ -533,31 +550,9 @@ impl Home {
         if !self.policy(&target.address, &wire.from.email)? {
             return Ok(result("later", "notAllowed"));
         }
-        // Reserve under the shared account lock. Two recipients can be in
-        // different lanes while charging the same remote author.
-        let slot = {
-            let db = self.conn()?;
-            if member(&db, "id", target.account)?.as_ref() != Some(&target) {
-                return Ok(result("later", "changed"));
-            }
-            db.execute(
-                "DELETE FROM chat_peer_rate WHERE received<=?1",
-                [now - 60_000],
-            )?;
-            if db.query_row(
-                "SELECT count(*) FROM chat_peer_rate WHERE sender=?1",
-                [&sender.key],
-                |r| r.get::<_, i64>(0),
-            )? >= 60
-            {
-                return Ok(result("later", "rate"));
-            }
-            db.execute(
-                "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
-                params![sender.key, now],
-            )?;
-            db.last_insert_rowid()
-        };
+        if member(&*self.conn()?, "id", target.account)?.as_ref() != Some(&target) {
+            return Ok(result("later", "changed"));
+        }
         checkpoint("peer-before-file");
         let received = (|| {
             let blob = self.store.put_blob(&raw)?;
@@ -582,12 +577,6 @@ impl Home {
                 },
             )
         })();
-        if received.is_err() {
-            self.conn()?.execute(
-                "DELETE FROM chat_peer_rate WHERE rowid=?1 AND sender=?2 AND received=?3",
-                params![slot, sender.key, now],
-            )?;
-        }
         match received {
             Ok(_) => {
                 remember(&*self.conn()?, &wire.from)?;
