@@ -1,130 +1,205 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::{codec::{Table,Items},crypto::{self,Keys,ITERATIONS},disk::Disk,format::{Image,Mode},Error,Result};
+use crate::{
+    Error, Result,
+    codec::{Items, Table},
+    crypto::{self, ITERATIONS, Keys},
+    disk::Disk,
+    format::{Image, Mode},
+};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
-pub struct Store{
-    disk:Disk,
-    pub(crate) image:Option<Image>,
-    pub(crate) open:Option<(Keys,Items)>,
-    fault:Option<Error>,
+pub struct Store {
+    disk: Disk,
+    pub(crate) image: Option<Image>,
+    pub(crate) open: Option<(Keys, Items)>,
+    fault: Option<Error>,
 }
-impl Store{
+impl Store {
     /// The parent directories must already exist. No Bus registration occurs
     /// until key-file auto-unlock has completed or a fault has been recorded.
-    pub fn load(dir:PathBuf,key_dir:PathBuf)->Result<Self>{
-        let disk=Disk::new(dir,key_dir)?;
-        let mut store=Self{disk,image:None,open:None,fault:None};
-        if let Some(bytes)=store.disk.read()?{
-            match Image::parse(bytes){
-                Ok(image)=>{
-                    store.image=Some(image);
-                    if store.mode()==Mode::KeyFile{let _=store.unlock_key();}
+    pub fn load(dir: PathBuf, key_dir: PathBuf) -> Result<Self> {
+        let disk = Disk::new(dir, key_dir)?;
+        let mut store = Self {
+            disk,
+            image: None,
+            open: None,
+            fault: None,
+        };
+        if let Some(bytes) = store.disk.read()? {
+            match Image::parse(bytes) {
+                Ok(image) => {
+                    store.image = Some(image);
+                    if store.mode() == Mode::KeyFile {
+                        let _ = store.unlock_key();
+                    }
                 }
-                Err(e)=>store.fault=Some(e),
+                Err(e) => store.fault = Some(e),
             }
         }
         Ok(store)
     }
-    pub fn state(&self)->&'static str{
-        match (self.fault,&self.image,&self.open){
-            (Some(Error::KeyMissing),_,_)=>"key_missing",
-            (Some(_),_,_)=>"damaged",
-            (_,None,_)=>"absent",
-            (_,_,None)=>"locked",
-            _=>"unlocked",
+    pub fn state(&self) -> &'static str {
+        match (self.fault, &self.image, &self.open) {
+            (Some(Error::KeyMissing), _, _) => "key_missing",
+            (Some(_), _, _) => "damaged",
+            (_, None, _) => "absent",
+            (_, _, None) => "locked",
+            _ => "unlocked",
         }
     }
-    pub(crate) fn mode(&self)->Mode{self.image.as_ref().map_or(Mode::KeyFile,|i|i.mode)}
-    pub(crate) fn generation(&self)->u64{self.image.as_ref().map_or(0,|i|i.generation)}
-    pub fn lock(&mut self){self.open=None;}
-    pub(crate) fn table(&self)->Result<Option<&Table>>{
-        if self.fault==Some(Error::Tampered){return Err(Error::Tampered)}
-        Ok(self.image.as_ref().map(|i|&i.table))
+    pub(crate) fn mode(&self) -> Mode {
+        self.image.as_ref().map_or(Mode::KeyFile, |i| i.mode)
     }
-    pub(crate) fn items(&self)->Result<&Items>{
-        self.open.as_ref().map(|o|&o.1).ok_or(self.fault.unwrap_or(Error::Locked))
+    pub(crate) fn generation(&self) -> u64 {
+        self.image.as_ref().map_or(0, |i| i.generation)
     }
-    fn verify(&mut self,key:&crypto::Key)->Result<()>{
-        let image=self.image.as_ref().ok_or(Error::Tampered)?;
-        match image.unlock(key){
-            Ok(open)=>{
-                if image.mode==Mode::Passphrase{self.disk.key_remove()?}
-                self.open=Some(open);self.fault=None;Ok(())
+    pub fn lock(&mut self) {
+        self.open = None;
+    }
+    pub(crate) fn table(&self) -> Result<Option<&Table>> {
+        if self.fault == Some(Error::Tampered) {
+            return Err(Error::Tampered);
+        }
+        Ok(self.image.as_ref().map(|i| &i.table))
+    }
+    pub(crate) fn items(&self) -> Result<&Items> {
+        self.open
+            .as_ref()
+            .map(|o| &o.1)
+            .ok_or(self.fault.unwrap_or(Error::Locked))
+    }
+    fn verify(&mut self, key: &crypto::Key) -> Result<()> {
+        let image = self.image.as_ref().ok_or(Error::Tampered)?;
+        match image.unlock(key) {
+            Ok(open) => {
+                if image.mode == Mode::Passphrase {
+                    self.disk.key_remove()?
+                }
+                self.open = Some(open);
+                self.fault = None;
+                Ok(())
             }
-            Err(e)=>{
-                if e!=Error::WrongPassphrase{self.fault=Some(e)}
+            Err(e) => {
+                if e != Error::WrongPassphrase {
+                    self.fault = Some(e)
+                }
                 Err(e)
             }
         }
     }
-    pub fn unlock_key(&mut self)->Result<()>{
-        if self.fault==Some(Error::Tampered){return Err(Error::Tampered)}
-        if self.mode()!=Mode::KeyFile{return Err(Error::Invalid)}
-        if self.open.is_some()||self.image.is_none(){return Ok(())}
-        let key=self.disk.key_read().inspect_err(|e|self.fault=Some(*e))?;
+    pub fn unlock_key(&mut self) -> Result<()> {
+        if self.fault == Some(Error::Tampered) {
+            return Err(Error::Tampered);
+        }
+        if self.mode() != Mode::KeyFile {
+            return Err(Error::Invalid);
+        }
+        if self.open.is_some() || self.image.is_none() {
+            return Ok(());
+        }
+        let key = self
+            .disk
+            .key_read()
+            .inspect_err(|e| self.fault = Some(*e))?;
         self.verify(&key)
     }
-    pub async fn unlock_passphrase(&mut self,pass:Zeroizing<Vec<u8>>)->Result<()>{
-        if self.fault.is_some(){return Err(Error::Tampered)}
-        let image=self.image.as_ref().ok_or(Error::Locked)?;
-        if self.open.is_some()||image.mode!=Mode::Passphrase{return Err(Error::Invalid)}
-        let key=crypto::derive(pass,image.salt,image.rounds).await?;
+    pub async fn unlock_passphrase(&mut self, pass: Zeroizing<Vec<u8>>) -> Result<()> {
+        if self.fault.is_some() {
+            return Err(Error::Tampered);
+        }
+        let image = self.image.as_ref().ok_or(Error::Locked)?;
+        if self.open.is_some() || image.mode != Mode::Passphrase {
+            return Err(Error::Invalid);
+        }
+        let key = crypto::derive(pass, image.salt, image.rounds).await?;
         self.verify(&key)
     }
-    fn unchanged(&self)->Result<()>{
-        if self.disk.read()?.as_deref()!=self.image.as_ref().map(|i|i.bytes.as_slice()){
-            return Err(Error::Tampered)
+    fn unchanged(&self) -> Result<()> {
+        if self.disk.read()?.as_deref() != self.image.as_ref().map(|i| i.bytes.as_slice()) {
+            return Err(Error::Tampered);
+        }
+        if let Some(image) = &self.image
+            && image.mode == Mode::KeyFile
+        {
+            image.unwrap_master(&self.disk.key_read()?)?;
         }
         Ok(())
     }
-    pub(crate) fn commit(&mut self,table:Table,items:Items)->Result<()>{
-        if let Some(e)=self.fault{return Err(e)}
-        self.unchanged()?;
-        if let (Some(image),Some((keys,current)))=(&self.image,&mut self.open){
-            let next=image.update(keys,&table,&items)?;
+    pub(crate) fn commit(&mut self, table: Table, items: Items) -> Result<()> {
+        if let Some(e) = self.fault {
+            return Err(e);
+        }
+        if let Err(e) = self.unchanged() {
+            self.lock();
+            self.fault = Some(e);
+            return Err(e);
+        }
+        if let (Some(image), Some((keys, current))) = (&self.image, &mut self.open) {
+            let next = image.update(keys, &table, &items)?;
             self.disk.save(&next.bytes)?;
-            self.image=Some(next);*current=items;
-        }else if self.image.is_none()&&!items.is_empty(){
-            let key=crypto::new_key()?;
-            let (next,keys)=Image::fresh(Mode::KeyFile,crypto::random()?,&key,0,&table,&items)?;
+            self.image = Some(next);
+            *current = items;
+        } else if self.image.is_none() && !items.is_empty() {
+            let key = crypto::new_key()?;
+            let (next, keys) =
+                Image::fresh(Mode::KeyFile, crypto::random()?, &key, 0, &table, &items)?;
             self.disk.key_write(&key)?;
             self.disk.save(&next.bytes)?;
-            self.image=Some(next);self.open=Some((keys,items));
-        }else{return Err(Error::Locked)}
+            self.image = Some(next);
+            self.open = Some((keys, items));
+        } else {
+            return Err(Error::Locked);
+        }
         Ok(())
     }
     /// Enable or change a passphrase with Some, disable with None.
     /// The previous master is retired before any further item writes.
-    pub async fn change_protection(&mut self,pass:Option<Zeroizing<Vec<u8>>>)->Result<()>{
-        let generation=self.generation();
-        let image=self.image.as_ref().ok_or(Error::Locked)?;
-        let (keys,items)=self.open.as_mut().ok_or(Error::Locked)?;
-        let salt=crypto::random()?;
-        let (mode,kek)=match pass{
-            Some(pass) if !pass.is_empty()=>{
-                if image.mode==Mode::Passphrase{
-                    let old=crypto::derive(pass.clone(),image.salt,image.rounds).await?;
-                    if image.unlock(&old).is_ok(){return Err(Error::Invalid)}
+    pub async fn change_protection(&mut self, pass: Option<Zeroizing<Vec<u8>>>) -> Result<()> {
+        let generation = self.generation();
+        let image = self.image.as_ref().ok_or(Error::Locked)?;
+        let (keys, items) = self.open.as_mut().ok_or(Error::Locked)?;
+        let salt = crypto::random()?;
+        let (mode, kek) = match pass {
+            Some(pass) if !pass.is_empty() => {
+                if image.mode == Mode::Passphrase {
+                    let old = crypto::derive(pass.clone(), image.salt, image.rounds).await?;
+                    if image.unwrap_master(&old).is_ok() {
+                        return Err(Error::Invalid);
+                    }
                 }
-                (Mode::Passphrase,crypto::derive(pass,salt,ITERATIONS).await?)
+                (
+                    Mode::Passphrase,
+                    crypto::derive(pass, salt, ITERATIONS).await?,
+                )
             }
-            None if image.mode==Mode::Passphrase=>(Mode::KeyFile,crypto::new_key()?),
-            _=>return Err(Error::Invalid),
+            None if image.mode == Mode::Passphrase => (Mode::KeyFile, crypto::new_key()?),
+            _ => return Err(Error::Invalid),
         };
-        let (next,new_keys)=Image::fresh(mode,salt,&kek,generation,&image.table,items)?;
-        if self.disk.read()?.as_deref()!=Some(image.bytes.as_slice()){return Err(Error::Tampered)}
-        if mode==Mode::KeyFile{self.disk.key_write(&kek)?;}
+        let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
+        if self.disk.read()?.as_deref() != Some(image.bytes.as_slice()) {
+            return Err(Error::Tampered);
+        }
+        if mode == Mode::KeyFile {
+            self.disk.key_write(&kek)?;
+        }
         self.disk.save(&next.bytes)?;
-        self.image=Some(next);*keys=new_keys;
-        if mode==Mode::Passphrase{self.disk.key_remove()?;}
+        self.image = Some(next);
+        *keys = new_keys;
+        if mode == Mode::Passphrase {
+            self.disk.key_remove()?;
+        }
         Ok(())
     }
-    pub(crate) fn reset(&mut self)->Result<()>{
-        if self.state()=="absent"{return Err(Error::Missing)}
+    pub(crate) fn reset(&mut self) -> Result<()> {
+        if self.state() == "absent" {
+            return Err(Error::Missing);
+        }
         self.disk.reset()?;
-        self.lock();self.image=None;self.fault=None;
+        self.lock();
+        self.image = None;
+        self.fault = None;
         Ok(())
     }
 }

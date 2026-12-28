@@ -1,131 +1,288 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::{access::{Caller,Identity},disk,history::History,service::{COMMANDS,Service},tests::*,Store};
-use serde_json::{json,Value};
-use std::{path::Path,time::{Instant,Duration},sync::Arc};
+use crate::{
+    Store,
+    access::{Caller, Identity},
+    disk,
+    history::History,
+    service::{COMMANDS, Service},
+    tests::*,
+};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-fn service(dir:&Path,store:Store)->Service{
-    let history=History::new(dir.join("history"),store.state()).unwrap();
-    Service::new(store,history)
+fn service(dir: &Path, store: Store) -> Service {
+    let history = History::new(dir.join("history"), store.state()).unwrap();
+    Service::new(store, history)
 }
-fn local(from:&str)->Caller<'_>{
-    Caller{origin:Some("local"),from,principal:Some(Identity{uid:disk::uid(),pid:123,connection:[1;16],epoch:[2;16],node:"example".into()})}
+fn local(from: &str) -> Caller<'_> {
+    Caller {
+        origin: Some("local"),
+        from,
+        principal: Some(Identity {
+            uid: disk::uid(),
+            pid: 123,
+            connection: [1; 16],
+            epoch: [2; 16],
+            node: "example".into(),
+        }),
+    }
 }
-fn call(s:&mut Service,verb:&str,b:Value)->Value{
-    let (rc,v)=s.handle(&local("app"),verb,&b);assert_eq!(rc,0,"{verb}");v
+fn call(s: &mut Service, verb: &str, b: Value) -> Value {
+    let (rc, v) = s.handle(&local("app"), verb, &b);
+    assert_eq!(rc, 0, "{verb}");
+    v
 }
 #[test]
-fn reject_origin_principal_missing_from_agents_and_false_delegation(){
-    let temp=tempfile::tempdir().unwrap();
-    let mut s=service(temp.path(),load(temp.path()));
-    let app=local("app");
-    let mut other=local("app");
-    other.principal.as_mut().unwrap().uid^=1;
-    for caller in [local(""),other,Caller{principal:None,..local("app")},Caller{origin:None,..local("app")},
-        Caller{origin:Some("mesh"),..local("app")},Caller{origin:Some("unknown"),..local("app")}]{
-        for (verb,_) in COMMANDS{assert_eq!(s.handle(&caller,verb,&json!({})).1["error"],"forbidden")}
+fn history_retention_and_prefs_reset() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let history = dir.join("history");
+    disk::directory(&history).unwrap();
+    let stale = history.join("old.jsonl");
+    let f = disk::private(&stale, true).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let mut s = service(dir, load(dir));
+    assert!(!stale.exists());
+    let rows = call(&mut s, "secret.history", json!({}));
+    assert_eq!(rows["rows"][0]["data"]["reason"], "prune");
+    assert_eq!(rows["rows"][1]["data"]["reason"], "startup");
+    let id = create(&mut s.store);
+    let before = std::fs::read(dir.join("collection/login.mx")).unwrap();
+    assert_eq!(s.handle(&local("prefs"), "secret.reset", &json!({})).0, 0);
+    assert_eq!(s.store.state(), "absent");
+    assert!(std::fs::read_dir(dir.join("collection")).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.file_name().unwrap().to_string_lossy().starts_with("login.mx.lost-")
+            && std::fs::read(path).unwrap() == before
+    }));
+    assert_ne!(id, create(&mut s.store));
+}
+
+#[test]
+fn reject_origin_principal_missing_from_agents_and_false_delegation() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut s = service(temp.path(), load(temp.path()));
+    let app = local("app");
+    let mut other = local("app");
+    other.principal.as_mut().unwrap().uid ^= 1;
+    for caller in [
+        local(""),
+        other,
+        Caller {
+            principal: None,
+            ..local("app")
+        },
+        Caller {
+            origin: None,
+            ..local("app")
+        },
+        Caller {
+            origin: Some("mesh"),
+            ..local("app")
+        },
+        Caller {
+            origin: Some("unknown"),
+            ..local("app")
+        },
+    ] {
+        for (verb, _) in COMMANDS {
+            assert_eq!(s.handle(&caller, verb, &json!({})).1["error"], "forbidden")
+        }
     }
-    for name in ["mcp-123-abcd","mcp-s-example-abcd"]{
-        assert_eq!(s.handle(&local(name),"secret.item.get",&json!({"ids":[]})).1["error"],"forbidden");
+    for name in ["mcp-123-abcd", "mcp-s-example-abcd"] {
+        assert_eq!(
+            s.handle(&local(name), "secret.item.get", &json!({"ids":[]}))
+                .1["error"],
+            "forbidden"
+        );
     }
-    let delegated=json!({"on_behalf_of":{"sender":":1.23","app":"sentinel-app"}});
-    assert_eq!(s.handle(&app,"secret.props.get",&delegated).0,10);
-    assert_eq!(s.handle(&app,"secret.reset",&json!({})).0,10);
-    let mut portal=local("portald");
-    assert_eq!(s.handle(&portal,"secret.props.get",&delegated).0,0);
-    portal.principal.as_mut().unwrap().connection=[3;16];
-    assert_eq!(s.handle(&portal,"secret.props.get",&delegated).0,10);
-    portal.principal.as_mut().unwrap().connection=[1;16];
-    portal.principal.as_mut().unwrap().epoch=[4;16];
-    assert_eq!(s.handle(&portal,"secret.props.get",&delegated).0,10);
-    assert!(!call(&mut s,"secret.history",json!({})).to_string().contains("sentinel"));
+    let delegated = json!({"on_behalf_of":{"sender":":1.23","app":"sentinel-app"}});
+    assert_eq!(s.handle(&app, "secret.props.get", &delegated).0, 10);
+    assert_eq!(s.handle(&app, "secret.reset", &json!({})).0, 10);
+    let mut portal = local("portald");
+    assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 0);
+    portal.principal.as_mut().unwrap().connection = [3; 16];
+    assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 10);
+    portal.principal.as_mut().unwrap().connection = [1; 16];
+    portal.principal.as_mut().unwrap().epoch = [4; 16];
+    assert_eq!(s.handle(&portal, "secret.props.get", &delegated).0, 10);
+    assert!(
+        !call(&mut s, "secret.history", json!({}))
+            .to_string()
+            .contains("sentinel")
+    );
 }
 #[test]
-fn crud_locked_reads_exact_replace_actions_and_sentinels(){
-    let temp=tempfile::tempdir().unwrap();
-    let mut s=service(temp.path(),load(temp.path()));
-    assert_eq!(call(&mut s,"secret.search",json!({"attributes":{}})),json!({"locked":[],"unlocked":[]}));
-    let id=call(&mut s,"secret.item.create",body())["id"].clone();
-    let mut b=body();b["replace"]=json!(true);
-    assert_eq!(call(&mut s,"secret.item.create",b.clone())["id"],id);
-    assert_eq!(s.store.generation(),1);
+fn crud_locked_reads_exact_replace_actions_and_sentinels() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut s = service(temp.path(), load(temp.path()));
+    assert_eq!(
+        call(&mut s, "secret.search", json!({"attributes":{}})),
+        json!({"locked":[],"unlocked":[]})
+    );
+    let id = call(&mut s, "secret.item.create", body())["id"].clone();
+    let mut b = body();
+    b["replace"] = json!(true);
+    assert_eq!(call(&mut s, "secret.item.create", b.clone())["id"], id);
+    assert_eq!(s.store.generation(), 1);
     b["attributes"].as_object_mut().unwrap().remove("username");
-    let two=call(&mut s,"secret.item.create",b)["id"].clone();
-    assert_ne!(id,two);
-    assert_eq!(call(&mut s,"secret.item.get",json!({"ids":[id,two]}))["items"].as_array().unwrap().len(),2);
-    call(&mut s,"secret.item.set",json!({"id":id,"label":"sentinel-change","secret":"AAE="}));
-    assert!(call(&mut s,"secret.item.get",json!({"ids":[id]}))["items"][0]["secret"]=="AAE=");
-    call(&mut s,"secret.lock",json!({}));
-    let info=call(&mut s,"secret.item.info",json!({"id":id}));
-    assert!(info["locked"]==true&&info["label"]==""&&info["created"]==0&&info["modified"]==0);
-    let search=call(&mut s,"secret.execute",json!({"id":"search","params":{"attributes":{"username":"sentinel-name"}}}));
-    assert_eq!(search["locked"],json!([id]));
-    for verb in ["secret.item.get","secret.item.create","secret.item.set","secret.item.delete"]{
-        let (_,v)=s.handle(&local("app"),verb,&body());
-        assert_eq!(v["error"],"locked");
+    let two = call(&mut s, "secret.item.create", b)["id"].clone();
+    assert_ne!(id, two);
+    assert_eq!(
+        call(&mut s, "secret.item.get", json!({"ids":[id,two]}))["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    call(
+        &mut s,
+        "secret.item.set",
+        json!({"id":id,"label":"sentinel-change","secret":"AAE="}),
+    );
+    assert!(call(&mut s, "secret.item.get", json!({"ids":[id]}))["items"][0]["secret"] == "AAE=");
+    call(&mut s, "secret.lock", json!({}));
+    let info = call(&mut s, "secret.item.info", json!({"id":id}));
+    assert!(
+        info["locked"] == true
+            && info["label"] == ""
+            && info["created"] == 0
+            && info["modified"] == 0
+    );
+    let search = call(
+        &mut s,
+        "secret.execute",
+        json!({"id":"search","params":{"attributes":{"username":"sentinel-name"}}}),
+    );
+    assert_eq!(search["locked"], json!([id]));
+    for verb in [
+        "secret.item.get",
+        "secret.item.create",
+        "secret.item.set",
+        "secret.item.delete",
+    ] {
+        let (_, v) = s.handle(&local("app"), verb, &body());
+        assert_eq!(v["error"], "locked");
         assert!(!v.to_string().contains("sentinel"))
     }
-    let unlock=call(&mut s,"secret.unlock",json!({"ids":[id]}));
-    assert_eq!(unlock["unlocked"].as_array().unwrap().len(),2);
-    call(&mut s,"secret.item.delete",json!({"ids":[two]}));
-    assert!(!call(&mut s,"secret.actions",json!({})).to_string().contains("item.get"));
-    for name in ["secret.item.get","secret.reset","sentinel-verb"]{
-        assert_ne!(s.handle(&local("app"),"secret.execute",&json!({"id":name})).0,0);
+    let unlock = call(&mut s, "secret.unlock", json!({"ids":[id]}));
+    assert_eq!(unlock["unlocked"].as_array().unwrap().len(), 2);
+    call(&mut s, "secret.item.delete", json!({"ids":[two]}));
+    assert!(
+        !call(&mut s, "secret.actions", json!({}))
+            .to_string()
+            .contains("item.get")
+    );
+    for name in ["secret.item.get", "secret.reset", "sentinel-verb"] {
+        assert_ne!(
+            s.handle(&local("app"), "secret.execute", &json!({"id":name}))
+                .0,
+            0
+        );
     }
-    let _=s.handle(&local("app"),"sentinel-verb",&body());
-    let history=call(&mut s,"secret.history",json!({})).to_string();
-    for token in ["sentinel","c3ludGhldGlj","AAE=","username","xdg:schema"]{
+    let _ = s.handle(&local("app"), "sentinel-verb", &body());
+    let history = call(&mut s, "secret.history", json!({})).to_string();
+    for token in ["sentinel", "c3ludGhldGlj", "AAE=", "username", "xdg:schema"] {
         assert!(!history.contains(token));
         assert!(!serde_json::to_string(&s.events).unwrap().contains(token))
     }
-    for (name,event) in s.events{
-        if name=="secret.changed"{assert_eq!(event.as_object().unwrap().len(),2);assert!(event["ids"].is_array()&&event["kind"].is_string())}
+    for (name, event) in s.events {
+        if name == "secret.changed" {
+            assert_eq!(event.as_object().unwrap().len(), 2);
+            assert!(event["ids"].is_array() && event["kind"].is_string())
+        }
     }
 }
 #[tokio::test]
-async fn prompt_owner_cancel_deadline_and_nonblocking_reads(){
-    let temp=tempfile::tempdir().unwrap();let dir=temp.path();
-    let mut store=load(dir);create(&mut store);
-    store.change_protection(Some(pass(1))).await.unwrap();store.lock();
-    let mut s=service(dir,store);
-    let a=call(&mut s,"secret.unlock",json!({}));
-    let b=call(&mut s,"secret.unlock",json!({}));
-    assert_ne!(a,b);
-    let unavailable=s.handle(&local("app"),"secret.prompt.show",&a).1;
-    assert_eq!(unavailable["error"],"prompt_unavailable");assert!(unavailable["hint"].is_string());
-    let mut different=local("app");different.principal.as_mut().unwrap().connection=[7;16];
-    assert_eq!(s.handle(&different,"secret.prompt.cancel",&a).0,10);
-    assert_eq!(s.handle(&different,"secret.prompt.answer",&a).0,10);
-    call(&mut s,"secret.prompt.cancel",a);
-    let worker=tokio::spawn(crate::crypto::derive(pass(2),[0;32],600_000));
+async fn prompt_owner_cancel_deadline_and_nonblocking_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut store = load(dir);
+    create(&mut store);
+    store.change_protection(Some(pass(1))).await.unwrap();
+    store.lock();
+    let mut s = service(dir, store);
+    let a = call(&mut s, "secret.unlock", json!({}));
+    let b = call(&mut s, "secret.unlock", json!({}));
+    assert_ne!(a, b);
+    let unavailable = s.handle(&local("app"), "secret.prompt.show", &a).1;
+    assert_eq!(unavailable["error"], "prompt_unavailable");
+    assert!(unavailable["hint"].is_string());
+    let mut different = local("app");
+    different.principal.as_mut().unwrap().connection = [7; 16];
+    assert_eq!(s.handle(&different, "secret.prompt.cancel", &a).0, 10);
+    assert_eq!(s.handle(&different, "secret.prompt.answer", &a).0, 10);
+    call(&mut s, "secret.prompt.cancel", a);
+    let worker = tokio::spawn(crate::crypto::derive(pass(2), [0; 32], 600_000));
     tokio::task::yield_now().await;
-    assert_eq!(s.handle(&local("app"),"secret.item.get",&json!({"ids":[]})).1["error"],"locked");
-    assert_eq!(call(&mut s,"secret.search",json!({"attributes":{}}))["locked"].as_array().unwrap().len(),1);
+    assert_eq!(
+        s.handle(&local("app"), "secret.item.get", &json!({"ids":[]}))
+            .1["error"],
+        "locked"
+    );
+    assert_eq!(
+        call(&mut s, "secret.search", json!({"attributes":{}}))["locked"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(!worker.is_finished());
     worker.await.unwrap().unwrap();
     assert!(s.deadline().is_some());
-    s.expire(Some(Instant::now()+Duration::from_secs(121)));
+    s.expire(Some(Instant::now() + Duration::from_secs(121)));
     s.expire(None);
-    assert_eq!(s.events.len(),2);
-    for (topic,event) in s.events{assert_eq!(topic,"secret.prompt.done");assert_eq!(event["dismissed"],true);assert_eq!(event["unlocked"],json!([]))}
+    assert_eq!(s.events.len(), 2);
+    for (topic, event) in s.events {
+        assert_eq!(topic, "secret.prompt.done");
+        assert_eq!(event["dismissed"], true);
+        assert_eq!(event["unlocked"], json!([]))
+    }
 }
 #[tokio::test]
-async fn verified_bus_key_file_end_to_end(){
-    use bus::native_client::{NodedClient,UnixConnectOutcome,SupervisedClient};
-    let broker=test_broker::Broker::start();
-    let temp=tempfile::tempdir().unwrap();
-    let service=service(temp.path(),load(temp.path()));
-    let client=Arc::new(SupervisedClient::connect_options("secret",&broker.url).verified_unix(broker.options()).bounded_incoming_rpc(32).connect().await.unwrap());
-    let task=tokio::spawn(crate::bus_loop::serve(service,client.clone()));
-    let UnixConnectOutcome::VerifiedUnix(app)=NodedClient::connect_unix("example",&broker.url,&broker.options(),None).await.unwrap() else{panic!("unverified")};
-    let app=app.client();
-    let created=app.call("secret","secret.item.create",body()).await.unwrap();
-    let id=&created["id"];
+async fn verified_bus_key_file_end_to_end() {
+    use bus::native_client::{NodedClient, SupervisedClient, UnixConnectOutcome};
+    let broker = test_broker::Broker::start();
+    let temp = tempfile::tempdir().unwrap();
+    let service = service(temp.path(), load(temp.path()));
+    let client = Arc::new(
+        SupervisedClient::connect_options("secret", &broker.url)
+            .verified_unix(broker.options())
+            .bounded_incoming_rpc(32)
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let task = tokio::spawn(crate::bus_loop::serve(service, client.clone()));
+    let UnixConnectOutcome::VerifiedUnix(app) =
+        NodedClient::connect_unix("example", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("unverified")
+    };
+    let app = app.client();
+    let created = app
+        .call("secret", "secret.item.create", body())
+        .await
+        .unwrap();
+    let id = &created["id"];
     assert!(id.is_string());
-    app.call("secret","secret.lock",json!({})).await.unwrap();
-    app.call("secret","secret.unlock",json!({})).await.unwrap();
-    let items=app.call("secret","secret.item.get",json!({"ids":[id]})).await.unwrap();
-    assert!(items["items"][0]["secret"]=="c3ludGhldGlj");
-    app.close().await;client.close().await;
+    app.call("secret", "secret.lock", json!({})).await.unwrap();
+    app.call("secret", "secret.unlock", json!({}))
+        .await
+        .unwrap();
+    let items = app
+        .call("secret", "secret.item.get", json!({"ids":[id]}))
+        .await
+        .unwrap();
+    assert!(items["items"][0]["secret"] == "c3ludGhldGlj");
+    app.close().await;
+    client.close().await;
     task.await.unwrap().unwrap();
 }
