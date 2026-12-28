@@ -168,7 +168,7 @@ futures = "=0.3.34"
 png = "=0.18.1"
 # toolkit::markdown: the parser only (no `html` feature), the version Mix's
 # markdown feature already locks.
-pulldown-cmark = { version = "=0.12.2", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 
 # Shared libraries (libs/).
 buildinfo = { path = "libraries/buildinfo" }
