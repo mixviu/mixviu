@@ -82,6 +82,11 @@ path and forward to `files.choose`, served by `dopus --choose-service` on
 the native Bus. rfd and other portal clients find the interface through the
 Desktop object's D-Bus introspection and `version` property.
 
+`apps@.service` starts every app with the session's `DBUS_SESSION_BUS_ADDRESS`,
+which libdbus clients need to reach portald, and with
+`QT_QPA_PLATFORMTHEME=xdgdesktopportal`, which sends Qt file dialogs here. A
+toolkit that draws its own dialog without asking the portal is out of reach.
+
 Filters, a standalone current filter, choices and byte-array paths follow the
 files contract. Unknown options are ignored;
 validly typed options are adjusted to the native limits, with each adjustment

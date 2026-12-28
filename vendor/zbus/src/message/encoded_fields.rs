@@ -23,7 +23,13 @@ impl<'bytes, 'fds> EncodedFields<'bytes, 'fds> {
     /// The fields of `message`, which starts at the first byte of the message.
     pub fn new(message: &Data<'bytes, 'fds>) -> Self {
         match known_fields(message, message.context().endian()) {
-            Some(known) => Self::Known(known.into_iter().map(|field| message.slice(field)).collect()),
+            Some(known) => Self::Known(
+                known
+                    .into_iter()
+                    .filter(|field| !field.is_empty())
+                    .map(|field| message.slice(field))
+                    .collect(),
+            ),
             None => Self::All(message.slice(PRIMARY_HEADER_SIZE..)),
         }
     }
@@ -34,8 +40,7 @@ impl<'bytes, 'fds> EncodedFields<'bytes, 'fds> {
             Self::Known(known) => {
                 let mut fields = Fields::new();
                 for field in known {
-                    let ((code, value), _) = field.deserialize::<(FieldCode, Value<'_>)>()?;
-                    fields.set::<zvariant::Error>(code, value)?;
+                    decode_field(field, &mut fields)?;
                 }
                 Ok(fields)
             }
@@ -43,11 +48,17 @@ impl<'bytes, 'fds> EncodedFields<'bytes, 'fds> {
     }
 }
 
+fn decode_field<'a>(field: &'a Data<'_, '_>, fields: &mut Fields<'a>) -> Result<()> {
+    let ((code, value), _) = field.deserialize::<(FieldCode, Value<'_>)>()?;
+    fields.set::<zvariant::Error>(code, value)?;
+    Ok(())
+}
+
 /// Where the known fields of `message` lie, if it has unknown ones as well.
 ///
-/// `None` leaves the header to the ordinary decoder: all of its fields are known, or it is
-/// malformed (0 is not a valid code), which that decoder reports.
-fn known_fields(message: &[u8], endian: Endian) -> Option<Vec<Range<usize>>> {
+/// `None` leaves the header to the ordinary decoder. This is the usual path for known fields
+/// only. If scanning fails in a header with an unknown code, that decoder rejects the header.
+fn known_fields(message: &Data<'_, '_>, endian: Endian) -> Option<[Range<usize>; 9]> {
     let mut cursor = Cursor {
         bytes: message,
         pos: PRIMARY_HEADER_SIZE,
@@ -57,16 +68,24 @@ fn known_fields(message: &[u8], endian: Endian) -> Option<Vec<Range<usize>>> {
     let end = cursor.pos.checked_add(len)?;
     cursor.bytes = message.get(..end)?;
 
-    let mut known = Vec::new();
+    let mut known: [Range<usize>; 9] = Default::default();
     let mut unknown = false;
     while cursor.pos < end {
         cursor.align(8)?;
         let start = cursor.pos;
         let code = *cursor.take(1)?.first()?;
-        cursor.skip_variant()?;
+        cursor.skip_variant(Depth::default())?;
         match code {
             0 => return None,
-            1..=9 => known.push(start..cursor.pos),
+            1..=9 => {
+                let previous = &mut known[usize::from(code - 1)];
+                if !Range::is_empty(previous) {
+                    // Fields::set keeps the last value, but it checks every occurrence.
+                    let field = message.slice(previous.clone());
+                    decode_field(&field, &mut Fields::new()).ok()?;
+                }
+                *previous = start..cursor.pos;
+            }
             _ => unknown = true,
         }
     }
@@ -113,69 +132,154 @@ impl<'b> Cursor<'b> {
     fn signature(&mut self) -> Option<&'b [u8]> {
         let len = usize::from(*self.take(1)?.first()?);
         let signature = self.take(len)?;
-        self.take(1)?;
-        Some(signature)
+        (self.take(1)? == [0]).then_some(signature)
     }
 
     /// Skip a variant: its signature, and the value that follows.
     ///
-    /// Variants nest as deep as the message is long, so what is left of the outer signatures is
-    /// kept on the heap, not on the call stack. An array is skipped by its length.
-    fn skip_variant(&mut self) -> Option<()> {
-        let mut left = vec![self.signature()?];
-        while let Some(signature) = left.pop() {
-            let Some((&kind, mut rest)) = signature.split_first() else {
-                continue;
+    /// A field made of consecutive variants can run past the depth limit if it ends in a basic
+    /// value. Keep accepting that shape for compatibility. Each step leaves nothing to resume.
+    fn skip_variant(&mut self, mut depth: Depth) -> Option<()> {
+        let field_variant = depth.containers == 0;
+        depth = depth.container()?;
+        let mut signature = self.signature()?;
+        while signature == b"v" {
+            depth = match depth.container() {
+                Some(next) => next,
+                None if field_variant => depth,
+                None => return None,
             };
-            let mut inner = None;
-            match kind {
-                b'y' => self.take(1).map(|_| ())?,
-                b'n' | b'q' => self.fixed(2).map(|_| ())?,
-                b'b' | b'i' | b'u' | b'h' => self.fixed(4).map(|_| ())?,
-                b'x' | b't' | b'd' => self.fixed(8).map(|_| ())?,
-                b's' | b'o' => {
-                    let len = self.length()?;
-                    self.take(len.checked_add(1)?)?;
-                }
-                b'g' => self.signature().map(|_| ())?,
-                b'(' => self.align(8)?,
-                b')' => (),
-                b'a' => {
-                    let len = self.length()?;
-                    let (element, after) = split_type(rest)?;
-                    self.align(alignment(*element.first()?))?;
-                    self.take(len)?;
-                    rest = after;
-                }
-                b'v' => inner = Some(self.signature()?),
-                _ => return None,
-            }
-            if !rest.is_empty() {
-                left.push(rest);
-            }
-            left.extend(inner);
+            signature = self.signature()?;
         }
-
-        Some(())
+        skip_type(signature, depth, Some(self))?.is_empty().then_some(())
     }
 }
 
-/// `signature`, split after the first complete type in it.
-fn split_type(signature: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut depth = 0usize;
-    for (i, kind) in signature.iter().enumerate() {
-        match kind {
-            b'a' => continue,
-            b'(' | b'{' => depth += 1,
-            b')' | b'}' => depth = depth.checked_sub(1)?,
-            _ => (),
-        }
-        if depth == 0 {
-            return Some(signature.split_at(i + 1));
-        }
+#[derive(Clone, Copy, Default)]
+struct Depth {
+    arrays: u8,
+    structures: u8,
+    containers: u8,
+}
+
+impl Depth {
+    fn container(mut self) -> Option<Self> {
+        self.containers += 1;
+        (self.containers <= 64).then_some(self)
     }
 
-    None
+    fn array(self) -> Option<Self> {
+        let mut depth = self.container()?;
+        depth.arrays += 1;
+        (depth.arrays <= 32).then_some(depth)
+    }
+
+    fn structure(self) -> Option<Self> {
+        let mut depth = self.container()?;
+        depth.structures += 1;
+        (depth.structures <= 32).then_some(depth)
+    }
+}
+
+/// Consume one complete type and, if a cursor is supplied, skip the corresponding value.
+fn skip_type<'s>(
+    signature: &'s [u8],
+    depth: Depth,
+    mut cursor: Option<&mut Cursor<'_>>,
+) -> Option<&'s [u8]> {
+    let (&kind, rest) = signature.split_first()?;
+    match kind {
+        b'a' => {
+            let depth = depth.array()?;
+            let after = skip_array_element(rest, depth, None)?;
+            if let Some(cursor) = cursor {
+                let len = cursor.length()?;
+                cursor.align(alignment(*rest.first()?))?;
+                let start = cursor.pos;
+                cursor.take(len)?;
+
+                let element = &rest[..rest.len() - after.len()];
+                // Only variant signatures depend on the value. Other array contents can be
+                // skipped by length, even if zvariant could not decode their values.
+                if element.contains(&b'v') {
+                    let mut array = Cursor {
+                        bytes: &cursor.bytes[..cursor.pos],
+                        pos: start,
+                        endian: cursor.endian,
+                    };
+                    while array.pos < array.bytes.len() {
+                        skip_array_element(element, depth, Some(&mut array))?;
+                    }
+                }
+            }
+            Some(after)
+        }
+        b'(' => {
+            let depth = depth.structure()?;
+            if let Some(cursor) = cursor.as_deref_mut() {
+                cursor.align(8)?;
+            }
+            let mut rest = skip_type(rest, depth, cursor.as_deref_mut())?;
+            loop {
+                if let Some(after) = rest.strip_prefix(b")") {
+                    return Some(after);
+                }
+                rest = skip_type(rest, depth, cursor.as_deref_mut())?;
+            }
+        }
+        b'v' => {
+            if let Some(cursor) = cursor {
+                cursor.skip_variant(depth)?;
+            } else {
+                depth.container()?;
+            }
+            Some(rest)
+        }
+        kind if is_basic(kind) => {
+            if let Some(cursor) = cursor {
+                match kind {
+                    b's' | b'o' => {
+                        let len = cursor.length()?;
+                        cursor.take(len.checked_add(1)?)?;
+                    }
+                    b'g' => {
+                        cursor.signature()?;
+                    }
+                    _ => {
+                        cursor.fixed(alignment(kind))?;
+                    }
+                }
+            }
+            Some(rest)
+        }
+        _ => None,
+    }
+}
+
+fn skip_array_element<'s>(
+    signature: &'s [u8],
+    depth: Depth,
+    mut cursor: Option<&mut Cursor<'_>>,
+) -> Option<&'s [u8]> {
+    let Some(entry) = signature.strip_prefix(b"{") else {
+        return skip_type(signature, depth, cursor);
+    };
+    let depth = depth.structure()?;
+    if !is_basic(*entry.first()?) {
+        return None;
+    }
+    if let Some(cursor) = cursor.as_deref_mut() {
+        cursor.align(8)?;
+    }
+    let rest = skip_type(entry, depth, cursor.as_deref_mut())?;
+    skip_type(rest, depth, cursor)?.strip_prefix(b"}")
+}
+
+fn is_basic(kind: u8) -> bool {
+    matches!(
+        kind,
+        b'y' | b'n' | b'q' | b'b' | b'i' | b'u' | b'h' | b'x' | b't' | b'd' | b's' | b'o' | b'g'
+    )
 }
 
 fn alignment(kind: u8) -> usize {

@@ -1,35 +1,39 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Follow exact settings keys on the caller's existing Bus connection.
+-- Follow exact settings keys and optional shared namespaces on the caller's Bus.
 -- Run subscribe work on the receiving connection. Read work may run in a
 -- job while the caller feeds ordered delta events and the reply ticket here.
 -- Start each new work ticket once. Feed refused reads as nil.
 -- Feed noded.props.changed through registration and bus.connected through
 -- connected, even while there is no outstanding work.
 $_default_profile=require("default-profile.mix")
-fn binding()
-  $target={instance:"${MIX_SETTINGS_INSTANCE ?? hostname()}",profile:"${MIX_SETTINGS_PROFILE ?? $_default_profile}"}
+fn binding($instance=nil)
+  $target={instance:$instance ?? "${MIX_SETTINGS_INSTANCE ?? hostname()}",profile:"${MIX_SETTINGS_PROFILE ?? $_default_profile}"}
   if not all(values($target),fn($id)=re_match($id,"^[A-Za-z0-9_-]{1,64}$")) then
     raise("SETTINGS_BINDING","Use 1–64 ASCII letters, digits, dash or underscore")
   end
   return $target
 end
 
-fn follower($keys,$target=nil)
+fn follower($keys,$target=nil,$prefixes=[])
   $target=$target ?? binding()
   -- Match registry::MAX_KEY_BYTES and MAX_BATCH. The authority checks membership.
   if type($keys)!="list" or not all($keys,fn($key)=type($key)=="string" and $key!="" and byte_length($key)<=274) then
     raise("SETTINGS_SCOPE","Use exact settings keys of 1–274 bytes")
   end
   $keys=sort(unique($keys))
-  if len($keys)==0 or len($keys)>64 then
+  if type($prefixes)!="list" or len($prefixes)>64 or not all($prefixes,fn($p)=type($p)=="string" and re_match($p,"^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$")) then
+    raise("SETTINGS_SCOPE","Use up to 64 dot-separated settings prefixes")
+  end
+  if (len($keys)==0 and len($prefixes)==0) or len($keys)>64 then
     raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
   end
-  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:nil,current:nil}
+  return {binding:$target,keys:$keys,prefixes:$prefixes,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:nil,current:nil}
 end
 
 fn scoped_work($state,$kind)
   $state.ticket=$state.ticket+1
   $state.work={kind:$kind,generation:$state.generation,ticket:$state.ticket,topic:$state.topic,body:{binding:$state.binding,view:"values",keys:$state.keys}}
+  if len($state.prefixes)>0 then $state.work.body.prefixes=$state.prefixes end
   return $state
 end
 
@@ -110,14 +114,26 @@ fn scoped_revision($value)
   return type($value)=="string" and re_match($value,"^(0|[1-9][0-9]{0,19})$") and not scoped_older("18446744073709551615",$value)
 end
 
+fn scoped_prefix($state,$key)
+  return any($state.prefixes,fn($prefix)=$key==$prefix or starts_with($key,$prefix.."."))
+end
+
+fn scoped_values($state,$values)
+  return type($values)=="map" and all($state.keys,fn($k)=has_key($values,$k)) and all(keys($values),fn($k)=contains($state.keys,$k) or scoped_prefix($state,$k))
+end
+
 fn scoped_advance($state,$delta)
   $at=$state.current
   if $at==nil or $delta.incarnation!=$at.incarnation then return nil end
   if not scoped_older($delta.prev,$delta.revision) then return nil end
   if not scoped_older($at.revision,$delta.revision) then return $at end
   if $delta.prev!=$at.revision then return nil end
-  for $key in $state.keys
-    if has_key($delta.changed,$key) then $at.values[$key]=$delta.changed[$key] end
+  for $key in keys($delta.changed)
+    if contains($state.keys,$key) then $at.values[$key]=$delta.changed[$key]
+    elif scoped_prefix($state,$key) then
+      if $delta.changed[$key]==nil then $at.values=delete($at.values,$key)
+      else $at.values[$key]=$delta.changed[$key] end
+    end
   end
   $at.revision=$delta.revision
   return $at
@@ -145,7 +161,7 @@ end
 fn answered($state,$work,$body)
   if not deep_eq($state.work,$work) or $work.kind!="read" then return $state end
   $state.work=nil;$state.current=nil
-  if type($body)=="map" and $body.status=="current" and deep_eq($body.binding,$state.binding) and type($body.incarnation)=="string" and $body.incarnation!="" and scoped_revision($body.revision) and type($body.values)=="map" and deep_eq(sort(keys($body.values)),$state.keys) and not ($body.recovering ?? false) and not ($body.stale ?? false) then
+  if type($body)=="map" and $body.status=="current" and deep_eq($body.binding,$state.binding) and type($body.incarnation)=="string" and $body.incarnation!="" and scoped_revision($body.revision) and scoped_values($state,$body.values) and not ($body.recovering ?? false) and not ($body.stale ?? false) then
     $state.current=$body
   end
   $registered=$state.registration_pending==$work.ticket

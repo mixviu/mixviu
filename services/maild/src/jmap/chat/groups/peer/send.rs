@@ -437,7 +437,7 @@ impl Home {
     ) -> Result<(bool, bool)> {
         anyhow::ensure!(key == chat.peer_key);
         let rule = self.rule();
-        let node = rule.node(domain(key)).unwrap_or_default();
+        let node = rule.node(domain(key));
         let set = account_id_to_setid(account);
         let id = &chat.id;
         let sender = member(&*self.conn()?, "id", account)?;
@@ -455,8 +455,11 @@ impl Home {
             Some(("dropped", "changed"))
         } else if hash.is_none() {
             Some(("dropped", "deleted"))
-        } else if !rule.neighbours.contains(node) {
+        } else if rule.neighbours.is_empty() || node.is_some_and(|n| !rule.neighbours.contains(n)) {
             Some(("dropped", "removed"))
+        } else if node.is_none() {
+            // The setting names another mail suffix, not another neighbour.
+            Some(("later", "later"))
         } else if sender.as_ref().is_some_and(|s| s.locked) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
@@ -492,7 +495,7 @@ impl Home {
         checkpoint("flight");
         let reply = match blocked {
             Some((_, code)) => Err(code),
-            None => self.call_peer(node, "maild.peer.line", body),
+            None => self.call_peer(node.unwrap_or_default(), "maild.peer.line", body),
         };
         checkpoint("receipt");
         let (state, reason) = if let Some(outcome) = blocked {

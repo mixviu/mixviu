@@ -716,6 +716,10 @@ pub struct Outcome {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uris: Option<Vec<String>>,
+    /// Save mode: whether the chosen name existed and replacing it was agreed
+    /// to. A caller told `false` must not write over an existing file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_filter: Option<Filter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1022,6 +1026,7 @@ impl Engine {
                 None => parent(&paths[0]),
             }),
         };
+        let mut replaces = false;
         if let Some(folder) = &folder {
             if probe(folder) != Entry::Directory {
                 return Err(invalid("chosen folder does not exist"));
@@ -1036,7 +1041,7 @@ impl Engine {
                             "chosen path exists; pass replace: true to save over it",
                         ));
                     }
-                    _ => {}
+                    _ => replaces = true,
                 }
             }
         }
@@ -1047,7 +1052,8 @@ impl Engine {
             choices,
         };
         request.validate_acceptance(&accept)?;
-        self.end(&id, End::Accept(accept), now, presenter)?
+        let replaces = (request.mode == Mode::Save).then_some(replaces);
+        self.finish(&id, End::Accept(accept), replaces, now, presenter)?
             .ok_or_else(|| Refusal::new("UNKNOWN_REQUEST", format!("no open chooser {id}")))
     }
 
@@ -1069,6 +1075,17 @@ impl Engine {
         now: u64,
         presenter: &mut impl Presenter,
     ) -> Result<Option<Outcome>> {
+        self.finish(id, end, None, now, presenter)
+    }
+
+    fn finish(
+        &mut self,
+        id: &str,
+        end: End,
+        replace: Option<bool>,
+        now: u64,
+        presenter: &mut impl Presenter,
+    ) -> Result<Option<Outcome>> {
         self.sweep(now);
         let Some(seq) = self.own_sequence(id)? else {
             return Ok(None);
@@ -1086,6 +1103,7 @@ impl Engine {
             reason: "cancelled",
             message: None,
             uris: None,
+            replace: None,
             current_filter: None,
             choices: None,
         };
@@ -1101,6 +1119,7 @@ impl Engine {
                 outcome.response = 0;
                 outcome.reason = "chosen";
                 outcome.uris = Some(uris);
+                outcome.replace = replace;
                 outcome.current_filter = filter;
                 outcome.choices = Some(choices);
             }
