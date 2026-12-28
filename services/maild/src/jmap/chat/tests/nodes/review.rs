@@ -209,8 +209,20 @@ async fn bounded_people_and_binding() -> Result<()> {
         .await?;
     assert_eq!(capped["to"][0]["reason"], "rate");
     assert_eq!(count()?, 5000);
-    let known = remote.call("maild.beta", LINE, send).await?;
+    let known = remote.call("maild.beta", LINE, send.clone()).await?;
     assert_eq!(known["to"][0]["state"], "filed");
+    // Killed between filing the line and storing its sender, and full since.
+    db.execute(
+        "UPDATE chat_people SET full_key='5000@alpha.example.com' WHERE full_key=?1",
+        [&from],
+    )?;
+    let repeated = remote.call("maild.beta", LINE, send).await?;
+    assert_eq!(repeated["to"][0]["state"], "filed");
+    let next = remote
+        .call("maild.beta", LINE, packet(&from, addr, &to))
+        .await?;
+    assert_eq!(next["to"][0]["reason"], "rate");
+    assert_eq!(count()?, 5000);
     Ok(())
 }
 
