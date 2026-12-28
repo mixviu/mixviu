@@ -42495,8 +42495,8 @@ mod compiled_features_tests {
     /// Guard the hand-kept `feat!` list against `Cargo.toml [features]`: every
     /// optional feature declared there (except `default`, the alias-only
     /// `tokio-sleep` and `native-workers`, which adds nothing a script can call)
-    /// must be one this reporter knows, so a newly added feature forgotten in `compiled_features()` is caught here rather than silently
-    /// under-reported. Parses the manifest embedded at compile time.
+    /// must be one this reporter knows, so a newly added feature forgotten in
+    /// `compiled_features()` is caught here rather than silently under-reported. Parses the manifest embedded at compile time.
     #[test]
     fn every_cargo_feature_is_reported_or_deliberately_skipped() {
         const KNOWN: &[&str] = &[
