@@ -33,7 +33,10 @@ async fn all_directions_and_one_lookup_answer() {
         denied,
         f.refuse(a, first(&[BOB, "missing@example.com"])).await
     );
-    assert_eq!(denied, f.refuse(a, first(&[BOB, BOB])).await);
+    assert_eq!(
+        f.refuse(a, first(&[BOB, BOB])).await["description"],
+        Refusal::InvalidGroup.to_string()
+    );
     assert_eq!(
         f.group_row(a, &id).await["members"]
             .as_array()

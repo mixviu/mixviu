@@ -488,6 +488,7 @@ async fn trash_delete_discard_and_progress() {
     assert_eq!(trash["state"], "waiting");
 }
 
+mod fixes;
 mod timing;
 mod views;
 

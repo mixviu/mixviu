@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::jmap::types::JmapMethodError;
+
+#[tokio::test]
+async fn bounds_before_lookup() {
+    let f = Fixture::new().await;
+    let target = Uuid::new_v4().to_string();
+    for (field, values, reason) in [
+        ("to", json!([BOB, C, D, E, F, G]), Refusal::Full),
+        ("add", json!([BOB, C, D, E, F, G]), Refusal::Full),
+        ("remove", json!(vec![&target; 7]), Refusal::Full),
+        ("to", json!([C, C.to_uppercase()]), Refusal::InvalidGroup),
+        ("add", json!([C, C.to_uppercase()]), Refusal::InvalidGroup),
+        ("to", json!([BOB, "é".repeat(128)]), Refusal::InvalidGroup),
+        ("add", json!(["x".repeat(255)]), Refusal::InvalidGroup),
+        (
+            "remove",
+            json!([target, target.to_uppercase()]),
+            Refusal::InvalidGroup,
+        ),
+    ] {
+        let mut args = json!({(field):values,"lineId":Uuid::new_v4(),"text":"test"});
+        if field != "to" {
+            args["id"] = json!(Uuid::new_v4());
+        }
+        assert_eq!(
+            f.refuse(f.alice, args).await["description"],
+            reason.to_string()
+        );
+        if field == "to" {
+            for lookup in [json!({"to":values}), json!({"to":values,"lineId":"bad"})] {
+                let error = f.chat_call(f.alice, "Chat/lookup", lookup).await.unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<JmapMethodError>().unwrap().description,
+                    Some(reason.to_string())
+                );
+            }
+        }
+    }
+}

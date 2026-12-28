@@ -81,6 +81,7 @@ pub(in crate::jmap::chat) async fn lookup(
     account: i32,
     args: Value,
 ) -> Result<Value> {
+    validate_lists(&args).map_err(|r| methods::error("invalidArguments", &r.to_string()))?;
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let home = Home {
         db: db.conn.clone(),
@@ -110,7 +111,7 @@ pub(in crate::jmap::chat) async fn lookup(
         db.execute("INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES(?1,?2)",params![account,now])?;
         db.commit()?;
         let check=(||->Result<()>{
-            if to.is_empty()||to.len()>=LIMIT{return Err(Refusal::Recipient.into())}
+            if to.is_empty(){return Err(Refusal::Recipient.into())}
             let mut people=resolve(&conn,&to)?;
             people.push(Person::from(&member(&conn,"id",account)?.ok_or(Refusal::Recipient)?));
             check_set(&home.domains,&conn,&people)

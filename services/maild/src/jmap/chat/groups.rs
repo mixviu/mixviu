@@ -6,6 +6,37 @@ use serde_json::json;
 
 pub(crate) const LIMIT: usize = 6;
 
+// Bound the raw arrays before cloning, deserialising or resolving them.
+fn validate_lists(args: &Value) -> std::result::Result<(), Refusal> {
+    for field in ["to", "add", "remove"] {
+        let Some(values) = args[field].as_array() else {
+            continue;
+        };
+        let removing = field == "remove";
+        if values.len() > if removing { LIMIT } else { LIMIT - 1 } {
+            return Err(Refusal::Full);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for value in values {
+            let s = value.as_str().ok_or(Refusal::InvalidGroup)?;
+            let key = if removing {
+                Uuid::parse_str(s)
+                    .map_err(|_| Refusal::InvalidGroup)?
+                    .to_string()
+            } else {
+                if s.len() > 254 {
+                    return Err(Refusal::InvalidGroup);
+                }
+                s.to_ascii_lowercase()
+            };
+            if !seen.insert(key) {
+                return Err(Refusal::InvalidGroup);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct Home {
     db: Arc<Mutex<Connection>>,

@@ -31,6 +31,9 @@ pub(in crate::jmap::chat) async fn create(
     if !explicit && !value["id"].is_string() && !value["to"].is_string() {
         return None;
     }
+    if explicit && let Err(reason) = validate_lists(value) {
+        return Some(Err(refused(reason.into())));
+    }
     let home = Home {
         db: db.conn.clone(),
         store: store.clone(),
