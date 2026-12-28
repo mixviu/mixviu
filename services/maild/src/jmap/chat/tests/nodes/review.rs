@@ -985,8 +985,7 @@ async fn a_policy_that_is_not_enforced_is_recorded_as_not_allowed() -> Result<()
         )?)
     };
     // The state is stored first, then its row.
-    let said =
-        until(async || Ok(a.nodes().await?["reason"] == "notAllowed" && noted()? > 0)).await;
+    let said = until(async || Ok(a.nodes().await?["reason"] == "notAllowed" && noted()? > 0)).await;
     anyhow::ensure!(said.is_ok(), "maild.nodes says {}", a.nodes().await?);
     assert_eq!(a.nodes().await?["outgoing"], false);
     assert_eq!(noted()?, 1);
