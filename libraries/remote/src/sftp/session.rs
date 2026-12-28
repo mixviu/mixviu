@@ -539,9 +539,6 @@ impl Directory {
                 if page.len() >= budget.entries
                     || encoded > budget.encoded_bytes.saturating_sub(size)
                 {
-                    if page.is_empty() && encoded > budget.encoded_bytes {
-                        return Err(ProviderError::Protocol);
-                    }
                     return ListingPage::new(page, true);
                 }
                 size += encoded;
