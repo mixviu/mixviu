@@ -20,13 +20,21 @@ effect_test_check($r.rc==0 and $r.body.message=="Opened -a b%é.txt","Only a goo
 
 $answer={rc:14,body:{error_code:"NO_DEFAULT",message:"Choose a default editor.",hint:"Edit mimeapps.list."}}
 $r=dopus_open_file($path)
-effect_test_check($r.rc!=0 and deep_eq($r.body,$answer.body),"The service refusal reaches the caller intact")
+effect_test_check($r.rc==14 and deep_eq($r.body,$answer.body),"The service refusal reaches the caller intact")
 
 $answer={rc:-2,body:"timeout"}
 $r=dopus_open_file($path)
-effect_test_check($r.rc!=0 and $r.body.message=="No answer from the application service.","An unanswered open reports the failure")
+effect_test_check($r.rc!=0 and starts_with($r.body.message,"No answer from the application service"),"An unanswered open reports the failure")
 
 $asked=nil
 $r=dopus_open_file("file:///tmp/raw%FF.txt")
 effect_test_check($asked==nil and $r.rc!=0 and contains($r.body.message,"Rename it"),"A name that is not UTF-8 is refused with the way out, and nothing is asked")
+$answer={rc:0,body:{}}
+effect_test_check(dopus_open_file($path).rc!=0,"A reply without a started handler is not a success")
+$asked=nil
+for $bad in [nil,[],"","relative"]
+  $refused=false
+  try dopus_open_file($bad) catch $message $refused=true end
+  effect_test_check($refused and $asked==nil,"An invalid path is refused before anything is asked")
+end
 print("PASS Dopus user file open success, refusal and no answer")

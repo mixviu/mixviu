@@ -46,7 +46,7 @@ fn open_saved($path)
   catch $why $r=nil end
   if $r.rc==0 then return {path:$path} end
   $message=type($r.body)=="map" ? $r.body.message : nil
-  return {path:$path,open_error:$message ?? "No answer from the application service."}
+  return {path:$path,open_error:if $message==nil then "No answer from the application service, so it may not have opened." else "Could not open it. "..$message end}
 end
 fn save($e,$s,$a)
   $email=$protocol.get($e,$s,$arguments.required($a,"id"));$part=$arguments.required($a,"part")

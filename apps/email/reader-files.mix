@@ -27,7 +27,7 @@ fn reader_transfer_note($t)
   if $t.state=="opened" then return "Opened "..$t.detail end
   if $t.state=="saved" then
     $saved="Saved "..$t.detail
-    return $t.open_error==nil ? $saved : $saved..". Could not open it. "..$t.open_error
+    return $t.open_error==nil ? $saved : $saved..". "..$t.open_error
   end
   return "Not saved: "..$t.detail
 end

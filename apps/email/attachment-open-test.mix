@@ -30,14 +30,14 @@ fn viu_http($request)
   return {status:200}
 end
 fn request_open($body)
-  global $asked
+  global $asked,$saved_first
   $asked=$body
-  check_saved_open(read_file($body.path)=="attachment bytes","Email saves the attachment before asking Apps to open it")
+  $saved_first=is_file($body.path) and read_file($body.path)=="attachment bytes"
   return {rc:14,body:{error_code:"NO_DEFAULT",message:"There is no PDF handler."}}
 end
 
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/email-attach-test.XXXXXXXX"]))
-$asked=nil;$status=""
+$asked=nil;$saved_first=false;$status=""
 try
   export XDG_RUNTIME_DIR=$tmp
   $ids.mint=fn()=uuid()
@@ -47,6 +47,7 @@ try
   $path=$tmp.."/email-attach/example.pdf"
   $result=save($e,$s,{id:"m",part:"1",_open:true})
   check_saved_open(deep_eq($asked,{path:$path}),"Email asks Apps to open the saved path in strict mode")
+  check_saved_open($saved_first,"Email saves the attachment before asking Apps to open it")
   check_saved_open($result.path==$path and read_file($path)=="attachment bytes","Opening refusal keeps the saved attachment")
   check_saved_open(len(ls(dirname($path)))==1,"Opening refusal cleans up the download's temporary name")
   reader_transfer_completed({command:"email.attachment.open",account:"a",args:{id:"m",part:"1"}},{rc:0,body:$result})

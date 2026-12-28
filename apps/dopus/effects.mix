@@ -23,7 +23,7 @@ fn dopus_open_file($path)
     return {rc:0,body:{message:"Opened "..basename($path)}}
   end
   if type($r.body)=="map" and type($r.body.message)=="string" then
-    return {rc:10,body:$r.body}
+    return {rc:$r.rc,body:$r.body}
   end
-  return {rc:10,body:{error_code:"UNAVAILABLE",message:"No answer from the application service."}}
+  return {rc:10,body:{error_code:"UNAVAILABLE",message:"No answer from the application service, so the file may not have opened."}}
 end
