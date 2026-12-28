@@ -534,7 +534,8 @@ end
 
 fn install_upgrade_settings($io,$exec,$node,$id,$manifest)
   -- Strict walks distinguish an absent store from a directory we cannot inspect.
-  $source = '$root = "/etc/mix/settingsd"
+  $guest_store = "/etc/mix/settingsd"
+  $source = '$root = "' .. $guest_store .. '"
 $highest = nil
 if exists($root,{follow_symlinks:false}) then
   if not is_dir($root) then raise("SETTINGS",$root .. " must be a directory, or a link to one") end
@@ -561,12 +562,12 @@ print(json_encode($highest))'
   if not $probe.ok then
     $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
     if $detail == "" then $detail = $probe.error ?? "guest Mix failed" end
-    refuse("SETTINGS","Cannot read the settings of CT " .. $id .. ". Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR /etc/mix/settingsd\n" .. $detail)
+    refuse("SETTINGS","Cannot read the settings of CT " .. $id .. ". Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR " .. $guest_store .. "\n" .. $detail)
   end
   $answer = trim($probe.stdout ?? "")
   if $answer == "null" then return end
   if not re_match($answer,'^[1-9][0-9]{0,9}$') then
-    refuse("SETTINGS","CT " .. $id .. " gave no usable answer about its settings registry. Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR /etc/mix/settingsd")
+    refuse("SETTINGS","CT " .. $id .. " gave no usable answer about its settings registry. Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR " .. $guest_store)
   end
   $stored = to_number($answer)
   $supported = $manifest.settings_registry
