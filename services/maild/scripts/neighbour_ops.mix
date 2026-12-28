@@ -93,8 +93,13 @@ fn startup_check($allows, $loaded, $bin, $helper)
     end
     push($prepared, $candidate)
   end
-  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), $helper, $bin],
-    {clear_env:true, stdin:json_encode($prepared), timeout:7})
+  -- Read the helper before entering the user namespace. Its root need not
+  -- have access to the operator's checkout.
+  $code = read_file($helper)
+  $source = '$probe_code = ' .. data_encode($code) .. "\n" ..
+    '$probe_input = ' .. data_encode(json_encode($prepared)) .. "\n" .. $code
+  $r = run_argv(["/usr/bin/unshare", "-Urnmp", "--propagation", "private", "--kill-child", "--mount-proc", realpath("/proc/self/exe"), "-", $bin],
+    {clear_env:true, stdin:$source, timeout:7})
   require_ok($r.ok, "This noded doesn't know chat between machines yet or its private startup failed. Check the installed noded: " .. trim($r.stderr))
   $actual = map(json_parse(trim($r.stdout)), fn($g) = selector($g))
   for $g in $prepared
@@ -103,8 +108,9 @@ fn startup_check($allows, $loaded, $bin, $helper)
 end
 
 fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
-  $names = sort(unique(concat(map($allows, fn($g) = $g.node), map($status.runtime_allows, fn($g) = $g.node),
-    map($status.standing_allows, fn($g) = $g.node), $row.fields.neighbours ?? [], map($nodes, fn($n) = $n.node))))
+  $grants = concat($allows, $status.runtime_allows, $status.standing_allows)
+  $chat_grants = filter($grants, fn($g) = $g.service == "maild" and any($g.commands ?? [], fn($c) = contains($commands, $c)))
+  $names = sort(unique(concat(map($chat_grants, fn($g) = $g.node), $row.fields.neighbours ?? [], map($nodes, fn($n) = $n.node))))
   for $node in $names
     $permanent = filter($allows, fn($g) = $g.node == $node)
     $runtime = filter($status.runtime_allows, fn($g) = $g.node == $node)
@@ -151,7 +157,11 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $account_fn, $chec
   $nodes = mail_nodes()
   $row = setting_get()
   $source = read_file($path)
-  $config = data_parse($source)
+  try
+    $config = data_parse($source)
+  catch $err
+    raise("CONFIG", "Fix node.conf.mix before starting noded: " .. $err)
+  end
   require_ok($config.node == $status.node and (($config.noded ?? {}).unix_socket ?? $ping.extensions["native-session-endpoint"]) == $ping.extensions["native-session-endpoint"],
     "Select the node.conf.mix used by the local broker with MIX_NODE_CONFIG")
   $allows = ($config.noded.remote ?? {}).allow ?? []

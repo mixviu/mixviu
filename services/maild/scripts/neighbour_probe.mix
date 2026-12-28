@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals probe_code probe_input
 -- Namespace init. The private root and every child disappear with it.
-$input = read_stdin()
 $bin_dir = "/opt/mix/bin"
 if len(args()) == 1 then
   if pid() != 1 then raise("PROBE", "Run the startup check in a private PID namespace") end
@@ -32,10 +32,10 @@ if len(args()) == 1 then
     write_file($target, "")
     run_argv_must(["/usr/bin/mount", "-o", "bind,ro", $bin.path, $target])
   end
-  write_file($jail .. "/scratch/probe.mix", read_file($0))
+  write_file($jail .. "/scratch/probe.mix", $probe_code)
   $chroot = if is_file("/usr/bin/chroot") then "/usr/bin/chroot" else "/usr/sbin/chroot" end
   $result = run_argv([$chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
-    {stdin:$input, timeout:5})
+    {stdin:$probe_input, timeout:5})
   print_raw($result.stdout)
   eprint_raw($result.stderr)
   exit($result.exit_code)
@@ -43,7 +43,7 @@ end
 if not deep_eq(args(), ["inside", "probe"]) or $0 != "/scratch/probe.mix" or not is_dir("/scratch/log") then
   raise("PROBE", "Run the startup check in its private root")
 end
-$allow = json_parse($input)
+$allow = json_parse(read_stdin())
 $env = {MIX_ETC:"/etc", MIX_VAR:"/scratch/var", MIX_RUN:"/scratch/run", MIX_BUS_SOCKET:"/scratch/run/bus.sock",
   MIX_NODE_CONFIG:"/scratch/node.conf.mix", LOGS_DIRECTORY:"/scratch/log", HOME:"/scratch/home"}
 write_file($env.MIX_NODE_CONFIG, data_encode({node:"mail-neighbour-check", noded:{port:0,

@@ -102,6 +102,8 @@ end
 $a = nil
 $b = nil
 try
+  copy($noded, $root .. "/noded")
+  $noded = $root .. "/noded"
   copy($maild, $root .. "/maild-fixture")
   $maild = $root .. "/maild-fixture"
   $ah = tcp_listen("127.0.0.2", 0)
