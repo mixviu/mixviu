@@ -988,12 +988,7 @@ mod tests {
         ) -> Option<comp_model::snapshot::CompSnapshot> {
             None
         }
-        fn set(
-            &mut self,
-            _: &str,
-            _: &Value,
-            _: Option<u64>,
-        ) -> comp_model::reply::ControlReply {
+        fn set(&mut self, _: &str, _: &Value, _: Option<u64>) -> comp_model::reply::ControlReply {
             comp_model::reply::ControlReply::Body(json!({}))
         }
         fn window(&mut self, _: &comp_model::request::WindowOp) -> comp_model::reply::ControlReply {
@@ -1031,7 +1026,7 @@ mod tests {
         hints: tokio::sync::mpsc::Sender<IncomingCommand>,
         noded: NodedCalls,
         wiring: crate::port::PortWiring,
-        starter: crate::port::PortStarter,
+        _starter: crate::port::PortStarter,
         task: tokio::task::JoinHandle<()>,
         forward: tokio::task::JoinHandle<()>,
         native_forward: tokio::task::JoinHandle<()>,
@@ -1085,7 +1080,7 @@ mod tests {
                 hints,
                 noded,
                 wiring,
-                starter,
+                _starter: starter,
                 task,
                 forward,
                 native_forward,
@@ -1162,7 +1157,9 @@ mod tests {
         }
     }
     fn has_bar(service: &str) -> bool {
-        decor::window::live_menu_services().iter().any(|name| name == service)
+        decor::window::live_menu_services()
+            .iter()
+            .any(|name| name == service)
     }
 
     #[tokio::test]
@@ -1170,8 +1167,11 @@ mod tests {
         let _guard = IDLE_LOCK.lock().await;
         let mut desk = Desk::start().await;
         let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
-        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
-            .await;
+        desk.notice(
+            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[],
+        )
+        .await;
         desk.settle().await;
         desk.noded.assert_idle(SETTLED).await;
         desk.assert_calls(1, 1).await;
@@ -1209,8 +1209,11 @@ mod tests {
         desk.settle().await;
         desk.assert_calls(2, 2).await;
         let late = idle_bus::Service::start(&desk.broker, "late-app").await;
-        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
-            .await;
+        desk.notice(
+            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[],
+        )
+        .await;
         late.wait("late-app.ui.titlebar.form", 1).await;
         desk.settle().await;
         desk.assert_calls(2, 2).await;
@@ -1302,7 +1305,10 @@ mod tests {
         // A gap while noded is stalled: the read it owes fails and waits
         // for its retry.
         let paused = desk.broker.pause();
-        desk.hints.send(hint(json!({"gap":true}), false)).await.unwrap();
+        desk.hints
+            .send(hint(json!({"gap":true}), false))
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
         // The notice with the field must not cancel it.
         desk.notice(&DESK, &[]).await;
@@ -1319,8 +1325,11 @@ mod tests {
         let late = idle_bus::Service::start(&desk.broker, "late-app").await;
         // noded says it arrived, with the field: no read, and it is no
         // target yet.
-        desk.notice(&["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"], &[])
-            .await;
+        desk.notice(
+            &["chrome-observer", "comp-idle", "example-app", "late-app", "settingsd"],
+            &[],
+        )
+        .await;
         desk.settle().await;
         desk.assert_calls(1, 1).await;
         // A new target that is present: its bar is read, noded is asked
@@ -1361,7 +1370,10 @@ mod tests {
         desk.assert_calls(1, 1).await;
         // A gap reads the registry, and the new registration is seen there
         // too: the bar is read once more, never missed.
-        desk.hints.send(hint(json!({"gap":true}), false)).await.unwrap();
+        desk.hints
+            .send(hint(json!({"gap":true}), false))
+            .await
+            .unwrap();
         desk.app.wait("example-app.ui.titlebar.form", 2).await;
         desk.settle().await;
         desk.assert_calls(2, 2).await;
