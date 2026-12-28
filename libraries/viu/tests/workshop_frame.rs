@@ -279,7 +279,7 @@ fn a_click_on_the_service_tree_selects_and_folds_its_row() {
         assert!(done.error.is_none(), "{action}: {:?}", done.error);
         assert_eq!(done.reply.unwrap().rc, 0, "{action}");
         let model = done.model.expect("a click changes the window");
-        let rows = &model["tree"]["properties"]["rows"];
+        let rows = &model["tree"]["initial"]["rows"];
         rows.as_array().expect("the tree has rows").clone()
     };
     let rows = click("select", json!({"key":"nodes"}));
