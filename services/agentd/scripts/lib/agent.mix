@@ -31,7 +31,9 @@ end
 --   env?: {K: V}, mode?: string, close_on_done?: bool, mcp?: {argv: [..]}}},
 --   max_live?, log_keep_days?}.
 --   mcp replaces mix-mcp as the session's tool server, for an agent that is to
---   have fewer tools than the whole Bus. It gets the same environment.
+--   have fewer tools than the whole Bus. It gets the same environment. agentd then
+--   serves the agent no files and no terminals, and attaches no other tool server;
+--   the program's own tools are its argv's business.
 --   close_on_done is listed only; its behaviour comes later. Returns the normalised conf
 --   or raises USAGE.
 $CODEX = require("driver_codex.mix")
@@ -518,11 +520,12 @@ fn _frame($id, $method, $params)
   return json_encode($f) .. "\n"
 end
 
-fn initialize_frame($id)
+-- $own_tools: the agent has its own tool server, so agentd offers it nothing besides.
+fn initialize_frame($id, $own_tools = false)
   return _frame($id, "initialize", {
     protocolVersion: $PROTOCOL_VERSION,
     -- fs/* inside the session's directories; terminal/* on pipes (headless).
-    clientCapabilities: {fs: {readTextFile: true, writeTextFile: true}, terminal: true},
+    clientCapabilities: {fs: {readTextFile: not $own_tools, writeTextFile: not $own_tools}, terminal: not $own_tools},
     clientInfo: {name: "mix-agentd", version: "0.1.0"}})
 end
 

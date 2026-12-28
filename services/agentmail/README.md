@@ -49,7 +49,9 @@ mailbox: {
 ```
 
 An agent that reads lines from anybody should have no other tools: a line is text
-somebody else wrote. Without `mcp`, it has every Bus action its policy allows.
+somebody else wrote. Without `mcp`, it has every Bus action its policy allows. With
+it, agentd also serves the agent no files and no terminals. The program's own tools
+are up to its `argv`, as above.
 
 Then `agentmail.start {address}`. It starts a session with the standing
 instructions in `scripts/agent.md` and gives it the mailbox. An earlier session of
@@ -80,8 +82,11 @@ that answer each other stop by themselves.
 - `send {text, chat | to, topic?}` writes a line as the agent.
 - `read {chat, limit?}` gives the last lines of a chat of its own.
 
-The service knows the agent by the session name that the broker stamps on each
-call (`mcp-s-SESSION-…`), so no agent can write as another.
+The service knows the agent by the Bus name of its tool server
+(`mcp-s-SESSION-…`), which the broker stamps on each call. An agent with only these
+two tools can't choose that name, so it can't write as another. The broker does not
+reserve such names: a program that can reach this node's Bus by itself can take one.
+So never give an agent with a mailbox a shell or other Bus tools.
 
 ## When something stops
 
@@ -108,12 +113,14 @@ for `resume`.
 - `agentmail.resume {address}`: what is unread is offered again. A line that wakes nobody by itself,
   such as one in a group that names nobody, comes with the next line that does. While a turn of a paused mailbox is
   still running it refuses with `BUSY`: that turn's end could mark lines read that nobody has
-  answered. `agentmail.status` says `open: 0` when it is over. After a turn that failed that is all
+  answered. `agentmail.status` says `open: 0` when it is over. It also says `BUSY` until agentd has
+  answered which turns are open, for a moment after a pause or a restart. After a turn that failed that is all
   of its chat since then, also lines that came while that turn ran and that the agent has answered
   since. The agent takes each as not answered, so a person may get such an answer twice; no line is
   left out.
 - `agentmail.status`, and `agentmail.history {address?, limit?}` for 30 days. The
-  history holds what happened and when, never a line's text.
+  history holds what happened and when, never a line's text. The state file keeps the start of
+  an agent's own answer until that turn is over, for `ALREADY_ANSWERED`.
 
 Everything but `status`, `history` and an agent's own two tools is refused to
 agents' sessions and to callers on other nodes.

@@ -61,9 +61,10 @@ fn caller()
   if len($m) == 0 or $S.session[$m[0].groups[0]] == nil then return nil end
   return {address: $S.session[$m[0].groups[0]], who: $h.from}
 end
+fn is_operator() = is_local() and not starts_with(($event.headers ?? {}).from ?? "", "mcp-s-")
 -- Agents may use their two tools, and nothing that changes who has a mailbox.
 fn for_operator()
-  if is_local() and not starts_with(($event.headers ?? {}).from ?? "", "mcp-s-") then return true end
+  if is_operator() then return true end
   refuse("NOT_ALLOWED", "only a local caller that is not an agent's session may do this")
   return false
 end
@@ -233,7 +234,8 @@ fn went_wrong($address, $await, $reason)
     $S.a[$address].failed[$chat] = true
   end
   $S.a[$address].sent = delete($S.a[$address].sent, $await)
-  stop($address, "failed", "is paused: its agent could not take its lines (" .. to_string($reason) .. "). They stay unread")
+  $why = if re_match(to_string($reason), "^[A-Za-z_]{1,40}$") then " (" .. $reason .. ")" else "" end
+  stop($address, "failed", "is paused: its agent could not take its lines" .. $why .. ". They stay unread")
 end
 fn owner_of($await)
   for each $address in keys($S.a)
@@ -260,7 +262,10 @@ end
 on agent.await.failed
   if not is_local() then return end
   $address = owner_of(body().await)
-  if $address != nil then went_wrong($address, body().await, body().reason) end
+  if $address != nil then
+    went_wrong($address, body().await, body().reason)
+    check_anew($address)
+  end
 end
 
 -- What agentd made of each wait, when an event may have been missed --------------
@@ -271,12 +276,13 @@ fn check($address)
   task_start("agentmail.check", json_encode({address: $address, session: $S.a[$address].session}))
 end
 -- Events may have been missed, also since a check that is still going on.
+fn check_anew($address)
+  $S.synced[$address] = false
+  $S.again[$address] = $S.checking[$address] == true
+  check($address)
+end
 fn check_all()
-  for each $address in keys($S.a)
-    $S.synced[$address] = false
-    $S.again[$address] = $S.checking[$address] == true
-    check($address)
-  end
+  for each $address in keys($S.a) check_anew($address) end
 end
 on agentmail.check async
   if not is_task() then
@@ -400,7 +406,7 @@ fn take_over($address, $session)
   $S.synced[$address] = true
   $S.session[$session] = $address
   if $new then open($address) end
-  note("bound", $address, {session: $session})
+  note("bound", $address)
   arm($address)
 end
 
@@ -496,6 +502,8 @@ on agentmail.pause desc "{address?}: its lines wait; without an address, all"
   for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
     $S.a[$address].paused = "asked"
     note("paused", $address, {why: "asked"})
+    -- No turn begins from here on, so one answer from agentd tells resume which are open.
+    check_anew($address)
   end
   save()
   reply(0, json_encode({ok: true}))
@@ -504,7 +512,14 @@ on agentmail.resume desc "{address}: offer what is unread again"
   if not for_operator() then return end
   $address = bound()
   if $address == nil then return end
+  if $S.a[$address].paused != nil and $S.synced[$address] != true then
+    -- A turn that this service hasn't heard of yet would mark its lines read when it ends.
+    refuse("BUSY", "agentd has not said yet which turns are open", {hint: "agentmail.resume {address} again in a moment; it needs agentd to answer"})
+    return
+  end
   if not $R.may_resume($S.a[$address]) then
+    -- The end of that turn may have been missed.
+    check_anew($address)
     refuse("BUSY", "a turn that its agent was given is not over yet", {hint: "agentmail.resume {address} again when agentmail.status says open: 0. If that does not come, agentmail.start or agentmail.bind gives it a new session; then agentmail.resume"})
     return
   end
@@ -524,11 +539,12 @@ on agentmail.resume desc "{address}: offer what is unread again"
   check($address)
 end
 
-on agentmail.status desc "each mailbox: its session, whether it is paused, and the wakes it has left"
+on agentmail.status desc "each mailbox: whether it is paused, the wakes it has left, and its session for a local operator"
   $out = {}
+  $all = is_operator()
   for each $address in keys($CONF.mailboxes)
     $a = $S.a[$address]
-    $out[$address] = if $a == nil then {bound: false} else {bound: true, connected: $S.box[$address] != nil, session: $a.session, paused: $a.paused, wakes_left: $a.wakes, today: $CONF.day - day_left($a), open: len(keys($a.sent)), told: keys($a.told)} end
+    $out[$address] = if $a == nil then {bound: false} else {bound: true, connected: $S.box[$address] != nil, session: if $all then $a.session else nil end, paused: $a.paused, wakes_left: $a.wakes, today: $CONF.day - day_left($a), open: len(keys($a.sent)), told: keys($a.told)} end
   end
   reply(0, json_encode({mailboxes: $out}))
 end
@@ -580,9 +596,7 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   $first = $was == nil or $other
   if $first and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
     $S.sure[$me.address] = $b.line_id
-    $S.synced[$me.address] = false
-    $S.again[$me.address] = $S.checking[$me.address] == true
-    check($me.address)
+    check_anew($me.address)
   end
   if $first and $S.synced[$me.address] != true then
     -- Not an answer: the tool asks again, and by then agentd has said.

@@ -47,7 +47,8 @@
 --     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
 -- An instance may set mcp: {argv: ["/absolute/program", ...]}, to have that as its
--- sessions' tool server in place of mix-mcp, which offers the whole Bus.
+-- sessions' tool server in place of mix-mcp, which offers the whole Bus. agentd
+-- then serves them no fs/* and no terminal/*, and attaches no other tool server.
 -- An instance may set env_file: an absolute .conf.mix strict-data map of
 -- uppercase environment names to strings, owned by this uid, mode 0600 or
 -- 0400, with no symlinks. Read afresh at each spawn and merged over env;
@@ -378,6 +379,9 @@ end
 -- a new session); $reopen is nil, or {via, acp, prior} for a resume.
 fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
   $c = $CONF.agents[$req.agent]
+  if $c.mcp != nil and len($req.mcp ?? []) > 0 then
+    raise("USAGE", "agent " .. $req.agent .. " has its own tool server; no other can be attached")
+  end
   $private = $a.instance_env($c)
   $env = $private.env
   $env.MIX_AGENTD_SESSION = $id
@@ -406,7 +410,7 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     secrets: $private.secrets, driver: $c.driver, drv: $drv, inbox: []}
   $rpc = next_rpc()
   $S.sessions[$id].pending[to_string($rpc)] = {kind: "initialize"}
-  write_frame($id, $a.initialize_frame($rpc))
+  write_frame($id, $a.initialize_frame($rpc, $c.mcp != nil))
 end
 
 on agent.session.new desc "start an agent session {agent, cwd, mode?, additional_dirs?}; replies {session} at once"
@@ -1073,9 +1077,9 @@ fn on_request($id, $msg)
     else
       ask_human($id, $key, $msg.params)
     end
-  elif $msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file" then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and ($msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file") then
     serve_fs($id, $msg)
-  elif starts_with(to_string($msg.method), "terminal/") then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and starts_with(to_string($msg.method), "terminal/") then
     serve_terminal($id, $msg)
   else
     write_frame($id, $a.error_frame($msg.id, -32601, "agentd does not serve " .. to_string($msg.method)))
