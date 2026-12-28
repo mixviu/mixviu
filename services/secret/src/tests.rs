@@ -211,7 +211,8 @@ async fn corruption_is_distinct_and_never_overwritten() {
     drop(s);
     let file = dir.join("collection/login.mx");
     let check = key_check(dir);
-    let mut bytes = fs::read(&file).unwrap();
+    let original = fs::read(&file).unwrap();
+    let mut bytes = original.clone();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&file, &bytes).unwrap();
     let mut s = load(dir);
@@ -226,7 +227,19 @@ async fn corruption_is_distinct_and_never_overwritten() {
     let history = s.history.query(&json!({"limit":2})).unwrap();
     assert_eq!(history["rows"][0]["data"]["outcome"], "wrong_passphrase");
     assert_eq!(history["rows"][1]["data"]["outcome"], "tampered");
-    drop(s);
+    let mut service = crate::service::Service::new(s);
+    let caller = crate::service_tests::local("app");
+    let (_, reply) = service.handle(&caller, "secret.unlock", &json!({}));
+    assert_eq!(reply["error"], "tampered");
+    assert_eq!(service.store.state(), "damaged");
+    assert_eq!(
+        service.store.unlock_passphrase(pass(1)).await,
+        Err(Error::Tampered)
+    );
+    fs::write(&file, original).unwrap();
+    let reply = crate::service_tests::call(&mut service, "secret.unlock", json!({}));
+    assert!(reply["prompt"].is_string());
+    drop(service);
     bytes.pop();
     fs::write(&file, &bytes).unwrap();
     let mut s = load(dir);

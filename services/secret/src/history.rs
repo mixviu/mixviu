@@ -12,6 +12,7 @@ use std::{
 };
 const SEGMENT: u64 = 1 << 20;
 const KEEP: u64 = 7 * SEGMENT;
+pub(crate) const MAX_LIMIT: u64 = 1000;
 pub struct History {
     dir: PathBuf,
     name: String,
@@ -137,7 +138,7 @@ impl History {
     pub fn query(&self, b: &Value) -> Result<Value> {
         disk::directory(&self.dir)?;
         let mut rows = Vec::new();
-        let limit = b["limit"].as_u64().unwrap_or(100).min(1000) as usize;
+        let limit = b["limit"].as_u64().unwrap_or(100).min(MAX_LIMIT) as usize;
         let mut size = 0;
         'files: for path in self.files()?.into_iter().rev() {
             let mut text = String::new();

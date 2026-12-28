@@ -5,6 +5,7 @@ use crate::{
     access::{Caller, Identity},
     crypto,
     format::Mode,
+    history::MAX_LIMIT,
     items,
 };
 use serde_json::{Value, json};
@@ -111,11 +112,17 @@ impl Service {
         }
     }
     fn props(&self) -> Value {
-        json!({"state":self.store.state(),"protection":self.store.mode().name(),
+        let state = self.store.state();
+        let item_count = if state == "changed" {
+            0
+        } else {
+            self.store.image.as_ref().map_or(0, |i| i.table.len())
+        };
+        json!({"state":state,"protection":self.store.mode().name(),
             "history":self.store.history.status(), "old_keys":self.store.old_keys,
             "broker_unit_binding":self.broker_unit_binding,
             "key_move":if self.store.move_refused {"refused"} else {"ok"},
-            "item_count":self.store.image.as_ref().map_or(0,|i|i.table.len()),"generation":self.store.generation()})
+            "item_count":item_count,"generation":self.store.generation()})
     }
     fn dismiss(&mut self, id: &str) {
         if self.prompts.remove(id).is_some() {
@@ -140,7 +147,6 @@ impl Service {
         self.prompts.values().map(|p| p.deadline).min()
     }
     fn unlock(&mut self, owner: &Identity, sender: Option<Value>, b: &Value) -> Result<Value> {
-        self.store.retry_fault()?;
         let table = self.store.table()?;
         if b.get("ids").is_some()
             && items::ids(b)?
@@ -150,7 +156,7 @@ impl Service {
             return Err(Error::Missing);
         }
         if self.store.mode() == Mode::KeyFile {
-            self.store.unlock_key()?
+            self.store.open_key()?
         } else if self.store.open.is_none() {
             if self.prompts.len() >= 128
                 || self
@@ -189,12 +195,20 @@ impl Service {
         sender: Option<Value>,
         agent: bool,
     ) -> Result<Value> {
+        if agent
+            && matches!(
+                verb,
+                "secret.item.get" | "secret.item.create" | "secret.item.set" | "secret.item.delete"
+            )
+        {
+            return Err(Error::Forbidden);
+        }
+        if let Err(e) = self.store.check_absence()
+            && verb != "secret.props.get"
+        {
+            return Err(e);
+        }
         match verb {
-            "secret.item.get" | "secret.item.create" | "secret.item.set" | "secret.item.delete"
-                if agent =>
-            {
-                Err(Error::Forbidden)
-            }
             "secret.props.get" => {
                 self.store.count_keys();
                 Ok(self.props())
@@ -214,7 +228,6 @@ impl Service {
                 self.expire(None);
                 Ok(json!({}))
             }
-            "secret.unlock" => self.unlock(owner, sender, b),
             "secret.prompt.cancel" | "secret.prompt.show" => {
                 let id = items::string(b, "prompt")?;
                 let prompt = self.prompts.get(id).ok_or(Error::Missing)?;
@@ -228,6 +241,11 @@ impl Service {
                 Ok(json!({}))
             }
             "secret.history" => {
+                if b.get("limit")
+                    .is_some_and(|v| v.as_u64().is_none_or(|n| n > MAX_LIMIT))
+                {
+                    return Err(Error::Invalid);
+                }
                 for field in ["since", "until"] {
                     if b.get(field).is_some() {
                         items::string(b, field)?;
@@ -257,6 +275,7 @@ impl Service {
             .find(|v| v.0 == name)
             .map_or("unknown", |v| v.0);
         let mut data = json!({"principal":caller.audit(),"ids":[]});
+        let reloads = self.store.reloads;
         let result = (|| {
             let sender = caller.check(verb, body)?;
             if !body.is_object() {
@@ -280,8 +299,16 @@ impl Service {
                 }
             }
             let principal = caller.principal.as_ref().ok_or(Error::Forbidden)?;
-            let reply =
-                self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?;
+            let reply = if verb == "secret.unlock" {
+                let result = self.store.refresh_for_unlock();
+                if self.store.reloads != reloads {
+                    self.expire(None);
+                }
+                result?;
+                self.unlock(principal, sender, b)?
+            } else {
+                self.dispatch(verb, b, principal, sender, caller.from.starts_with("mcp-"))?
+            };
             data["ids"] = match verb {
                 "secret.item.create" => json!([reply["id"]]),
                 "secret.item.info" | "secret.item.set" => json!([b["id"]]),
@@ -306,7 +333,7 @@ impl Service {
             .map_or("local", |p| p.node.as_str());
         self.store.history.append(node, "operation", data);
         let after = self.props();
-        if after != before {
+        if self.store.reloads != reloads || after != before {
             self.events
                 .push((props::publish::props_changed_topic("secret"), after.clone()))
         }
