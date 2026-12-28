@@ -868,7 +868,10 @@ fn data_handshake_stops_on_cancel() {
 fn cut_data_handshake_uses_the_control_reply() {
     for (flag, error) in [
         ("--cut-data-handshake-426", ProviderError::Disconnected),
-        ("--cut-data-handshake-522", ProviderError::ProtectionRequired),
+        (
+            "--cut-data-handshake-522",
+            ProviderError::ProtectionRequired,
+        ),
     ] {
         let fixture = Fixture::start(&[flag], None);
         let mut session = fixture.session();
