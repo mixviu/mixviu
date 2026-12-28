@@ -936,3 +936,32 @@ async fn a_change_during_the_identity_read_is_not_missed() -> Result<()> {
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn every_change_of_reachability_gets_its_row() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let last = || -> Result<String> {
+        Ok(a.db().query_row(
+            "SELECT reason FROM chat_peer_history WHERE action='reachability'
+             ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    // Away, back and away again within a minute.
+    b.mail.stop();
+    a.send("a", &say(&id, "away")).await?;
+    until(async || Ok(last()? == "away")).await?;
+    b.start("").await?;
+    until(async || Ok(last()? == "online")).await?;
+    b.mail.stop();
+    a.send("a", &say(&id, "away again")).await?;
+    let again = until(async || Ok(last()? == "away")).await;
+    anyhow::ensure!(again.is_ok(), "the last row says {}", last()?);
+    b.start("").await?;
+    a.drained().await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
+    Ok(())
+}
