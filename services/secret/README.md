@@ -1,8 +1,22 @@
 # secret
 
-The optional system unit `secret@.service` runs `mixd run secret` as the desk user. The installer renders `User=mix` for that account. The session environment file is required so the service uses the session's store and key paths. The unit stays disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
+The optional system unit `secret@.service` runs `mixd run secret --require-broker-unit` as the desk user. The installer renders `User=mix` for that account. The session environment file is required so the service uses the session's store and key paths. The unit stays disabled pending security review. One process owns the login collection. It requires the verified Unix Bus and a registered local caller under the same uid.
 
 ## What is protected
+
+With `--require-broker-unit`, `secret` must find its own instanced system
+unit in its cgroup v2 path. It logs the reason and exits if that membership
+is unavailable, including when only a legacy hierarchy shows the unit. It
+accepts only a Unix listener in the exact system cgroup for
+`noded@<same instance>.service`. Before each handshake, including on reconnect,
+it checks the original listener's cgroup and then its liveness via
+`SO_PEERPIDFD`. On failure it stays offline and retries. It cannot register
+or serve requests over that connection. TCP discovery and fallback are
+disabled in this mode. Kernels without `SO_PEERPIDFD` cannot establish
+this connection or validate the bound name on noded's side.
+
+Without the argument, `secret` logs that it skips the broker system-unit
+check and reports `broker_unit_binding: false`, even inside a system unit.
 
 The first create needs no prompt. It reuses a valid `<Etc>/secret-key/login.key` or creates a random 32-byte key there before creating `<Var>/secret/login.mx`. An unusable key stays in place. Etc and Var come from MixViu path configuration. Use separate private directories (0700) and files (0600). The service never changes existing modes. A key-file store opens before registration. An explicit lock erases the open keys and plaintext. A subsequent unlock uses the key file immediately.
 
@@ -20,7 +34,7 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 
 | Command | Input and result |
 |---|---|
-| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count, generation, old_keys (a count or null) and key_move. |
+| `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count, generation, old_keys (a count or null), key_move and broker_unit_binding. |
 | `search` | Supply attributes. Subset equality gives locked and unlocked ID arrays. |
 | `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Callers starting with `mcp-` always receive an empty label. Times are Unix seconds. |
 | `item.get` | Supply ids for an items array of id, secret and content_type. Repeated IDs count once. |

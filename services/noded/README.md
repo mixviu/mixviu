@@ -326,10 +326,14 @@ On a kernel without `SO_PEERPIDFD`, the flag is still true if binding is
 active, and every registration of either bound name is refused.
 
 Consumers that require binding should treat an absent flag as false. The
-flag is the listener's own report. Until clients verify the broker itself,
-a user program that replaces the whole broker can claim that binding is
-active. D-Bus name ownership and privileged processes able to move tasks
-between system units are also outside the scope of this check.
+flag is the listener's own report. A replacement broker can claim that
+binding is active. The `secret@.service` unit passes `--require-broker-unit`.
+This requires a cgroup v2 system instance at startup and checks the broker
+on every Unix connect. The process that called `listen` must be alive
+and in the exact system cgroup for `noded@<same instance>.service`. The check
+refuses the broker when the kernel lacks `SO_PEERPIDFD`. D-Bus name ownership
+and privileged processes able to move tasks between system units are
+outside this protection.
 
 ## Remote delivery policy
 

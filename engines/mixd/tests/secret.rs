@@ -8,9 +8,10 @@ use bus::native_client::{
 use serde_json::json;
 use std::{
     fs,
+    io::Read,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 use tokio::time::sleep;
@@ -100,10 +101,42 @@ async fn hardened_secret_survives_restart_on_real_noded() {
                 .env("MIX_NODED_URL", format!("unix://{}", socket.display()))
                 .env("MIX_BROKER_ACCOUNT", user.trim())
                 .env("LOGS_DIRECTORY", dir.join("log"))
+                .stderr(if args.starts_with(&["run", "secret"]) {
+                    Stdio::piped()
+                } else {
+                    Stdio::inherit()
+                })
                 .spawn()
                 .unwrap(),
         )
     };
+    let mut strict = start(binary, &["run", "secret", "--require-broker-unit"]);
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(status) = strict.0.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "secret started without a system unit"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    let mut log = String::new();
+    strict
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut log)
+        .unwrap();
+    assert!(
+        log.contains("--require-broker-unit needs an instanced system service"),
+        "{log}"
+    );
+    assert!(!dir.join("var/secret").exists());
+
     let mut broker = start(&dir.join("noded"), &["serve", "--no-monitor", "--no-log"]);
     let app = connect(dir, "example-app", &mut broker).await;
     let agent = connect(dir, "mcp-100-abcd", &mut broker).await;
@@ -120,6 +153,7 @@ async fn hardened_secret_survives_restart_on_real_noded() {
             assert!(service.0.try_wait().unwrap().is_none(), "secret exited");
             if let Ok(props) = app.call("secret", "secret.props.get", json!({})).await {
                 assert_eq!(props["state"], expected);
+                assert_eq!(props["broker_unit_binding"], false);
                 break;
             }
             assert!(Instant::now() < until, "secret did not register");
@@ -163,5 +197,14 @@ async fn hardened_secret_survives_restart_on_real_noded() {
         assert_eq!(rc, 10);
         assert!(refusal.contains("forbidden"));
         service.terminate().await;
+        let mut log = String::new();
+        service
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        assert!(log.contains("broker system unit is not checked"), "{log}");
     }
 }

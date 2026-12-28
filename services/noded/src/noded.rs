@@ -12391,11 +12391,16 @@ pub(crate) mod tests {
         let system_unit = "/system.slice/system-noded.slice/noded@5.service";
         let legacy = format!("1:name=systemd:{system_unit}\n2:memory:{system_unit}\n");
         let hybrid = format!("0::/\n{legacy}");
+        let hybrid_init = format!("0::/init.scope\n{legacy}");
         for (text, reason) in [
             (legacy.as_str(), "cgroup v1 has no unified entry"),
             (
                 &hybrid,
                 "hybrid cgroup layout puts noded at the unified root",
+            ),
+            (
+                &hybrid_init,
+                "hybrid cgroup layout has no matching unified noded unit",
             ),
         ] {
             let names = super::unit_names::UnitNames::from_cgroups(text);
@@ -12408,7 +12413,8 @@ pub(crate) mod tests {
             assert!(logs.contains(reason));
             output.clear();
         }
-        let names = super::unit_names::UnitNames::from_cgroups(&format!("0::{system_unit}\n"));
+        let names =
+            super::unit_names::UnitNames::from_cgroups(&format!("0::{system_unit}\n{legacy}"));
         assert!(names.active());
         let names = super::unit_names::UnitNames::from_cgroups("0::/\n1:name=systemd:/\n");
         assert!(!names.active());
@@ -12418,9 +12424,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn unix_websocket_keeps_the_pidfd_for_bound_registration() {
         let mut state = mesh_delivery_test_state().await;
-        state.unit_names = super::unit_names::UnitNames::from_broker(Some(
-            "/system.slice/system-noded.slice/noded@5.service",
-        ));
+        state.unit_names = super::unit_names::UnitNames::for_test("5");
         // CBC runs outside the service unit. Supply only the peer cgroup
         // path so registration still requires the real connector's pidfd.
         state.unit_names.peer_cgroup_fixture =
@@ -12483,9 +12487,7 @@ pub(crate) mod tests {
         // under binding, including a same-channel refresh.
         for active in [false, true] {
             if active {
-                state.unit_names = super::unit_names::UnitNames::from_broker(Some(
-                    "/system.slice/system-noded.slice/noded@5.service",
-                ));
+                state.unit_names = super::unit_names::UnitNames::for_test("5");
             }
             for request in [
                 register("secret"),
