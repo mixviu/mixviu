@@ -296,7 +296,7 @@ impl Session {
             }),
             None,
         );
-        self.home.reachable(&node);
+        self.home.online(&node);
         let local = local.node.clone();
         let home = self.home.clone();
         let command = cmd.command().command.clone();

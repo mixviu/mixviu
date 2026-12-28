@@ -38,7 +38,7 @@ impl Home {
     ) -> Result<Value, &'static str> {
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
-        let answer = self.exchange(node, command, body).and_then(|value| {
+        let answer = tokio::runtime::Handle::current().block_on(self.exchange(node, command, body)).and_then(|value| {
             let valid = match command {
                 "maild.peer.line" => line_answer(&value, &key).is_some(),
                 "maild.peer.person" => serde_json::from_value::<Person>(json!({
@@ -50,29 +50,30 @@ impl Home {
             };
             if valid { Ok(value) } else { Err("update") }
         });
+        self.record_answer(node, command, &answer);
+        answer
+    }
+
+    pub(super) fn record_answer(&self, node: &str, command: &str, answer: &Result<Value, &'static str>) {
         self.contact(node, None, answer.as_ref().err().copied());
         if let Err(code) = &answer {
             self.history(node, command, code);
         }
         if let Ok(value) = &answer
-            && let Some((state, reason)) = line_answer(value, &key)
+            && command == "maild.peer.line"
+            && let Some((state, reason)) = line_answer(value, value["to"][0]["key"].as_str().unwrap_or_default())
             && state != "filed"
         {
             self.history(node, command, reason);
         }
-        if matches!(answer, Err("away")) {
-            self.away(node, command == "maild.peer.hello");
+        if matches!(answer, Err("away")) || self.rule().unreadable {
+            self.away(node);
         } else if !matches!(answer, Err("removed")) {
-            if command == "maild.peer.hello" {
-                self.online(node);
-            } else {
-                self.reachable(node);
-            }
+            self.online(node);
         }
-        answer
     }
 
-    fn exchange(&self, node: &str, command: &str, mut body: Value) -> Result<Value, &'static str> {
+    pub(super) async fn exchange(&self, node: &str, command: &str, mut body: Value) -> Result<Value, &'static str> {
         let rule = self.rule();
         if rule.unreadable {
             return Err("later");
@@ -91,8 +92,7 @@ impl Home {
             .ok_or("away")?;
         body["v"] = json!(1);
         body["kind"] = json!("pair");
-        tokio::runtime::Handle::current().block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(2), async {
             let local = session.identity().await.ok_or("away")?;
             if !local.enforce || local.node == node {
                 return Err("notAllowed");
@@ -100,14 +100,15 @@ impl Home {
             let target = format!("maild.{node}");
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
-                Ok(::bus::PortReply::Ok { value, .. }) => Ok(value),
+                Ok(::bus::PortReply::Ok { value, .. }) => {
+                    if command == "maild.peer.hello" && value["allowed"] != true { Err("update") } else { Ok(value) }
+                },
                 Ok(::bus::PortReply::AppError { message, .. }) => {
                     Err(refusal(command, &message))
                 }
                 _ => Err("away"),
             }
-            }).await.unwrap_or(Err("away"))
-        })
+        }).await.unwrap_or(Err("away"))
     }
 
     pub(in crate::jmap::chat) fn find_person(

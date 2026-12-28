@@ -11,12 +11,12 @@ pub(super) struct Clock {
     due: i64,
     delay: u64,
     timer: Option<Arc<Notify>>,
-    hello: bool,
     routes: HashSet<Route>,
     repeat: HashSet<Route>,
 }
 
 impl Home {
+
     pub(in crate::jmap::chat::groups) fn repeat(&self, account: i32, id: &str) {
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
         for clock in clocks.values_mut() {
@@ -51,17 +51,7 @@ impl Home {
         true
     }
 
-    // Incoming traffic wakes pending copies. It cannot acknowledge our
-    // hello, since the two directions can have different permissions.
-    pub(super) fn reachable(&self, node: &str) {
-        self.wake_node(node, true);
-    }
-
     pub(super) fn online(&self, node: &str) {
-        self.wake_node(node, false);
-    }
-
-    fn wake_node(&self, node: &str, resume_hello: bool) {
         let mut clock = self
             .store
             .groups
@@ -73,9 +63,6 @@ impl Home {
             .unwrap_or_default();
         if let Some(timer) = clock.timer.take() {
             timer.notify_one();
-            if resume_hello && clock.hello {
-                self.hello(node);
-            }
         }
         for route in clock.routes {
             self.signal(route, None);
@@ -90,19 +77,18 @@ impl Home {
         });
     }
 
-    pub(super) fn away(&self, node: &str, hello: bool) {
+    pub(super) fn away(&self, node: &str) {
         if !self.rule().neighbours.contains(node) {
             return;
         }
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
         let clock = clocks.entry(node.into()).or_default();
-        clock.hello |= hello;
         if clock.timer.is_some() {
             return;
         }
         let now = now_ms();
         let since = clock.since.get_or_insert(now);
-        let cap = if now - *since >= 86400000 { 3600 } else { 300 };
+        let cap = if now - *since >= 86_400_000 { 3600 } else { 300 };
         let delay = (clock.delay * 2).clamp(1, cap);
         clock.delay = delay;
         clock.due = now + (delay as i64) * 1000;
@@ -115,7 +101,8 @@ impl Home {
                 ()=cancel.notified()=>{},
                 ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
             }
-            let (hello, routes) = {
+            let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
+            let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
                 let Some(clock) = clocks.get_mut(&node) else {
                     return;
@@ -128,15 +115,19 @@ impl Home {
                     return;
                 }
                 clock.timer = None;
-                let hello = std::mem::take(&mut clock.hello);
-                (hello, std::mem::take(&mut clock.routes))
+                if answer == Err("away") || home.rule().unreadable {
+                    Vec::new()
+                } else {
+                    clock.routes.drain().collect()
+                }
             };
-            if hello {
-                home.hello(&node);
-            }
-            for route in routes {
-                home.signal(route, None);
-            }
+            let home = home.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                home.record_answer(&node, "maild.peer.hello", &answer);
+                for route in routes {
+                    home.signal(route, None);
+                }
+            }).await;
         });
     }
 }
