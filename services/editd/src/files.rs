@@ -186,14 +186,27 @@ pub fn stat(path: &Path) -> std::io::Result<Option<Stat>> {
     }
 }
 
-/// Read a whole file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
+/// Read a whole regular file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
+///
+/// `O_NONBLOCK` keeps the open from waiting for the writer of a named pipe; it
+/// changes nothing for a regular file. The type is checked on the open file, so
+/// a path swapped after an earlier `stat` cannot get past it.
 pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
-    let file = File::open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
     let meta = file.metadata()?;
     if meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::IsADirectory,
             "is a directory",
+        ));
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is a pipe, socket or device, not a regular file",
         ));
     }
     let mut bytes = Vec::with_capacity(meta.len().min(MAX_FILE_BYTES + 1) as usize);
@@ -208,6 +221,17 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
     match std::fs::metadata(canonical) {
         Ok(meta) if meta.is_dir() => {
             return Err(bad_path(format!("{shown} is a directory")).with("path", shown));
+        }
+        Ok(meta) if !meta.is_file() => {
+            let hint = format!(
+                "only regular files open in the editor; to see what it sends, copy that to a file \
+                 and open the file: timeout 5 cat {shown} > /tmp/copy.txt"
+            );
+            return Err(bad_path(format!(
+                "{shown} is a pipe, socket or device, not a regular file"
+            ))
+            .with("path", shown)
+            .with("hint", hint));
         }
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
             return Err(too_large(&shown, meta.len()));
