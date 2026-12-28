@@ -16,6 +16,15 @@ pub fn clear_color(surface: Color32, transparent: bool) -> [f32; 4] {
     surface.to_normalized_gamma_f32()
 }
 
+/// The panel behind a sidebar list, as Preferences draws it.
+pub(crate) fn sidebar_colour(theme: &toolkit::Theme) -> Color32 {
+    theme.tuned_colour("dock").unwrap_or_else(|| {
+        let derived = design::seeds::derived_theme(theme.context());
+        let [r, g, b, a] = derived.sidebar().to_srgba8();
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    })
+}
+
 /// Framed hosts paint the dock role behind their scene and window furniture.
 pub fn root_surface(ctx: &egui::Context, visuals: &egui::Visuals) -> Color32 {
     colour(ctx, "dock").unwrap_or(visuals.panel_fill)
@@ -417,6 +426,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     }
     accent_button_colours(&mut colours, theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    colours.insert("sidebar".into(), sidebar_colour(theme));
     for role in ["panel.background", "panel.foreground"] {
         colours.insert(role.into(), scene_colour(theme, role).unwrap());
     }
@@ -499,6 +509,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    colours.insert("sidebar".into(), sidebar_colour(&theme));
     for role in ["panel.background", "panel.foreground"] {
         colours.insert(role.into(), scene_colour(&theme, role).unwrap());
     }

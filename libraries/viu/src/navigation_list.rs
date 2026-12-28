@@ -54,6 +54,8 @@ pub fn draw(
             toolkit::panel::section_label(ui, label);
         }
         let metrics = collection::sidebar_metrics(ui);
+        let panel =
+            crate::appearance::colour(ui.ctx(), "sidebar").unwrap_or(ui.visuals().panel_fill);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -92,7 +94,7 @@ pub fn draw(
                                 ui.ctx(),
                                 icon,
                                 metrics.icon,
-                                collection::row_ink(ui, selected, true),
+                                collection::sidebar_icon(ui, panel, selected),
                             )
                             .paint_at(ui, icon_rect);
                             content.min.x = (icon_rect.right() + metrics.gap).min(content.right());

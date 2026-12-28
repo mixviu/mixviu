@@ -780,6 +780,14 @@ mod tests {
                 let drawn = p.chrome.blend(p.well());
                 assert!(ratio(drawn, p.chrome) >= 1.2, "{scheme:?} {mode:?} fill");
                 assert!(ratio(p.text, drawn) >= 4.5, "{scheme:?} {mode:?} ink");
+                // The left-hand panel: the selected row and the labels show.
+                let [r, g, b, _] = design::seeds::derived_theme(theme.context())
+                    .sidebar()
+                    .to_srgba8();
+                let panel = Color32::from_rgb(r, g, b);
+                let row = panel.blend(p.menu_highlight);
+                assert!(ratio(row, panel) >= 1.15, "{scheme:?} {mode:?} row");
+                assert!(ratio(p.text, panel) >= 4.5, "{scheme:?} {mode:?} label");
             }
         }
     }
