@@ -705,6 +705,7 @@ async fn portal_response_zero_preserves_bytes_choices_and_filter() {
         paths,
         choices,
         current_filter,
+        ..
     }) = tokio::time::timeout(Duration::from_secs(10), task)
         .await
         .expect("portal outcome did not arrive")

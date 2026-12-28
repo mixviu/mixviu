@@ -36,7 +36,8 @@ let request = toolkit::choose::request(r#"{
 let mut pending = toolkit::choose(request);
 // In compose-3's frame, each frame until it answers:
 if let Some(outcome) = pending.poll(ctx) {
-    // Outcome::Chosen { paths: Vec<PathBuf>, choices, current_filter },
+    // Outcome::Chosen { paths: Vec<PathBuf>, replace, choices, current_filter },
+    // where `replace` says the person agreed to save over an existing file;
     // Outcome::Cancelled, or Outcome::Failed(reason).
 }
 ```

@@ -125,6 +125,7 @@ impl Windows {
             }
             let mut child = child.lock().unwrap();
             ctx.send_viewport_cmd_to(child.viewport, egui::ViewportCommand::Close);
+            crate::header_controls::cancel_choosers(ctx, child.viewport);
             toolkit::drive::unregister_viewport(ctx, ViewportId::ROOT, key, child.viewport);
             if child.persist {
                 toolkit::saved::secondary::finish(ctx, app, key);
@@ -595,5 +596,35 @@ mod tests {
         assert!(!asked.lock().unwrap().contains(&child));
         sync(true);
         assert!(asked.lock().unwrap().contains(&child));
+    }
+
+    #[test]
+    fn closing_a_window_ends_the_file_requests_of_its_forms() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",children:[]}}\n```\n";
+        let mut sync = |native: Value| {
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":native}),
+                &Default::default(),
+                false,
+            );
+        };
+        let open = json!([{"key":"new","title":"New","size":[400,300],"scene":source,"model":framed_model()}]);
+        sync(open.clone());
+        let child = ViewportId::from_hash_of(("child-test", "new"));
+        let requests =
+            |viewport| Arc::downgrade(&crate::header_controls::choosers(&ctx, viewport));
+        let closing = requests(child);
+        let staying = requests(ViewportId::ROOT);
+        sync(open);
+        assert!(closing.upgrade().is_some(), "an open window keeps them");
+        sync(json!([]));
+        // Nothing else holds the requests, so ending them drops each handle.
+        assert!(closing.upgrade().is_none());
+        assert!(staying.upgrade().is_some(), "other windows keep theirs");
     }
 }

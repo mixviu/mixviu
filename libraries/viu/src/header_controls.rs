@@ -460,39 +460,81 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
             }
         })
         .response;
-    let chooser_id = Id::unique((id, "chooser", &v["identity"], &v["chooser"]["instance"]));
+    let form = Id::unique((id, "chooser", &v["identity"]));
+    let choosers = choosers(ui.ctx(), ui.ctx().viewport_id());
+    let mut choosers = choosers.lock().unwrap();
     if v["chooser"]["open"] == true {
-        let mut refused = None;
-        let chooser = ui.ctx().data_mut(|d| {
-            d.get_temp_mut_or_insert_with(chooser_id, || {
-                Arc::new(Mutex::new(match chooser_request(v) {
-                    Ok(request) => Some(toolkit::choose::choose(request)),
-                    Err(error) => {
-                        refused = Some(error.message);
-                        None
-                    }
-                }))
-            })
-            .clone()
-        });
-        if let Some(message) = refused {
+        if let Some(message) = ask(&mut choosers, form, v) {
             tracing::warn!(%message, "file requester refused");
             emit(events, "cancel", Value::Null);
         }
-        let mut chooser = chooser.lock().unwrap();
-        // None once answered: `open` stays true until the owner replies, and
-        // those frames must not ask for a second requester.
-        if let Some(outcome) = chooser.as_mut().and_then(|c| c.poll(ui.ctx())) {
-            *chooser = None;
-            let (action, value) = chooser_answer(v, outcome);
+        let pending = choosers.get_mut(&form).expect("asked above");
+        if let Some(outcome) = pending.handle.as_mut().and_then(|c| c.poll(ui.ctx())) {
+            pending.handle = None;
+            let (action, value) = chooser_answer(pending.asked[1] == "save", outcome);
             emit(events, action, value);
         }
     } else {
-        ui.ctx()
-            .data_mut(|d| d.remove::<Arc<Mutex<Option<toolkit::choose::Handle>>>>(chooser_id));
+        choosers.remove(&form);
     }
     response
 }
+
+/// One form's file request.
+pub(crate) struct PendingChooser {
+    /// The opening's instance and mode. An answer is read by the mode that was
+    /// asked for, whatever command the owner has moved on to since.
+    asked: Value,
+    /// None once answered: `open` stays true until the owner replies, and
+    /// those frames must not ask for a second requester.
+    handle: Option<toolkit::choose::Handle>,
+}
+type Choosers = Arc<Mutex<std::collections::HashMap<Id, PendingChooser>>>;
+
+fn choosers_id(viewport: egui::ViewportId) -> Id {
+    Id::unique(("header form choosers", viewport))
+}
+/// The file requests of one window's forms, kept together so that closing the
+/// window can end them.
+pub(crate) fn choosers(ctx: &egui::Context, viewport: egui::ViewportId) -> Choosers {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Choosers>(choosers_id(viewport))
+            .clone()
+    })
+}
+/// Cancel a closed window's requests: its forms are no longer drawn, so
+/// nothing else would drop them and their requesters would stay open.
+pub(crate) fn cancel_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
+    let ended = ctx.data_mut(|d| {
+        let ended = d.get_temp::<Choosers>(choosers_id(viewport));
+        d.remove::<Choosers>(choosers_id(viewport));
+        ended
+    });
+    drop(ended);
+}
+/// Ask for this opening unless it has been asked already. A new instance or
+/// mode replaces the form's earlier request, and dropping that one cancels it.
+/// Returns the reason when the request is refused.
+pub(crate) fn ask(
+    choosers: &mut std::collections::HashMap<Id, PendingChooser>,
+    form: Id,
+    v: &Value,
+) -> Option<String> {
+    let asked = json!([v["chooser"]["instance"], v["chooser"]["mode"]]);
+    if choosers
+        .get(&form)
+        .is_some_and(|pending| pending.asked == asked)
+    {
+        return None;
+    }
+    let (handle, refused) = match chooser_request(v) {
+        Ok(request) => (Some(toolkit::choose::choose(request)), None),
+        Err(error) => (None, Some(error.message)),
+    };
+    choosers.insert(form, PendingChooser { asked, handle });
+    refused
+}
+
 /// The `files.choose` request for this form: Dopus answers it, and the
 /// in-process chooser only stands in when no requester service is running.
 fn chooser_request(v: &Value) -> Result<toolkit::choose::Request, toolkit::choose::Refusal> {
@@ -510,9 +552,9 @@ fn chooser_request(v: &Value) -> Result<toolkit::choose::Request, toolkit::choos
     }
     toolkit::choose::request(&body.to_string())
 }
-fn chooser_answer(v: &Value, outcome: toolkit::choose::Outcome) -> (&'static str, Value) {
-    let paths = match outcome {
-        toolkit::choose::Outcome::Chosen { paths, .. } => paths,
+fn chooser_answer(save: bool, outcome: toolkit::choose::Outcome) -> (&'static str, Value) {
+    let (paths, replace) = match outcome {
+        toolkit::choose::Outcome::Chosen { paths, replace, .. } => (paths, replace),
         toolkit::choose::Outcome::Cancelled => return ("cancel", Value::Null),
         toolkit::choose::Outcome::Failed(message) => {
             tracing::warn!(%message, "file requester failed");
@@ -521,13 +563,13 @@ fn chooser_answer(v: &Value, outcome: toolkit::choose::Outcome) -> (&'static str
     };
     // Intents carry text, so a name that is not UTF-8 cannot be passed on.
     let names: Vec<_> = paths.iter().filter_map(|p| p.to_str()).collect();
+    if names.len() < paths.len() {
+        let left_out = paths.len() - names.len();
+        tracing::warn!(left_out, "chosen names that are not UTF-8 were left out");
+    }
     match names.first() {
         None => ("cancel", Value::Null),
-        // The requester has already asked before returning an existing name.
-        Some(path) if v["chooser"]["mode"] == "save" => (
-            "saved",
-            json!({"path":path,"replace":std::path::Path::new(path).exists()}),
-        ),
+        Some(path) if save => ("saved", json!({"path":path,"replace":replace})),
         Some(_) => ("picked", json!(names)),
     }
 }
