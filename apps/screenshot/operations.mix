@@ -180,7 +180,8 @@ fn answer($s,$a)
   else
     $s.ui.path=$a.path ?? $s.ui.path
     try
-      $text=trim($s.ui.path)
+      -- A typed path may carry stray spaces; one the requester sent is exact.
+      $text=if $a.exact ?? false then $s.ui.path else trim($s.ui.path) end
       if $text=="" or ends_with($text,"/") then raise("ARGUMENT","Name a file") end
       if re_match($text,"^~/") then $text=path_join(env("HOME"),slice($text,2)) end
       $path=$state.path($text)

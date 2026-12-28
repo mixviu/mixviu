@@ -3,7 +3,8 @@
 -- version: 0.1.0
 -- Open and Save As ask the Dopus file requester. The dialog stays open in the
 -- state while it is up, so the rest of the app waits as it does for any dialog.
--- The app's own path dialog is drawn only when no requester answers.
+-- The app's own path dialog is drawn when no requester answers, or when its
+-- answer can't be used.
 $op=require("operations.mix")
 fn body($s,$correlation)
   $save=$s.ui.dialog=="save_as"
@@ -57,26 +58,37 @@ fn failed($s,$message)
   $s.status=$message;$s.dialog_error=$message
   return $s
 end
-fn chosen($s,$outcome)
-  if $s.chooser==nil or $outcome?.request!=$s.chooser.id then return $s end
-  $kind=$s.chooser.kind;$s.chooser=nil
-  viu_timer("file-chooser",nil,{})
+fn apply($s,$kind,$outcome)
   if $s.ui.dialog!=$kind then return $s end
   if $outcome.response==1 then return $op.answer($s,{answer:"cancel"}) end
   $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
   $path=if $outcome.response==0 and len($uris)==1 then local_path($uris[0]) else nil end
-  if $path==nil then return failed($s,$outcome.message ?? "Choose a local file whose path is UTF-8") end
-  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$path,replace:$outcome.replace==true})
+  if $path==nil then
+    return failed($s,$outcome.message ?? if $outcome.response==0 then "Choose a local file whose path is UTF-8" else "The file requester failed. Enter the full path." end)
+  end
+  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$path,exact:true,replace:$outcome.replace==true})
   catch $message return failed($s,$message) end
 end
--- The answer comes as an event. This finds one that was missed.
+fn chosen($s,$outcome)
+  if $s.chooser==nil or $outcome?.request!=$s.chooser.id then return $s end
+  $kind=$s.chooser.kind;$s.chooser=nil
+  viu_timer("file-chooser",nil,{})
+  return apply($s,$kind,$outcome)
+end
+-- The answer comes as an event. This finds one that was missed, and gives up on
+-- a requester that stopped answering or whose answer is not ours.
 fn poll($s,$id)
   if $s.chooser==nil or $s.chooser.id!=$id then return $s end
   try
     send "files" "files.choose.result" body={request:$id} timeout=2
-    if $rc==0 and $reply?.state=="done" then return chosen($s,$reply.outcome) end
-    if $rc==0 or $rc==-2 then wait_for($id);return $s end
+    if $rc==0 and $reply?.state=="done" then
+      $s=chosen($s,$reply.outcome)
+      if $s.chooser==nil then return $s end
+    else
+      $s.chooser.missed=if $rc==0 then 0 else ($s.chooser.missed ?? 0)+1 end
+      if $rc==0 or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
+    end
   catch $message end
-  $s.chooser=nil
+  $s=withdraw($s)
   return failed($s,"The file requester went away. Enter the full path.")
 end
