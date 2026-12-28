@@ -160,6 +160,7 @@ on agentmail.arm async
   loop
     send agent agent.session.await body=$j timeout=20
     $got = {ok: $rc == 0, why: text($result)}
+    if $S.a[$b.address] == nil or $S.a[$b.address].op != $b.op then break end
     if $got.ok or contains($got.why, "UNKNOWN_SESSION") or contains($got.why, "COMMAND_INTERRUPTED") or contains($got.why, "USAGE") then break end
     sleep($wait)
     $wait = min($wait * 2, 30)
@@ -576,14 +577,16 @@ on agentmail.send desc "for an agent's session: write a line as yourself {chat |
   $goal = if $b.chat != nil then $b.chat elif type($b.to) == "list" then "to " .. lower(join(sort($b.to), " ")) else "to " .. lower(to_string($b.to)) end
   $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
   $other = $was != nil and $was.who != $me.who
-  if $other and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
-    -- An earlier try of this turn, or the turn before it, whose end isn't known here yet.
+  -- The first line of this turn to them: the oldest wait must really be the open one,
+  -- or what is noted under it goes away with it.
+  $first = $was == nil or $other
+  if $first and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
     $S.sure[$me.address] = $b.line_id
     $S.synced[$me.address] = false
     $S.again[$me.address] = $S.checking[$me.address] == true
     check($me.address)
   end
-  if $other and $S.synced[$me.address] != true then
+  if $first and $S.synced[$me.address] != true then
     -- Not an answer: the tool asks again, and by then agentd has said.
     reply(10, json_encode({message: "one moment"}))
     return
