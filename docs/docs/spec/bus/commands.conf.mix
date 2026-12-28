@@ -145,6 +145,8 @@
     {name:"maild.peer.line", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.peer.hello", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.peer.withdraw", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.nodes", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"maild.history", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.submit", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"maild.queue.cancel", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::QueueCancelRequest"},
     {name:"maild.sieve.list", owner:"maild", version:"0.1.0", status:"accepted", class:"intent", schema:"maild::bus::sieve::Request"},

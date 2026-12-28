@@ -12,6 +12,7 @@ use tokio::sync::OnceCell;
 
 mod send;
 mod retry;
+mod status;
 
 pub(in crate::jmap::chat) async fn lookup(db:&Db,store:&Arc<SqliteMailStore>,domains:&::props::Runtime,sender:Member,address:String)->Result<Value>{
     let home=Home{db:db.conn.clone(),store:store.clone(),domains:domains.clone()};
@@ -120,7 +121,14 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let answer = match self.handle(&cmd).await {
+        let result = if matches!(command.as_str(),"maild.nodes"|"maild.history") {
+            if matches!(cmd.caller(),Caller::Local(_)) {
+                let home=self.home.clone();
+                let history=command=="maild.history";
+                tokio::task::spawn_blocking(move||home.status(history)).await.map_err(|_|"store").and_then(|r|r.map_err(|_|"store"))
+            } else { Err("localOnly") }
+        } else {self.handle(&cmd).await};
+        let answer = match result {
             Ok(value) => value,
             Err(reason) => json!({"error":reason}),
         };
@@ -128,6 +136,10 @@ impl Session {
             tokio::time::sleep_until(deadline).await;
         }
         let rc = if answer.get("error").is_some() { 10 } else { 0 };
+        if rc!=0 || answer["to"][0]["state"].as_str().is_some_and(|s|s!="filed") {
+            let node=match cmd.caller(){Caller::Remote(peer)=>peer.node.as_str(),_=>""};
+            self.home.history(node,command,answer["error"].as_str().or(answer["to"][0]["reason"].as_str()).unwrap_or("invalid"));
+        }
         crate::blob_lane::bounded_response(self.bus.client().respond(cmd.command(), rc, &answer.to_string())).await;
     }
 
@@ -144,6 +156,7 @@ impl Session {
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid")?;
         if body["v"] != 1 || body["kind"] != "pair" { return Err("update"); }
         let node = peer.node.clone();
+        self.home.contact(&node,Some(if peer.allow.as_deref().unwrap().starts_with("standing-"){"standing"}else{"timed"}),None);
         self.home.online(&node);
         let local = local.node.clone();
         let home = self.home.clone();

@@ -5,6 +5,11 @@ use super::*;
 impl Home {
     pub(super) fn call_peer(&self, node: &str, command: &str, body: Value) -> Result<Value,&'static str> {
         let answer=self.exchange(node,command,body);
+        self.contact(node,None,answer.as_ref().err().copied());
+        if let Err(code)=&answer {self.history(node,command,code);}
+        if let Ok(value)=&answer && let Some(state)=value["to"][0]["state"].as_str() && state!="filed" {
+            self.history(node,command,value["to"][0]["reason"].as_str().unwrap_or(state));
+        }
         if matches!(answer,Err("away")) {
             self.away(node);
         } else if !matches!(answer,Err("removed")) {

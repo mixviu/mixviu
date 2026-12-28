@@ -314,6 +314,8 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+        CommandDescriptor::new("maild.nodes", &[], "Inspect neighbouring mail services", false),
+        CommandDescriptor::new("maild.history", &[], "Inspect chat peer failures and reachability changes", false),
         CommandDescriptor::new("maild.peer.person", &["v","kind","address","from"], "Resolve a chat partner", false),
         CommandDescriptor::new("maild.peer.line", &["v","kind","chat","line","to"], "File a text line", false),
         CommandDescriptor::new("maild.peer.hello", &["v","kind"], "Check chat admission", false),
@@ -785,7 +787,7 @@ async fn dispatch_loop(
                 tracing::warn!(error = %e, "migration task failed");
             }
         }
-        if delivery.command().command.starts_with("maild.peer.") && !delivery.command().is_topic_delivery() {
+        if (delivery.command().command.starts_with("maild.peer.") || matches!(delivery.command().command.as_str(),"maild.nodes"|"maild.history")) && !delivery.command().is_topic_delivery() {
             let peers = peers.clone();
             maintenance.spawn(async move { peers.dispatch(delivery).await });
             continue;
