@@ -965,3 +965,28 @@ async fn every_change_of_reachability_gets_its_row() -> Result<()> {
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn a_policy_that_is_not_enforced_is_recorded_as_not_allowed() -> Result<()> {
+    let (mut a, _b, _root) = pair().await?;
+    let path = a.root.join("etc/node.conf.mix");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["noded"]["remote_policy"] = json!("observe");
+    fs::write(&path, config.to_string())?;
+    a.broker_with("observe", false).await?;
+    a.start("").await?;
+    let noted = || -> Result<i64> {
+        Ok(a.db().query_row(
+            "SELECT count(*) FROM chat_peer_history
+             WHERE action='maild.peer.hello' AND reason='notAllowed'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    let said = until(async || Ok(a.nodes().await?["reason"] == "notAllowed")).await;
+    anyhow::ensure!(said.is_ok(), "maild.nodes says {}", a.nodes().await?);
+    assert_eq!(a.nodes().await?["outgoing"], false);
+    assert_eq!(noted()?, 1);
+    Ok(())
+}
