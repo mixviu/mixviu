@@ -4,7 +4,7 @@
 use crate::{
     Error, Result,
     crypto::{self, Key},
-    format::MAX,
+    format::{Image, MAX, Mode},
 };
 use std::{
     ffi::CString,
@@ -97,6 +97,27 @@ fn move_new(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn archive(src: &Path, dst: &Path, second: bool) -> Result<()> {
+    move_new(src, dst).map_err(|e| if second { Error::ResetIncomplete } else { e })?;
+    checkpoint();
+    sync_rename(dst)?;
+    checkpoint();
+    Ok(())
+}
+fn present(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+fn read_image(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    private(path, false)?
+        .take(MAX as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 fn replace(path: &Path, bytes: &[u8], existing: bool) -> Result<()> {
     let temp = path.with_added_extension("pending");
     discard_temp(&temp)?;
@@ -161,17 +182,7 @@ impl Disk {
     }
     pub fn read(&self) -> Result<Option<Vec<u8>>> {
         let path = self.login();
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            other => {
-                other?;
-            }
-        }
-        let mut bytes = Vec::new();
-        private(&path, false)?
-            .take(MAX as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
+        present(&path)?.then(|| read_image(&path)).transpose()
     }
     pub fn key_read(&self) -> Result<Key> {
         let read = || -> Result<Key> {
@@ -191,20 +202,45 @@ impl Disk {
         if fs::canonicalize(&self.key_dir)? == fs::canonicalize(&self.dir)? {
             return Err(Error::Unsafe);
         }
-        match self.key().symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let key = crypto::new_key()?;
-                self.key_write(&key)?;
-                Ok(key)
-            }
-            _ => {
-                let key = self.key_read()?;
-                // A previous first use may have died just after rename.
-                private(&self.key(), false)?.sync_all()?;
-                sync_parent(&self.key())?;
-                Ok(key)
+        if present(&self.key()).map_err(|_| Error::KeyMissing)? {
+            let key = self.key_read()?;
+            // A previous first use may have died just after rename.
+            private(&self.key(), false)?.sync_all()?;
+            sync_parent(&self.key())?;
+            if !self.finish_reset(&key)? {
+                return Ok(key);
             }
         }
+        let key = crypto::new_key()?;
+        self.key_write(&key)?;
+        Ok(key)
+    }
+    fn finish_reset(&self, key: &Key) -> Result<bool> {
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(stamp) = name.to_str().and_then(|s| s.strip_prefix("login.mx.lost-")) else {
+                continue;
+            };
+            if stamp.parse::<u64>().is_err() || !entry.file_type()?.is_file() {
+                continue;
+            }
+            let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
+            if present(&lost_key)? {
+                continue;
+            }
+            let Ok(image) = Image::parse(read_image(&entry.path())?) else {
+                continue;
+            };
+            if image.mode == Mode::KeyFile && image.unlock(key).is_ok() {
+                // The first rename may have survived without its directory sync.
+                sync_rename(&entry.path())?;
+                checkpoint();
+                archive(&self.key(), &lost_key, true)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     pub fn key_write(&self, key: &Key) -> Result<()> {
         directory(&self.key_dir)?;
@@ -213,17 +249,29 @@ impl Disk {
         }
         replace(&self.key(), key.as_ref(), false)
     }
-    pub fn key_remove(&self) -> Result<()> {
+    fn key_present(&self) -> Result<bool> {
+        if !present(&self.key_dir)? {
+            return Ok(false);
+        }
+        directory(&self.key_dir)?;
+        if !present(&self.key())? {
+            return Ok(false);
+        }
+        let meta = self.key().symlink_metadata()?;
+        if !meta.is_file() || meta.uid() != uid() {
+            return Err(Error::Unsafe);
+        }
+        Ok(true)
+    }
+    pub fn key_remove(&self, replacing: bool) -> Result<()> {
         #[cfg(test)]
         if FAIL_REMOVE.with(|f| f.replace(false)) {
             return Err(Error::Io);
         }
-        if !self.key_dir.try_exists()? {
-            return Ok(());
-        }
-        directory(&self.key_dir)?;
-        if self.key().try_exists()? {
-            private(&self.key(), false)?;
+        if self.key_present()? {
+            if !replacing {
+                private(&self.key(), false)?;
+            }
             fs::remove_file(self.key())?;
             checkpoint();
             sync_parent(&self.key())?;
@@ -239,28 +287,19 @@ impl Disk {
         let stamp = datetime::Utc::now().timestamp_millis();
         let lost = self.dir.join(format!("login.mx.lost-{stamp}"));
         let lost_key = self.key_dir.join(format!("login.key.lost-{stamp}"));
-        let move_key = key_file
-            && match self.key().symlink_metadata() {
-                Ok(meta) => {
-                    directory(&self.key_dir)?;
-                    if !meta.is_file() {
-                        return Err(Error::Unsafe);
-                    }
-                    if lost_key.try_exists()? {
-                        return Err(Error::Busy);
-                    }
-                    true
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => false,
-                Err(_) => return Err(Error::Io),
-            };
-        // A crash between renames leaves the old key at its original path.
-        // First use reuses it, so the archived store remains recoverable.
-        move_new(&path, &lost)?;
-        sync_rename(&path)?;
+        let move_key = self.key_present()?;
+        if present(&lost)? || (move_key && present(&lost_key)?) {
+            return Err(Error::Busy);
+        }
+        // Retire an obsolete key before the passphrase store can become
+        // absent. A live key must stay put until its store is archived.
+        if move_key && !key_file {
+            archive(&self.key(), &lost_key, false)?;
+            return archive(&path, &lost, true);
+        }
+        archive(&path, &lost, false)?;
         if move_key {
-            move_new(&self.key(), &lost_key).map_err(|_| Error::ResetIncomplete)?;
-            sync_rename(&lost_key)?;
+            archive(&self.key(), &lost_key, true)?;
         }
         Ok(())
     }

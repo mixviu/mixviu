@@ -35,14 +35,15 @@ pub fn ids(b: &Value) -> Result<Vec<String>> {
     if list.len() > codec::COUNT {
         return Err(Invalid);
     }
-    list.iter()
-        .map(|id| {
-            id.as_str()
-                .filter(|s| codec::valid_id(s))
-                .map(String::from)
-                .ok_or(Invalid)
-        })
-        .collect()
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ids = Vec::new();
+    for id in list {
+        let id = id.as_str().filter(|s| codec::valid_id(s)).ok_or(Invalid)?;
+        if seen.insert(id) {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids)
 }
 pub fn search(store: &Store, b: &Value) -> Result<Value> {
     let attrs = attributes(b)?;
@@ -74,12 +75,8 @@ pub fn get(store: &Store, b: &Value) -> Result<Value> {
     if requested.iter().any(|id| !items.contains_key(id)) {
         return Err(Missing);
     }
-    let mut seen = std::collections::BTreeSet::new();
     let mut result = Vec::new();
     for id in requested {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
         let item = &items[&id];
         result.push(json!({"id":id,"secret":STANDARD.encode(&*item.secret),"content_type":item.content_type.as_str()}));
     }

@@ -30,9 +30,10 @@ pub struct Caller<'a> {
 }
 impl Caller<'_> {
     pub fn audit(&self) -> Value {
+        let from = &self.from[..self.from.floor_char_boundary(128)];
         self.principal.as_ref().map_or(
             Value::Null,
-            |p| json!({"uid":p.uid,"pid":p.pid,"connection_id":hex::encode(p.connection)}),
+            |p| json!({"from":from,"uid":p.uid,"pid":p.pid,"connection_id":hex::encode(p.connection)}),
         )
     }
     pub fn check(&self, verb: &str, body: &Value) -> Result<Option<Value>> {

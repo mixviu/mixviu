@@ -79,7 +79,7 @@ impl Store {
         match image.unlock(key) {
             Ok(open) => {
                 if image.mode == Mode::Passphrase {
-                    let _ = self.disk.key_remove();
+                    let _ = self.disk.key_remove(false);
                 }
                 self.open = Some(open);
                 self.fault = None;
@@ -201,13 +201,14 @@ impl Store {
         let (next, new_keys) = Image::fresh(mode, salt, &kek, generation, &image.table, items)?;
         self.unchanged()?;
         if mode == Mode::KeyFile {
+            self.disk.key_remove(true)?;
             self.written(self.disk.key_write(&kek))?;
         }
         self.written(self.disk.save(&next.bytes, true))?;
         self.image = Some(next);
         self.open.as_mut().unwrap().0 = new_keys;
         if mode == Mode::Passphrase {
-            let _ = self.disk.key_remove();
+            let _ = self.disk.key_remove(false);
         }
         self.history.lifecycle("change_protection", "ok");
         Ok(())

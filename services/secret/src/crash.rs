@@ -3,7 +3,9 @@
 //! A fresh test process dies by SIGKILL at each write boundary. No unwinding.
 use crate::tests::{create, load, pass};
 use std::{
+    fs,
     os::unix::process::ExitStatusExt,
+    path::Path,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -38,10 +40,58 @@ async fn child() {
         "enable" => s.change_protection(Some(pass(1))).await.unwrap(),
         "change" => s.change_protection(Some(pass(2))).await.unwrap(),
         "disable" => s.change_protection(None).await.unwrap(),
+        "reset" => s.reset().unwrap(),
         _ => panic!("unexpected operation"),
     }
     panic!("missed fault injection")
 }
+fn kill(dir: &Path, op: &str, step: usize) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash::child"])
+        .current_dir(dir)
+        .env("SECRET_TEST_OPERATION", op)
+        .env("SECRET_TEST_STEP", step.to_string())
+        .output()
+        .unwrap()
+        .status;
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{op} at {step}");
+}
+
+#[tokio::test]
+async fn kill_reset_and_first_use_repair() {
+    // Two reset renames and syncs. Repair re-syncs the archived store,
+    // moves and syncs its key, then does the ten first-use writes.
+    for (op, steps) in [("reset", 4), ("create", 13)] {
+        for step in 1..=steps {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let old = create(&mut load(dir));
+            let login = dir.join("collection/login.mx");
+            let key = dir.join("keys/login.key");
+            let original = fs::read(&key).unwrap();
+            if op == "create" {
+                kill(dir, "reset", 1);
+            }
+            kill(dir, op, step);
+            let stamp = crate::review_tests::archived_stamp(dir);
+            let archived = dir.join(format!("keys/login.key.lost-{stamp}"));
+            assert_eq!(archived.exists(), step >= if op == "reset" { 3 } else { 2 });
+            let mut new = load(dir);
+            if new.state() == "absent" {
+                create(&mut new);
+            }
+            assert!(fs::read(&key).unwrap() != original);
+            new.change_protection(Some(pass(1))).await.unwrap();
+            drop(new);
+            assert!(!key.exists());
+            assert!(fs::read(&archived).unwrap() == original);
+            fs::rename(archived, key).unwrap();
+            fs::rename(dir.join(format!("collection/login.mx.lost-{stamp}")),login).unwrap();
+            assert!(load(dir).items().unwrap().contains_key(&old));
+        }
+    }
+}
+
 async fn exercise(op: &str, steps: usize) {
     for step in 1..=steps {
         let temp = tempfile::tempdir().unwrap();
@@ -55,15 +105,7 @@ async fn exercise(op: &str, steps: usize) {
         }
         let old = s.generation();
         drop(s);
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "crash::child"])
-            .current_dir(dir)
-            .env("SECRET_TEST_OPERATION", op)
-            .env("SECRET_TEST_STEP", step.to_string())
-            .output()
-            .unwrap()
-            .status;
-        assert_eq!(status.signal(), Some(libc::SIGKILL), "{op} at {step}");
+        kill(dir, op, step);
         let mut recovered = load(dir);
         let committed = step
             >= if matches!(op, "create" | "disable") {

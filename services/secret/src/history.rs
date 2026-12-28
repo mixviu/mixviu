@@ -61,7 +61,10 @@ impl History {
     fn rotate(&mut self, day: &str) -> Result<()> {
         let mut total = 0;
         for path in self.files()?.into_iter().rev() {
-            let meta = disk::private(&path, false)?.metadata()?;
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file() {
+                continue;
+            }
             let age = SystemTime::now()
                 .duration_since(meta.modified()?)
                 .unwrap_or_default();

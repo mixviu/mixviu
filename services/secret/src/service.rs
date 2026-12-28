@@ -60,6 +60,9 @@ impl Error {
     }
     fn reply(self) -> Value {
         let hint = match self {
+            Self::DirectorySync | Self::ResetIncomplete => {
+                "The result is uncertain. The service stops. Check the store after restart."
+            }
             Self::Unavailable => {
                 "Interactive unlock is unavailable. Cancel this prompt with secret.prompt.cancel."
             }
@@ -72,6 +75,14 @@ impl Error {
             _ => "Check secret.props.get and the documented command arguments.",
         };
         json!({"error":self.code(),"hint":hint})
+    }
+}
+#[test]
+fn uncertain_write_hints() {
+    for err in [Error::DirectorySync, Error::ResetIncomplete] {
+        let reply = err.reply();
+        let hint = reply["hint"].as_str().unwrap();
+        assert!(hint.contains("uncertain") && hint.contains("stops") && hint.contains("restart"));
     }
 }
 struct Prompt {
