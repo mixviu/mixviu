@@ -155,12 +155,15 @@ impl Session {
     }
 
     async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
-        let Caller::Remote(peer) = cmd.caller() else { return Err("remoteOnly") };
         let rule = self.home.rule();
+        // Observe mode may omit the verified remote principal entirely.
+        if !rule.neighbours.is_empty() && !self.identity().await.is_some_and(|local|local.enforce) {
+            return Err("policy");
+        }
+        let Caller::Remote(peer) = cmd.caller() else { return Err("remoteOnly") };
         if !rule.neighbours.contains(&peer.node) { return Err("notNeighbour"); }
         if peer.service.as_deref() != Some("maild") { return Err("service"); }
         let local = self.identity().await.ok_or("policy")?;
-        if !local.enforce { return Err("policy"); }
         if peer.node == local.node { return Err("remoteOnly"); }
         if !peer.account.name_resolved || peer.account.name != local.account { return Err("account"); }
         if peer.agent == AgentMarker::Agent || peer.allow.as_deref().is_none_or(str::is_empty) || peer.kind != Some(RemoteKind::Intent) { return Err("allow"); }
@@ -168,7 +171,7 @@ impl Session {
         if body["v"] != 1 || body["kind"] != "pair" { return Err("update"); }
         let node = peer.node.clone();
         self.home.contact(&node,Some(if peer.allow.as_deref().unwrap().starts_with("standing-"){"standing"}else{"timed"}),None);
-        self.home.online(&node);
+        self.home.reachable(&node);
         let local = local.node.clone();
         let home = self.home.clone();
         let command = cmd.command().command.clone();
@@ -259,7 +262,10 @@ impl Home {
         let Some(to) = body["to"].as_array().filter(|v| v.len()==1).and_then(|v|v[0].as_str()) else { return Ok(reject("target")) };
         let rule = self.rule();
         if !valid_sender(&wire.from, node, &rule) { return Ok(reject("sender")); }
-        if rule.node(domain(to)) != Some(local) { return Ok(reject("target")); }
+        let Some((key,host))=to.split_once('@') else {return Ok(reject("target"))};
+        if rule.node(host) != Some(local) || !Uuid::parse_str(key).is_ok_and(|id|id.get_version_num()==4 && id.to_string()==key) {
+            return Ok(reject("target"));
+        }
         let Some(id) = body["chat"].as_str().and_then(|s|Uuid::parse_str(s).ok()) else { return Ok(reject("chat")) };
         if if wire.topic.is_empty() { standing_id(&wire.from.key, to) != id.to_string() } else { id.get_version_num()!=4 } {
             return Ok(reject("chat"));
@@ -267,7 +273,6 @@ impl Home {
         if wire.text.is_empty() || wire.text.len() > MAX_TEXT_BYTES { return Ok(reject("text")); }
         if wire.topic.chars().count()>MAX_TOPIC_CHARS || email::header_value(&wire.topic).is_err() { return Ok(reject("topic")); }
         let result = |state: &str, reason: &str| json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]});
-        let key = to.split_once('@').unwrap().0;
         let target = {
             let db=self.conn()?;
             if db.query_row("SELECT EXISTS(SELECT 1 FROM chat_people WHERE full_key=?1 AND address<>?2)",

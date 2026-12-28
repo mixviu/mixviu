@@ -44,9 +44,22 @@ impl Home {
         true
     }
 
+    // Incoming traffic wakes pending copies. It cannot acknowledge our
+    // hello, since the two directions can have different permissions.
+    pub(super) fn reachable(&self,node:&str) {
+        self.wake_node(node,true);
+    }
+
     pub(super) fn online(&self,node:&str) {
+        self.wake_node(node,false);
+    }
+
+    fn wake_node(&self,node:&str,resume_hello:bool) {
         let mut clock=self.store.groups.peers.clocks.lock().unwrap().remove(node).unwrap_or_default();
-        if let Some(timer)=clock.timer.take(){timer.notify_one();}
+        if let Some(timer)=clock.timer.take(){
+            timer.notify_one();
+            if resume_hello && clock.hello {self.hello(node);}
+        }
         for route in clock.routes { self.signal(route,None); }
     }
 

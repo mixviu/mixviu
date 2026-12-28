@@ -108,20 +108,21 @@ async fn peer_checks()->Result<()> {
     a.mail.stop();
     let client=a.connect("maild").await?;
     refused_call(b.admin.as_ref().unwrap(),"maild",HELLO,hello.clone(),"remoteOnly").await;
+    b.client().call("noded","noded.allow.grant",json!({
+        "node":"alpha","account":login(),"service":"operator","commands":[HELLO],"transport":"ws-d2","seconds":600
+    })).await?;
     refused_call(a.admin.as_ref().unwrap(),to,HELLO,hello.clone(),"service").await;
     refused_call(&client,to,"maild.peer.withdraw",hello.clone(),"update").await;
     for (path,value,code) in [
         ("/v",json!(2),"update"),
         ("/kind",json!("group"),"update"),
         ("/line/from/email",json!("c@alpha.example.com"),"sender"),
-        ("/line/from/key",json!(key(&b,B)),"sender"),
         ("/chat",json!(standing_id(&me,&key(&b,"c@beta.example.com"))),"chat"),
         ("/chat",json!(Uuid::new_v4()),"chat"),
         ("/line/text",json!("x".repeat(MAX_TEXT_BYTES+1)),"text"),
         ("/line/text",json!(""),"text"),
         ("/line/id",json!("invalid"),"invalid"),
         ("/to",json!([target,target]),"target"),
-        ("/to",json!([me]),"target"),
     ] {
         let mut bad=line.clone();
         *bad.pointer_mut(path).unwrap()=value;
@@ -131,6 +132,17 @@ async fn peer_checks()->Result<()> {
     files["line"]["files"]=json!([{}]);
     refused_call(&client,to,LINE,files,"remoteFiles").await;
     let mut other=line.clone();
+    other["line"]["topic"]=json!("new conversation");
+    other["chat"]=json!(Uuid::new_v4());
+    for (path,value,code) in [
+        ("/line/from/key",json!(target),"sender"),
+        ("/to",json!([me]),"target"),
+        ("/to",json!(["wrong@beta.example.com"]),"target"),
+    ] {
+        let mut bad=other.clone();
+        *bad.pointer_mut(path).unwrap()=value;
+        refused_call(&client,to,LINE,bad,code).await;
+    }
     other["line"]["from"]=json!({"key":target,"email":B});
     refused_call(&client,to,LINE,other,"sender").await;
     let mut topic=line.clone();

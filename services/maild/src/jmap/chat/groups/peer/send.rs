@@ -11,9 +11,12 @@ impl Home {
             self.history(node,command,value["to"][0]["reason"].as_str().unwrap_or(state));
         }
         if matches!(answer,Err("away")) {
+            if command=="maild.peer.hello" {
+                self.store.groups.peers.clocks.lock().unwrap().entry(node.into()).or_default().hello=true;
+            }
             self.away(node);
         } else if !matches!(answer,Err("removed")) {
-            self.online(node);
+            if command=="maild.peer.hello" {self.online(node);} else {self.reachable(node);}
         }
         answer
     }

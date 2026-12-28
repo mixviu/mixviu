@@ -103,15 +103,18 @@ async fn discard_before_during_and_after()->Result<()>{
 #[ignore="two loopback brokers"]
 async fn address_reuse_after_full_mailbox()->Result<()>{
     let (a,mut b,_root)=pair().await?;
-    let first=a.send("a",&start(B,"first")).await?;
+    let first=a.send("a",&start(B,&"x".repeat(12000))).await?;
     let db=b.db();
     db.execute("UPDATE accounts SET quota=1 WHERE email=?1",[B])?;
     let line=start(B,"old owner");
     let old=a.send("a",&line).await?;
     assert_eq!(old["state"],"failed");
-    db.execute("UPDATE accounts SET quota=0,password='!locked' WHERE email=?1",[B])?;
+    db.execute("UPDATE accounts SET quota=8192 WHERE email=?1",[B])?;
     let waiting=start(B,"old owner waiting");
-    assert_eq!(a.send("a",&waiting).await?["state"],"waiting");
+    let later=a.send("a",&waiting).await?;
+    assert_eq!(later["state"],"waiting");
+    assert_eq!(later["reason"]["code"],"mailboxFull");
+    assert_eq!(a.send("a",&start("c@beta.example.com","independent")).await?["state"],"delivered");
     b.mail.stop();
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     db.execute("DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email=?1)",[B])?;
@@ -126,6 +129,34 @@ async fn address_reuse_after_full_mailbox()->Result<()>{
     let new=a.send("a",&start(B,"new owner")).await?;
     assert_ne!(new["chatId"],first["chatId"]);
     assert_eq!(b.lines("b",&new["chatId"]).await?[0]["text"],"new owner");
+    Ok(())
+}
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="two loopback brokers"]
+async fn removed_while_away()->Result<()>{
+    let (a,mut b,_root)=pair().await?;
+    let first=a.send("a",&start(B,"first")).await?;
+    b.mail.stop();
+    b.broker.stop();
+    let line=start(B,"queued");
+    assert_eq!(a.send("a",&line).await?["state"],"waiting");
+    let lookup=a.api("a","Chat/lookup",json!({"to":B})).await?;
+    assert_eq!(lookup["chatId"],first["chatId"]);
+    assert_eq!(lookup["available"],true);
+    let unknown=a.api("a","Chat/lookup",json!({"to":"d@beta.example.com"})).await?;
+    assert_eq!(unknown["reason"]["code"],"away");
+    a.neighbours(json!([])).await?;
+    let until=Instant::now()+Duration::from_secs(5);
+    loop{
+        let lines=a.lines("a",&first["chatId"]).await?;
+        if lines[1]["state"]=="failed"{
+            assert_eq!(lines[1]["reason"]["code"],"removed");
+            break;
+        }
+        anyhow::ensure!(Instant::now()<until,"removal lost {lines}");
+        sleep(Duration::from_millis(50)).await;
+    }
     Ok(())
 }
 
