@@ -567,6 +567,12 @@ print(json_encode({rc:$rc,value:$body}))
     $workspaces=calls_for("comp.workspaces.list")
     $models=len(split(read_file($tmp .. "/models"),"\n"))
     write_file($tmp .. "/clock-release","1")
+    -- The panel's clock removes the file when it goes on.
+    for $i=1 to 400
+      if not is_file($tmp .. "/clock-release") then break end
+      sleep(0.05)
+    end
+    check(not is_file($tmp .. "/clock-release"),"the clock did not take the release")
     quiet()
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models,"unchanged display republished")
     write_file($tmp .. "/clock-time","1798279260")
@@ -645,6 +651,8 @@ end
       if calls_for("notify.list")==2 then break end
       sleep(0.05)
     end
+    -- Before the refresh, which would read an owed list by itself.
+    check(calls_for("notify.list")==2,"a gap did not read the list")
     call("scene-panel","panel.refresh")
     idle(1.2)
     check(calls_for("notify.list")==2,"notify event/rebuild read count")
