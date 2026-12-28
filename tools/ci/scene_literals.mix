@@ -67,11 +67,11 @@ fn owners($ts,$lines)
         end
         if ($ts[$j] ?? "")!="=" then push($blocks,{owner:$owner}) end
       elif $t == "on" then
-        $event=interior($next); $j=$i+2
+        $topic=interior($next); $j=$i+2
         while ($ts[$j] ?? "")=="." and re_match($ts[$j+1] ?? "",'^[a-zA-Z_]\w*$')
-          $event=$event .. "." .. $ts[$j+1]; $j=$j+2
+          $topic=$topic .. "." .. $ts[$j+1]; $j=$j+2
         end
-        push($blocks,{owner:$owner}); $owner = "handler:" .. $event
+        push($blocks,{owner:$owner}); $owner = "handler:" .. $topic
       elif contains(["if","for","while","try","address"],$t) then
         push($blocks,{owner:$owner})
       elif $t == "end" and len($blocks)>0 then

@@ -625,7 +625,7 @@ struct FakeListing(Option<VecDeque<ListingEntry>>);
 impl Listing for FakeListing {
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage> {
         let Some(mut remaining) = self.0.take() else {
-            return ListingPage::new(Vec::new(), false);
+            return Err(ProviderError::Disconnected);
         };
         step.check()?;
         if budget.entries == 0 {
@@ -648,7 +648,7 @@ impl Listing for FakeListing {
             bytes_left -= cost;
         }
         let page = ListingPage::new(entries, !remaining.is_empty())?;
-        self.0 = page.more().then_some(remaining);
+        self.0 = Some(remaining);
         Ok(page)
     }
 }

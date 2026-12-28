@@ -1224,3 +1224,206 @@ fn destroying_a_move_resize_or_drag_origin_does_not_target_the_next_window() {
         assert_click(&h.extra_clients[b].state.buttons);
     }
 }
+
+// A chord viud takes while Alt is down: the client that saw Alt go down gets a
+// leave and an enter, so it does not take the release for a bare tap of Alt.
+
+const EV_ALT: u32 = 56;
+const EV_TAB: u32 = 15;
+const EV_PRINT: u32 = 99;
+const EV_SUPER: u32 = 125;
+const EV_A: u32 = 30;
+const MOD_ALT: u32 = 8;
+
+/// A mapped window under the pointer with the human keyboard, viud's own
+/// bindings, and an empty keyboard log.
+fn chord_desk() -> (Harness, WlSurface) {
+    let mut h = Harness::new();
+    h.wire.inner.comp.bindings.ensure("headless");
+    h.client.bind_keyboards();
+    h.roundtrip();
+    let (surface, _, _) = h.mapped_toplevel(320, 240);
+    h.focus_keyboard(&surface);
+    over_window(&mut h, Human, |_| {});
+    h.client.state.keyboard_log.clear();
+    h.client.state.buttons.clear();
+    (h, surface)
+}
+
+/// Run `input` on viud's seat paths. The focus must not move, and no focus
+/// event may be left for the policy (and so for the Bus).
+fn chord_input(h: &mut Harness, input: impl FnOnce(&mut Loop)) {
+    use dispatcher::wire::trait_::surface_event::SurfaceEvent;
+    route(h, |lp| {
+        let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+        let focus = keyboard.current_focus();
+        assert!(focus.is_some());
+        lp.flush_surface_events();
+        let focused = lp.inner.comp.focused();
+        input(lp);
+        assert_eq!(keyboard.current_focus(), focus);
+        assert!(
+            !lp.state.surface_events.iter().any(|event| matches!(
+                event,
+                SurfaceEvent::Focus(_) | SurfaceEvent::GuardedFocus(_)
+            )),
+            "a taken chord is no focus change"
+        );
+        assert_eq!(lp.inner.comp.focused(), focused);
+    });
+}
+
+fn chord_key(h: &mut Harness, code: u32, pressed: bool) {
+    chord_input(h, |lp| {
+        seat::inject::key(lp, (code + 8).into(), pressed, 0);
+    });
+}
+
+/// What the client hears of a hold of Alt in which viud took a chord.
+fn told_once() -> Vec<testkit::client::KeyboardEvent> {
+    use testkit::client::KeyboardEvent::{Enter, Key, Leave, Modifiers};
+    vec![
+        Modifiers(MOD_ALT),
+        Key(EV_ALT, true),
+        Leave,
+        Enter(vec![EV_ALT]),
+        Modifiers(MOD_ALT),
+        Modifiers(0),
+        Key(EV_ALT, false),
+    ]
+}
+
+#[test]
+fn alt_chord_key_sends_the_client_one_leave_and_enter() {
+    let (mut h, _surface) = chord_desk();
+    // Each hold of Alt is told once, however many chords it has.
+    for keys in [&[EV_PRINT][..], &[EV_TAB, EV_TAB]] {
+        chord_key(&mut h, EV_ALT, true);
+        for &key in keys {
+            chord_key(&mut h, key, true);
+            chord_key(&mut h, key, false);
+        }
+        chord_key(&mut h, EV_ALT, false);
+        assert_eq!(
+            std::mem::take(&mut h.client.state.keyboard_log),
+            told_once()
+        );
+    }
+}
+
+#[test]
+fn alt_chord_button_sends_the_client_one_leave_and_enter() {
+    let (mut h, _surface) = chord_desk();
+    chord_key(&mut h, EV_ALT, true);
+    chord_input(&mut h, |lp| button(lp, BTN_RIGHT, true, 1));
+    chord_input(&mut h, |lp| button(lp, BTN_RIGHT, false, 2));
+    chord_key(&mut h, EV_ALT, false);
+    assert_eq!(h.client.state.keyboard_log, told_once());
+    assert_eq!(h.client.state.buttons, [], "viud took the button");
+}
+
+/// The leave ends the client's selection offers; new ones follow the enter, as
+/// after a real focus change, so a paste after the chord still works.
+#[test]
+fn alt_chord_offers_the_selections_again() {
+    use testkit::client::KeyboardEvent::{Clipboard, Enter, Key, Leave, Modifiers, Primary};
+    let (mut h, _surface) = chord_desk();
+    h.client.bind_data_devices();
+    h.client.bind_primary_devices();
+    let _source = h.client.set_selection(0, &["text/plain"], b"kept");
+    let _primary = h.client.set_primary_selection(0, b"kept");
+    h.roundtrip();
+    let offer = h.client.state.clipboard.selections[&0].clone();
+    assert!(offer.is_some());
+    h.client.state.keyboard_log.clear();
+    chord_key(&mut h, EV_ALT, true);
+    chord_key(&mut h, EV_PRINT, true);
+    assert_eq!(
+        h.client.state.keyboard_log,
+        [
+            Modifiers(MOD_ALT),
+            Key(EV_ALT, true),
+            Leave,
+            Enter(vec![EV_ALT]),
+            Modifiers(MOD_ALT),
+            Clipboard(true),
+            Primary(true),
+        ]
+    );
+    assert_ne!(h.client.state.clipboard.selections[&0], offer);
+    let mimes = h.client.selection_mimes(0);
+    assert_eq!(mimes, Some(vec!["text/plain".to_owned()]));
+}
+
+/// A real focus move in the middle of a hold: the new window's own enter says
+/// that Alt is held, and its first chord is told again.
+#[test]
+fn alt_chord_leave_follows_a_real_focus_move() {
+    use smithay::reexports::wayland_server::Resource as _;
+    use testkit::client::KeyboardEvent::{Enter, Leave, Modifiers};
+    let pair = [Leave, Enter(vec![EV_ALT]), Modifiers(MOD_ALT)];
+    let (mut h, first) = chord_desk();
+    let (second, _, _) = h.mapped_toplevel(320, 240);
+    let space = &mut h.wire.inner.space.state;
+    let window = space
+        .elements()
+        .find(|window| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface().id().protocol_id() == protocol_id(&second))
+        })
+        .unwrap()
+        .clone();
+    space.relocate_element(&window, (900, 500));
+
+    h.focus_keyboard(&first);
+    chord_key(&mut h, EV_ALT, true);
+    chord_key(&mut h, EV_PRINT, true);
+    chord_key(&mut h, EV_PRINT, false);
+    h.focus_keyboard(&second);
+    h.client.state.keyboard_log.clear();
+    chord_key(&mut h, EV_PRINT, true);
+    chord_key(&mut h, EV_PRINT, false);
+    assert_eq!(h.client.state.keyboard_log, pair, "a chord on the second");
+
+    // The press itself moves the focus, back to the window under the pointer.
+    h.client.state.keyboard_log.clear();
+    route(&mut h, |lp| button(lp, BTN_RIGHT, true, 1));
+    let keyboard = h.wire.state.seat.seat.get_keyboard().unwrap();
+    let focus = keyboard.current_focus().unwrap();
+    assert_eq!(focus.id().protocol_id(), protocol_id(&first));
+    assert_eq!(h.client.state.keyboard_log, pair, "only the real move");
+    route(&mut h, |lp| button(lp, BTN_RIGHT, false, 2));
+}
+
+/// A chord without Alt, a key the client gets, and an Alt the client never
+/// saw go down send no leave.
+#[test]
+fn alt_chord_leave_needs_alt_and_a_taken_press() {
+    use testkit::client::KeyboardEvent::Leave;
+    let (mut h, _surface) = chord_desk();
+    chord_key(&mut h, EV_SUPER, true);
+    chord_input(&mut h, |lp| button(lp, BTN_LEFT, true, 1));
+    chord_input(&mut h, |lp| button(lp, BTN_LEFT, false, 2));
+    assert_eq!(h.client.state.buttons, [], "viud took the button");
+    chord_key(&mut h, EV_SUPER, false);
+
+    chord_key(&mut h, EV_ALT, true);
+    chord_key(&mut h, EV_A, true);
+    chord_key(&mut h, EV_A, false);
+    chord_key(&mut h, EV_ALT, false);
+    assert!(h.client.state.keys.contains(&(EV_A, true)));
+
+    // Alt goes down where no client sees it, as under a scene dialog.
+    let dispatch = &mut h.wire.state;
+    let keyboard = dispatch.seat.seat.get_keyboard().unwrap();
+    keyboard.input_intercept(
+        dispatch,
+        (EV_ALT + 8).into(),
+        smithay::backend::input::KeyState::Pressed,
+        |_, _, _| (),
+    );
+    chord_key(&mut h, EV_PRINT, true);
+    chord_key(&mut h, EV_PRINT, false);
+    assert!(!h.client.state.keyboard_log.contains(&Leave));
+}

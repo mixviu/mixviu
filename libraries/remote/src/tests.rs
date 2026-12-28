@@ -383,6 +383,8 @@ fn one_enumeration_obeys_both_page_budgets_and_rejects_oversized_entry() {
     let last = listing.next_page(one, &step).unwrap();
     assert!(!last.more());
     assert_eq!(last.entries()[0].name.as_bytes(), b"\xff");
+    let terminal = listing.next_page(one, &step).unwrap();
+    assert!(terminal.entries().is_empty() && !terminal.more());
     assert_eq!(provider.listings.load(Ordering::Relaxed), 1);
 
     let second = &second.entries()[0];
@@ -420,8 +422,10 @@ fn one_enumeration_obeys_both_page_budgets_and_rejects_oversized_entry() {
         ),
         Err(ProviderError::Protocol)
     ));
-    let terminal = listing.next_page(one, &step).unwrap();
-    assert!(terminal.entries().is_empty() && !terminal.more());
+    assert!(matches!(
+        listing.next_page(one, &step),
+        Err(ProviderError::Disconnected)
+    ));
     assert!(matches!(
         ListingPage::new(vec![], true),
         Err(ProviderError::Protocol)

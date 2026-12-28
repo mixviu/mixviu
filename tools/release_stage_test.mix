@@ -2,8 +2,10 @@
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
 $key_out = env("MIX_TRY_LAB_KEY_DIR","")
 if uid() == 0 then
-  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:60,env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
-  exit(0)
+  $r = run_argv(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:150,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}})
+  if $r.timed_out then raise("TIMEOUT","release_stage_test took more than 150 seconds as nobody") end
+  if $r.exit_code == nil then raise("CHILD","release_stage_test as nobody ended without an exit code: " .. to_string($r.error ?? "signal " .. to_string($r.signal))) end
+  exit($r.exit_code)
 end
 if which("ssh-keygen") == nil then
   print("SKIP release_stage signature round trip: ssh-keygen absent; install with pacman -S openssh")
@@ -11,8 +13,9 @@ if which("ssh-keygen") == nil then
 end
 $tmp = trim(run_argv_must(["mktemp","-d"]))
 fn invoke($mix, $argv)
-  $r = run_argv(concat([$mix],$argv), {timeout:5})
-  if not $r.ok then raise("CHILD",$r.stdout .. $r.stderr) end
+  $r = run_argv(concat([$mix],$argv), {timeout:30})
+  if $r.timed_out then raise("CHILD","no answer in 30 seconds: " .. join(slice($argv,0,2)," ") .. "\n" .. $r.stdout .. $r.stderr) end
+  if not $r.ok then raise("CHILD",join(slice($argv,0,2)," ") .. " failed: " .. $r.stdout .. $r.stderr) end
   print($r.stdout .. $r.stderr)
   return $r.stdout .. $r.stderr
 end
@@ -60,8 +63,8 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  -- These four each keep a plain units/sysusers.conf.
-  $services = ["maild","monitord","noded","webd"]
+  -- Include services with plain sysusers snippets and the secret tmpfiles rule.
+  $services = ["maild","monitord","noded","secret","webd"]
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
@@ -77,11 +80,14 @@ try
   $pinned = read_file("etc/release/revoked_signers")
   if not ends_with($pinned,"\n") or contains($pinned,"\r") then raise("TEST","etc/release/revoked_signers must be text with plain line ends, the last one included") end
   write_file($tmp .. "/list-pinned",$pinned .. read_file($tmp .. "/old-key.pub"))
-  $r = run_argv($verify,{stdin:read_file($tmp .. "/list-probe"),timeout:5})
+  $r = run_argv($verify,{stdin:read_file($tmp .. "/list-probe"),timeout:30})
   if not $r.ok then raise("TEST","etc/release/revoked_signers holds a line that ssh-keygen -r cannot read: " .. $r.stdout .. $r.stderr) end
   -- The same command with the signer itself revoked: the list is really read.
   write_file($tmp .. "/list-pinned",$pinned .. read_file($tmp .. "/key.pub"))
-  if run_argv($verify,{stdin:read_file($tmp .. "/list-probe"),timeout:5}).ok then raise("TEST","a signer in the revoked list was accepted") end
+  $r = run_argv($verify,{stdin:read_file($tmp .. "/list-probe"),timeout:30})
+  if $r.ok then raise("TEST","a signer in the revoked list was accepted") end
+  -- No answer is not a refusal.
+  if $r.exit_code == nil then raise("TEST","ssh-keygen gave no answer about a revoked signer: " .. $r.stdout .. $r.stderr) end
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
@@ -113,7 +119,7 @@ try
     -- Each service keeps its own rules in the flat units directory, under
     -- these names in both archives.
     $shipped = $unpacked .. "/share/mixviu/units/"
-    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
+    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","secret.tmpfiles.conf":"secret/units/secret.tmpfiles.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
     for $name in keys($rules)
       if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file("services/" .. $rules[$name]) then
         raise("TEST",$profile .. " archive does not carry services/" .. $rules[$name] .. " as " .. $name)
@@ -138,6 +144,11 @@ try
   $install = concat($install_base,["--yes"])
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
   $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
+  $registry = re_find(read_file("libraries/settings/src/registry.rs"), 'REGISTRY_VERSION: u32 = ([0-9]+);')
+  if len($registry) != 1 or type($manifest.settings_registry) != "number" or $manifest.settings_registry != to_number($registry[0].groups[0]) then
+    raise("TEST","Staged manifest must record the tree's numeric settings registry version")
+  end
+  print("Staged manifest settings registry matches the source tree PASS")
   for $asset in [{name:"mixit-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mixit"},
                  {name:"mixit-1.0.0-preview.1-aarch64-linux",src:$tmp .. "/bin/mixit-aarch64"},
                  {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
@@ -173,7 +184,8 @@ try
     raise("TEST","local release dry run missed its warning, offline revocation notice, headless mode or read-only guarantee")
   end
   print("Local release dry run: offline trust-side verification PASS")
-  $http = run_argv(concat([$mix],$quickstart),{timeout:5,env:{MIX_TEST_CURL_RC:"22"}})
+  $http = run_argv(concat([$mix],$quickstart),{timeout:30,env:{MIX_TEST_CURL_RC:"22"}})
+  if $http.exit_code == nil then raise("TEST","the published HTTP check gave no answer: " .. $http.stdout .. $http.stderr) end
   if $http.ok or not contains($http.stderr,"Could not fetch verification metadata") or contains($http.stdout,"Using the trust-side list only") then
     raise("TEST","published HTTP failure was not refused")
   end
@@ -334,7 +346,8 @@ try
   -- The hint carries this run's --from, --trust, --skip-deps and --yes, so it
   -- does the same upgrade.
   $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'"
-  $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:5})
+  $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:30})
+  if $r.exit_code == nil then raise("TEST","the installer gave no answer: " .. $r.stdout .. $r.stderr) end
   if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. "\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
     raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
   end
@@ -359,7 +372,8 @@ try
   -- A missing binary still counts as a previous opt-in via the receipt.
   $opted_in = read_link($prefix)
   remove($prefix .. "/bin/indexd")
-  $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:5})
+  $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:30})
+  if $r.exit_code == nil then raise("TEST","the installer gave no answer: " .. $r.stdout .. $r.stderr) end
   if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. " --skip-deps\n") or contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
     raise("TEST","installer ignored the indexd receipt")
   end

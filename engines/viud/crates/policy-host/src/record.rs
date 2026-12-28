@@ -164,6 +164,8 @@ impl Drop for Session {
     }
 }
 thread_local! {
+    #[cfg(test)]
+    static PROBE_BUILDER: Cell<Option<std::thread::Builder>> = const { Cell::new(None) };
     static PAST: RefCell<History> = RefCell::new(History::default());
     static CURRENT: RefCell<Option<Rc<RefCell<Session>>>> = const { RefCell::new(None) };
     static EVENTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
@@ -172,6 +174,12 @@ pub fn take_events() -> Vec<Value> {
     EVENTS.with_borrow_mut(std::mem::take)
 }
 fn refused(error: &str) -> ControlReply {
+    if let Some(message) = error.strip_prefix("busy: ") {
+        return ControlReply::refused(
+            "busy",
+            json!({"message":message,"hint":"Retry comp.record.start with a new request_id"}),
+        );
+    }
     ControlReply::refused("record_failed", json!({"message":error}))
 }
 fn empty_status(state: &str, error: Option<&str>) -> Value {
@@ -457,14 +465,26 @@ pub fn command(
                 return;
             }
         };
-        let probe_join;
-        let probe = {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let destination = path.clone();
-            probe_join = Some(std::thread::spawn(move || {
-                let _ = tx.send(recorder::bus::check_destination(&destination));
-            }));
-            Some(rx)
+        let (tx, rx) = std::sync::mpsc::channel();
+        let destination = path.clone();
+        let builder = std::thread::Builder::new();
+        #[cfg(test)]
+        let builder = PROBE_BUILDER.take().unwrap_or(builder);
+        let probe = move || {
+            let _ = tx.send(recorder::bus::check_destination(&destination));
+        };
+        let probe_join = match builder.name("viud-probe".into()).spawn(probe) {
+            Ok(join) => join,
+            Err(e) => {
+                answer(ControlReply::refused(
+                    "busy",
+                    json!({
+                        "message": format!("Cannot start recording destination check: {e}"),
+                        "hint": "Retry comp.record.start when the system is less busy"
+                    }),
+                ));
+                return;
+            }
         };
         let session = Rc::new(RefCell::new(Session {
             frames_parked,
@@ -484,9 +504,9 @@ pub fn command(
             captured_scene: 0,
             fps,
             encoder,
-            probe,
+            probe: Some(rx),
             probe_cancel,
-            probe_join,
+            probe_join: Some(probe_join),
             max_seconds,
             max_bytes,
             recording: None,
@@ -1349,6 +1369,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn probe_thread_start_refuses_before_admission() {
+        let (mut lp, _events) = crate::panel::panel_test_loop();
+        let op = start_request(std::path::Path::new("/tmp/probe.vfl"), json!({}));
+        // An impossible stack reservation makes pthread_create fail on 64-bit Linux.
+        PROBE_BUILDER.set(Some(std::thread::Builder::new().stack_size(1 << 60)));
+        let got = Rc::new(RefCell::new(Value::Null));
+        let reply = got.clone();
+        command(
+            &mut lp,
+            op,
+            |_| false,
+            move |answer| *reply.borrow_mut() = answer.wire_json(),
+        );
+        assert_eq!(got.borrow()["error"], "busy");
+        assert!(got.borrow()["hint"].as_str().unwrap().contains("Retry"));
+        assert!(CURRENT.with_borrow(|s| s.is_none()));
+    }
+
+    #[test]
     fn stale_whole_output_start_is_refused() {
         let (mut lp, _events) = crate::panel::panel_test_loop();
         let output = lp.inner.current_output().clone();
@@ -1673,6 +1713,59 @@ mod tests {
             .frame(Some((2, 2, std::sync::Arc::new(vec![7; 12]), 0)))
             .unwrap();
         session
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn finaliser_thread_start_keeps_take_and_releases_slot() {
+        let (mut lp, _events) = crate::panel::panel_test_loop();
+        let root = std::env::temp_dir().join(recorder::bus::private_token().unwrap());
+        std::fs::create_dir(&root).unwrap();
+        let session = drain_fixture("interrupted", &root);
+        session
+            .borrow_mut()
+            .recording
+            .as_mut()
+            .unwrap()
+            .finaliser_builder = Some(std::thread::Builder::new().stack_size(1 << 60));
+        CURRENT.set(Some(session.clone()));
+        let got = Rc::new(RefCell::new(Value::Null));
+        let reply = got.clone();
+        session_command(
+            RecordCommand::Stop {
+                session: "interrupted".into(),
+                discard: true,
+            },
+            Box::new(move |answer| *reply.borrow_mut() = answer.wire_json()),
+        );
+        assert!(finish_recording(&mut session.borrow_mut()));
+        let body = got.borrow();
+        assert!(body["error"].as_str().unwrap().contains("finaliser"));
+        assert_eq!(body["manual_cleanup_required"], true);
+        let take = std::path::Path::new(body["recovery_path"].as_str().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !take.join("interrupted.json").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(take.join("chunk-000000.bin").metadata().unwrap().len() > 0);
+        assert!(take.join("frames.jsonl").is_file());
+        assert!(!root.join("interrupted.vfl").exists());
+        let next = start_output(&mut lp, start_request(&root.join("next.vfl"), json!({})));
+        assert!(!Rc::ptr_eq(&next, &session));
+        let mut s = next.borrow_mut();
+        let mut r = Recording::new(s.id.clone(), s.path.clone(), 2, 2, 30, "vfl".into()).unwrap();
+        r.frame(Some((2, 2, vec![1; 12].into(), 0))).unwrap();
+        s.recording = Some(r);
+        answer_start(&mut s);
+        assert_eq!(s.last_state.get(), "recording");
+        assert!(stop_stream(&mut s, false));
+        while !finish_recording(&mut s) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(root.join("next.vfl/complete.json").is_file());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
