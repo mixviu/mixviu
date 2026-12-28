@@ -142,6 +142,13 @@ fn registry_cases($props, $refresh, $notice, $embedded)
   expect("a departure sends nothing", 0, 0, 0, 0)
   check(len($state.tray) == 0 and not contains($state.services, $TRAY), "the tray is dropped")
 
+  -- Another sender on the topic is not believed: noded is asked.
+  for $sender in [{broker_service: "other"}, {broker_origin: "mesh"}]
+    $notice({path: "services.registered", old: $roster, new: [], reregistered: []}, $sender)
+    expect("a notice that is not from the local noded reads the roster", 3, 2, 1, $cold)
+    check(deep_eq($state.services, $roster), "the roster is still noded's")
+  end
+
   -- A list that is not one: the roster is read again.
   $notice({path: "services.registered", old: $roster, new: nil, reregistered: []})
   expect("a notice without a roster reads it from noded", 3, 2, 1, $cold)

@@ -711,11 +711,12 @@ fn refresh_registry()
     $watch = $r.call($NODED, "noded.props.watch", {})
     $noticed = $state.registry_noticed
     $live = registered()
+    $crossed = $state.registry_noticed != $noticed
     if $watch.ok and type($live) == "list" then
       services_changed($live)
       -- A notice that came in while the read was under way may be newer than
       -- its answer, and noded will not repeat it: read once more.
-      if $state.registry_noticed != $noticed then queue_registry() end
+      if $crossed then queue_registry() end
       return
     end
   catch $message
@@ -790,6 +791,12 @@ end
 -- and noded is asked nothing. Only a listed name, or one the panel's own
 -- roster never held, is read again. `old` is no evidence here: a subscriber
 -- that read mid-burst never saw the state it describes.
+-- Only the local noded speaks for its registry. Any other sender on the topic
+-- makes the panel ask noded, and is not believed.
+fn from_noded($event)
+  return $event.headers.broker_service == $NODED and $event.headers.broker_origin == "local"
+end
+
 fn services_noticed($a)
   $state.registry_noticed = $state.registry_noticed + 1
   $again = filter($a.new, fn($name) = contains($a.reregistered, $name) or not contains($state.services, $name))
@@ -1209,7 +1216,7 @@ on props.changed
     notification_service_back($a, gap($event))
     if gap($event) then
       queue_registry()
-    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" then
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) then
       services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()
