@@ -138,6 +138,12 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.stop();
+        if std::thread::panicking() {
+            eprintln!(
+                "remoted stderr:\n{}",
+                fs::read_to_string(self.dir.path().join("stderr")).unwrap_or_default()
+            );
+        }
     }
 }
 
@@ -159,7 +165,7 @@ async fn call(client: &NodedClient, id: &str, params: Value) -> (u8, Value) {
         json!({"id": id, "params": params}),
     )
     .await
-    .unwrap()
+    .unwrap_or_else(|| panic!("no reply to {id}"))
 }
 
 async fn execute(client: &NodedClient, id: &str, params: Value) -> Value {
