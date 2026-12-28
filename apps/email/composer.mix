@@ -309,7 +309,7 @@ fn composer_command($key,$id)
   if $id=="file.quit" then return composer_quit() end
   if $id=="file.close" or $id=="compose.close" then return composer_close($key) end
   if $composers[$key].parked==true and $id!="compose.open" and not starts_with($id,"view.") then return wire_refuse("DISABLED","That command cannot run now") end
-  if $id=="compose.attach" then $composers[$key].chooser=true;return {rc:0,body:{executed:$id}} end
+  if $id=="compose.attach" then $composers[$key].document_mode=nil;$composers[$key].chooser=true;$composers[$key].chooser_instance=($composers[$key].chooser_instance ?? 0)+1;return {rc:0,body:{executed:$id}} end
   if contains(["compose.open","compose.save_as"],$id) then
     if $composers[$key].busy then return wire_refuse("BUSY","Sending…") end
     $composers[$key].document_mode=if $id=="compose.open" then "open" else "save" end
@@ -352,7 +352,7 @@ fn composer_models($m)
       if $f.id=="to" then $f.actions=[{id:"show_cc",label:"Show Cc",icon:"copy",selected:$c.show_cc},{id:"show_bcc",label:"Show Bcc",icon:"eye-off",selected:$c.show_bcc},{id:"show_reply_to",label:"Show Reply-To",icon:"reply",selected:$c.show_reply_to}] end
       push($fields,$f)
     end
-    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,title:"Attach files",directory:env("HOME")}},properties:{}}
+    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{}}
     if $c.document_mode!=nil then $headers.initial.chooser=merge($headers.initial.chooser,{mode:$c.document_mode,instance:$c.chooser_instance,title:if $c.document_mode=="open" then "Open mail document" else "Save mail document as" end,confirm:if $c.document_mode=="open" then "Open" else "Save" end}) end
     $body={id:"compose-body",kind:"editor",label:"Body",initial:$c.body,properties:{native_document:true,prose:true,document:$c.draft_id,language:"text",soft_wrap:true,line_numbers:false,remote_carets:false,read_only:$c.busy,command:{serial:$c.edit_serial ?? 0,name:$c.edit_command ?? ""}}}
     $child={values:{},headers:$headers,body_editor:$body,reader_content:$mail_settings.composer ?? {},native_overlays:[],shortcuts:[],window_close:false}
