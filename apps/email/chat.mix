@@ -94,7 +94,8 @@ fn merge_lines($old,$fresh)
   return sort_by(values($rows),fn($line)=$line.seq)
 end
 fn meta($p,$row)
-  if $row==nil then
+  $p.gone=$row==nil
+  if $p.gone then
     $p.available=false
     $p.note="This chat is no longer available."
     return $p
@@ -154,7 +155,10 @@ fn exact($p,$seq,$line)
   end
   $p.lines=filter($p.lines,fn($old)=$old.seq!=$seq)
   -- The details named this line as the stuck one. It may be too old for the page, so its news goes there.
-  if (($p.meta ?? {}).stuck ?? {}).seq==$seq then
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and $stuck.seq==$seq then
+    -- The next one that waits may be outside the page as well, and only the details name it.
+    if ($seq<=$p.lower or $p.detached) and $stuck.state=="waiting" and ($line==nil or $line.state!="waiting") then $p.meta_due=true end
     $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
   end
   if $line==nil then
@@ -212,6 +216,7 @@ fn blocked($p,$enabled,$text)
   if not $p.capable then return "Chat is unavailable." end
   if $p.sendable==false then return "This account can’t send chats." end
   if $p.left then return $groups.left_note($p) end
+  if $p.gone==true then return "This chat is no longer available." end
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then
     $why=$reasons.note($p)
