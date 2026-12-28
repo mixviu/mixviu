@@ -26,6 +26,7 @@ must appear in the error.
 | `if ready then` reads the variable, or calls the function | a bare word is text, and text that is not empty is **true**: write `$ready` or `ready()` (`mix lint` warns, MIX-W2317) | `if False then print("ran") end` | `ran` |
 | `if [ $x == 2 ] then` tests `$x` | brackets make a **list**, and a list with anything in it is true: write the condition without them (`mix lint` warns, MIX-W2317) | `$x = 1; if [ $x == 2 ] then print("ran") end` | `ran` |
 | `$x == 2 && …` runs the right side when the test holds | `&&` looks at `$rc`, the last exit code, not at the value: write `if … then … end` (`mix lint` warns, MIX-W2318) | `$x = 1; $x == 2 && print("ran")` | `ran` |
+| `$event` is writable while a handler runs | `$event` is read-only during handler calls, even when it names a function parameter | `$copy = merge($event, {command: "new"})` | `mix lint` reports MIX-E1515 in the handler body and MIX-W2319 inside functions and closures |
 | `let i = 0` declares a variable | Mix has no `let`, `var` or `const`: write `$i = 0` (and `$i = $i + 1`, never a bare `i = …`) | `let i = 0` | `!$i =` |
 | `"hi $name"` interpolates | only `${...}` interpolates; a bare `$name` in a string is **literal text** | `$n = "world"; print("hi $n")` | `hi $n` |
 | — so use braces | `${name}` — and it is the **same rule everywhere** a string is built, heredocs included | `$n = "world"; print("hi ${n}")` | `hi world` |
