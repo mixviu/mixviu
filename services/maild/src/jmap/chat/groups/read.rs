@@ -135,7 +135,7 @@ pub(in crate::jmap::chat) async fn lookup(
 impl Home {
     fn reserve_lookup(&self, account: i32) -> Result<()> {
         let mut conn = self.conn()?;
-        let db = conn.transaction()?;
+        let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = datetime::Utc::now().timestamp_millis();
         db.execute(
             "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",

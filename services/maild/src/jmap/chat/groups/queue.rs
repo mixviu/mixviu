@@ -406,10 +406,10 @@ impl Home {
             return Ok(Outcome::Later);
         }
         let blob = mds::blob::from_hex(hash).ok_or_else(|| anyhow!("bad group message hash"))?;
-        let raw = self.store.mds().get_blob(&blob)?;
-        if receiver.quota > 0 && raw.len() as u64 > receiver.quota {
+        if receiver.quota > 0 && self.store.mds().blob_size(&blob)? > receiver.quota {
             return Ok(Outcome::Dropped);
         }
+        let raw = self.store.mds().get_blob(&blob)?;
         let message = import(blob, &parse(&raw)?, datetime::Utc::now().timestamp_millis());
         let pins = if p.files.is_empty() {
             None

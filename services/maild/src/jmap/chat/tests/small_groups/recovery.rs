@@ -3,6 +3,58 @@
 use super::*;
 
 #[tokio::test]
+async fn upgrade_skips_mismatched_account() {
+    let f = Fixture::new().await;
+    f.six();
+    let id = filled(&f).await;
+    f.send(f.alice, say(&id, "waiting")).await;
+    assert_eq!(f.store.upgrade_chats().unwrap().len(), 1);
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute(
+                    "UPDATE mail_chat_line_info SET sender=json_set(sender,'$.account',?1)",
+                    [f.bob],
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(f.store.upgrade_chats().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_one_lookup_takes_the_last_slot() {
+    use crate::jmap::types::JmapMethodError;
+    let f = Fixture::new().await;
+    f.six();
+    let lookup = || f.chat_call(f.alice, "Chat/lookup", json!({"to":[BOB,C]}));
+    for _ in 0..29 {
+        lookup().await.unwrap();
+    }
+    let (first, second) = tokio::join!(lookup(), lookup());
+    assert_ne!(first.is_ok(), second.is_ok());
+    let error = first.err().or_else(|| second.err()).unwrap();
+    assert_eq!(
+        error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+        "rateLimit"
+    );
+}
+
+#[tokio::test]
+async fn whole_quota_drops_only_the_oversized_copy() {
+    let f = Fixture::new().await;
+    let [a, b, c, _, _, _] = f.six();
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    f.update_quota(b, 1);
+    let sent = f.send(a, say(&id, "too big")).await;
+    assert_eq!(sent["copies"]["missing"][0]["state"], "dropped");
+    assert_eq!(f.history(b, &id).await.len(), 1);
+    assert_eq!(f.history(c, &id).await.len(), 2);
+}
+
+#[tokio::test]
 async fn repeated_line_shares_one_policy_retry() {
     use std::sync::atomic::Ordering::Relaxed;
     let f = Fixture::new().await;

@@ -535,6 +535,8 @@ impl SqliteMailStore {
                         let pair = row.map_err(sql)?;
                         if account_id_to_setid(pair.0) == set {
                             pending.push(pair)
+                        } else {
+                            tracing::warn!("skipping group chat with a mismatched account");
                         }
                     }
                     Ok(())
