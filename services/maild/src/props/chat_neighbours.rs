@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! One local, live routing rule. No node names come from a message body.
 
-use std::{collections::BTreeSet, sync::Arc};
 use ::props::{
     bus::mutation::PropsRouter,
     hooks::{HookCtx, HookError, HookFuture, HookHandler, Hooks},
-    namespace::{Cardinality, FieldSchema, FieldType, NamespaceName, NamespaceSpec, PropertySchema, StorageBackendKind},
+    namespace::{
+        Cardinality, FieldSchema, FieldType, NamespaceName, NamespaceSpec, PropertySchema,
+        StorageBackendKind,
+    },
     record::RecordKey,
     runtime::Runtime,
     sqlite::{JsonValuesMapping, SqliteStore},
@@ -13,6 +15,7 @@ use ::props::{
     value::PropValue,
 };
 use anyhow::{Result, ensure};
+use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::{Mutex, watch};
 
 pub const NAME: &str = "chat_neighbours";
@@ -26,16 +29,33 @@ pub(crate) struct Rule {
 }
 
 fn label(s: &str) -> bool {
-    (1..=63).contains(&s.len()) && !s.starts_with('-') && !s.ends_with('-')
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    (1..=63).contains(&s.len())
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 impl Rule {
     fn parse(value: &PropValue) -> Result<Self> {
         let rule: Self = serde_json::from_value(serde_json::to_value(value)?)?;
-        ensure!(rule.suffix.is_empty() || (rule.suffix.len() <= 251 && rule.suffix.split('.').all(label)), "invalid mail suffix");
-        ensure!(rule.chat_group.len() <= 32 && rule.chat_group.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'), "invalid chat group");
-        ensure!(rule.neighbours.iter().all(|n| label(n)), "invalid neighbour");
+        ensure!(
+            rule.suffix.is_empty()
+                || (rule.suffix.len() <= 251 && rule.suffix.split('.').all(label)),
+            "invalid mail suffix"
+        );
+        ensure!(
+            rule.chat_group.len() <= 32
+                && rule.chat_group.bytes().all(|b| b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || b == b'-'
+                    || b == b'_'),
+            "invalid chat group"
+        );
+        ensure!(
+            rule.neighbours.iter().all(|n| label(n)),
+            "invalid neighbour"
+        );
         Ok(rule)
     }
 
@@ -75,7 +95,9 @@ impl Apply {
         // A failed read must never leave a removed neighbour authorised.
         let next = result.as_ref().cloned().unwrap_or_default();
         self.settings.0.send_if_modified(|old| {
-            if *old == next { return false; }
+            if *old == next {
+                return false;
+            }
             *old = next;
             true
         });
@@ -86,14 +108,21 @@ impl Apply {
 impl HookHandler for Apply {
     fn before_set<'a>(&'a self, ctx: &'a HookCtx) -> HookFuture<'a, ()> {
         Box::pin(async move {
-            let value = ctx.new.as_ref().ok_or_else(|| HookError::validation("missing rule"))?;
+            let value = ctx
+                .new
+                .as_ref()
+                .ok_or_else(|| HookError::validation("missing rule"))?;
             Rule::parse(value).map_err(|e| HookError::validation(e.to_string()))?;
             Ok(())
         })
     }
 
     fn after_set<'a>(&'a self, _: &'a HookCtx) -> HookFuture<'a, ()> {
-        Box::pin(async move { self.refresh().await.map_err(|e| HookError::hook(e.to_string())) })
+        Box::pin(async move {
+            self.refresh()
+                .await
+                .map_err(|e| HookError::hook(e.to_string()))
+        })
     }
 
     fn after_delete<'a>(&'a self, ctx: &'a HookCtx) -> HookFuture<'a, ()> {
@@ -101,20 +130,62 @@ impl HookHandler for Apply {
     }
 }
 
-pub(crate) async fn register(router: &mut PropsRouter, store: &Arc<SqliteStore>, settings: &Settings) -> Result<()> {
+pub(crate) async fn register(
+    router: &mut PropsRouter,
+    store: &Arc<SqliteStore>,
+    settings: &Settings,
+) -> Result<()> {
     let field = |name: &str, ty, help: &str| FieldSchema {
-        name: name.into(), ty, default: None, secret: false, help: help.into(),
-        since: None, until: None, validators: Vec::new(),
+        name: name.into(),
+        ty,
+        default: None,
+        secret: false,
+        help: help.into(),
+        since: None,
+        until: None,
+        validators: Vec::new(),
     };
-    let mut spec = NamespaceSpec::new(name(), PropertySchema::new(vec![
-        field("suffix", FieldType::String, "Mail suffix shared by neighbouring nodes"),
-        field("chat_group", FieldType::String, "Chat group for remote domains under the suffix"),
-        field("neighbours", FieldType::List { item: Box::new(FieldType::String) }, "Allowed node names"),
-    ]), Cardinality::Singleton { canonical_key: "current".into() },
-        StorageBackendKind::SqliteTable { table: "__props_values".into() });
-    let apply = Apply { store: store.clone(), settings: settings.clone(), serial: Mutex::new(()) };
+    let mut spec = NamespaceSpec::new(
+        name(),
+        PropertySchema::new(vec![
+            field(
+                "suffix",
+                FieldType::String,
+                "Mail suffix shared by neighbouring nodes",
+            ),
+            field(
+                "chat_group",
+                FieldType::String,
+                "Chat group for remote domains under the suffix",
+            ),
+            field(
+                "neighbours",
+                FieldType::List {
+                    item: Box::new(FieldType::String),
+                },
+                "Allowed node names",
+            ),
+        ]),
+        Cardinality::Singleton {
+            canonical_key: "current".into(),
+        },
+        StorageBackendKind::SqliteTable {
+            table: "__props_values".into(),
+        },
+    );
+    let apply = Apply {
+        store: store.clone(),
+        settings: settings.clone(),
+        serial: Mutex::new(()),
+    };
     store.register_namespace(&spec, Arc::new(JsonValuesMapping::new(name())))?;
     apply.refresh().await?;
     spec.hooks = Hooks::new(apply);
-    router.register(Arc::new(Runtime::new(router.service(), spec, store.clone()))).map_err(anyhow::Error::msg)
+    router
+        .register(Arc::new(Runtime::new(
+            router.service(),
+            spec,
+            store.clone(),
+        )))
+        .map_err(anyhow::Error::msg)
 }

@@ -151,9 +151,19 @@ impl Parcel {
 
 impl Home {
     pub(super) fn refresh_routes(&self) {
-        let routes: Vec<_> = self.store.groups.active.lock().unwrap().keys()
-            .filter(|r| r.2.contains('@')).cloned().collect();
-        for route in routes { self.signal(route,None); }
+        let routes: Vec<_> = self
+            .store
+            .groups
+            .active
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|r| r.2.contains('@'))
+            .cloned()
+            .collect();
+        for route in routes {
+            self.signal(route, None);
+        }
     }
 
     // Keep registration and successful removal in the sender lane with
@@ -369,7 +379,7 @@ impl Home {
 
     fn sweep_route(&self, route: Route) -> bool {
         if route.2.contains('@') {
-            self.signal(route,None);
+            self.signal(route, None);
             return false;
         }
         let active = &self.store.groups.active;
@@ -499,8 +509,19 @@ impl Home {
         if key.contains('@') {
             let mut quiet = false;
             while let Some(p) = self.oldest(route)? {
-                if self.park(route) { return Ok(false); }
-                if self.forward(*account, key, &p.chat, p.seq, &p.actor, &p.sent, p.hash.as_deref(), quiet)? {
+                if self.park(route) {
+                    return Ok(false);
+                }
+                if self.forward(
+                    *account,
+                    key,
+                    &p.chat,
+                    p.seq,
+                    &p.actor,
+                    &p.sent,
+                    p.hash.as_deref(),
+                    quiet,
+                )? {
                     return Ok(!self.park(route));
                 }
                 quiet = true;

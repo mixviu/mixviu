@@ -303,7 +303,7 @@ pub(super) fn finish_mutations(
 #[derive(Debug)]
 pub(crate) enum Refusal {
     RemoteFiles,
-    Peer(String,String),
+    Peer(String, String),
     Recipient,
     Discarded,
     OlderLine,
@@ -326,7 +326,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::RemoteFiles => "remoteFiles",
-            Self::Peer(code,_) => code,
+            Self::Peer(code, _) => code,
             Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",

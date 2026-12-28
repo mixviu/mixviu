@@ -72,15 +72,17 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
         [],
         |r| r.get::<_, bool>(0),
     )? {
-        tx.execute_batch("ALTER TABLE removed_chat_keys ADD COLUMN domain TEXT;
-                          DROP TRIGGER IF EXISTS accounts_removed_chat_key;")?;
+        tx.execute_batch(
+            "ALTER TABLE removed_chat_keys ADD COLUMN domain TEXT;
+                          DROP TRIGGER IF EXISTS accounts_removed_chat_key;",
+        )?;
     }
     tx.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
          WHEN OLD.chat_key IS NOT NULL BEGIN
              INSERT OR IGNORE INTO removed_chat_keys(chat_key,domain)
              VALUES (OLD.chat_key,lower(substr(OLD.email,instr(OLD.email,'@')+1)));
-         END;"
+         END;",
     )?;
     tx.commit()?;
     Ok(())

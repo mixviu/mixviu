@@ -27,8 +27,8 @@ use crate::{
 
 mod groups;
 pub(super) use groups::LIMIT as GROUP_MEMBERS;
-pub(crate) use groups::{Queues, resume};
 pub(crate) use groups::peer;
+pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query};
 
@@ -207,7 +207,7 @@ fn refused(err: anyhow::Error) -> Refused {
     );
     Refused {
         reason: match err.downcast_ref::<Refusal>() {
-            Some(Refusal::Peer(code,node)) => Some(serde_json::json!({"code":code,"node":node})),
+            Some(Refusal::Peer(code, node)) => Some(serde_json::json!({"code":code,"node":node})),
             Some(Refusal::RemoteFiles) => Some(serde_json::json!({"code":"remoteFiles"})),
             _ => None,
         },

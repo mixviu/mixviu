@@ -192,7 +192,7 @@ async fn lines(db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: Value)
                 if let Some(map) = &addresses {
                     groups::decorate(db, &id, seq, row, map)?
                 } else {
-                    groups::peer::reason(db,&id,seq,row)?;
+                    groups::peer::reason(db, &id, seq, row)?;
                 }
                 Ok(())
             },
@@ -340,7 +340,7 @@ pub(super) fn apply_patch_locked(
             return groups::discard(db, store, account, id, patch, &line_id.to_string());
         };
         if chat.peer_key.contains('@') {
-            return store.patch_chat(account,id,patch,None,Some(&[]));
+            return store.patch_chat(account, id, patch, None, Some(&[]));
         }
         let (sender, peer) = {
             let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -408,9 +408,10 @@ async fn lookup(
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
     let to = address.clone();
-    let remote={
-        let rule=store.groups.settings.0.borrow();
-        rule.node(domain(&address)).is_some_and(|n|rule.neighbours.contains(n))
+    let remote = {
+        let rule = store.groups.settings.0.borrow();
+        rule.node(domain(&address))
+            .is_some_and(|n| rule.neighbours.contains(n))
     };
     let (sender, peer) = tokio::task::spawn_blocking(move || {
         let mut conn = conn
@@ -437,14 +438,21 @@ async fn lookup(
             "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
             params![account, now],
         )?;
-        let members = (member(&tx, "id", account)?, if remote {None} else {member(&tx, "email", to)?});
+        let members = (
+            member(&tx, "id", account)?,
+            if remote {
+                None
+            } else {
+                member(&tx, "email", to)?
+            },
+        );
         tx.commit()?;
         Ok::<_, anyhow::Error>(members)
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
     if remote {
-        let remote=groups::peer::lookup(db,store,domains,sender,address).await?;
+        let remote = groups::peer::lookup(db, store, domains, sender, address).await?;
         tokio::time::sleep_until(deadline).await;
         return Ok(remote);
     }
@@ -528,10 +536,22 @@ pub(in crate::jmap) async fn mixed_query(
                         continue;
                     }
                     if key.contains('@') {
-                        if let Some(peer)=conn.query_row("SELECT address,name FROM chat_people WHERE full_key=?1",[key],
-                            |r|Ok(PeerSummary{email:r.get(0)?,name:r.get(1)?,group:None})).optional()
-                            .map_err(|e|mds::Error::Other(e.to_string()))? {
-                            peers.insert(key.clone(),peer);
+                        if let Some(peer) = conn
+                            .query_row(
+                                "SELECT address,name FROM chat_people WHERE full_key=?1",
+                                [key],
+                                |r| {
+                                    Ok(PeerSummary {
+                                        email: r.get(0)?,
+                                        name: r.get(1)?,
+                                        group: None,
+                                    })
+                                },
+                            )
+                            .optional()
+                            .map_err(|e| mds::Error::Other(e.to_string()))?
+                        {
+                            peers.insert(key.clone(), peer);
                         }
                         continue;
                     }

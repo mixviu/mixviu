@@ -184,8 +184,10 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
-    if peer_key.contains('@') && let Some(seq)=row["stuck"]["seq"].as_i64() {
-        crate::jmap::chat::peer::reason(db,id,seq,&mut row["stuck"])?;
+    if peer_key.contains('@')
+        && let Some(seq) = row["stuck"]["seq"].as_i64()
+    {
+        crate::jmap::chat::peer::reason(db, id, seq, &mut row["stuck"])?;
     }
     if kind == "group" {
         row["parentId"] = json!(

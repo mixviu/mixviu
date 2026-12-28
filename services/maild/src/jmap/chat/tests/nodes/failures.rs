@@ -3,169 +3,214 @@
 use super::*;
 
 impl Node {
-    pub(super) fn db(&self)->Connection{Connection::open(self.root.join("mail.db")).unwrap()}
+    pub(super) fn db(&self) -> Connection {
+        Connection::open(self.root.join("mail.db")).unwrap()
+    }
 
-    async fn paused(&mut self,point:&str)->Result<()> {
-        let until=Instant::now()+Duration::from_secs(10);
-        while fs::read_to_string(self.root.join("paused")).as_deref().ok()!=Some(point) {
+    async fn paused(&mut self, point: &str) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(self.root.join("paused")).as_deref().ok() != Some(point) {
             self.mail.check();
-            anyhow::ensure!(Instant::now()<until,"missed {point}");
+            anyhow::ensure!(Instant::now() < until, "missed {point}");
             sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     }
 
-    pub(super) async fn drained(&self)->Result<()> {
-        let until=Instant::now()+Duration::from_secs(20);
-        loop{
-            let row=self.nodes().await?;
-            if row["waiting"]==0 {return Ok(());}
-            anyhow::ensure!(Instant::now()<until,"still waiting {row}");
+    pub(super) async fn drained(&self) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let row = self.nodes().await?;
+            if row["waiting"] == 0 {
+                return Ok(());
+            }
+            anyhow::ensure!(Instant::now() < until, "still waiting {row}");
             sleep(Duration::from_millis(50)).await;
         }
     }
 
-    pub(super) async fn discard(&self,id:&Value,line:&Value)->Result<Value>{
-        let id=id.as_str().unwrap();
-        Ok(self.api("a","Chat/set",json!({"update":{(id):{"discard":line["lineId"]}}})).await?["updated"][id]["discard"].clone())
+    pub(super) async fn discard(&self, id: &Value, line: &Value) -> Result<Value> {
+        let id = id.as_str().unwrap();
+        Ok(self
+            .api(
+                "a",
+                "Chat/set",
+                json!({"update":{(id):{"discard":line["lineId"]}}}),
+            )
+            .await?["updated"][id]["discard"]
+            .clone())
     }
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="two loopback brokers"]
-async fn kill_each_commit_and_lose_answers()->Result<()> {
-    let (mut a,mut b,_root)=pair().await?;
-    for (index,point) in ["checked","filed","flight","peer-before-file","peer-filed","receipt","settled"].into_iter().enumerate() {
-        let receive=point.starts_with("peer-");
-        if receive {b.start(point).await?;} else {a.start(point).await?;}
-        let line=start(B,point);
-        let pending=a.send("a",&line);
-        let paused=async{
-            if receive {b.paused(point).await?;b.mail.stop();}
-            else {
-                let until=Instant::now()+Duration::from_secs(12);
-                while !a.root.join("paused").exists(){
-                    anyhow::ensure!(Instant::now()<until,"missed {point}");
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn kill_each_commit_and_lose_answers() -> Result<()> {
+    let (mut a, mut b, _root) = pair().await?;
+    for (index, point) in [
+        "checked",
+        "filed",
+        "flight",
+        "peer-before-file",
+        "peer-filed",
+        "receipt",
+        "settled",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let receive = point.starts_with("peer-");
+        if receive {
+            b.start(point).await?;
+        } else {
+            a.start(point).await?;
+        }
+        let line = start(B, point);
+        let pending = a.send("a", &line);
+        let paused = async {
+            if receive {
+                b.paused(point).await?;
+                b.mail.stop();
+            } else {
+                let until = Instant::now() + Duration::from_secs(12);
+                while !a.root.join("paused").exists() {
+                    anyhow::ensure!(Instant::now() < until, "missed {point}");
                     sleep(Duration::from_millis(25)).await;
                 }
             }
-            Ok::<_,anyhow::Error>(())
+            Ok::<_, anyhow::Error>(())
         };
-        tokio::select!{
+        tokio::select! {
             result=paused=>result?,
             result=pending=>{
                 if receive {b.paused(point).await?;b.mail.stop();}
                 else {a.paused(point).await.map_err(|e|anyhow!("{e}, returned {result:?}"))?;}
             }
         }
-        if receive {b.start("").await?;} else {a.start("").await?;}
-        let retry=a.send("a",&line).await?;
+        if receive {
+            b.start("").await?;
+        } else {
+            a.start("").await?;
+        }
+        let retry = a.send("a", &line).await?;
         a.drained().await?;
-        let id=&retry["chatId"];
-        for (node,who) in [(&a,"a"),(&b,"b")]{
-            let lines=node.lines(who,id).await?;
-            assert_eq!(lines.as_array().unwrap().len(),index+1,"{point} {lines}");
-            assert_eq!(lines[index]["text"],point);
+        let id = &retry["chatId"];
+        for (node, who) in [(&a, "a"), (&b, "b")] {
+            let lines = node.lines(who, id).await?;
+            assert_eq!(
+                lines.as_array().unwrap().len(),
+                index + 1,
+                "{point} {lines}"
+            );
+            assert_eq!(lines[index]["text"], point);
         }
     }
     Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="two loopback brokers"]
-async fn discard_before_during_and_after()->Result<()>{
-    let (a,mut b,_root)=pair().await?;
-    let id=a.send("a",&start(B,"first")).await?["chatId"].clone();
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn discard_before_during_and_after() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     b.start("peer-filed").await?;
-    let line=start(B,"in flight");
-    let (result,paused)=tokio::join!(a.send("a",&line),b.paused("peer-filed"));
+    let line = start(B, "in flight");
+    let (result, paused) = tokio::join!(a.send("a", &line), b.paused("peer-filed"));
     paused?;
-    assert_eq!(result?["state"],"waiting");
-    assert_eq!(a.discard(&id,&line).await?,"mayHaveArrived");
+    assert_eq!(result?["state"], "waiting");
+    assert_eq!(a.discard(&id, &line).await?, "mayHaveArrived");
     b.mail.stop();
-    let lost=start(B,"answer lost");
-    a.send("a",&lost).await?;
+    let lost = start(B, "answer lost");
+    a.send("a", &lost).await?;
     sleep(Duration::from_millis(2200)).await;
-    let queued=start(B,"never sent");
-    a.send("a",&queued).await?;
-    assert_eq!(a.discard(&id,&queued).await?,"discarded");
-    assert_eq!(a.discard(&id,&lost).await?,"mayHaveArrived");
+    let queued = start(B, "never sent");
+    a.send("a", &queued).await?;
+    assert_eq!(a.discard(&id, &queued).await?, "discarded");
+    assert_eq!(a.discard(&id, &lost).await?, "mayHaveArrived");
     b.start("").await?;
     a.drained().await?;
-    assert_eq!(b.lines("b",&id).await?.as_array().unwrap().len(),2);
-    let mine=a.lines("a",&id).await?;
-    assert_eq!(mine.as_array().unwrap().len(),3);
-    assert_eq!(mine[2]["reason"]["code"],"mayHaveArrived");
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    let mine = a.lines("a", &id).await?;
+    assert_eq!(mine.as_array().unwrap().len(), 3);
+    assert_eq!(mine[2]["reason"]["code"], "mayHaveArrived");
     Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="two loopback brokers"]
-async fn address_reuse_after_full_mailbox()->Result<()>{
-    let (a,mut b,_root)=pair().await?;
-    let first=a.send("a",&start(B,&"x".repeat(12000))).await?;
-    let db=b.db();
-    db.execute("UPDATE accounts SET quota=1 WHERE email=?1",[B])?;
-    let line=start(B,"old owner");
-    let old=a.send("a",&line).await?;
-    assert_eq!(old["state"],"failed");
-    db.execute("UPDATE accounts SET quota=8192 WHERE email=?1",[B])?;
-    let waiting=start(B,"old owner waiting");
-    let later=a.send("a",&waiting).await?;
-    assert_eq!(later["state"],"waiting");
-    assert_eq!(later["reason"]["code"],"mailboxFull");
-    assert_eq!(a.send("a",&start("c@beta.example.com","independent")).await?["state"],"delivered");
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn address_reuse_after_full_mailbox() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let first = a.send("a", &start(B, &"x".repeat(12000))).await?;
+    let db = b.db();
+    db.execute("UPDATE accounts SET quota=1 WHERE email=?1", [B])?;
+    let line = start(B, "old owner");
+    let old = a.send("a", &line).await?;
+    assert_eq!(old["state"], "failed");
+    db.execute("UPDATE accounts SET quota=8192 WHERE email=?1", [B])?;
+    let waiting = start(B, "old owner waiting");
+    let later = a.send("a", &waiting).await?;
+    assert_eq!(later["state"], "waiting");
+    assert_eq!(later["reason"]["code"], "mailboxFull");
+    assert_eq!(
+        a.send("a", &start("c@beta.example.com", "independent"))
+            .await?["state"],
+        "delivered"
+    );
     b.mail.stop();
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
-    db.execute("DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email=?1)",[B])?;
-    db.execute("DELETE FROM accounts WHERE email=?1",[B])?;
-    let domain:String=db.query_row("SELECT domain FROM removed_chat_keys",[],|r|r.get(0))?;
-    assert_eq!(domain,"beta.example.com");
+    db.execute(
+        "DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email=?1)",
+        [B],
+    )?;
+    db.execute("DELETE FROM accounts WHERE email=?1", [B])?;
+    let domain: String = db.query_row("SELECT domain FROM removed_chat_keys", [], |r| r.get(0))?;
+    assert_eq!(domain, "beta.example.com");
     b.start("").await?;
-    a.send("a",&waiting).await?;
+    a.send("a", &waiting).await?;
     a.drained().await?;
-    assert_eq!(a.send("a",&waiting).await?["reason"]["code"],"gone");
-    assert_eq!(b.api("b","Chat/get",json!({})).await?["list"],json!([]));
-    let new=a.send("a",&start(B,"new owner")).await?;
-    assert_ne!(new["chatId"],first["chatId"]);
-    assert_eq!(b.lines("b",&new["chatId"]).await?[0]["text"],"new owner");
+    assert_eq!(a.send("a", &waiting).await?["reason"]["code"], "gone");
+    assert_eq!(b.api("b", "Chat/get", json!({})).await?["list"], json!([]));
+    let new = a.send("a", &start(B, "new owner")).await?;
+    assert_ne!(new["chatId"], first["chatId"]);
+    assert_eq!(b.lines("b", &new["chatId"]).await?[0]["text"], "new owner");
     Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="two loopback brokers"]
-async fn removed_while_away()->Result<()>{
-    let (a,mut b,_root)=pair().await?;
-    let first=a.send("a",&start(B,"first")).await?;
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn removed_while_away() -> Result<()> {
+    let (a, mut b, _root) = pair().await?;
+    let first = a.send("a", &start(B, "first")).await?;
     b.mail.stop();
     b.broker.stop();
-    let line=start(B,"queued");
-    assert_eq!(a.send("a",&line).await?["state"],"waiting");
-    let lookup=a.api("a","Chat/lookup",json!({"to":B})).await?;
-    assert_eq!(lookup["chatId"],first["chatId"]);
-    assert_eq!(lookup["available"],true);
-    let unknown=a.api("a","Chat/lookup",json!({"to":"d@beta.example.com"})).await?;
-    assert_eq!(unknown["reason"]["code"],"away");
+    let line = start(B, "queued");
+    assert_eq!(a.send("a", &line).await?["state"], "waiting");
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    assert_eq!(lookup["chatId"], first["chatId"]);
+    assert_eq!(lookup["available"], true);
+    let unknown = a
+        .api("a", "Chat/lookup", json!({"to":"d@beta.example.com"}))
+        .await?;
+    assert_eq!(unknown["reason"]["code"], "away");
     a.neighbours(json!([])).await?;
-    let until=Instant::now()+Duration::from_secs(5);
-    loop{
-        let lines=a.lines("a",&first["chatId"]).await?;
-        if lines[1]["state"]=="failed"{
-            assert_eq!(lines[1]["reason"]["code"],"removed");
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let lines = a.lines("a", &first["chatId"]).await?;
+        if lines[1]["state"] == "failed" {
+            assert_eq!(lines[1]["reason"]["code"], "removed");
             break;
         }
-        anyhow::ensure!(Instant::now()<until,"removal lost {lines}");
+        anyhow::ensure!(Instant::now() < until, "removal lost {lines}");
         sleep(Duration::from_millis(50)).await;
     }
     Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="two loopback brokers"]
-async fn idle_minute()->Result<()>{
-    let (a,b,_root)=pair().await?;
-    let first=(a.nodes().await?,b.nodes().await?);
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn idle_minute() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let first = (a.nodes().await?, b.nodes().await?);
     sleep(Duration::from_secs(60)).await;
-    assert_eq!(first,(a.nodes().await?,b.nodes().await?));
+    assert_eq!(first, (a.nodes().await?, b.nodes().await?));
     Ok(())
 }
