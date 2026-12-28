@@ -47,7 +47,12 @@ impl Home {
                 last_answer=coalesce(excluded.last_answer,last_answer),
                 incoming=coalesce(excluded.incoming,incoming),
                 outgoing=coalesce(excluded.outgoing,outgoing),
-                reason=CASE WHEN excluded.incoming IS NOT NULL AND reason!='away' THEN reason ELSE excluded.reason END",
+                reason=CASE WHEN excluded.incoming IS NOT NULL AND reason IS NOT 'away' THEN reason ELSE excluded.reason END
+                WHERE (away_since IS NULL) <> (excluded.away_since IS NULL)
+                   OR (excluded.incoming IS NOT NULL AND incoming IS NOT excluded.incoming)
+                   OR (excluded.outgoing IS NOT NULL AND outgoing IS NOT excluded.outgoing)
+                   OR (excluded.incoming IS NULL AND reason IS NOT excluded.reason)
+                   OR (excluded.last_answer IS NOT NULL AND coalesce(last_answer / 60000,-1) <> excluded.last_answer / 60000)",
                 params![node,away.then_some(now),(!away).then_some(now),failure,incoming,
                     (incoming.is_none() && !away).then_some(!matches!(failure,Some("notAllowed"|"policy"|"removed"|"update")))])?;
             drop(db);

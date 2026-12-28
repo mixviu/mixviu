@@ -217,23 +217,21 @@ impl Session {
             tokio::time::sleep_until(deadline).await;
         }
         let rc = if answer.get("error").is_some() { 10 } else { 0 };
-        if rc != 0
+        if answer["error"] != "rate" && (rc != 0
             || answer["to"][0]["state"]
                 .as_str()
-                .is_some_and(|s| s != "filed")
+                .is_some_and(|s| s != "filed"))
         {
             let node = match cmd.caller() {
                 Caller::Remote(peer) => peer.node.as_str(),
                 _ => "",
             };
-            self.home.history(
-                node,
-                command,
-                answer["error"]
-                    .as_str()
-                    .or(answer["to"][0]["reason"].as_str())
-                    .unwrap_or("invalid"),
-            );
+            let node = node.to_owned();
+            let command = command.to_owned();
+            let reason = answer["error"].as_str().or(answer["to"][0]["reason"].as_str())
+                .unwrap_or("invalid").to_owned();
+            let home = self.home.clone();
+            let _ = tokio::task::spawn_blocking(move || home.history(&node, &command, &reason)).await;
         }
         crate::blob_lane::bounded_response(self.bus.client().respond(
             cmd.command(),
@@ -288,16 +286,11 @@ impl Session {
             return Err("update");
         }
         let node = peer.node.clone();
-        self.home.contact(
-            &node,
-            Some(if peer.allow.as_deref().unwrap().starts_with("standing-") {
-                "standing"
-            } else {
-                "timed"
-            }),
-            None,
-        );
-        self.home.online(&node);
+        let incoming = if peer.allow.as_deref().unwrap().starts_with("standing-") {
+            "standing"
+        } else {
+            "timed"
+        };
         let local = local.node.clone();
         let home = self.home.clone();
         let command = cmd.command().command.clone();
@@ -307,6 +300,8 @@ impl Session {
             if !rule.neighbours.contains(&node) {
                 return Err("notNeighbour");
             }
+            home.contact(&node, Some(incoming), None);
+            home.online(&node);
             match command.as_str() {
                 "maild.peer.hello" => Ok(json!({"allowed":true})),
                 "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
