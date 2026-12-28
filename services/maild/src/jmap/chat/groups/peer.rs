@@ -163,6 +163,10 @@ impl Session {
         let mut previous = Rule::default();
         loop {
             let rule = settings.borrow_and_update().clone();
+            if rule.unreadable {
+                if settings.changed().await.is_err() { break; }
+                continue;
+            }
             if !rule.neighbours.is_empty() {
                 self.identity().await;
             }
@@ -233,6 +237,9 @@ impl Session {
 
     async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
         let rule = self.home.rule();
+        if rule.unreadable {
+            return Err("later");
+        }
         // Observe mode may omit the verified remote principal entirely.
         if !rule.neighbours.is_empty() && !self.identity().await.is_some_and(|local| local.enforce)
         {
@@ -279,7 +286,9 @@ impl Session {
         let home = self.home.clone();
         let command = cmd.command().command.clone();
         tokio::task::spawn_blocking(move || {
-            if !home.rule().neighbours.contains(&node) {
+            let rule = home.rule();
+            if rule.unreadable { return Err("later"); }
+            if !rule.neighbours.contains(&node) {
                 return Err("notNeighbour");
             }
             match command.as_str() {
@@ -304,7 +313,7 @@ impl Home {
 
     fn policy(&self, local: &str, remote: &str) -> Result<bool> {
         let rule = self.rule();
-        Ok(!rule.chat_group.is_empty()
+        Ok(!rule.unreadable && !rule.chat_group.is_empty()
             && rule
                 .node(domain(remote))
                 .is_some_and(|n| rule.neighbours.contains(n))

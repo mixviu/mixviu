@@ -26,6 +26,8 @@ pub(crate) struct Rule {
     pub suffix: String,
     pub chat_group: String,
     pub neighbours: BTreeSet<String>,
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 fn label(s: &str) -> bool {
@@ -78,23 +80,35 @@ fn name() -> NamespaceName {
     NamespaceName::new(NAME).unwrap()
 }
 
+#[derive(Clone)]
 struct Apply {
     store: Arc<SqliteStore>,
     settings: Settings,
-    serial: Mutex<()>,
+    serial: Arc<Mutex<()>>,
 }
 
 impl Apply {
     async fn refresh(&self) -> Result<()> {
         let _guard = self.serial.lock().await;
-        let result = match self.store.get(&RecordKey::singleton(name())).await {
-            Ok(row) => Rule::parse(&row.value.value),
-            Err(StoreError::NotFound) => Ok(Rule::default()),
-            Err(e) => Err(e.into()),
+        self.reload().await
+    }
+
+    async fn reload(&self) -> Result<()> {
+        #[cfg(test)]
+        let result = if std::env::var_os("MAILD_TEST_ROOT")
+            .is_some_and(|root| std::path::Path::new(&root).join("settings-unreadable").exists())
+        {
+            Err(anyhow::anyhow!("fixture read error"))
+        } else {
+            self.read_rule().await
         };
-        // A failed read must never leave a removed neighbour authorised.
-        let next = result.as_ref().cloned().unwrap_or_default();
+        #[cfg(not(test))]
+        let result = self.read_rule().await;
         self.settings.0.send_if_modified(|old| {
+            let next = result.as_ref().cloned().unwrap_or_else(|_| Rule {
+                unreadable: true,
+                ..old.clone()
+            });
             if *old == next {
                 return false;
             }
@@ -102,6 +116,31 @@ impl Apply {
             true
         });
         result.map(|_| ())
+    }
+
+    async fn read_rule(&self) -> Result<Rule> {
+        match self.store.get(&RecordKey::singleton(name())).await {
+            Ok(row) => Rule::parse(&row.value.value),
+            Err(StoreError::NotFound) => Ok(Rule::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn recover(&self, error: anyhow::Error) {
+        tracing::warn!(%error, "chat settings read failed");
+        let apply = self.clone();
+        tokio::spawn(async move {
+            let mut delay = 1;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                let _guard = apply.serial.lock().await;
+                let unreadable = apply.settings.0.borrow().unreadable;
+                if !unreadable || apply.reload().await.is_ok() {
+                    break;
+                }
+                delay = (delay * 2).min(60);
+            }
+        });
     }
 }
 
@@ -119,9 +158,10 @@ impl HookHandler for Apply {
 
     fn after_set<'a>(&'a self, _: &'a HookCtx) -> HookFuture<'a, ()> {
         Box::pin(async move {
-            self.refresh()
-                .await
-                .map_err(|e| HookError::hook(e.to_string()))
+            if let Err(error) = self.refresh().await {
+                self.recover(error);
+            }
+            Ok(())
         })
     }
 
@@ -176,10 +216,12 @@ pub(crate) async fn register(
     let apply = Apply {
         store: store.clone(),
         settings: settings.clone(),
-        serial: Mutex::new(()),
+        serial: Arc::new(Mutex::new(())),
     };
     store.register_namespace(&spec, Arc::new(JsonValuesMapping::new(name())))?;
-    apply.refresh().await?;
+    if let Err(error) = apply.refresh().await {
+        apply.recover(error);
+    }
     spec.hooks = Hooks::new(apply);
     router
         .register(Arc::new(Runtime::new(

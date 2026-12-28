@@ -38,6 +38,9 @@ impl Home {
 
     fn exchange(&self, node: &str, command: &str, mut body: Value) -> Result<Value, &'static str> {
         let rule = self.rule();
+        if rule.unreadable {
+            return Err("later");
+        }
         if !rule.neighbours.contains(node) {
             return Err("removed");
         }
@@ -322,7 +325,9 @@ impl Home {
         let address: String = self.conn()?.query_row(
             "SELECT address FROM chat_people WHERE full_key=?1", [key], |r| r.get(0),
         )?;
-        let blocked = if !sender.as_ref().is_some_and(|s| full_key(&s.key, &s.address) == actor.key && s.address == actor.email) {
+        let blocked = if rule.unreadable {
+            Some(("later", "later"))
+        } else if !sender.as_ref().is_some_and(|s| full_key(&s.key, &s.address) == actor.key && s.address == actor.email) {
             Some(("dropped", "changed"))
         } else if hash.is_none() {
             Some(("dropped", "deleted"))
