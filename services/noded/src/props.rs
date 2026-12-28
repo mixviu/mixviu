@@ -49,7 +49,8 @@ pub struct NodedPropsSnapshot {
     pub started_at: String,
     pub uptime_s: u64,
     pub services_registered: Vec<String>,
-    /// Each registered name's `noded.registration_id`, read under the same
+    /// Each registered name's `noded.registration_id` (empty for an entry
+    /// that never registered, a session's name), read under the same
     /// registry lock as `services_registered`. Never part of the property
     /// tree: a `services.registered` notice says which names changed id
     /// (`reregistered`) and never the ids themselves.
@@ -253,7 +254,10 @@ pub async fn collect(
             names.iter().map(|name| (*name).clone()).collect(),
             names
                 .iter()
-                .filter_map(|name| Some(((*name).clone(), r[*name].registration_id()?.to_owned())))
+                .map(|name| {
+                    let id = r[*name].registration_id().unwrap_or_default();
+                    ((*name).clone(), id.to_owned())
+                })
                 .collect(),
         )
     };
@@ -315,13 +319,17 @@ pub struct ChangeBus {
     broker: Arc<SubscriptionBroker>,
     sink_tx: mpsc::Sender<String>,
     activity: activity::Activity,
-    /// Lock order: `last` → `last_ids` → `last_emit` → `trailing` →
+    /// Lock order: `turn` → `last` → `last_ids` → `last_emit` → `trailing` →
     /// `published`, everywhere (a caller may skip a lock but never take
     /// them out of order).
     /// `observe` holds `last` across swap, diff and emit so concurrent
     /// observations apply in cache order; otherwise a stale diff could
     /// overwrite a newer pending trailer.
     last: Mutex<Option<PropValue>>,
+    /// Held from reading the registry to observing it, so that two changes
+    /// at once are observed in the order they were read. Otherwise the last
+    /// notice could name the older roster, and nothing would follow it.
+    turn: Mutex<()>,
     /// The ids of the last observed roster, so a name that registers again
     /// under an unchanged roster still publishes.
     last_ids: Mutex<BTreeMap<String, String>>,
@@ -336,8 +344,8 @@ pub struct ChangeBus {
     pending_world: Mutex<Option<PropValue>>,
     /// `{name: id}` as of the last `services.registered` notice sent, the
     /// ids captured with that notice's `new`. Only `publish_registered`
-    /// touches it, under no await: `reregistered` is read from it and
-    /// `published` becomes the notice's ids in one go.
+    /// touches it, and its callers hold `last_emit`, so no two notices
+    /// interleave. Never held across an await.
     published: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
@@ -364,6 +372,7 @@ impl ChangeBus {
             sink_tx,
             activity: Default::default(),
             last: Mutex::new(None),
+            turn: Mutex::new(()),
             last_ids: Mutex::new(BTreeMap::new()),
             last_emit: Mutex::new(HashMap::new()),
             trailing: Mutex::new(HashMap::new()),
@@ -372,6 +381,12 @@ impl ChangeBus {
             pending_world: Mutex::new(None),
             published: std::sync::Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Taken before a snapshot that `observe` will get, held until it has.
+    /// First in the lock order.
+    pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
     }
 
     /// Seed the cache without emitting events. Call once after the props
@@ -643,10 +658,12 @@ impl ChangeBus {
 
     /// A `services.registered` notice carries top-level `reregistered`:
     /// every name in `new`, sorted, whose id in `ids` differs from the one
-    /// in the last notice sent, and `[]` when none. `published` then
-    /// becomes `ids`, so the next notice repeats no name. A name absent
-    /// from `published` arrived and is not listed; one absent from `new`
-    /// left. `ids` were captured with `new` (in the same registry read, or
+    /// in the last notice sent, and `[]` when none. Once the notice is out,
+    /// `published` becomes `ids`, so the next one repeats no name; a notice
+    /// that could not be sent leaves its names to the next. A name absent
+    /// from `published` is listed too: it may have registered twice since,
+    /// and a reader that read in between knows only the first. One absent
+    /// from `new` left. `ids` were captured with `new` (in the same registry read, or
     /// held by the trailer that fires), never read live here.
     async fn publish_registered(
         &self,
@@ -656,17 +673,13 @@ impl ChangeBus {
         ids: &BTreeMap<String, String>,
     ) {
         let mut again: Vec<String> = {
-            let mut published = self.published.lock().unwrap_or_else(|p| p.into_inner());
+            let published = self.published.lock().unwrap_or_else(|p| p.into_inner());
             let mut again = Vec::new();
             for name in names(new) {
-                if published
-                    .get(name)
-                    .is_some_and(|before| ids.get(name) != Some(before))
-                {
+                if published.get(name) != ids.get(name) {
                     again.push(name.to_owned());
                 }
             }
-            *published = ids.clone();
             again
         };
         again.sort();
@@ -681,9 +694,12 @@ impl ChangeBus {
                 Json::Array(again.into_iter().map(Json::String).collect()),
             )],
         );
-        self.publish_event(&path, old, new, cause, event).await;
+        if self.publish_event(&path, old, new, cause, event).await {
+            *self.published.lock().unwrap_or_else(|p| p.into_inner()) = ids.clone();
+        }
     }
 
+    /// Whether the broker took the event.
     async fn publish_event(
         &self,
         path: &PropPath,
@@ -691,7 +707,7 @@ impl ChangeBus {
         new: &PropValue,
         cause: &str,
         event: bus::wire::BusMessage,
-    ) {
+    ) -> bool {
         if path.as_str().starts_with("services.") {
             tracing::debug!(
                 %path,
@@ -716,9 +732,11 @@ impl ChangeBus {
                 for n in notices {
                     let _ = n.target_tx.try_send(n.wire);
                 }
+                true
             }
             Err(e) => {
                 tracing::warn!(path = %path, error = ?e, "props.changed publish failed");
+                false
             }
         }
     }

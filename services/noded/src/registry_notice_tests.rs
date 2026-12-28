@@ -66,11 +66,11 @@ async fn notice_names_what_registered_again_and_nothing_else() {
     let Some((url, mut changes, comp)) = wired().await else {
         return;
     };
-    // A first arrival is an arrival, not a registration again.
+    // An arrival registered since the last notice, so it is listed.
     let first = registered(&mut changes).await;
     names_only(&first);
     assert_eq!(first["new"], serde_json::json!(["comp"]));
-    assert_eq!(first["reregistered"], serde_json::json!([]));
+    assert_eq!(first["reregistered"], serde_json::json!(["comp"]));
     settle().await;
 
     // The same process registers again: a new id under the same name. Both
@@ -83,17 +83,16 @@ async fn notice_names_what_registered_again_and_nothing_else() {
     names_only(&again);
     settle().await;
 
-    // An unrelated registration names nobody: comp is not repeated, and a
-    // name new since the last notice is an arrival, not listed.
+    // An unrelated registration names only itself: comp is not repeated.
     let other = bus::native_client::NodedClient::connect("other", &url)
         .await
         .unwrap();
     let unrelated = registered(&mut changes).await;
     assert_eq!(unrelated["new"], serde_json::json!(["comp", "other"]));
-    assert_eq!(unrelated["reregistered"], serde_json::json!([]));
+    assert_eq!(unrelated["reregistered"], serde_json::json!(["other"]));
     settle().await;
 
-    // Leave, return, leave, each its own notice: never listed, absent at the end.
+    // Leave, return, leave, each its own notice: listed on the return only.
     comp.deregister().await.unwrap();
     assert_eq!(
         registered(&mut changes).await["new"],
@@ -103,7 +102,7 @@ async fn notice_names_what_registered_again_and_nothing_else() {
     comp.register_as("comp").await.unwrap();
     let returned = registered(&mut changes).await;
     assert_eq!(returned["new"], serde_json::json!(["comp", "other"]));
-    assert_eq!(returned["reregistered"], serde_json::json!([]));
+    assert_eq!(returned["reregistered"], serde_json::json!(["comp"]));
     settle().await;
     comp.deregister().await.unwrap();
     let gone = registered(&mut changes).await;
@@ -240,7 +239,7 @@ fn held(rx: &mut mpsc::Receiver<String>) {
 async fn restart_inside_the_window_is_listed() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
     fixture.step("register:comp", "comp", Some(IDS[0])).await;
-    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &[]));
+    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &["comp"]));
 
     // The restart lands inside the cap, so both lists are the last one sent.
     tokio::time::advance(Duration::from_millis(30)).await;
@@ -259,7 +258,7 @@ async fn restart_inside_the_window_is_listed() {
     fixture.step("register:other", "other", Some("other")).await;
     assert_eq!(
         listed(&mut rx).await,
-        notice(&["comp", "other", "shell"], &[])
+        notice(&["comp", "other", "shell"], &["other"])
     );
     held(&mut rx);
 }
@@ -271,7 +270,7 @@ async fn owner_change_inside_the_window_is_listed() {
     fixture.step("register:other", "other", Some("other")).await;
     assert_eq!(
         listed(&mut rx).await,
-        notice(&["comp", "other", "shell"], &[])
+        notice(&["comp", "other", "shell"], &["other"])
     );
     tokio::time::advance(Duration::from_millis(30)).await;
     fixture.step("disconnect:comp", "comp", None).await;
@@ -290,7 +289,7 @@ async fn owner_change_inside_the_window_is_listed() {
 async fn leave_return_leave_inside_the_window_is_a_departure() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
     fixture.step("register:comp", "comp", Some(IDS[0])).await;
-    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &[]));
+    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &["comp"]));
     for (cause, id) in [
         ("disconnect:comp", None),
         ("register:comp", Some(IDS[1])),
@@ -310,7 +309,7 @@ async fn leave_return_leave_inside_the_window_is_a_departure() {
 async fn reverted_burst_publishes_with_no_name() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
     fixture.step("register:prefs", "prefs", Some("prefs")).await;
-    assert_eq!(listed(&mut rx).await, notice(&["prefs", "shell"], &[]));
+    assert_eq!(listed(&mut rx).await, notice(&["prefs", "shell"], &["prefs"]));
     tokio::time::advance(Duration::from_millis(30)).await;
     fixture.step("disconnect:prefs", "prefs", None).await;
     fixture.settle().await;
@@ -337,5 +336,61 @@ async fn trailer_holds_the_ids_captured_with_its_roster() {
     assert_eq!(
         listed(&mut rx).await,
         notice(&["comp", "shell"], &["comp"])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_was_not_sent_leaves_its_names_to_the_next() {
+    let (mut fixture, mut rx) = Fixture::new(&[("comp", IDS[0]), ("shell", "shell")]).await;
+    // The broker refuses a message this long, so nobody hears of the restart.
+    let long = "x".repeat(crate::subscription::MAX_SNAPSHOT_BYTES);
+    fixture.step(&long, "comp", Some(IDS[1])).await;
+    held(&mut rx);
+    fixture.settle().await;
+    fixture.step("register:other", "other", Some("other")).await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["comp", "other", "shell"], &["comp", "other"])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_present_name_that_registers_for_the_first_time_is_listed() {
+    let (mut fixture, mut rx) = Fixture::new(&[("comp", IDS[0]), ("shell", "shell")]).await;
+    // An entry that never registered has no id: a session holds the name.
+    fixture
+        .registry
+        .write()
+        .await
+        .get_mut("comp")
+        .unwrap()
+        .info
+        .meta
+        .remove("noded.registration_id");
+    let seen = fixture.snapshot().await;
+    fixture.bus.seed(&seen).await;
+    fixture.step("register:comp", "comp", Some(IDS[1])).await;
+    assert_eq!(listed(&mut rx).await, notice(&["comp", "shell"], &["comp"]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_name_that_registers_twice_inside_the_window_is_listed() {
+    let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
+    fixture.step("register:other", "other", Some("other")).await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["other", "shell"], &["other"])
+    );
+    // A reader that reads the roster between these two knows the first comp.
+    // Only the list tells it that this is another one.
+    tokio::time::advance(Duration::from_millis(30)).await;
+    fixture.step("register:comp", "comp", Some(IDS[0])).await;
+    tokio::time::advance(Duration::from_millis(30)).await;
+    fixture.step("register:comp", "comp", Some(IDS[1])).await;
+    held(&mut rx);
+    fixture.settle().await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["comp", "other", "shell"], &["comp"])
     );
 }

@@ -455,6 +455,10 @@ impl State {
     /// before.
     fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
         let registered = body["path"] == "services.registered";
+        if !registered && !gap {
+            // Another noded property: it says nothing about the roster.
+            return false;
+        }
         if registered && let Some(names) = body["new"].as_array() {
             self.release_absent_holders(names);
         }
@@ -472,10 +476,12 @@ impl State {
         let (was_present, resync) = match again {
             Some(again) => {
                 // Until a notice follows a reconnect or a gap there is no
-                // roster of the shell's own: `old` stands in for it.
+                // roster of the shell's own: `old` stands in for it. An
+                // absent compositor then counts as one that left, as the
+                // resync may have read it inside a burst `old` never shows.
                 let was_present = match &self.roster {
                     Some(names) => names.contains(comp),
-                    None => registered && contains(&body["old"]),
+                    None => !present || contains(&body["old"]),
                 };
                 self.roster = Some(roster_of(&body["new"]));
                 (

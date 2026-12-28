@@ -195,7 +195,7 @@ print("PASS notification count folds deltas, recovers a gap once and ignores ros
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
     "\nfn gap(" .. before(after($source, "fn gap("), "\non props.changed") ..
     "\nfn registry_props(\$event)\n" .. before(after($source, "on props.changed\n"), "\non workspace.changed") ..
-    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}) = registry_props({headers: merge({topic: \$NODED .. \".props.changed\"}, \$headers), args: \$a}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}})})\n"
+    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}) = registry_props({headers: merge({topic: \$NODED .. \".props.changed\", broker_service: \$NODED, broker_origin: \"local\"}, \$headers), args: \$a}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}})})\n"
   write_file($tmp .. "/registry.mix", $registry)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/registry.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
