@@ -161,10 +161,13 @@ check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {}}, $apps), {rea
 for $reason in ["reload", "watch", "icon_theme"]
   check(deep_eq(seen({args: {reason: $reason}, headers: {}}, $apps), {reads: 1, icons: 0}), $reason .. " can change every icon")
 end
+check(deep_eq(seen({args: {reason: "hidden_entries"}, headers: {gap: "true"}}, $apps), {reads: 1, icons: 0}), "a gap before a hidden entry may hide a new icon theme")
 $state.icons = {}
 $good = $r.call
 $r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {}}
 check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "a call that failed is asked again")
+$r.call = fn($t, $c, $a) = {ok: true, rc: 0, value: {}}
+check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "an answer without a path is asked again")
 $r.call = fn($t, $c, $a) = {ok: false, rc: 14, value: {error: "not_found"}}
 check(icon_path("calc") == "" and len(keys($state.icons)) == 1, "an icon that is not there is asked for once")
 $r.call = $good

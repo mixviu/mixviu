@@ -30,9 +30,15 @@ fn icon_path($name, $theme = "")
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
-    -- No such icon (14) is an answer to keep; a call that failed is not.
-    if not $hit.ok and $hit.rc != 14 then return "" end
-    $state.icons[$key] = if type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    -- No such icon (14) is an answer to keep. A failed call or an answer
+    -- without a path is not.
+    if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then
+      $state.icons[$key] = $hit.value.path
+    elif $hit.rc == 14 then
+      $state.icons[$key] = ""
+    else
+      return ""
+    end
   end
   return $state.icons[$key]
 end
@@ -549,8 +555,9 @@ on apps.exited
   end
 end
 on apps.changed
-  -- Hiding an entry changes no artwork, and each icon is a call of its own.
-  if $r.event_args($event).reason != "hidden_entries" then $state.icons = {} end
+  -- Hiding an entry changes no artwork, and each icon is a call of its own. A
+  -- gap can hide a change that does.
+  if $event.headers.gap == "true" or $r.event_args($event).reason != "hidden_entries" then $state.icons = {} end
   schedule()
 end
 on props.changed
