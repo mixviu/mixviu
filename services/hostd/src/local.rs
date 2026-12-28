@@ -136,28 +136,19 @@ fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
     let Ok(mut stream) = stream.into_std() else {
         return;
     };
-    // What is here already is read at once, so a caller that sent before it was
-    // refused gets the reply even when no permit is left. One request at most,
-    // here and below together: a caller that keeps sending costs no more.
-    let mut unread = [0; 4096];
-    let mut left = REQUEST_LIMIT;
-    while left > 0 {
-        match stream.read(&mut unread) {
-            Ok(read) if read > 0 => left = left.saturating_sub(read),
-            _ => break,
-        }
-    }
     if !matches!(stream.write(&frame), Ok(sent) if sent == frame.len()) {
         return;
     }
     let Ok(permit) = refusals.clone().try_acquire_owned() else {
-        return;
+        return close(stream);
     };
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let Ok(mut stream) = UnixStream::from_std(stream) else {
         return;
     };
     tokio::spawn(async move {
+        // One request at most: a caller that keeps sending costs no more.
+        let (mut unread, mut left) = ([0; 4096], REQUEST_LIMIT);
         let _ = tokio::time::timeout(REFUSAL, async {
             while left > 0 {
                 match stream.read(&mut unread).await {
@@ -167,8 +158,19 @@ fn refuse(stream: UnixStream, refusals: &Arc<Semaphore>) {
             }
         })
         .await;
+        if let Ok(stream) = stream.into_std() {
+            close(stream);
+        }
         drop(permit);
     });
+}
+
+/// Closes a refused connection. Nothing more can arrive after the shutdown,
+/// and what is there already is read, so the caller sees the reply and the
+/// end, not a reset. A request larger than one read may still be cut off.
+fn close(mut stream: std::os::unix::net::UnixStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    let _ = stream.read(&mut [0; 4096]);
 }
 
 async fn connection(stream: UnixStream, host: &Host) -> anyhow::Result<()> {
@@ -415,8 +417,8 @@ mod tests {
         drop(callers);
     }
 
-    /// Refused callers that send nothing and never hang up use up neither
-    /// the service slots nor the accept loop: each is answered at once.
+    /// Refused callers that send nothing and never hang up don't hold up the
+    /// accept loop: each is answered at once.
     #[tokio::test]
     async fn silent_refused_callers_hold_nothing_up() {
         let dir = tempfile::tempdir().unwrap();
