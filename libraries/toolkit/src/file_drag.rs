@@ -72,6 +72,8 @@ struct Request {
     icon: Option<Icon>,
 }
 
+// A transfer retains this exact registration across enter, drop and EOF.
+// A recycled surface number must never redirect it to a replacement window.
 struct Route {
     surface: u32,
     alive: AtomicBool,
@@ -277,6 +279,8 @@ impl Seat {
 struct Drag {
     route: Arc<Route>,
     generation: u64,
+    // Allow concurrent format requests but bound the pipes a stalled target
+    // can hold. Completed sends immediately free their slots.
     writers: [Option<RegistrationToken>; 4],
     plain: Option<Arc<[u8]>>,
     source: WlDataSource,

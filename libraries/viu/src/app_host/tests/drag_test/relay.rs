@@ -287,7 +287,10 @@ fn relay(mode: &str) {
             assert!(Instant::now() < limit, "{:?}", viewer.state());
         }
         assert_eq!(viewer.state()["path"], serde_json::json!(paths[0]));
-        assert_eq!(viewer.state()["image"]["original_size"], serde_json::json!([2, 2]));
+        assert_eq!(
+            viewer.state()["image"]["original_size"],
+            serde_json::json!([2, 2])
+        );
         assert!(target.host.model["received"].is_null());
     } else if mode == "child-open" {
         target.settle();

@@ -159,10 +159,10 @@ impl Dispatch<WlDataDevice, u32> for Worker {
                     && let Some(route) = route
                     && let generation = route.receiver.load(Ordering::Acquire)
                     && generation != 0
-                    && !state
+                    && state
                         .current
                         .get(id)
-                        .is_some_and(|d| Arc::ptr_eq(&d.route, &route))
+                        .is_none_or(|d| !Arc::ptr_eq(&d.route, &route))
                     && target.reading.is_none()
                     && let Some(data) = offer.data::<Offer>()
                     && data.uri.load(Ordering::Relaxed)

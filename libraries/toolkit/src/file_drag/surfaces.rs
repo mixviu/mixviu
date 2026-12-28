@@ -31,7 +31,10 @@ impl Drop for SurfaceGuard {
     fn drop(&mut self) {
         let mut surfaces = self.registry.lock().unwrap();
         // A replacement surface can arrive before the old guard drops.
-        if !surfaces.get(&self.viewport).is_some_and(|s| Arc::ptr_eq(&s.token, &self.token)) {
+        if surfaces
+            .get(&self.viewport)
+            .is_none_or(|s| !Arc::ptr_eq(&s.token, &self.token))
+        {
             return;
         }
         let old = surfaces.remove(&self.viewport);
