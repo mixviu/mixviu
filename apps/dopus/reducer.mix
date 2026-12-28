@@ -135,7 +135,7 @@ fn dp_start_effect($s,$effect)
   if $rc!=0 then raise("BUSY",to_string($result)) end
   if $s.effect_jobs==nil then $s.effect_jobs={} end
   $context=$s.effect_context ?? {}
-  $s.effect_jobs[$id]={kind:$effect.kind,token:if $effect.kind=="mail" then $context.token else nil end}
+  $s.effect_jobs[$id]={action:$effect.kind=="mail" ? "file.mail" : "file.open",token:$context.token}
   $s.reply={accepted:true,id:$id}
   return $s
 end
