@@ -119,6 +119,13 @@ fn add($state, $p, $digest)
   $state = $new.state
   $ids = map($rows, fn($row) = $row.item_id)
   $ticket = merge($s.ticket($op), {item_ids: $ids})
+  $destinations = map($rows, fn($row) = $row.destination_key)
+  if len(unique($destinations)) != len($destinations) then
+    raise("CONFLICT", "Two entries name the same destination.")
+  end
+  for $row in $rows
+    $store.check_destination($state.db, $row)
+  end
   $s.checked_record($state, $op, "accepted", true)
   $store.admit($state.db, $p.request_id, $digest, $ticket, $rows)
   $state = $s.phase($state, $op, "accepted", false, true)
@@ -202,6 +209,7 @@ fn control($state, $action, $p)
   $state = $new.state
   $logged = $s.checked_record($state, $op, "accepted", $required)
   $patch = {state: $next}
+  if $next == "paused" and $row.state == "waiting" then $patch.error_code = $row.question_code end
   if $next == "cancelled" then $patch = cancel_intent($row, $patch) end
   if $next == "queued" then
     $patch = merge($patch, {error_code: nil, budget: 3, due: nil, settled: false,
@@ -272,7 +280,9 @@ fn commit_pin($state, $site)
   $count = 0
   for $saved in $store.at_state($state.db, $site.site_id, "paused")
     if $saved.row.error_code == "TRUST_CHANGED" and deep_eq($saved.row.endpoint, endpoint($site)) then
-      $store.update_row($state.db, $saved, {state: "queued", error_code: nil, due: nil}, [])
+      $store.update_row($state.db, $saved, {state: "queued", error_code: nil, due: nil,
+        resumed_after_begin: $saved.row.started_bytes == true, resume_verified: $saved.row.copy_verified == true,
+        intent: nil, agreed: nil, copy_verified: false}, [])
       $count = $count + 1
     end
   end
@@ -290,6 +300,10 @@ fn pin_changed($state, $site)
       $store.save($state.db, $saved, {state: "paused", error_code: "TRUST_CHANGED", agreed: nil}, [])
       if $status == "waiting" then
         $state = forget_question($state, $row)
+        $session = $state.queue_connections[$row.item_id]
+        if $session != nil then remote_drop_session($session.id) end
+        remote_queue_release($row.item_id)
+        $state.queue_connections = delete($state.queue_connections, $row.item_id)
         $transfer = $state.ops[$row.op_id]
         if $transfer != nil then $state = $s.finish($state, $transfer, nil, "TRUST_CHANGED") end
       end

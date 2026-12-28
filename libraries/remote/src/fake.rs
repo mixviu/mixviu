@@ -470,6 +470,14 @@ impl FakeSession {
         file.sync_all().map_err(|_| ProviderError::Io)?;
         std::fs::rename(temporary, root.join("files.json")).map_err(|_| ProviderError::Io)
     }
+
+    fn stat_node(&self, node: &Node) -> Result<Metadata> {
+        let mut metadata = node.metadata()?;
+        if self.fixture_root.is_some() && metadata.kind == Some(EntryType::File) {
+            metadata.mtime_utc = Some("2026-12-28T08:00:00Z".parse().unwrap());
+        }
+        Ok(metadata)
+    }
 }
 
 fn lookup<'a>(files: &'a BTreeMap<BytePath, Node>, path: &BytePath) -> Result<&'a Node> {
@@ -592,7 +600,7 @@ impl Session for FakeSession {
 
     fn stat(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
         self.check(step)?;
-        lookup(&self.files.lock().unwrap(), path)?.metadata()
+        self.stat_node(lookup(&self.files.lock().unwrap(), path)?)
     }
 
     fn mkdir(&mut self, path: &BytePath, step: &Step<'_>) -> Result<MkdirOutcome> {
@@ -705,7 +713,7 @@ impl Session for FakeSession {
         let node = Node::File(bytes);
         files.insert(path.clone(), node);
         self.persist(&files)?;
-        let mut temporary = lookup(&files, path)?.metadata()?;
+        let mut temporary = self.stat_node(lookup(&files, path)?)?;
         if !self.confirm_upload_size {
             temporary.size = None;
         }

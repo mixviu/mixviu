@@ -433,6 +433,7 @@ fn published($state, $saved, $stopping)
   $eligible = {kind: $row.kind, publication_verified: true, same_attempt_bytes: not $row.resumed_after_begin,
     settled: $row.settled, resumed_after_begin: $row.resumed_after_begin, stopping: $stopping, cancelled: false, history_ok: true}
   if not $policy.move_can_delete($eligible) then return closed_copy($state, $saved) end
+  if $row.expected_source.size == nil or $row.expected_source.mtime_utc == nil then return closed_copy($state, $saved) end
   if $op == nil or not $s.record($state, $op, "delete_source") then return closed_copy($state, $saved) end
   $intent = merge($row.intent, {delete_sent: true, passes: 0})
   $row = $store.save($state.db, $saved, {state: "deleting_source", intent: $intent, source_deleted: nil}, []).row
