@@ -158,14 +158,16 @@ fn startup_check($allows, $bin, $helper, $unshare=system_tool("unshare"))
   require_ok(len(json_parse(trim($r.stdout))) == len($allows), "The private noded did not list every permanent allow")
 end
 
+fn for_chat($g) = $g.service == "maild" and any($g.commands ?? [], fn($c) = contains($commands, $c))
+
 fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
   $grants = concat($allows, $status.runtime_allows, $status.standing_allows)
-  $chat_grants = filter($grants, fn($g) = $g.service == "maild" and any($g.commands ?? [], fn($c) = contains($commands, $c)))
+  $chat_grants = filter($grants, fn($g) = for_chat($g))
   $names = sort(unique(concat(map($chat_grants, fn($g) = $g.node), $row.fields.neighbours ?? [], map($nodes, fn($n) = $n.node))))
   for $node in $names
-    $permanent = any($allows, fn($g) = $g.node == $node and $g.service == "maild")
-    $until = map(filter($status.runtime_allows, fn($g) = $g.node == $node and $g.service == "maild"), fn($g) = $g.expires_utc)
-    $loaded = any($status.standing_allows, fn($g) = $g.node == $node and $g.service == "maild")
+    $permanent = any($allows, fn($g) = $g.node == $node and for_chat($g))
+    $until = map(filter($status.runtime_allows, fn($g) = $g.node == $node and for_chat($g)), fn($g) = $g.expires_utc)
+    $loaded = any($status.standing_allows, fn($g) = $g.node == $node and for_chat($g))
     $chat = contains($row.fields.neighbours ?? [], $node)
     $record = filter($nodes, fn($n) = $n.node == $node)[0]
     print($node .. " permanent " .. yes_no($permanent) .. ", loaded " .. yes_no($loaded) ..
@@ -200,6 +202,7 @@ end
 fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($step) = nil, $rpc=nil, $read_nodes=nil)
   require_ok(uid() == 0, "This command needs root. Run sudo " .. $installed .. " " .. $action .. (if $node == nil then "" else " " .. $node end))
   if $opts.account != nil then require_ok(account_name($opts.account), "Invalid --account " .. $opts.account) end
+  if $opts.transport != nil then require_ok(contains(["tls", "ws-d2"], $opts.transport), "Invalid --transport " .. $opts.transport .. ". Use tls or ws-d2") end
   $call = $rpc ?? fn($op, $body, $version) = mutation($op, $body, $version)
   $ping = broker("noded.ping")
   $status = broker("noded.remote.status")
@@ -215,7 +218,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
   $socket = $ping.extensions["native-session-endpoint"]
   require_ok($socket != nil and $config.node == $status.node and (($config.noded ?? {}).unix_socket ?? $socket) == $socket,
     "Select the node.conf.mix used by the local broker with MIX_NODE_CONFIG")
-  $allows = ($config.noded.remote ?? {}).allow ?? []
+  $allows = (($config.noded ?? {}).remote ?? {}).allow ?? []
   if $action == "list" then
     report_nodes($allows, $status, $row, $nodes(), date_parse(broker("noded.info").noded.started_at), $mode.mtime)
     if len($allows) > 0 then
@@ -238,7 +241,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
   $fields.neighbours = filter($old, fn($n) = $n != $node)
   $entry = $permanent
   if $add then
-    require_ok($status.remote_policy == "enforce" and $config.noded.remote_policy == "enforce", "Set noded remote policy to enforce in the config and running broker first")
+    require_ok($status.remote_policy == "enforce" and ($config.noded ?? {}).remote_policy == "enforce", "Set noded remote policy to enforce in the config and running broker first")
     require_ok(($row.fields.suffix ?? "") != "" and ($row.fields.chat_group ?? "") != "", "Set the maild suffix and chat group first")
     require_ok($node != $status.node, "Choose the other node's name")
     $local_account = mail_account()

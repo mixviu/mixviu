@@ -1,18 +1,16 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Compare each review regression independently with the original script.
+-- What the reviews found, each as its own check. Run as root.
 $dir = dirname(realpath($0))
-$repo = $dir .. "/../../scripts"
+$scripts = $dir .. "/../../scripts"
 $file = require("../../scripts/neighbour_file.mix")
 $ops = require("../../scripts/neighbour_ops.mix")
 $mix = realpath("/proc/self/exe")
 $root = trim(run_argv_must(["mktemp", "-d"]))
-$baseline = args()[0] ?? "93ff25ae0"
-$noded = args()[1] ?? "/opt/mix/bin/noded"
+$noded = args()[0] ?? "/opt/mix/bin/noded"
 
-fn compare($name, $new, $old, $already=false)
-  if not $new then raise("REVIEW", $name .. " failed on the revised command") end
-  if $old and not $already then raise("REVIEW", $name .. " did not reproduce on " .. $baseline) end
-  print($name .. (if $old then " also passed on " else " failed on " end) .. $baseline)
+fn check($name, $ok)
+  if not $ok then raise("REVIEW", $name) end
+  print("ok " .. $name)
 end
 
 fn refusal($call, $message)
@@ -21,55 +19,41 @@ fn refusal($call, $message)
 end
 
 try
-  for $name in ["neighbour", "neighbour_file", "neighbour_ops", "neighbour_probe"]
-    $path = "services/maild/scripts/" .. $name .. ".mix"
-    write_file($root .. "/" .. $name .. ".mix", run_argv_must(["git", "show", $baseline .. ":" .. $path]))
-  end
-  $old_file = require($root .. "/neighbour_file.mix")
-  $old_ops = require($root .. "/neighbour_ops.mix")
   $first = {node:"alpha"}
   $last = {node:"beta"}
   for $entries in [[$first], [$first, {node:"gamma"}]]
     $before = "{noded: {remote: {allow: " .. json_encode($entries) .. "}}}\n"
     $after = "{noded: {remote: {allow: " .. json_encode(concat($entries, [$last])) .. "}}}\n"
-    compare("Remove last of " .. (len($entries) + 1), $file.edit_rule($after, $last, false) == $before,
-      $old_file.edit_rule($after, $last, false) == $before)
+    check("the last of " .. (len($entries) + 1) .. " goes with its comma", $file.edit_rule($after, $last, false) == $before)
   end
   $braced = "# opening comment\n{noded: {remote: {allow: []}}}\n"
-  compare("Leading comment", starts_with($file.edit_rule($braced, $last, true), "# opening comment\n{"),
-    not refusal(fn() = $old_file.edit_rule($braced, $last, true), "Set noded"), true)
+  check("a comment before the braces", starts_with($file.edit_rule($braced, $last, true), "# opening comment\n{"))
+  check("a config without noded names what is missing",
+    refusal(fn() = $file.edit_rule("node: \"alpha\"\n", $last, true), "Set noded"))
 
   $path = $root .. "/node.conf.mix"
   write_file($path, $braced)
   $meta = stat($path)
   $changed = $file.edit_rule($braced, $last, true)
-  $reject = refusal(fn() = $file.write_rule($path, $braced, $changed, $meta, fn() = chmod($path, 0o640)), "changed during the edit")
-  chmod($path, 0o640)
-  $old_reject = refusal(fn() = $old_file.write_rule($path, $braced, $changed), "changed during the edit")
-  compare("Mode changed since read", $reject, $old_reject)
+  check("a mode changed since the read",
+    refusal(fn() = $file.write_rule($path, $braced, $changed, $meta, fn() = chmod($path, 0o640)), "changed during the edit"))
   chmod($root, 0o777)
-  compare("Writable parent refused", refusal(fn() = $file.check_file($path), "root-owned config folder"),
-    refusal(fn() = $old_file.check_file($path), "root-owned config folder"))
+  check("a folder others can write", refusal(fn() = $file.check_file($path), "root-owned config folder"))
   chmod($root, 0o700)
 
-  $probe = $repo .. "/neighbour_probe.mix"
+  $probe = $scripts .. "/neighbour_probe.mix"
   $allow = {node:"beta", account:"daemon", service:"probe", commands:["probe.count"], note:"ordinary allow"}
   $loaded = merge($allow, {transport:"ws-d2"})
-  compare("Missing transport", refusal(fn() = $ops.startup_check([$allow], $noded, $probe), "Add transport"),
-    refusal(fn() = $old_ops.startup_check([$allow], [$loaded], $noded, $root .. "/neighbour_probe.mix"), "Add transport"))
-  $blocked = replace(read_file($root .. "/neighbour_ops.mix"), '"/usr/bin/unshare"', '"/usr/bin/false"')
-  write_file($root .. "/neighbour_blocked.mix", $blocked)
-  $old_blocked = require($root .. "/neighbour_blocked.mix")
-  compare("Namespace failure names setup", refusal(fn() = $ops.startup_check([$loaded], $noded, $probe, "/usr/bin/false"), "private startup room"),
-    refusal(fn() = $old_blocked.startup_check([$loaded], [], $noded, $root .. "/neighbour_probe.mix"), "private startup room"))
+  check("an allow without transport", refusal(fn() = $ops.startup_check([$allow], $noded, $probe), "Add transport"))
+  check("no private room", refusal(fn() = $ops.startup_check([$loaded], $noded, $probe, "/usr/bin/false"), "private startup room"))
 
-  $cmd = [$mix, $repo .. "/neighbour.mix", "add", "beta", "--account", "invalid account"]
   $env = {MIX_NODE_CONFIG:$root .. "/missing-config", MIX_BUS_SOCKET:$root .. "/no-live-socket", MIX_NODED_URL:"unix://" .. $root .. "/no-live-socket"}
-  $new = run_argv($cmd, {env:$env, clear_env:true, timeout:6})
-  $old_cmd = concat([$mix, $root .. "/neighbour.mix"], slice($cmd, 2))
-  $old = run_argv($old_cmd, {env:$env, clear_env:true, timeout:6})
-  compare("Invalid account before Bus access", contains($new.stderr, "Invalid --account invalid account"), contains($old.stderr, "Invalid --account"))
+  for $option in [["--account", "invalid account"], ["--transport", "bogus"]]
+    $r = run_argv(concat([$mix, $scripts .. "/neighbour.mix", "add", "beta"], $option), {env:$env, clear_env:true, timeout:6})
+    check("a wrong " .. $option[0] .. " before the Bus is asked", contains($r.stderr, "Invalid " .. $option[0]))
+  end
   $ops.startup_check([$loaded], $noded, $probe)
+  print("ok the private start")
 finally
   chmod($root, 0o700)
   remove_dir($root)
