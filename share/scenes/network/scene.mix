@@ -23,7 +23,7 @@ n_dns_v: {"color":"panel.foreground","elide":true,"fill":true,"size":12,"text":"
 n_note: {"color":"panel.muted","hidden":"= not $model.has_note","size":11,"text":"= $model.note","widget":"text"}
 n_hostd: {"color":"panel.muted","hidden":"= not $model.has_hostd_note","size":11,"text":"= $model.hostd_note","widget":"text"}
 n_edit: {"background":"panel.raised","children":["n_edit_col"],"hidden":"= not $model.edit.shown","padding":12,"radius":10,"widget":"row"}
-n_edit_col: {"children":["e_title","e_link","e_wg","e_wifi","e_btns","e_note"],"fill":true,"gap":6,"widget":"column"}
+n_edit_col: {"children":["e_title","e_link","e_wg","e_wifi","e_btns","e_note"],"fill":true,"gap":6,"min_width":0,"widget":"column"}
 e_title: {"bold":true,"color":"panel.foreground","size":14,"text":"= $model.edit.title","widget":"text"}
 n_newwg: {"flow":"horizontal","gap":6,"hidden":"= not $model.has_new_tunnels","on_click":"net_wg_new","row":"n_newwg_btn","row_height":30,"rows":"= $model.new_tunnels","widget":"list"}
 n_newwg_btn: {"align":"center","background":"panel.raised","children":["n_newwg_t"],"height":30,"hover":"panel.hover","padding":10,"radius":6,"widget":"row"}
@@ -68,7 +68,7 @@ e_gw_l: {"color":"panel.muted","hidden":"= not $model.edit.is_static","size":11,
 e_gw: {"hidden":"= not $model.edit.is_static","on_change":"net_edit_gw","on_submit":"net_apply","placeholder":"= $model.edit.gateway_hint","value":"= $model.edit.gateway","field_style":"legacy","widget":"field","width":344}
 e_dns_l: {"color":"panel.muted","size":11,"text":"= $model.edit.dns_label","widget":"text"}
 e_dns: {"on_change":"net_edit_dns","on_submit":"net_apply","placeholder":"= $model.edit.dns_hint","value":"= $model.edit.dns","field_style":"legacy","widget":"field","width":344}
-e_btns: {"children":["e_apply","e_undo","e_btn_fill","e_close"],"gap":6,"widget":"row"}
+e_btns: {"children":["e_apply","e_undo","e_btn_fill","e_close"],"gap":6,"wrap":true,"widget":"row"}
 e_apply: {"button_style":"panel","label":"= $model.edit.apply_label","on_click":"net_apply","tone":"primary","widget":"button"}
 e_undo: {"button_style":"panel","hidden":"= not $model.edit.has_undo","label":"= $model.edit.undo_label","on_click":"net_undo","widget":"button"}
 e_btn_fill: {"widget":"spacer"}
