@@ -30,10 +30,14 @@ fn drop_icons()
   $state.icon_run = $state.icon_run + 1
 end
 
--- What was lost before a gap can be a new icon theme, and the mark comes with
--- whichever event is next.
+-- What was lost before a gap can be a new icon theme, a program or the opening
+-- of the panel, and the mark comes with whichever event is next.
 fn heard($event)
-  if $event.headers.gap == "true" then drop_icons() end
+  if $event.headers.gap != "true" then return false end
+  drop_icons()
+  if $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  schedule()
+  return true
 end
 
 fn icon_path($name, $theme = "")
@@ -567,7 +571,7 @@ on apps.exited
   end
 end
 on apps.changed
-  heard($event)
+  if heard($event) then return end
   -- Hiding an entry changes no artwork, and each icon is a call of its own.
   if $r.event_args($event).reason != "hidden_entries" then drop_icons() end
   schedule()
