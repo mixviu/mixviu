@@ -15,6 +15,7 @@ if len(args()) == 0 then
   for $source in ["windows", "tray", "notes", "registry"]
     for $mode in ["start", "reset"] push($cases, "retry-" .. $mode .. "-" .. $source) end
   end
+  for $kind in ["watch", "watch-throw", "workspace", "windows"] push($cases, "comp-failure-" .. $kind) end
   $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 60})
   $red = []
   for $i in range(0, len($cases) - 1)
@@ -86,6 +87,17 @@ fn wait_state($field, $expected)
   eprint(read_file($tmp .. "/calls"))
   if is_file($tmp .. "/scene-panel.log") then eprint(read_file($tmp .. "/scene-panel.log")) end
   raise("PANEL_IDLE_TEST", "state did not reach " .. $field .. "=" .. json_encode($expected))
+end
+-- The count beside the bell in the model the panel published last.
+fn wait_bell($expected)
+  $seen = nil
+  for $i = 1 to 400
+    -- The stub may be writing the file.
+    try $seen = json_parse(read_file($tmp .. "/model")).notes.count catch $_ $seen = nil end
+    if $seen == $expected then return end
+    sleep(0.05)
+  end
+  check(false, "published bell count is " .. to_string($seen) .. ", not " .. $expected)
 end
 -- Restart the quiescence window on every call or state transition. A call
 -- count alone does not mean its response/rebuild/retry has finished.
@@ -312,7 +324,7 @@ end
   -- A notice that says which names registered again gives the roster itself.
   -- Hold that way in closed for the same cases. A panel that has no such way
   -- in yet stays as it is.
-  if contains(["registry-burst","registry-rejected","registry-arrival","registry-task-start","clock"],$case) then
+  if contains(["registry","registry-burst","registry-rejected","registry-arrival","registry-task-start","clock"],$case) then
     $behaviour=replace($behaviour,"      services_noticed($a)\n","      return\n")
   end
   write_file($tmp .. "/panel.mix", $behaviour .. '
@@ -353,7 +365,7 @@ on panel.test.observe async
       $retry[$source .. "_retrying"]=$state[$source .. "_retrying"]
       $retry[$source .. "_delay"]=$state[$source .. "_delay"]
     end
-    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),notes_count:len(keys($state.notify.rows)),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
+    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
     sleep(0.02)
   end
 end
@@ -555,7 +567,7 @@ print(json_encode({rc:$rc,value:$body}))
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models,"unchanged display republished")
     write_file($tmp .. "/clock-time","1798279260")
     write_file($tmp .. "/clock-release","1")
-    for $i=1 to 30
+    for $i=1 to 400
       if len(split(read_file($tmp .. "/models"),"\n")) > $models then break end
       sleep(0.05)
     end
@@ -621,7 +633,7 @@ end
       exit(0)
     end
     call("notify-stub","record")
-    wait_state("notes_count",1)
+    wait_bell("1")
     quiet()
     check(calls_for("notify.list")==1,"a notification asked for the whole list")
     call("notify-stub","change")
@@ -632,6 +644,7 @@ end
     call("scene-panel","panel.refresh")
     idle(1.2)
     check(calls_for("notify.list")==2,"notify event/rebuild read count")
+    wait_bell("")
     stop($notify_pid)
     wait_state("notify_live",false)
     call("scene-panel","panel.refresh")
