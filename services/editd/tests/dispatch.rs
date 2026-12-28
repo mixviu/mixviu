@@ -389,7 +389,7 @@ async fn refusals_carry_code_and_reason() {
     );
     let r = h.call("edit.open", json!({"path": "/dev/null"})).await;
     refused(&r, "INVALID_ARGUMENT", Some("bad_path"));
-    assert!(r.1["hint"].as_str().unwrap().contains("/dev/null"));
+    assert!(r.1["hint"].as_str().unwrap().contains("regular file"));
     let missing = h.path("missing.mix");
     let r = h.call("edit.open", json!({"path": missing})).await;
     refused(&r, "NOT_FOUND", Some("file_not_found"));

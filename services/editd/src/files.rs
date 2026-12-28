@@ -186,17 +186,7 @@ pub fn stat(path: &Path) -> std::io::Result<Option<Stat>> {
     }
 }
 
-/// Read a whole regular file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
-///
-/// `O_NONBLOCK` keeps the open from waiting for the writer of a named pipe; it
-/// changes nothing for a regular file. The type is checked on the open file, so
-/// a path swapped after an earlier `stat` cannot get past it.
-pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
-    let meta = file.metadata()?;
+fn regular(meta: &std::fs::Metadata) -> std::io::Result<()> {
     if meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::IsADirectory,
@@ -209,6 +199,23 @@ pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
             "is a pipe, socket or device, not a regular file",
         ));
     }
+    Ok(())
+}
+
+/// Read a whole regular file bounded by `MAX_FILE_BYTES + 1`, with its `stat`.
+///
+/// `O_NONBLOCK` keeps the open from waiting for the writer of a named pipe; it
+/// changes nothing for a regular file. The type is checked before the open, as
+/// opening a device can itself do something, and again on the open file, so a
+/// path swapped in between cannot get past it.
+pub fn read_bounded(path: &Path) -> std::io::Result<(Stat, Vec<u8>)> {
+    regular(&std::fs::metadata(path)?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let meta = file.metadata()?;
+    regular(&meta)?;
     let mut bytes = Vec::with_capacity(meta.len().min(MAX_FILE_BYTES + 1) as usize);
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     Ok((Stat::of(&meta), bytes))
@@ -223,15 +230,14 @@ pub fn load(canonical: &Path) -> Result<Loaded, Refusal> {
             return Err(bad_path(format!("{shown} is a directory")).with("path", shown));
         }
         Ok(meta) if !meta.is_file() => {
-            let hint = format!(
-                "only regular files open in the editor; to see what it sends, copy that to a file \
-                 and open the file: timeout 5 cat {shown} > /tmp/copy.txt"
-            );
             return Err(bad_path(format!(
                 "{shown} is a pipe, socket or device, not a regular file"
             ))
             .with("path", shown)
-            .with("hint", hint));
+            .with(
+                "hint",
+                "Only regular files open in the editor. Save what it sends to a file and open that.",
+            ));
         }
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
             return Err(too_large(&shown, meta.len()));
@@ -484,7 +490,9 @@ mod tests {
             };
             assert_eq!(err.reason.as_deref(), Some("bad_path"), "{shown}");
             assert_eq!(err.context["path"], shown);
-            assert!(err.context["hint"].as_str().unwrap().contains(&shown));
+            let hint = err.context["hint"].as_str().unwrap();
+            // A path pasted into a command could run something.
+            assert!(hint.contains("regular file") && !hint.contains(&shown));
         }
     }
 
