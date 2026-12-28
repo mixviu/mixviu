@@ -59,7 +59,8 @@ fn answers_become_form_intents() {
 fn an_opening_is_asked_once_and_a_new_one_replaces_it() {
     let mut choosers = Default::default();
     let id = Id::unique("form");
-    let open = form(json!({"open":true,"mode":"open","instance":1,"title":"Open"}));
+    let opening = |mode: &str, instance: u32| json!({"open":true,"mode":mode,"instance":instance,"title":"Mail","directory":"/tmp"});
+    let open = form(opening("open", 1));
     assert_eq!(ask(&mut choosers, id, &open), None);
     assert!(choosers[&id].handle.is_some());
 
@@ -70,11 +71,7 @@ fn an_opening_is_asked_once_and_a_new_one_replaces_it() {
 
     // Save As before Open is answered: one request remains, and its answer is
     // read as a save. The same holds when only the mode or instance differs.
-    for next in [
-        json!({"open":true,"mode":"save","instance":2,"title":"Save"}),
-        json!({"open":true,"mode":"open","instance":2,"title":"Open"}),
-        json!({"open":true,"mode":"open","instance":3,"title":"Open"}),
-    ] {
+    for next in [opening("save", 2), opening("open", 2), opening("open", 3)] {
         choosers.get_mut(&id).unwrap().handle = None;
         assert_eq!(ask(&mut choosers, id, &form(next.clone())), None);
         assert_eq!(choosers.len(), 1);
@@ -83,7 +80,7 @@ fn an_opening_is_asked_once_and_a_new_one_replaces_it() {
     }
 
     // A refused request is reported once, not on every frame.
-    let refused = form(json!({"open":true,"instance":4,"title":7}));
+    let refused = form(json!({"open":true,"instance":4,"title":7,"directory":"/tmp"}));
     assert!(ask(&mut choosers, id, &refused).is_some());
     assert_eq!(ask(&mut choosers, id, &refused), None);
 }
