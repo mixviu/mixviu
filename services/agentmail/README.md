@@ -113,8 +113,8 @@ for `resume`.
 - `agentmail.resume {address}`: what is unread is offered again. A line that wakes nobody by itself,
   such as one in a group that names nobody, comes with the next line that does. While a turn of a paused mailbox is
   still running it refuses with `BUSY`: that turn's end could mark lines read that nobody has
-  answered. `agentmail.status` says `open: 0` when it is over. It also says `BUSY` until agentd has
-  answered which turns are open, for a moment after a pause or a restart. After a turn that failed that is all
+  answered. `agentmail.status` says `open: 0` when it is over. `resume` also refuses
+  with `BUSY` while agentd is being asked which turns are open, for a moment after a pause or a restart. After a turn that failed that is all
   of its chat since then, also lines that came while that turn ran and that the agent has answered
   since. The agent takes each as not answered, so a person may get such an answer twice; no line is
   left out.
