@@ -389,9 +389,7 @@ end
     }
     // A hidden window closes on a later pass. Whatever is published before
     // that must still ask for it.
-    runtime
-        .event("viu.frame.close".into(), json!({}))
-        .unwrap();
+    runtime.event("viu.frame.close".into(), json!({})).unwrap();
     let closing = done(&runtime, &rx);
     assert_eq!(closing.model.unwrap()["window_close"], true);
     runtime
