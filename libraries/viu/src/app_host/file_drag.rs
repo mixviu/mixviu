@@ -22,7 +22,10 @@ impl super::Host {
     }
 
     pub(super) fn file_drag_events(&mut self) {
-        while let Some(event) = self.file_drag.as_ref().and_then(|s| s.outcomes().next()) {
+        // A runtime completion wakes the host when the mailbox drains.
+        while self.runtime.has_capacity()
+            && let Some(event) = self.file_drag.as_ref().and_then(|s| s.outcomes().next())
+        {
             let result = if event.dropped {
                 "dropped"
             } else {

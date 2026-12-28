@@ -13,7 +13,11 @@ use std::{
     fs::File,
     io::Write,
     os::fd::{AsFd, AsRawFd, FromRawFd},
-    sync::{Arc, mpsc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
@@ -274,7 +278,10 @@ impl Worker {
         let mut plain = Some(Vec::new());
         for path in &request.paths {
             let bytes = files::chooser::location(&serde_json::Value::String(path.clone())).ok()?;
-            if bytes.contains(&b'\r') || bytes.contains(&b'\n') || std::str::from_utf8(&bytes).is_err() {
+            if bytes.contains(&b'\r')
+                || bytes.contains(&b'\n')
+                || std::str::from_utf8(&bytes).is_err()
+            {
                 plain = None;
             } else if let Some(text) = &mut plain {
                 if !text.is_empty() {
@@ -310,14 +317,17 @@ impl Worker {
             s
         });
         self.seats.get_mut(&id)?.press = None;
-        self.current.insert(id, Drag {
-            plain: plain.map(Arc::from),
-            source,
-            icon,
-            paths: request.paths.clone(),
-            uris: uris.into_bytes().into(),
-            performed: false,
-        });
+        self.current.insert(
+            id,
+            Drag {
+                plain: plain.map(Arc::from),
+                source,
+                icon,
+                paths: request.paths.clone(),
+                uris: uris.into_bytes().into(),
+                performed: false,
+            },
+        );
         Some(())
     }
 
@@ -445,7 +455,10 @@ impl Dispatch<WlRegistry, ()> for Worker {
 
 impl Worker {
     fn update_ready(&self) {
-        self.ready.store(self.manager.is_some() && self.seats.values().any(|s| s.pointer.is_some()), Ordering::Release);
+        self.ready.store(
+            self.manager.is_some() && self.seats.values().any(|s| s.pointer.is_some()),
+            Ordering::Release,
+        );
     }
 }
 
@@ -554,7 +567,10 @@ impl Dispatch<WlCallback, WlDataSource> for Worker {
         _: &QueueHandle<Self>,
     ) {
         if let Some(id) = source.data::<u32>()
-            && state.current.get(id).is_some_and(|drag| drag.source == *source && !drag.performed)
+            && state
+                .current
+                .get(id)
+                .is_some_and(|drag| drag.source == *source && !drag.performed)
         {
             state.finish(*id, false)
         }
@@ -570,7 +586,11 @@ impl Dispatch<WlDataSource, u32> for Worker {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(drag) = state.current.get_mut(id).filter(|drag| drag.source == *source) else {
+        let Some(drag) = state
+            .current
+            .get_mut(id)
+            .filter(|drag| drag.source == *source)
+        else {
             return;
         };
         match event {

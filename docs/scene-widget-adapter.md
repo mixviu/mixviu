@@ -129,7 +129,9 @@ decline the entire external drag. Keys still identify local drops.
 When the primary button crosses the main window boundary while held,
 viu offers a copy on the pressing Wayland seat. The target can request
 `text/uri-list` (percent-encoded file URIs separated by CRLF) or `text/plain`
-(one path per line). The source receives `viu.files.drag_ended` once with
+(one decoded path per line). Plain text is omitted if any path contains
+a line break or is not UTF-8. Touch drags stay local. The source receives
+`viu.files.drag_ended` once with
 `$event.args.paths` and `$event.args.result` set to `dropped` or `cancelled`.
 A refused start counts as cancellation. A drop confirms the target finished
 the offer and gives no permission to remove files. Incoming drops still

@@ -108,11 +108,17 @@ fn dopus_drag_to_another_wayland_client() {
     let (entered, started) = mpsc::channel();
     let noop = "test.noop".to_owned();
     let runtime = &mut app.host.runtime;
-    runtime.native_event(noop.clone(), Default::default(), Box::new(move || {
-        entered.send(()).unwrap();
-        let _ = blocked.recv_timeout(Duration::from_secs(5));
-        Box::new(())
-    })).unwrap();
+    runtime
+        .native_event(
+            noop.clone(),
+            Default::default(),
+            Box::new(move || {
+                entered.send(()).unwrap();
+                let _ = blocked.recv_timeout(Duration::from_secs(5));
+                Box::new(())
+            }),
+        )
+        .unwrap();
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     while runtime.has_capacity() {
         runtime.notify(noop.clone(), Default::default()).unwrap();

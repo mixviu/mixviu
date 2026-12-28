@@ -325,7 +325,10 @@ fn exercise(case: Case) {
     let paths = if matches!(case, Case::Newline) {
         vec!["file:///tmp/a%0Ab".to_string()]
     } else {
-        vec!["file:///tmp/a%20%23%25.txt".to_string(), "/tmp/é".to_string()]
+        vec![
+            "file:///tmp/a%20%23%25.txt".to_string(),
+            "/tmp/é".to_string(),
+        ]
     };
     if let Some(source) = &source {
         let ctx = egui::Context::default();
