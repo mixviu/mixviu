@@ -391,6 +391,8 @@ pub fn register(
 /// while grabs and focused clients can still consume them.
 pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::keyboard::input::keyboard::release_held_keys(state);
+    // After the call above, which gives no client the release of such a key.
+    state.inner.comp.bindings.forget_menu_keys();
     // A Super/Alt drag ends. The presses the shortcuts took keep their
     // counts: no client saw them, so Smithay holds none of them and the loop
     // below synthesizes no release for them, and a real release after the
