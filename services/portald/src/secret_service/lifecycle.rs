@@ -178,9 +178,8 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
         Some("deleted") => ("ItemDeleted", true),
         _ => return Ok(()),
     };
-    let mut objects = face.objects.lock().await;
     for id in ids(&body["ids"])? {
-        objects.add_item(face, conn, &id).await?;
+        face.objects.lock().await.add_item(face, conn, &id).await?;
         let p = item_path(&id);
         for collection in [LOGIN, DEFAULT] {
             conn.emit_signal(None::<&str>, collection, COLLECTION, signal, &(&p,))
@@ -188,7 +187,7 @@ async fn item_changed(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resu
                 .map_err(internal)?;
         }
         if delete {
-            objects.remove_item(conn, &id).await?;
+            face.objects.lock().await.remove_item(conn, &id).await?;
         } else if signal == "ItemChanged" {
             changed(conn, p.as_str(), ITEM, &["Label", "Attributes", "Modified"]).await?;
         }
@@ -255,17 +254,7 @@ pub(super) async fn run(unit: Option<BrokerUnit>) -> anyhow::Result<()> {
     let override_binding = unit.is_none();
     let address = crate::env::session_address()?;
     let (options, url) = connect_options(unit)?;
-    let face = Arc::new(Face {
-        bus: RwLock::default(),
-        owned: AtomicBool::new(false),
-        require_store_binding: !override_binding,
-        store_binding: AtomicBool::new(false),
-        stalled: watch::channel(false).0,
-        recovered: AtomicU64::new(0),
-        recovery: Mutex::default(),
-        prompt_order: Mutex::default(),
-        objects: Mutex::default(),
-    });
+    let face = Arc::new(Face::new(!override_binding));
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let conn = zbus::connection::Builder::address(address.as_str())

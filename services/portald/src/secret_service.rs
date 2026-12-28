@@ -186,6 +186,29 @@ fn recoverable(code: &Value) -> bool {
 }
 
 impl Face {
+    fn new(require_store_binding: bool) -> Self {
+        Self {
+            bus: RwLock::default(),
+            owned: AtomicBool::new(false),
+            require_store_binding,
+            store_binding: AtomicBool::new(false),
+            stalled: watch::channel(false).0,
+            recovered: AtomicU64::new(0),
+            recovery: Mutex::default(),
+            prompt_order: Mutex::default(),
+            objects: Mutex::default(),
+        }
+    }
+
+    fn check_store_binding(&self, props: &Value) -> Result<()> {
+        let binding = props["broker_unit_binding"].as_bool() == Some(true);
+        self.store_binding.store(binding, Ordering::Release);
+        if self.require_store_binding && !binding {
+            return Err(Error::failed("The login collection has not verified its broker unit."));
+        }
+        Ok(())
+    }
+
     async fn broker(&self, service: &str, command: &str, body: &str) -> Result<(u8, Json)> {
         let link = self
             .bus
@@ -243,11 +266,7 @@ impl Face {
         let (rc, reply) = result?;
         if rc == 0 {
             if props {
-                let binding = reply.0["broker_unit_binding"].as_bool() == Some(true);
-                self.store_binding.store(binding, Ordering::Release);
-                if self.require_store_binding && !binding {
-                    return Err(Error::failed("The login collection has not verified its broker unit."));
-                }
+                self.check_store_binding(&reply.0)?;
             }
             if probe && props {
                 self.stalled.send_if_modified(|stalled| std::mem::replace(stalled, false));
@@ -338,6 +357,18 @@ impl Face {
             .await?;
         Ok((ids(&reply.0["unlocked"])?, ids(&reply.0["locked"])?))
     }
+}
+
+#[test]
+fn production_requires_an_explicit_checked_store() {
+    let face = Face::new(true);
+    for props in [json!({}), json!({"broker_unit_binding":false})] {
+        assert!(face.check_store_binding(&props).is_err());
+        assert!(!face.store_binding.load(Ordering::Acquire));
+    }
+    assert!(face.check_store_binding(&json!({"broker_unit_binding":true})).is_ok());
+    assert!(face.store_binding.load(Ordering::Acquire));
+    assert!(Face::new(false).check_store_binding(&json!({})).is_ok());
 }
 
 async fn rpc(

@@ -590,7 +590,7 @@ impl Prompt {
         };
         if let Some(pending) = pending {
             Objects::complete(conn, &self.id, pending, true, Vec::new()).await?;
-            self.face.store_direct(who, "secret.prompt.cancel", json!({"prompt":self.id}), true).await?;
+            self.face.store_direct(who, "secret.prompt.cancel", json!({"prompt":self.id}), false).await?;
             return Ok(());
         }
         let result = self.face.store(who, "secret.prompt.show", json!({"prompt":self.id})).await;
