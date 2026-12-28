@@ -73,6 +73,12 @@ $params={create:{line:$vendor}}
 equal(run_wire("send",$args,"Email/set",$params,$send).body,$send.created.line)
 equal(run_wire("send",$args,"Email/set",$params,merge($send,{created:{}})).body.error_code,"OUTCOME_UNKNOWN")
 equal(run_wire("send",$args,"Email/set",$params,merge($send,{accountId:"other"})).body.error_code,"OUTCOME_UNKNOWN")
+for $reason in ["Full",{},repeat("x",4097)]
+  $receipt=$send
+  $receipt.created.line.reason=$reason
+  $r=run_wire("send",$args,"Email/set",$params,$receipt)
+  equal(if $reason=="Full" then $r.body.reason else $r.body.error_code end,if $reason=="Full" then "Full" else "OUTCOME_UNKNOWN" end)
+end
 $rejected=merge($send,{created:{},notCreated:{line:{type:"forbiddenToSend",description:"Private server detail",hint:"Private hint"}}})
 $r=run_wire("send",$args,"Email/set",$params,$rejected)
 equal($r,{rc:10,body:{error_code:"ROUTE",message:"You can’t reach this person by chat.",hint:"Write an email"}})
