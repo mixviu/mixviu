@@ -395,7 +395,6 @@ async fn real_clients_and_interface_contract() {
         .unwrap();
     let login = dh.get_default_collection().await.unwrap();
     let mut created = collection.receive_signal("ItemCreated").await.unwrap();
-    let mut changed = collection.receive_signal("ItemChanged").await.unwrap();
     let mut deleted = collection.receive_signal("ItemDeleted").await.unwrap();
     let mut collection_changed = service.receive_signal("CollectionChanged").await.unwrap();
     let mut properties_changed = props.receive_signal("PropertiesChanged").await.unwrap();
@@ -422,6 +421,7 @@ async fn real_clients_and_interface_contract() {
     first.delete().await.unwrap();
     let deleted_path: OwnedObjectPath = received(&mut deleted).await.body().deserialize().unwrap();
     assert_eq!(deleted_path, first.item_path);
+    let mut changed = collection.receive_signal("ItemChanged").await.unwrap();
     let next = login
         .create_item(LABEL, attrs.clone(), VALUE, true, TYPE)
         .await
