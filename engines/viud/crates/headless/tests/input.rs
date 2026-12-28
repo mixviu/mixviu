@@ -729,10 +729,7 @@ fn close_places_disconnect_saves_both_windows_with_last_drawn_sizes() {
     let bus = Bus::start(app);
     let process = process::spawn(1, None, app, Some(&bus.url));
     bus.ready(SERVICE);
-    let socket = process.root.join("wayland-headless-test");
-    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    let mut a = pattern::Pattern::named(stream, app, false);
-    a.wait_callback(0);
+    let mut a = place_window(&process, app);
     a.inset_geometry();
     let live_a = move_for_close(&bus, &window_truth(&bus)[0], 120);
     let mut b = a.another_window(app);
@@ -769,11 +766,36 @@ fn inset_close_window(
     bus.ready(SERVICE);
     let socket = process.root.join("wayland-headless-test");
     let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    let mut client = pattern::Pattern::named(stream, app, false);
+    // Map at the intended logical size before adding the buffer's shadow.
+    let mut client = pattern::Pattern::sized(stream, app, (width, 140), false);
     client.wait_callback(0);
     client.geometry_width(width);
     let live = move_for_close(&bus, &window_truth(&bus)[0], x);
     (bus, process, client, live)
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_matches_the_snapshot_slot_when_content_is_smaller() {
+    let app = "close-places-slot";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let socket = process.root.join("wayland-headless-test");
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut client = pattern::Pattern::named(stream, app, false);
+    client.wait_callback(0);
+    client.inset_geometry();
+    let live = move_for_close(&bus, &window_truth(&bus)[0], 240);
+    assert_eq!(live["width"], 180.0, "{live}");
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    let geometry = &before["apps"][app][0]["float_geometry"];
+    assert_eq!(geometry, &json!({"x":240,"y":100,"w":200,"h":160}));
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
+    client.destroy_window();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_eq!(&saved["apps"][app][0]["float_geometry"], geometry);
 }
 
 #[test]
