@@ -103,7 +103,9 @@ impl FakeSsh {
             return Err(ProviderError::TrustChanged);
         }
         if self.known_hosts.is_some() {
-            return self.strict(Some(&options))?.ok_or(ProviderError::TrustChanged);
+            return self
+                .strict(Some(&options))?
+                .ok_or(ProviderError::TrustChanged);
         }
         let entry = KnownHostsRef {
             options,
@@ -275,7 +277,10 @@ impl Provider for FakeProvider {
                 };
                 check_certificate(check, pin)?;
                 if pin.is_none() && !check.trusted_without_pin() {
-                    (Some(TrustChallenge::CertificatePin(Box::new(check.clone()))), None)
+                    (
+                        Some(TrustChallenge::CertificatePin(Box::new(check.clone()))),
+                        None,
+                    )
                 } else {
                     (None, None)
                 }
@@ -290,7 +295,10 @@ impl Provider for FakeProvider {
                     session.identity.trust = Some(TrustBinding::KnownHosts(entry));
                     (None, None)
                 } else {
-                    (Some(TrustChallenge::HostKey(ssh.host_key.clone())), Some(ssh.options.clone()))
+                    (
+                        Some(TrustChallenge::HostKey(ssh.host_key.clone())),
+                        Some(ssh.options.clone()),
+                    )
                 }
             }
         };
@@ -305,7 +313,9 @@ impl Provider for FakeProvider {
                 }),
                 challenge,
             }),
-            None => session.login(credentials, step).map(ConnectOutcome::Connected),
+            None => session
+                .login(credentials, step)
+                .map(ConnectOutcome::Connected),
         }
     }
 
@@ -332,7 +342,11 @@ impl PendingConnect for FakePending {
         step: &Step<'_>,
     ) -> Result<Box<dyn Session>> {
         step.check()?;
-        let binding = match (&mut *self.peer.lock().unwrap(), self.challenge, self.ssh_options) {
+        let binding = match (
+            &mut *self.peer.lock().unwrap(),
+            self.challenge,
+            self.ssh_options,
+        ) {
             (FakePeer::Ftps(check), TrustChallenge::CertificatePin(approved), None) => {
                 check_certificate(check, Some(&approved.identity))?;
                 TrustBinding::CertificatePin(approved.identity)

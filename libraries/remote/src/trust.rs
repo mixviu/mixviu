@@ -102,11 +102,13 @@ impl FromStr for CertificateTime {
 
     fn from_str(value: &str) -> Result<Self> {
         let bytes = value.as_bytes();
-        let [_, _, _, _, b'-', _, _, b'-', _, _, b'T', _, _, b':', _, _, b':', _, _, b'Z'] =
-            bytes
-        else {
+        if bytes.len() != 20 {
             return Err(ProviderError::Protocol);
-        };
+        }
+        let separators = [bytes[4], bytes[7], bytes[10], bytes[13], bytes[16], bytes[19]];
+        if separators != *b"--T::Z" {
+            return Err(ProviderError::Protocol);
+        }
         let number = |range| {
             let digits: &str = value.get(range).ok_or(ProviderError::Protocol)?;
             if !digits.bytes().all(|digit| digit.is_ascii_digit()) {
@@ -117,7 +119,8 @@ impl FromStr for CertificateTime {
         let year = number(0..4)?;
         let month = number(5..7)?;
         let day = number(8..10)?;
-        let leap_year = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let leap_year =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
         let days = match month {
             2 if leap_year => 29,
             2 => 28,
@@ -125,8 +128,10 @@ impl FromStr for CertificateTime {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             _ => return Err(ProviderError::Protocol),
         };
-        if !(1..=days).contains(&day) || number(11..13)? > 23
-            || number(14..16)? > 59 || number(17..19)? > 59
+        if !(1..=days).contains(&day)
+            || number(11..13)? > 23
+            || number(14..16)? > 59
+            || number(17..19)? > 59
         {
             return Err(ProviderError::Protocol);
         }

@@ -68,7 +68,8 @@ pub enum ErrorCode {
     OverwriteRequired,
     OverwriteRefused,
     WorkerDied,
-    /// A pane rename, delete or mkdir may have happened. Refresh the folder.
+    /// A pane rename, delete or mkdir may have happened. Refresh the folder
+    /// and leave the next action to the caller.
     OutcomeUnknown,
     /// Wire code for publication that needs reconciliation.
     PublicationUncertain,

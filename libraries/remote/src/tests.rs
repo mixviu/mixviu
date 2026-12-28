@@ -226,7 +226,10 @@ fn stat_failures_only_prove_absence_with_not_found() {
         to_value(ErrorCode::PublicationUncertain).unwrap(),
         "PUBLICATION_UNCERTAIN"
     );
-    assert_eq!(to_value(ErrorCode::OutcomeUnknown).unwrap(), "OUTCOME_UNKNOWN");
+    assert_eq!(
+        to_value(ErrorCode::OutcomeUnknown).unwrap(),
+        "OUTCOME_UNKNOWN"
+    );
 }
 
 #[test]
@@ -262,7 +265,11 @@ fn certificate_times_require_utc_calendar_values() {
         "2026-01-01T00:60:00Z",
         "2026-01-01T00:00:60Z",
     ] {
-        assert_eq!(invalid.parse::<CertificateTime>(), Err(ProviderError::Protocol), "{invalid}");
+        assert_eq!(
+            invalid.parse::<CertificateTime>(),
+            Err(ProviderError::Protocol),
+            "{invalid}"
+        );
     }
 }
 
@@ -553,6 +560,11 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
     let mut display_only = known.clone();
     display_only.accepted_key.fingerprint_sha256 = [0; 32];
     let display_only = TrustBinding::KnownHosts(display_only);
+    let key_file = AuthSelection {
+        kind: CredentialKind::KeyFile,
+        profile_ref: Some("fixture-files".into()),
+    };
+    request.auth = &key_file;
     request.trust = Some(&display_only);
     let ConnectOutcome::Connected(session) =
         provider.connect(&request, &credentials, &step()).unwrap()
@@ -649,10 +661,7 @@ fn lost_mutation_replies_leave_effects_to_be_checked() {
     assert!(session.stat(&target, &step).is_ok());
     assert_eq!(session.delete(&target, &step), Ok(DeleteOutcome::Unknown));
     assert_eq!(session.stat(&target, &step), Err(ProviderError::NotFound));
-    assert_eq!(
-        session.mkdir(&directory, &step),
-        Ok(MkdirOutcome::Unknown)
-    );
+    assert_eq!(session.mkdir(&directory, &step), Ok(MkdirOutcome::Unknown));
     assert_eq!(
         session.stat(&directory, &step).unwrap().kind,
         Some(EntryType::Directory)
