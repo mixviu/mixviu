@@ -115,13 +115,6 @@ fn present(path: &Path) -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
-fn read_image(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    private(path, false)?
-        .take(MAX as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
 
 #[test]
 fn retirement_skips_taken_names() {
@@ -202,7 +195,14 @@ impl Disk {
     }
     pub fn read(&self) -> Result<Option<Vec<u8>>> {
         let path = self.login();
-        present(&path)?.then(|| read_image(&path)).transpose()
+        if !present(&path)? {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        private(&path, false)?
+            .take(MAX as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
     }
     pub fn key_read(&self) -> Result<Key> {
         directory(&self.key_dir)?;
@@ -245,14 +245,12 @@ impl Disk {
             return Ok(false);
         }
         directory(&self.key_dir)?;
-        if !present(&self.key())? {
-            return Ok(false);
+        match self.key().symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.uid() == uid() => Ok(true),
+            Ok(_) => Err(Error::Unsafe),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
         }
-        let meta = self.key().symlink_metadata()?;
-        if !meta.is_file() || meta.uid() != uid() {
-            return Err(Error::Unsafe);
-        }
-        Ok(true)
     }
     pub fn retire_key(&self) -> Result<()> {
         if self.key_present()? {

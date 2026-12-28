@@ -43,8 +43,10 @@ fn unsafe_key_directory_is_distinct_and_recoverable() {
     drop(s);
     mode(0o755);
     let mut s = load(dir);
+    let check = key_check(dir);
     assert_eq!(s.state(), "unsafe_permissions");
     assert_eq!(s.unlock_key(), Err(Error::Unsafe));
+    check();
     mode(0o700);
     s.unlock_key().unwrap();
     assert!(s.items().unwrap().contains_key(&id));
@@ -406,6 +408,10 @@ fn directory_sync_failure_is_fatal_after_every_rename() {
         assert_eq!(reply.1["error"], "directory_sync");
         assert!(s.store.fatal() && s.store.open.is_none());
         assert_eq!(s.store.unlock_key(), Err(Error::DirectorySync));
+        if !reset && (existing || step == 2) {
+            drop(s);
+            assert_eq!(load(tmp.path()).state(), "unlocked");
+        }
     }
 }
 

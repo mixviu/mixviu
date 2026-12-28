@@ -23,7 +23,7 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 | `props.get` | Returns state, protection (`key-file` or `passphrase`), history (`ok` or `degraded`), item_count and generation. |
 | `search` | Supply attributes. Subset equality gives locked and unlocked ID arrays. |
 | `item.info` | Supply id for attributes, locked, label, created and modified. Locked labels are empty and times zero. Callers starting with `mcp-` always receive an empty label. Times are Unix seconds. |
-| `item.get` | Supply ids for an items array of id, secret and content_type. |
+| `item.get` | Supply ids for an items array of id, secret and content_type. Repeated IDs count once. |
 | `item.create` | Supply label, attributes, secret and content_type. Optional replace matches the full attribute set. Returns id. |
 | `item.set` | Supply id and any of label, attributes and secret. |
 | `item.delete` | Supply ids. The batch is atomic and repeated IDs count once. |
@@ -33,7 +33,7 @@ All commands below have the `secret.` prefix. Bodies and replies are JSON. IDs a
 | `history` | Optional UTC since and until strings and limit (default 100, maximum 1000). An unreadable history returns empty rows with `history` set to `degraded`. |
 | `actions`, `execute` | List actions or send id and params for lock, unlock, search, delete or history. |
 
-Only `prefs` may call `secret.reset`. It archives a key-file store as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. Keep the pair together. If interrupted between renames, first use checks whether the remaining key opens an unpaired archive. On a match it finishes archiving that key before creating a fresh one. Otherwise it reuses the key. A passphrase reset moves any obsolete key aside first. Only the archived collection and its passphrase are needed to open it.
+Only `prefs` may call `secret.reset`. It moves the collection and any key aside as `login.mx.lost-<timestamp>` and `login.key.lost-<timestamp>` in their respective directories. After an interrupted reset, first use reuses a valid key left at `login.key`.
 
 Only a verified local caller registered as `portald` can supply top-level `on_behalf_of`, including after a restart. The numeric D-Bus unique name in `sender` is audit information and grants no authority. Free-form app hints are ignored. Prompts belong to the connection and delegated sender that requested them. Each such caller can have eight open, with a service limit of 128. Disconnect dismissals are published after reconnection.
 
@@ -45,14 +45,14 @@ History under `<Var>/secret/history` retains operator metadata for up to 30 days
 
 ### Archived keys
 
-`<Etc>/secret-key/login.key.lost-*` files are recovery keys. Keep them private. Before removing an obsolete key, the service checks unpaired `login.mx.lost-*` files. It skips passphrase archives after reading the header. If the key opens an archive, the service saves it with that archive's timestamp. If several copies use the same key, only the first match gets a matching name.
+**The service never deletes a key.** When you turn on a passphrase, the old key stays on disk under `<Etc>/secret-key/login.key.lost-*`. It can open only copies made before that change. It cannot open the current store.
 
-If a key or archive is unreadable, or a key-file archive has no verified match, the service keeps the key under a fresh timestamp. A different timestamp does not rule out a match. A saved key cannot open newer stores created by a protection change.
+To recover an archived key-file store, try the key with the same timestamp first, then the other saved keys. The timestamp is only a hint. A passphrase archive needs the passphrase in use when that copy was made.
 
-**Delete a saved key only when every archive and backup that might need it has been discarded or you have verified another working copy of the key.** Losing the last copy can make recovery impossible.
+To close access to old copies, delete the `login.key.lost-*` files and old backups containing those keys. Check what you still need first. Deleting the last copy of a key permanently closes access to every archive that depends on it.
 
 ### Writes
 
-Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A directory sync failure during a store write or an incomplete reset locks the store and stops the process. Check the installed files on restart. A failed cleanup of an obsolete key leaves the new protection in effect. Successful passphrase unlocks retry cleanup. Turning the passphrase off requires cleanup to succeed before installing the fresh key.
+Disk operations run on the service loop to keep writes ordered. **A hung disk stops the service.** A failed directory sync after any rename or an incomplete reset locks the store and stops the process. Check the files on restart. If moving the old key fails after a protection change, the new protection stays in effect and the next passphrase unlock retries the move. Turning the passphrase off requires the move to succeed before installing the fresh key.
 
-Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before removing the key. Disabling it commits the new key first.
+Version 1 uses little-endian lengths, sorted unique IDs and attribute keys, and one encrypted body in table order. The maximum table and sealed body sizes are 1 MiB and 16 MiB. Limits are 4096 items, 64 attributes per item and 1024 UTF-8 bytes per key or value. The per-user key file or PBKDF2-HMAC-SHA256 (600,000 iterations) wraps a random master with AES-256-GCM. HKDF-SHA256 derives the body key. The body uses AES-256-GCM with the exact prefix through the clear table as associated data. An advisory lock excludes another writer. Replacements sync the temporary file and rename within the directory, then sync the directory. Enabling a passphrase commits the collection before moving the key aside. Disabling it commits the new key first.

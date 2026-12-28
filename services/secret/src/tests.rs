@@ -29,9 +29,9 @@ pub fn kept_keys(dir: &Path) -> Vec<crypto::Key> {
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap();
-        if entry.file_type().unwrap().is_file()
-            && (name == "login.key" || name.starts_with("login.key.lost-"))
-        {
+        let lost = name.strip_prefix("login.key.lost-");
+        let saved = lost.is_some_and(|s| s.parse::<u64>().is_ok());
+        if entry.file_type().unwrap().is_file() && (name == "login.key" || saved) {
             let bytes = Zeroizing::new(fs::read(entry.path()).unwrap());
             if let Ok(key) = bytes.as_slice().try_into() {
                 found.push(Zeroizing::new(key));
@@ -177,6 +177,7 @@ async fn rotation_retires_master_and_credentials_and_preserves_all_items() {
                 s.unlock_passphrase(pass(n - 1)).await,
                 Err(Error::WrongPassphrase)
             );
+            check();
             s.unlock_passphrase(pass(n)).await.unwrap();
         } else {
             assert!(s.mode() == Mode::KeyFile);
@@ -204,6 +205,7 @@ async fn corruption_is_distinct_and_never_overwritten() {
         s.unlock_passphrase(pass(2)).await,
         Err(Error::WrongPassphrase)
     );
+    check();
     assert_eq!(s.unlock_passphrase(pass(1)).await, Err(Error::Tampered));
     check();
     assert_eq!(s.state(), "damaged");

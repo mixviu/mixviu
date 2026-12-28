@@ -12,7 +12,10 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 
-async fn clients(broker: &test_broker::Broker, name: &str) -> (Arc<SupervisedClient>, VerifiedConnection) {
+async fn clients(
+    broker: &test_broker::Broker,
+    name: &str,
+) -> (Arc<SupervisedClient>, VerifiedConnection) {
     let client = SupervisedClient::connect_options("secret", &broker.url)
         .verified_unix(broker.options())
         .bounded_incoming_rpc(32)
@@ -88,12 +91,20 @@ async fn refused_second_reset_move_replies_then_stops() {
     let (client, prefs) = clients(&broker, "prefs").await;
     let task = tokio::spawn(crate::bus_loop::serve(Service::new(s), client.clone()));
     disk::FAIL_MOVE_AT.with(|n| n.set(2));
-    let (rc, reply, _) = prefs.client()
+    let (rc, reply, _) = prefs
+        .client()
         .call_with_headers_raw("secret", "secret.reset", &Default::default(), "{}")
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(rc, 10);
     assert!(reply.contains("reset_incomplete"));
-    assert!(timeout(Duration::from_secs(4), task).await.unwrap().unwrap().is_err());
+    assert!(
+        timeout(Duration::from_secs(4), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
     check();
     let mut new = load(dir);
     create(&mut new);
