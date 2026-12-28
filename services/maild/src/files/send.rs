@@ -84,10 +84,16 @@ impl Files {
     }
 
     /// Only a definite absence makes a group copy undeliverable.
-    pub(crate) async fn missing(&self, files:&[ChatFile])->bool {
+    pub(crate) async fn missing(&self, files: &[ChatFile]) -> bool {
         for file in files {
-            if self.blobd.call("blob.stat", json!({"blob":blob_id(&file.hash)}),CALL_WAIT)
-                .await.is_ok_and(|stat|stat["present"]==false){return true}
+            if self
+                .blobd
+                .call("blob.stat", json!({"blob":blob_id(&file.hash)}), CALL_WAIT)
+                .await
+                .is_ok_and(|stat| stat["present"] == false)
+            {
+                return true;
+            }
         }
         false
     }

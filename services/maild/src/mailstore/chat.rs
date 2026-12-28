@@ -331,7 +331,9 @@ impl std::fmt::Display for Refusal {
             Self::Left => "You have left this group. Start a linked chat instead.",
             Self::Full => "Six people at most. Start a new group or a linked chat with parentId.",
             Self::DifferentRequest => "This lineId was used for a different request.",
-            Self::InvalidGroup => "Supply a group or one change. Use parentId to add and remove together.",
+            Self::InvalidGroup => {
+                "Supply a group or one change. Use parentId to add and remove together."
+            }
             Self::AmbiguousLine => "Use the chat id to retry this lineId.",
         })
     }
@@ -485,31 +487,57 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 }
 
 impl SqliteMailStore {
-    pub(crate) fn group_changed(&self,account:i32,id:&str){
-        self.push_states(account,(0,String::new()),(0,String::new()),false,ChatChanges{
-            events:vec![ChatEvent{account_id:account.to_string(),chat_id:id.into(),seq:0,what:"chat",notify:false}],
-            only_chat:true,released:false
-        });
+    pub(crate) fn group_changed(&self, account: i32, id: &str) {
+        self.push_states(
+            account,
+            (0, String::new()),
+            (0, String::new()),
+            false,
+            ChatChanges {
+                events: vec![ChatEvent {
+                    account_id: account.to_string(),
+                    chat_id: id.into(),
+                    seq: 0,
+                    what: "chat",
+                    notify: false,
+                }],
+                only_chat: true,
+                released: false,
+            },
+        );
     }
 
     /// Run once before serving. A store filed by a maild without
     /// `started_at` gets the column, and each chat without a date gets that
     /// of its first line. A store that fails is left for its own account to
     /// meet; everyone else's mail goes on.
-    pub(crate) fn upgrade_chats(&self) -> Result<Vec<(i32,String)>> {
-        let mut pending=Vec::new();
+    pub(crate) fn upgrade_chats(&self) -> Result<Vec<(i32, String)>> {
+        let mut pending = Vec::new();
         for set in self.mds.list_sets()? {
-            if let Err(err) = self.upgrade_chats_of(&set).and_then(|()|self.mds.with_set_read(&set,|db|{
-                if !has_schema(db)?{return Ok(())}
-                let mut stmt=db.prepare("SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
+            if let Err(err) = self.upgrade_chats_of(&set).and_then(|()| {
+                self.mds.with_set_read(&set, |db| {
+                    if !has_schema(db)? {
+                        return Ok(());
+                    }
+                    let mut stmt = db
+                        .prepare(
+                            "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
                     FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
-                    WHERE l.mine=1 AND l.state='waiting'").map_err(sql)?;
-                for row in stmt.query_map([],|r|Ok((r.get::<_,i32>(0)?,r.get::<_,String>(1)?))).map_err(sql)? {
-                    let pair=row.map_err(sql)?;
-                    if account_id_to_setid(pair.0)==set{pending.push(pair)}
-                }
-                Ok(())
-            })) {
+                    WHERE l.mine=1 AND l.state='waiting'",
+                        )
+                        .map_err(sql)?;
+                    for row in stmt
+                        .query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?)))
+                        .map_err(sql)?
+                    {
+                        let pair = row.map_err(sql)?;
+                        if account_id_to_setid(pair.0) == set {
+                            pending.push(pair)
+                        }
+                    }
+                    Ok(())
+                })
+            }) {
                 tracing::error!(%err, set = %set.0, "the chats of a mail store were not upgraded");
             }
         }
@@ -521,11 +549,16 @@ impl SqliteMailStore {
             if !has_schema(db)? {
                 return Ok(Some(true));
             }
-            if !has_start_date(db)? || !db.query_row(
-                "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
+            if !has_start_date(db)?
+                || !db
+                    .query_row(
+                        "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
                  ('mail_chat_links','mail_chat_line_info','mail_chat_copies')",
-                [], |r| r.get::<_,bool>(0),
-            ).map_err(sql)? {
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(sql)?
+            {
                 return Ok(None);
             }
             db.query_row(
@@ -745,17 +778,32 @@ impl SqliteMailStore {
         files: &[ChatFile],
         mine: bool,
     ) -> Result<Option<Line>> {
-        self.file_line(account,quota,chat,line_id,message,files,mine,|_,_|Ok(()))
+        self.file_line(
+            account,
+            quota,
+            chat,
+            line_id,
+            message,
+            files,
+            mine,
+            |_, _| Ok(()),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_line(
-        &self, account: AccountId, quota:u64, chat:&Chat, line_id:&str,
-        message:&EmailImport, files:&[ChatFile], mine:bool,
-        annotate:impl FnOnce(&rusqlite::Connection,i64)->mds::Result<()>,
-    )->Result<Option<Line>> {
-        let group=chat.peer_key.is_empty();
-        let kind=if group {"group"}else{"pair"};
+        &self,
+        account: AccountId,
+        quota: u64,
+        chat: &Chat,
+        line_id: &str,
+        message: &EmailImport,
+        files: &[ChatFile],
+        mine: bool,
+        annotate: impl FnOnce(&rusqlite::Connection, i64) -> mds::Result<()>,
+    ) -> Result<Option<Line>> {
+        let group = chat.peer_key.is_empty();
+        let kind = if group { "group" } else { "pair" };
         let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {

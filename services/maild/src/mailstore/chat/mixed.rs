@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) struct PeerSummary {
     pub email: String,
     pub name: Option<String>,
-    pub group:Option<Value>,
+    pub group: Option<Value>,
 }
 
 /// Most peer lookups for one page. A lookup is only repeated when a chat with a
