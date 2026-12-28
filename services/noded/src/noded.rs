@@ -60,6 +60,8 @@ mod delivery_identity;
 pub(crate) mod history_projection;
 #[path = "remote_gate.rs"]
 mod remote_gate;
+#[path = "unit_names.rs"]
+mod unit_names;
 
 type FrameRefusalLogs = HashMap<(String, &'static str), mesh::DiagnosticLog>;
 const UNADVERTISED_ORIGIN: &str = "unadvertised-origin-assertion";
@@ -552,6 +554,8 @@ impl PendingResponseTable {
 #[derive(Clone)]
 struct AppState {
     name_owners: Arc<HashMap<String, u32>>,
+    unit_names: unit_names::UnitNames,
+    peer_pidfd: Option<Arc<std::os::fd::OwnedFd>>,
     #[cfg(test)]
     assert_legacy_promotion: bool,
     task_identities: task_identity::TaskIdentities,
@@ -1299,6 +1303,7 @@ async fn serve(
         frame_policy,
     } = config;
     let name_owners = Arc::new(resolve_name_owners(network.as_ref())?);
+    let unit_names = unit_names::UnitNames::detect()?;
     tracing::info!(
         event = "frame.policy",
         posture = admission_mode_str(frame_policy),
@@ -1539,6 +1544,8 @@ async fn serve(
 
     let state = AppState {
         name_owners,
+        unit_names,
+        peer_pidfd: None,
         #[cfg(test)]
         assert_legacy_promotion: false,
         task_identities,
@@ -2889,9 +2896,14 @@ async fn unix_ws_handler(
     ConnectInfo(peer): ConnectInfo<crate::native_ingress::UnixPeer>,
     State(mut state): State<AppState>,
 ) -> axum::response::Response {
-    let Some(transport) = peer.0 else {
+    let Some(transport) = peer.transport else {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     };
+    // Unbound brokers never consult the pidfd. Release it at upgrade so
+    // long-lived connections there keep their original descriptor budget.
+    if state.unit_names.active() {
+        state.peer_pidfd = peer.pidfd;
+    }
     if let TransportIdentity::LocalUnix { uid, gid, peer_pid } = &transport {
         let principal = BrokerPrincipal {
             version: PrincipalVersion::V1,
@@ -3964,9 +3976,13 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let mut refused = false;
                 if state.admission_mode == AdmissionMode::Enforce
                     && bus_msg.command_name() == Some("noded.register")
-                    // Listed names use the stricter local-UID check below;
-                    // even an admitted mesh peer must receive reserved_name.
+                    // Fixed names use stricter local checks below, with their
+                    // own refusal even for an admitted mesh peer.
                     && !state.name_owners.contains_key(bus_msg.from_addr().unwrap_or(""))
+                    && state
+                        .unit_names
+                        .required_instance(bus_msg.from_addr().unwrap_or(""))
+                        .is_none()
                 {
                     let from = bus_msg.from_addr().unwrap_or("").to_string();
                     let (verified, epoch) = match &state.authority.load().posture {
@@ -4910,6 +4926,8 @@ pub(crate) struct RegistrationRefusal {
     uid: Option<u32>,
     pid: Option<u32>,
     transport: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 fn name_owner_refusal(
@@ -4918,11 +4936,21 @@ fn name_owner_refusal(
     peer: &bus::native_session::PeerContext,
 ) -> Option<RegistrationRefusal> {
     let owner = owners.get(name)?;
+    if let bus::native_session::PeerIdentity::UnixPeer { uid, .. } = &peer.identity
+        && (*uid == 0 || uid == owner)
+    {
+        return None;
+    }
+    Some(registration_refusal(name, peer, None))
+}
+
+fn registration_refusal(
+    name: &str,
+    peer: &bus::native_session::PeerContext,
+    reason: Option<String>,
+) -> RegistrationRefusal {
     let (uid, pid, transport) = match &peer.identity {
         bus::native_session::PeerIdentity::UnixPeer { uid, pid } => {
-            if *uid == 0 || uid == owner {
-                return None;
-            }
             (Some(*uid), Some(*pid), "unix")
         }
         _ => (
@@ -4936,12 +4964,13 @@ fn name_owner_refusal(
             },
         ),
     };
-    Some(RegistrationRefusal {
+    RegistrationRefusal {
         name: name.into(),
         uid,
         pid,
         transport: transport.into(),
-    })
+        reason,
+    }
 }
 
 fn resolve_name_owners(
@@ -6469,11 +6498,25 @@ async fn handle_noded_command(
             } else {
                 Origin::Client
             };
-            if let Some(refusal) = name_owner_refusal(&state.name_owners, &from, connection) {
+            let refusal = if state.unit_names.refuses(
+                &from,
+                connection.transport.as_ref(),
+                state.peer_pidfd.as_deref(),
+            ) {
+                Some(registration_refusal(
+                    &from,
+                    connection,
+                    Some("unit_required".into()),
+                ))
+            } else {
+                name_owner_refusal(&state.name_owners, &from, connection)
+            };
+            if let Some(refusal) = refusal {
                 // No caller payload or claimed provenance enters the audit event.
+                let reason = refusal.reason.as_deref().unwrap_or("reserved_name");
                 tracing::warn!(event = "registration.refused", name = %refusal.name,
                     uid = ?refusal.uid, pid = ?refusal.pid, transport = %refusal.transport,
-                    "reserved_name");
+                    "{reason}");
                 let audit = BusMessage::new()
                     .with_header("command", "noded.register")
                     .with_header("from", "noded")
@@ -6487,7 +6530,10 @@ async fn handle_noded_command(
                     )
                     .with_registration_refusal(&refusal),
                 );
-                let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
+                let mut reply = respond("10");
+                reply.set("error", reason);
+                reply.body = serde_json::json!({"error": reason}).to_string();
+                let _ = tx.try_send(reply.to_wire());
                 return;
             }
 
@@ -6878,6 +6924,7 @@ async fn handle_noded_command(
             // Additive diagnostics in the existing `meta` extension map.
             let (pending, responder_closed) = state.pending_responses.census().await;
             let mut meta = serde_json::Map::new();
+            meta.insert("unit_name_binding".into(), state.unit_names.active().into());
             meta.insert("pending_responses".into(), pending.into());
             meta.insert("pending_responder_closed".into(), responder_closed.into());
             // Diagnostics that depend on negotiated identity are for operators.
@@ -8848,6 +8895,8 @@ pub(crate) mod tests {
         let started = Instant::now();
         AppState {
             name_owners: Default::default(),
+            unit_names: Default::default(),
+            peer_pidfd: None,
             assert_legacy_promotion: false,
             task_identities: Default::default(),
             tls: None,
@@ -12313,6 +12362,132 @@ pub(crate) mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct RegistrationLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for RegistrationLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn unit_binding_precedes_collisions_and_preserves_both_names() {
+        use bus::native_session::{PeerContext, TransportIdentity};
+        if log_capture_subprocess("unit_binding_precedes_collisions_and_preserves_both_names") {
+            return;
+        }
+        let capture = RegistrationLogs::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut state = mesh_delivery_test_state().await;
+        let (holder, mut held) = mpsc::channel(8);
+        let mut current = None;
+        let register = |name: &str| {
+            BusMessage::new()
+                .with_header("command", "noded.register")
+                .with_header("from", name)
+                .with_body(r#"{"pid":1,"binary":"never logged"}"#)
+        };
+        // Seed a holder on an unbound broker, then test the same registry
+        // under binding, including a same-channel refresh.
+        for active in [false, true] {
+            if active {
+                state.unit_names = super::unit_names::UnitNames::from_broker(Some(
+                    "/system.slice/system-noded.slice/noded@5.service",
+                ));
+            }
+            for request in [
+                register("secret"),
+                BusMessage::new().with_header("command", "noded.info"),
+            ] {
+                super::handle_noded_command(
+                    &request,
+                    &holder,
+                    &state,
+                    &mut current,
+                    "probe-test",
+                    &state.peer_context,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
+                let reply = bus::parse(&held.recv().await.unwrap()).unwrap();
+                if request.command_name() == Some("noded.info") {
+                    let info: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                    assert_eq!(info["meta"]["unit_name_binding"], active);
+                } else if active {
+                    assert_eq!(reply.get("error"), Some("unit_required"));
+                } else {
+                    assert_eq!(reply.rc(), Some(0));
+                }
+            }
+        }
+        for transport in [
+            state.peer_context.transport.clone(),
+            Some(TransportIdentity::MeshTls {
+                member: "beta".into(),
+                tls_key: [2; 32],
+                d2_key: [3; 32],
+                epoch: 1,
+                revision: 0,
+                source: "192.0.2.2:1234".parse().unwrap(),
+            }),
+            Some(TransportIdentity::LegacyTcp {
+                source_ip: "127.0.0.1".parse().unwrap(),
+            }),
+            Some(TransportIdentity::LocalUnix {
+                uid: 0,
+                gid: 0,
+                peer_pid: std::process::id(),
+            }),
+        ] {
+            let peer = PeerContext {
+                transport,
+                ..Default::default()
+            };
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut prior = None;
+            for name in ["portald-secrets", "portald", "secret", "portald-secrets"] {
+                super::handle_noded_command(
+                    &register(name),
+                    &tx,
+                    &state,
+                    &mut prior,
+                    "probe-test",
+                    &peer,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
+                let reply = bus::parse(&rx.recv().await.unwrap()).unwrap();
+                if name == "portald" {
+                    assert_eq!(reply.rc(), Some(0));
+                } else {
+                    assert_eq!(reply.rc(), Some(10));
+                    assert_eq!(reply.get("error"), Some("unit_required"));
+                    assert_eq!(reply.body, r#"{"error":"unit_required"}"#);
+                }
+            }
+            assert_eq!(prior.as_deref(), Some("portald"));
+            let mut reg = state.registry.write().await;
+            assert!(reg["secret"].same_channel(&holder));
+            assert!(reg["portald"].same_channel(&tx));
+            assert!(!reg.contains_key("portald-secrets"));
+            reg.remove("portald");
+        }
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("unit_required"));
+        assert!(!logs.contains("never logged"));
+    }
+
     #[tokio::test]
     async fn configured_name_owners_gate_every_registration_without_mutation() {
         use bus::native_session::{PeerContext, PeerIdentity};
@@ -12402,18 +12577,7 @@ pub(crate) mod tests {
             Origin,
             task_identity::{TaskIdentities, Token},
         };
-        #[derive(Clone)]
-        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let capture = RegistrationLogs::default();
         let writer = capture.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
