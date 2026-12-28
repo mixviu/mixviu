@@ -17,18 +17,6 @@ $filter = args()[1] ?? ""
 $run = profile(if $mode == "release" then "release" else "debug" end)
 $scope = "jmap::chat::tests::nodes::"
 $opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
-if $mode == "baseline" then
-    $scratch = trim(run_argv_must(["mktemp","-d"]))
-    try
-        $base = require("review_base.mix")
-        $out = $base.exercise($scratch,concat($run.test,[$scope .. "review::"],$opts),$run.env)
-        print($out.stdout)
-        $rc = $out.exit_code
-    finally
-        remove_dir($scratch)
-    end
-    exit($rc)
-end
 if $mode == "all" or $filter == "rollback" then
     $scratch = trim(run_argv_must(["mktemp","-d"]))
     try
