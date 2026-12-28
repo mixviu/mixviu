@@ -249,8 +249,17 @@ async fn bounded<T: Send + 'static>(
                 let _ = face.close_session(&conn, &who, &path).await;
             }
             Undo::Prompt(path) => {
-                if let Some(id) = path.as_str().strip_prefix(ROOT).and_then(|s| s.strip_prefix("/prompt/")) {
-                    face.dismiss_where(&conn, |prompt, pending| prompt == id && pending.owner == who, true).await;
+                if let Some(id) = path
+                    .as_str()
+                    .strip_prefix(ROOT)
+                    .and_then(|s| s.strip_prefix("/prompt/"))
+                {
+                    face.dismiss_where(
+                        &conn,
+                        |prompt, pending| prompt == id && pending.owner == who,
+                        true,
+                    )
+                    .await;
                 }
             }
         }
@@ -294,7 +303,8 @@ impl Face {
 
     fn call_slot(self: &Arc<Self>, who: &str) -> Result<CallSlot> {
         let mut calls = self.calls.lock().unwrap();
-        if calls.stopping || calls.total >= 64 || calls.senders.get(who).copied().unwrap_or(0) >= 8 {
+        if calls.stopping || calls.total >= 64 || calls.senders.get(who).copied().unwrap_or(0) >= 8
+        {
             return Err(Error::failed("The Secret Service call limit was reached."));
         }
         calls.total += 1;
@@ -390,7 +400,10 @@ impl Face {
         let mut stalled = self.stalled.subscribe();
         let cancel = command == "secret.prompt.cancel";
         let unlock = command == "secret.unlock";
-        let write = matches!(command, "secret.item.create" | "secret.item.set" | "secret.item.delete");
+        let write = matches!(
+            command,
+            "secret.item.create" | "secret.item.set" | "secret.item.delete"
+        );
         if !probe && !cancel && *stalled.borrow_and_update() {
             return Err(Error::Stalled);
         }
@@ -400,14 +413,26 @@ impl Face {
                 "The login collection has not verified its broker unit.",
             ));
         }
-        let link = self.bus.read().await.clone().ok_or_else(Error::unavailable)?;
+        let link = self
+            .bus
+            .read()
+            .await
+            .clone()
+            .ok_or_else(Error::unavailable)?;
         let client = link.client();
         let headers = BTreeMap::new();
         let limit = if write { WRITE_TIMEOUT } else { TIMEOUT };
         let result = if unlock {
             // Retain the one reply that can carry a prompt even after the RPC
             // deadline. The store scopes prompts to this verified connection.
-            let request = rpc_within(client, "secret", command, &headers, bytes, Duration::from_secs(120));
+            let request = rpc_within(
+                client,
+                "secret",
+                command,
+                &headers,
+                bytes,
+                Duration::from_secs(120),
+            );
             tokio::pin!(request);
             match tokio::time::timeout(limit, &mut request).await {
                 Ok(result) => result,
@@ -423,9 +448,15 @@ impl Face {
                     if let Ok((0, reply)) = response
                         && let Some(id) = reply.0["prompt"].as_str().filter(|id| valid_id(id))
                     {
-                        let request: Json = serde_json::from_str(bytes).map(Json).map_err(|_| Error::invalid())?;
-                        let cancel = Zeroizing::new(json!({"prompt":id,"on_behalf_of":request.0["on_behalf_of"]}).to_string());
-                        let _ = rpc(client, "secret", "secret.prompt.cancel", &headers, &cancel).await;
+                        let request: Json = serde_json::from_str(bytes)
+                            .map(Json)
+                            .map_err(|_| Error::invalid())?;
+                        let cancel = Zeroizing::new(
+                            json!({"prompt":id,"on_behalf_of":request.0["on_behalf_of"]})
+                                .to_string(),
+                        );
+                        let _ =
+                            rpc(client, "secret", "secret.prompt.cancel", &headers, &cancel).await;
                     }
                     return Err(Error::Timeout);
                 }
@@ -464,13 +495,17 @@ impl Face {
     }
 
     fn mark_stalled(&self) {
-        self.stalled.send_if_modified(|stalled| !std::mem::replace(stalled, true));
+        self.stalled
+            .send_if_modified(|stalled| !std::mem::replace(stalled, true));
     }
 
     async fn recover(&self, who: &str, sequence: u64) -> Result<()> {
         // One recovery owns unlock and its optional cancellation. Other
         // callers re-use that result without holding the object registry.
         let mut recovery = self.recovery.lock().await;
+        if *self.stopping.borrow() {
+            return Err(Error::unavailable());
+        }
         if let Some((failed, error)) = recovery.as_ref()
             && failed.elapsed() < Duration::from_secs(3)
         {
@@ -525,8 +560,14 @@ impl Face {
         }
         let name = zbus::names::BusName::try_from(who).map_err(|_| Error::invalid())?;
         let uid = tokio::time::timeout(TIMEOUT, async {
-            zbus::fdo::DBusProxy::new(conn).await?.get_connection_unix_user(name).await
-        }).await.map_err(|_| Error::Timeout)?.map_err(|_| Error::unavailable())?;
+            zbus::fdo::DBusProxy::new(conn)
+                .await?
+                .get_connection_unix_user(name)
+                .await
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::unavailable())?;
         // SAFETY: geteuid takes no arguments.
         if uid != unsafe { libc::geteuid() } {
             return Err(Error::Dbus(zbus::fdo::Error::AccessDenied(

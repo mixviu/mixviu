@@ -149,14 +149,22 @@ async fn refresh(
             if revision != objects.item_revision {
                 return Err(Error::unavailable());
             }
-            objects.reconcile(face, conn, &previous, unlocked.into_iter().chain(locked).collect(), face.owned.load(Ordering::Acquire)).await?;
+            objects
+                .reconcile(
+                    face,
+                    conn,
+                    &previous,
+                    unlocked.into_iter().chain(locked).collect(),
+                    face.owned.load(Ordering::Acquire),
+                )
+                .await?;
         }
         if face.owned.load(Ordering::Acquire) {
             collection_changed(conn).await?;
-            if invalidate || status
-                .snapshot
-                .as_ref()
-                .is_none_or(|(old, last)| old != state || last.checked_add(1) != Some(generation))
+            if invalidate
+                || status.snapshot.as_ref().is_none_or(|(old, last)| {
+                    old != state || last.checked_add(1) != Some(generation)
+                })
             {
                 let paths: Paths = face
                     .objects
@@ -227,13 +235,22 @@ async fn prompt_done(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resul
         .filter(|id| valid_id(id))
         .ok_or_else(Error::unavailable)?;
     let dismissed = body["dismissed"].as_bool().ok_or_else(Error::unavailable)?;
-    let done = Done { dismissed, unlocked: if dismissed { Vec::new() } else { ids(&body["unlocked"])? } };
+    let done = Done {
+        dismissed,
+        unlocked: if dismissed {
+            Vec::new()
+        } else {
+            ids(&body["unlocked"])?
+        },
+    };
     let mut objects = face.objects.lock().await;
     if let Some(pending) = objects.prompts.remove(id) {
         let face_for_task = face.clone();
         let conn = conn.clone();
         let id = id.to_owned();
-        face.finish_in_background(async move { face_for_task.settle_done(&conn, &id, pending, done).await });
+        face.finish_in_background(async move {
+            face_for_task.settle_done(&conn, &id, pending, done).await
+        });
     } else if let Some(early) = &mut objects.early
         && early.len() < 128
     {
@@ -242,12 +259,19 @@ async fn prompt_done(face: &Arc<Face>, conn: &Connection, body: &Value) -> Resul
     Ok(())
 }
 
-async fn dismiss(face: &Arc<Face>, conn: &Connection, predicate: impl Fn(&str, &objects::Pending) -> bool, cancel: bool) {
+async fn dismiss(
+    face: &Arc<Face>,
+    conn: &Connection,
+    predicate: impl Fn(&str, &objects::Pending) -> bool,
+    cancel: bool,
+) {
     for (id, pending) in face.take_prompts(predicate).await {
         let face_for_task = face.clone();
         let conn = conn.clone();
         face.finish_in_background(async move {
-            let _ = face_for_task.finish_prompt(&conn, &id, pending, true, Vec::new(), cancel).await;
+            let _ = face_for_task
+                .finish_prompt(&conn, &id, pending, true, Vec::new(), cancel)
+                .await;
         });
     }
 }
@@ -276,7 +300,9 @@ async fn take_name(face: &Arc<Face>, conn: &Connection, status: &mut Status) -> 
                 });
                 let notifying = face.clone();
                 face.finish_in_background(async move {
-                    let _ = notifying.broker("notify", "notify.send", &note.to_string()).await;
+                    let _ = notifying
+                        .broker("notify", "notify.send", &note.to_string())
+                        .await;
                 });
             }
         }
@@ -356,13 +382,36 @@ pub(super) async fn serve(
             let connected = link.is_some();
             checks.spawn(async move {
                 if !connected {
-                    return Ok(Check::Connected(connect(&options, &url, override_binding).await?));
+                    return Ok(Check::Connected(
+                        connect(&options, &url, override_binding).await?,
+                    ));
                 }
-                let result = refresh(&face, &conn, &who, &mut snapshot, check_paths, check_properties).await;
-                Ok(Check::Refreshed(snapshot, checked_epoch, check_paths, check_properties, result))
+                let result = refresh(
+                    &face,
+                    &conn,
+                    &who,
+                    &mut snapshot,
+                    check_paths,
+                    check_properties,
+                )
+                .await;
+                Ok(Check::Refreshed(
+                    snapshot,
+                    checked_epoch,
+                    check_paths,
+                    check_properties,
+                    result,
+                ))
             });
         }
-        let deadline = face.objects.lock().await.prompts.values().map(|p| p.deadline).min();
+        let deadline = face
+            .objects
+            .lock()
+            .await
+            .prompts
+            .values()
+            .map(|p| p.deadline)
+            .min();
         tokio::select! {
             _ = term.recv() => break Ok(()),
             _ = interrupt.recv() => break Ok(()),

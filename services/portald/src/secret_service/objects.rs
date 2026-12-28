@@ -211,7 +211,6 @@ impl Objects {
         );
         Ok(p)
     }
-
 }
 
 pub(super) async fn item_signal(conn: &Connection, signal: &str, id: &str) -> Result<()> {
@@ -225,7 +224,13 @@ pub(super) async fn item_signal(conn: &Connection, signal: &str, id: &str) -> Re
 }
 
 impl Face {
-    pub async fn settle_done(self: &Arc<Self>, conn: &Connection, id: &str, pending: Pending, done: Done) {
+    pub async fn settle_done(
+        self: &Arc<Self>,
+        conn: &Connection,
+        id: &str,
+        pending: Pending,
+        done: Done,
+    ) {
         let mut paths = Vec::new();
         let mut dismissed = done.dismissed;
         if !dismissed {
@@ -239,15 +244,26 @@ impl Face {
                 paths.push(item_path(&item));
             }
         }
-        let _ = self.finish_prompt(conn, id, pending, dismissed, paths, false).await;
+        let _ = self
+            .finish_prompt(conn, id, pending, dismissed, paths, false)
+            .await;
     }
 
-    pub async fn close_session(&self, conn: &Connection, who: &str, path: &OwnedObjectPath) -> Result<()> {
+    pub async fn close_session(
+        &self,
+        conn: &Connection,
+        who: &str,
+        path: &OwnedObjectPath,
+    ) -> Result<()> {
         let mut objects = self.objects.lock().await;
         objects.cipher(who, path)?;
         #[cfg(test)]
         self.checkpoint("session closing").await;
-        match conn.object_server().remove::<interfaces::SessionObject, _>(path).await {
+        match conn
+            .object_server()
+            .remove::<interfaces::SessionObject, _>(path)
+            .await
+        {
             Ok(_) | Err(zbus::Error::InterfaceNotFound) => {}
             Err(error) => return Err(internal(error)),
         }
@@ -273,29 +289,58 @@ impl Face {
             let failed = self.checkpoint("prompt emitting").await;
             #[cfg(not(test))]
             let failed = false;
-            if !failed && conn.emit_signal(Some(destination.clone()), &p, PROMPT, "Completed", &body).await.is_ok() {
+            if !failed
+                && conn
+                    .emit_signal(Some(destination.clone()), &p, PROMPT, "Completed", &body)
+                    .await
+                    .is_ok()
+            {
                 break;
             }
             let alive = tokio::time::timeout(TIMEOUT, async {
-                zbus::fdo::DBusProxy::new(conn).await?.name_has_owner(destination.clone().into()).await
-            }).await;
+                zbus::fdo::DBusProxy::new(conn)
+                    .await?
+                    .name_has_owner(destination.clone().into())
+                    .await
+            })
+            .await;
             if matches!(alive, Ok(Ok(false))) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        conn.object_server().remove::<interfaces::Prompt, _>(&p).await.map_err(internal)?;
+        conn.object_server()
+            .remove::<interfaces::Prompt, _>(&p)
+            .await
+            .map_err(internal)?;
         Ok(())
     }
 
-    pub async fn finish_prompt(&self, conn: &Connection, id: &str, pending: Pending, dismissed: bool, unlocked: Paths, cancel_remote: bool) -> Result<()> {
+    pub async fn finish_prompt(
+        &self,
+        conn: &Connection,
+        id: &str,
+        pending: Pending,
+        dismissed: bool,
+        unlocked: Paths,
+        cancel_remote: bool,
+    ) -> Result<()> {
         let cancel = async {
             if cancel_remote {
-                self.store_direct(&pending.owner, "secret.prompt.cancel", json!({"prompt":id}), true).await?;
+                self.store_direct(
+                    &pending.owner,
+                    "secret.prompt.cancel",
+                    json!({"prompt":id}),
+                    true,
+                )
+                .await?;
             }
             Ok(())
         };
-        let (signal, cancelled) = tokio::join!(self.complete(conn, id, &pending.owner, dismissed, unlocked), cancel);
+        let (signal, cancelled) = tokio::join!(
+            self.complete(conn, id, &pending.owner, dismissed, unlocked),
+            cancel
+        );
         signal.and(cancelled)
     }
 
@@ -307,14 +352,22 @@ impl Face {
     ) {
         let matching = self.take_prompts(predicate).await;
         futures_util::future::join_all(matching.into_iter().map(|(id, pending)| async move {
-            let _ = self.finish_prompt(conn, &id, pending, true, Vec::new(), cancel_remote).await;
+            let _ = self
+                .finish_prompt(conn, &id, pending, true, Vec::new(), cancel_remote)
+                .await;
         }))
         .await;
     }
 
-    pub async fn take_prompts(&self, predicate: impl Fn(&str, &Pending) -> bool) -> Vec<(String, Pending)> {
+    pub async fn take_prompts(
+        &self,
+        predicate: impl Fn(&str, &Pending) -> bool,
+    ) -> Vec<(String, Pending)> {
         let mut objects = self.objects.lock().await;
-        objects.prompts.extract_if(|id, prompt| predicate(id, prompt)).collect()
+        objects
+            .prompts
+            .extract_if(|id, prompt| predicate(id, prompt))
+            .collect()
     }
 }
 
