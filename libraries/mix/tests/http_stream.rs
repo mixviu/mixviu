@@ -411,7 +411,7 @@ async fn on_open_runs_once_before_the_first_line() {
     let output = run_soon(&format!(
         r#"
         $r = http_stream("GET", "{url}", fn($line) print($line) end, nil, nil, {{on_open: fn($o)
-          print("open " .. $o.status .. " " .. $o.headers["content-type"][0])
+          print("open " .. $o.status .. " " .. $o.headers["content-type"][0]);
           tcp_close(tcp_connect("127.0.0.1", {port}))
         end}})
         print($r.stopped)
