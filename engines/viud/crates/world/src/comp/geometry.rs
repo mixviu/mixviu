@@ -709,8 +709,8 @@ pub(super) fn float_destination<'a, T>(
         .or_else(|| outputs.first_key_value())
 }
 
-/// Refresh work areas and their maximised or tiled windows. The candidates
-/// must be resolved by the caller across all worlds, not just this Space.
+/// The caller resolves constrained windows across worlds. Ordinary floats
+/// have no placement record, so check the live Space when work areas change.
 pub fn refresh_usable(
     comp: &mut CompState,
     space: &mut Space<Window>,
@@ -728,6 +728,7 @@ pub fn refresh_usable(
         })
         .collect();
     let changed = usable != comp.usable;
+    let moved = refresh_floating_titles(comp, space, &usable, changed);
     if changed {
         // Retire a split on an actual removal. A restored connector that
         // has never appeared in the work-area map may still be discovered.
@@ -751,7 +752,7 @@ pub fn refresh_usable(
     }
     let mut change = GeometryChange {
         usable: changed,
-        windows: false,
+        windows: moved,
     };
     let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
@@ -991,6 +992,79 @@ fn keep_grown_titlebar_usable(
             .unwrap_or_default();
         area.loc = keep_titlebar_usable(window, *area, usable_area(&output, bounds, reserved));
     }
+}
+
+fn refresh_floating_titles(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    usable: &BTreeMap<String, Rectangle<i32, Logical>>,
+    changed: bool,
+) -> bool {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+
+    let blocked = |id| comp.hidden_id(id) || comp.interactive.is_some_and(|grab| grab.id == id);
+    if comp.usable.is_empty() || (!changed && comp.deferred_titlebars.keys().all(|&id| blocked(id)))
+    {
+        return false;
+    }
+    let mut deferred = std::collections::HashMap::new();
+    let mut moves = Vec::new();
+    for window in space.elements() {
+        let Some(id) =
+            SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
+        else {
+            continue;
+        };
+        let Some(record) = comp.registry.get(id) else {
+            continue;
+        };
+        if !record.mapped()
+            || !record.role().managed_toplevel()
+            || comp.placement(id).constrained()
+            || fullscreen_owns(window)
+        {
+            continue;
+        }
+        let Some(area) = slot::rect(space, window) else {
+            continue;
+        };
+        let Some(output) = stable_output(space, area) else {
+            continue;
+        };
+        let name = output.name();
+        let previous = comp
+            .deferred_titlebars
+            .get(&id)
+            .or_else(|| comp.usable.get(&name));
+        let (Some(&old), Some(&new)) = (previous, usable.get(&name)) else {
+            continue;
+        };
+        if old == new {
+            continue;
+        }
+        // Preserve an intentional overhang independently on each axis.
+        let before = keep_titlebar_usable(window, area, old);
+        let mut to = keep_titlebar_usable(window, area, new);
+        if before.x != area.loc.x {
+            to.x = area.loc.x;
+        }
+        if before.y != area.loc.y {
+            to.y = area.loc.y;
+        }
+        if to != area.loc {
+            if blocked(id) {
+                deferred.insert(id, old);
+            } else {
+                moves.push((window.clone(), to));
+            }
+        }
+    }
+    comp.deferred_titlebars = deferred;
+    let moved = !moves.is_empty();
+    for (window, to) in moves {
+        space.map_element(window, to, false);
+    }
+    moved
 }
 
 fn keep_titlebar_usable(

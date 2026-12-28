@@ -353,7 +353,11 @@ fn docked_bar_leaves_minimised_floats_in_place_until_they_return() {
     let away = desk.window((500, 4), (340, 200));
     desk.pinned();
     let registry = &mut desk.lp.inner.comp.registry;
-    let id = |w| registry.id_for_handle(&SurfaceHandle::of_window(w).unwrap()).unwrap();
+    let id = |w| {
+        registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
     let (a, b) = (id(&mini), id(&away));
     registry.set_minimized(a, true).unwrap();
     registry.set_workspace(b, 2).unwrap();
