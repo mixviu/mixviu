@@ -93,6 +93,7 @@ call (`mcp-s-SESSION-…`), so no agent can write as another.
 | agentmail restarts | state is on disk; it asks agentd what became of its waits |
 | agentd restarts | the waits are on agentd's disk; agentmail compares them |
 | maild is away | the listener comes back by itself; a line keeps its ID, so it is filed once |
+| an agent writes more than maild takes (60 lines a minute) | its `send` waits up to 70 seconds, then says so |
 | the session ends | the mailbox is paused; `agentmail.start` or `agentmail.bind` gives it a new one |
 
 A line is marked read when the turn that took it is over.

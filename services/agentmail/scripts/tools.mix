@@ -22,17 +22,22 @@ fn out($m)
 end
 
 -- An answer from the service is final. No answer is worth another try: the line's
--- ID stays the same, so a line that did arrive is not filed twice.
+-- ID stays the same, so a line that did arrive is not filed twice. maild takes 60
+-- lines a minute from one address, and an agent can't wait, so this waits for it.
 fn ask($command, $args)
   $b = json_encode($args)
-  for each $try in range(1, 6)
+  $tries = 0
+  $end = monotonic() + 70
+  loop
     send agentmail $command body=$b timeout=15
     $text = if type($result) == "string" then $result else json_encode($result) end
     if $rc == 0 then return {text: $text, bad: false} end
-    if contains($text, "error_code") then return {text: $text, bad: true} end
-    sleep(1)
+    $fast = contains($text, "\"TOO_FAST\"")
+    if contains($text, "error_code") and (not $fast or monotonic() > $end) then return {text: $text, bad: true} end
+    if not $fast then $tries = $tries + 1 end
+    if $tries > 5 then return {text: "The mailbox service does not answer. Nothing was confirmed; try again later.", bad: true} end
+    sleep(if $fast then 5 else 1 end)
   end
-  return {text: "The mailbox service does not answer. Nothing was confirmed; try again later.", bad: true}
 end
 
 fn call($p)

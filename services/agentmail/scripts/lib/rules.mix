@@ -42,12 +42,10 @@ end
 
 fn _address($a) = type($a) == "string" and re_match($a, "^[^@ ]+@[^@ ]+$")
 
--- By the full address, or by the first part of it as a word.
+-- The full address, or the first part of it, as a word.
 fn names($text, $address)
-  $said = lower($text)
-  if contains($said, lower($address)) then return true end
-  $words = split(re_replace($said, "[^a-z0-9._-]+", " "), " ")
-  return contains(map($words, fn($w) = re_replace($w, "^[._-]+|[._-]+$", "")), lower(split($address, "@")[0]))
+  $words = map(split(re_replace(lower($text), "[^a-z0-9._@-]+", " "), " "), fn($w) = re_replace($w, "^[._@-]+|[._@-]+$", ""))
+  return contains($words, lower($address)) or contains($words, lower(split($address, "@")[0]))
 end
 
 fn is_person($persons, $address) = contains($persons, lower($address ?? ""))

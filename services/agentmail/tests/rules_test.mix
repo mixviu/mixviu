@@ -39,10 +39,10 @@ refuses("half a wake", merge(boxes("a@example.test", $ONE), {wakes: 1.5}))
 refuses("persons not a list", merge(boxes("a@example.test", $ONE), {persons: "ann@example.test"}))
 
 -- Names
-for each $t in ["agent2, are you there?", "Agent2: hi", "ask agent2.", "to agent2@example.test please", "(agent2)"]
+for each $t in ["agent2, are you there?", "Agent2: hi", "ask agent2.", "to agent2@example.test please", "(agent2)", "@agent2 hi", "Agent2@Example.test."]
   check("names agent2: " .. $t, $R.names($t, "agent2@example.test"))
 end
-for each $t in ["agent21 is late", "myagent2", "agent-2", "nobody", ""]
+for each $t in ["agent21 is late", "myagent2", "agent-2", "nobody", "", "notagent2@example.test", "agent2@other.test"]
   check("doesn't name agent2: " .. $t, not $R.names($t, "agent2@example.test"))
 end
 
