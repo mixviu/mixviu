@@ -712,7 +712,8 @@ fn checked_prompt(prompt: &str, launch: &Launch) -> Result<CheckedPrompt> {
     match lines.next() {
         // OpenSSH 8.7 has no full stop here.
         Some(
-            "This key is not known by any other names." | "This key is not known by any other names",
+            "This key is not known by any other names."
+            | "This key is not known by any other names",
         ) => (),
         Some("This host key is known by the following other names/addresses:") => {
             let mut names = 0;
