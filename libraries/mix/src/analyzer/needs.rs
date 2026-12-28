@@ -1526,17 +1526,12 @@ fn export(key: &ModuleKey, module: &NeedsModule, field: &str) -> Option<Landing>
 /// How a unit reaches a slot, on a shortest path.
 #[derive(Clone, Copy)]
 struct Reach {
-    first: Hop,
+    /// The first call on it, as an edge of the unit and the node it leads to.
+    /// `None` when the unit has the effect itself.
+    next: Option<(usize, usize)>,
     /// The unit whose own effect ends the path, and that effect.
     end: (usize, usize),
     steps: usize,
-}
-
-#[derive(Clone, Copy)]
-enum Hop {
-    Effect(usize),
-    /// An edge of this unit, and the node it leads to.
-    Edge(usize, usize),
 }
 
 enum Source<'a> {
@@ -1638,7 +1633,7 @@ impl<'a> Graph<'a> {
                 let effects = &self.resolved[file][unit].effects;
                 if let Some(i) = effects.iter().position(|effect| effect.slot == slot) {
                     self.reach[node][slot] = Some(Reach {
-                        first: Hop::Effect(i),
+                        next: None,
                         end: (node, i),
                         steps: 1,
                     });
@@ -1652,7 +1647,7 @@ impl<'a> Graph<'a> {
                 for &(caller, edge) in &callers[node] {
                     if self.reach[caller][slot].is_none() {
                         self.reach[caller][slot] = Some(Reach {
-                            first: Hop::Edge(edge, node),
+                            next: Some((edge, node)),
                             steps: reach.steps + 1,
                             ..reach
                         });
@@ -1680,7 +1675,7 @@ impl<'a> Graph<'a> {
         let mut steps = Vec::new();
         let mut at = node;
         while steps.len() < shown
-            && let Hop::Edge(i, to) = self.reach[at][slot]?.first
+            && let Some((i, to)) = self.reach[at][slot]?.next
         {
             let (file, unit) = self.nodes[at];
             let edge = &self.resolved[file][unit].edges[i];
