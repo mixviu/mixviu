@@ -1112,7 +1112,7 @@ fn stage_install($dir, $smoke = false)
   $head = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
   $unstamped = $commit == repeat("0", 40)
   if $unstamped and not $smoke then
-    print("::error::stage-install: target/debug/mix carries no commit (all zeros)")
+    print("::error::stage-install: target/debug/mix carries no commit (all zeros); build the engines with MIX_BUILD_STAMP=1")
     exit(1)
   end
   if $unstamped then
