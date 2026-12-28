@@ -499,7 +499,10 @@ fn the_page_keys_scroll_every_kind_of_long_dialog() {
         h.state_mut().widget.initial[kind] = value;
         h.run_steps(4);
         // The keyboard is on Save, as when a person opens the dialog.
-        assert!(h.get_by_label("Save").accesskit_node().is_focused(), "{when}");
+        assert!(
+            h.get_by_label("Save").accesskit_node().is_focused(),
+            "{when}"
+        );
         let save = h.get_by_label("Save").rect();
         let top = h.get_by_label(last).rect();
         assert!(top.top() > save.bottom(), "{when}: nothing to scroll");
