@@ -55,7 +55,8 @@ const MANAGED: &[&str] = &[
     "-oVisualHostKey=no",
     "-oNoHostAuthenticationForLocalhost=no",
     "-oCheckHostIP=no",
-    "-oLogLevel=INFO",
+    // INFO also prints the peer's user authentication banner to stderr.
+    "-oLogLevel=ERROR",
     "-oForkAfterAuthentication=no",
     "-oStdinNull=no",
     "-oTunnel=no",
@@ -482,21 +483,64 @@ fn field<'a>(text: &'a str, name: &'a str) -> Option<&'a str> {
 }
 
 pub(super) fn failure(process: &Process) -> ProviderError {
-    let text = String::from_utf8_lossy(process.diagnostics());
-    if text.contains("REVOKED HOST KEY DETECTED") || text.contains("WARNING: REVOKED HOST KEY") {
-        ProviderError::TrustRevoked
-    } else if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        ProviderError::TrustChanged
-    } else if text.contains("Host key verification failed") {
-        ProviderError::TrustInvalid
-    } else if text.contains("Permission denied")
-        || text.contains("passphrase")
-        || text.contains("signing failed")
-    {
-        ProviderError::AuthFailed
-    } else {
-        ProviderError::Disconnected
+    diagnostic_failure(process.diagnostics())
+}
+
+const HOST_KEY_BORDER: &str = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@";
+const HOST_KEY_CHANGED: &str = "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @";
+const HOST_KEY_REVOKED: &str = "@       WARNING: REVOKED HOST KEY DETECTED!               @";
+const HOST_KEY_FAILED: &str = "Host key verification failed.";
+
+fn diagnostic_failure(bytes: &[u8]) -> ProviderError {
+    let text = String::from_utf8_lossy(bytes);
+    let mut previous = ["", ""];
+    let mut warning = None;
+    for line in text.split_inclusive('\n').map_while(|line| line.strip_suffix('\n')) {
+        // Every subsequent line may belong to the peer's disconnect text.
+        if line.starts_with("Received disconnect from ") {
+            break;
+        }
+        if line == HOST_KEY_BORDER && previous[0] == HOST_KEY_BORDER {
+            warning = match previous[1] {
+                HOST_KEY_CHANGED => Some(ProviderError::TrustChanged),
+                HOST_KEY_REVOKED => Some(ProviderError::TrustRevoked),
+                _ => None,
+            };
+        } else if revoked_key_file(line) {
+            warning = Some(ProviderError::TrustRevoked);
+        } else if line == HOST_KEY_FAILED {
+            return warning.unwrap_or(ProviderError::Disconnected);
+        } else if let Some((identity, methods)) = line.split_once(": Permission denied (")
+            && identity.split_once('@').is_some_and(|(user, host)| safe_name(user) && safe_name(host))
+        {
+            // The method list is supplied by the peer. Even a malformed list
+            // ends the scan here so later lines cannot be read as diagnostics.
+            return if methods.strip_suffix(").").is_some_and(|methods| {
+                methods.bytes().all(|b| b.is_ascii_alphanumeric() || b"-@.,_".contains(&b))
+            }) {
+                ProviderError::AuthFailed
+            } else {
+                ProviderError::Disconnected
+            };
+        }
+        previous = [previous[1], line];
     }
+    ProviderError::Disconnected
+}
+
+fn revoked_key_file(line: &str) -> bool {
+    let Some((key, file)) = line
+        .strip_prefix("Host key ")
+        .and_then(|rest| rest.split_once(" revoked by file "))
+    else {
+        return false;
+    };
+    key.split_once(" SHA256:").is_some_and(|(kind, fingerprint)| {
+        safe_name(kind)
+            && fingerprint.len() == 43
+            && fingerprint.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+            && !file.is_empty()
+    })
 }
 
 struct ChallengeSocket {
@@ -868,6 +912,31 @@ fn exchange_answer(stream: &mut UnixStream, token: &str, prompt: &str) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ssh_failure_requires_whole_local_lines_before_disconnect() {
+        use super::*;
+
+        let changed = format!(
+            "{HOST_KEY_BORDER}\n{HOST_KEY_CHANGED}\n{HOST_KEY_BORDER}\n{HOST_KEY_FAILED}\n"
+        );
+        let revoked = changed.replace(HOST_KEY_CHANGED, HOST_KEY_REVOKED);
+        let denied = "user@example.org: Permission denied (publickey).\n";
+        for (text, expected) in [
+            (&changed[..], ProviderError::TrustChanged),
+            (&revoked[..], ProviderError::TrustRevoked),
+            (denied, ProviderError::AuthFailed),
+            (changed.trim_end(), ProviderError::Disconnected),
+            (HOST_KEY_CHANGED, ProviderError::Disconnected),
+            ("user@example.org: Permission denied by peer\n", ProviderError::Disconnected),
+        ] {
+            assert_eq!(diagnostic_failure(text.as_bytes()), expected);
+        }
+        for text in [&changed[..], &revoked[..], denied] {
+            let stderr = format!("Received disconnect from example.org: closed\n{text}");
+            assert_eq!(diagnostic_failure(stderr.as_bytes()), ProviderError::Disconnected);
+        }
+    }
+
     use super::*;
     use crate::{AuthSelection, SessionRole};
 
@@ -926,7 +995,7 @@ mod tests {
             "-oVisualHostKey=no",
             "-oNoHostAuthenticationForLocalhost=no",
             "-oCheckHostIP=no",
-            "-oLogLevel=INFO",
+            "-oLogLevel=ERROR",
             "-oForkAfterAuthentication=no",
             "-oStdinNull=no",
             "-oTunnel=no",
