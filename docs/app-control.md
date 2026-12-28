@@ -54,10 +54,10 @@ script and executable MIME types and their descendants, and files
 starting with ELF or `#!` bytes, even when the name identifies another
 type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
-`text/plain` default (only comments, blank lines and a byte order mark may
-stand before `[Desktop Entry]` for a file to count as a launcher), and an
-execute bit alone doesn't stop a picture or
-a PDF. Binary programs are refused in both modes, including a Windows
+`text/plain` default, and an execute bit alone doesn't stop a picture or
+a PDF. A file counts as a launcher by its name, its type or its content; by
+content only if nothing but comments, blank lines and a byte order mark
+stands before `[Desktop Entry]`. Binary programs are refused in both modes, including a Windows
 program under another name (`MZ` at the start and a NUL). An executable
 text file with a NUL in its first 64 KiB is refused as well, unless it is
 marked as UTF-16. JSON is
