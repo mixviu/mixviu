@@ -486,6 +486,8 @@ mod tests {
         );
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 320.0));
         let bars = Id::new("document");
+        // `scrollbars` makes its ids from a `usize`; an `i32` gives other ids.
+        let tracks = [bars.with(0_usize), bars.with(1_usize)];
         let (mut handle, mut button) = (Id::NULL, Id::NULL);
         let mut draw = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -511,6 +513,9 @@ mod tests {
             (ctx.memory(|memory| memory.focused()), handle, button)
         };
         draw(vec![]);
+        for track in tracks {
+            assert!(ctx.read_response(track).is_some(), "no such scroll bar");
+        }
         let (mut stops, mut reached) = (0, false);
         for _ in 0..8 {
             draw(vec![egui::Event::Key {
@@ -524,7 +529,7 @@ mod tests {
             let (focused, handle, button) = draw(vec![]);
             stops += usize::from(focused.is_some());
             reached |= focused == Some(button);
-            for pointer_only in [handle, bars.with(0), bars.with(1)] {
+            for pointer_only in [handle, tracks[0], tracks[1]] {
                 assert_ne!(focused, Some(pointer_only), "after {stops} stops");
             }
         }
