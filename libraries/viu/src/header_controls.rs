@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Labelled header rows, optional row actions and attachment chips. The Mix
 //! owner supplies visibility, values and commands; this control owns no mail.
+use crate::settings_browser::{typed_done, typed_edit, typed_left, typed_text};
 use crate::widgets::Intent;
 use egui::{Id, Ui};
 use serde_json::{Value, json};
@@ -156,7 +157,8 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     .filter(|r| r["visible"] == true)
                 {
                     let key = r["id"].as_str().unwrap();
-                    let mut text = r["value"].as_str().unwrap().to_owned();
+                    let accepted = r["value"].as_str().unwrap();
+                    let mut text = accepted.to_owned();
                     let mut field_events = Vec::new();
                     let height = if r["kind"] == "label" || r["choices"].is_array() {
                         toolkit::chrome::Chrome::of(ui.ctx())
@@ -200,6 +202,16 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     return;
                                 }
                                 let field_id = Id::unique((id, &v["identity"], key));
+                                // The owner's reply to a key press comes frames later.
+                                let typed = field_id.with(("typed", ui.ctx().viewport_id()));
+                                if r["read_only"] == true || !ui.is_enabled() {
+                                    typed_done(ui.ctx(), typed);
+                                } else {
+                                    if !ui.memory(|m| m.has_focus(field_id)) {
+                                        typed_left(ui.ctx(), typed);
+                                    }
+                                    text = typed_text(ui.ctx(), typed, accepted);
+                                }
                                 let suggestions =
                                     r["suggestions"].as_array().filter(|s| !s.is_empty());
                                 if suggestions.is_some() && ui.memory(|m| m.has_focus(field_id)) {
@@ -344,6 +356,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     });
                                 }
                                 if response.changed() {
+                                    typed_edit(ui.ctx(), typed, accepted, &text);
                                     edits.insert(key.to_owned(), json!(text));
                                 }
                                 if response.lost_focus() {
@@ -532,5 +545,107 @@ fn append_match(
         job.append(&text[range.end..], 0.0, base);
     } else {
         job.append(text, 0.0, base);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Typing faster than the owner answers must not send the caret home.
+    #[test]
+    fn typing_ahead_of_the_owner_keeps_the_caret() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let mut value = json!({
+            "enabled":true,"identity":"draft-1","focus_instance":1,
+            "fields":[{"id":"subject","label":"Subject","value":"","visible":true,"focus":true,"actions":[]}],
+            "attachments":[],"attachment_label":"Files","attach_label":"Attach","remove_label":"Remove",
+            "chooser":{"open":false,"title":"Attach","directory":"/"}
+        });
+        assert!(validate(&value));
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |value: &Value, typed: &str| {
+            clock.set(clock.get() + if typed == "wait" { 2.0 } else { 0.01 });
+            let mut events = Vec::new();
+            let input = egui::RawInput {
+                events: match typed {
+                    "" | "wait" => vec![],
+                    "Escape" => vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    typed => vec![egui::Event::Text(typed.into())],
+                },
+                time: Some(clock.get()),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                draw(ui, "headers", value, &mut events);
+            })
+            .drop_without_applying_deltas();
+            events
+                .iter()
+                .find(|event| event.action == "edit")
+                .map(|event| event.value["subject"].clone())
+        };
+        frame(&value, "");
+        assert_eq!(frame(&value, "S"), Some(json!("S")));
+        frame(&value, "");
+        assert_eq!(frame(&value, "u"), Some(json!("Su")));
+        value["fields"][0]["value"] = json!("S");
+        frame(&value, "");
+        assert_eq!(frame(&value, "b"), Some(json!("Sub")));
+        value["fields"][0]["value"] = json!("Sub");
+        frame(&value, "");
+        // The owner's own change, such as a completed address, still wins.
+        value["fields"][0]["value"] = json!("Changed");
+        frame(&value, "");
+        let next = frame(&value, "!").unwrap();
+        assert!(next.as_str().unwrap().contains('!') && next.as_str().unwrap().len() == 8);
+        // A new draft starts from its own text.
+        value["identity"] = json!("draft-2");
+        value["focus_instance"] = json!(2);
+        value["fields"][0]["value"] = json!("");
+        frame(&value, "");
+        assert_eq!(frame(&value, "N"), Some(json!("N")));
+        value["fields"][0]["value"] = json!("N");
+        frame(&value, "");
+        // Leaving the box and coming back before the owner answers loses nothing.
+        assert_eq!(frame(&value, " "), Some(json!("N ")));
+        frame(&value, "Escape");
+        value["focus_instance"] = json!(3);
+        frame(&value, "");
+        assert_eq!(frame(&value, "o"), Some(json!("N o")));
+        // An owner that refuses an edit publishes nothing new: its text comes back
+        // once the box has been left.
+        frame(&value, "wait");
+        assert_eq!(frame(&value, "p"), Some(json!("N op")));
+        frame(&value, "Escape");
+        frame(&value, "wait");
+        value["focus_instance"] = json!(4);
+        frame(&value, "");
+        assert_eq!(frame(&value, "o"), Some(json!("No")));
+        // A box that can't be typed in shows the owner's text at once.
+        value["fields"][0]["read_only"] = json!(true);
+        frame(&value, "");
+        value["fields"][0]["read_only"] = json!(false);
+        value["focus_instance"] = json!(5);
+        frame(&value, "");
+        assert_eq!(frame(&value, "x"), Some(json!("Nx")));
+        value["enabled"] = json!(false);
+        frame(&value, "");
+        value["enabled"] = json!(true);
+        value["focus_instance"] = json!(6);
+        frame(&value, "");
+        assert_eq!(frame(&value, "y"), Some(json!("Ny")));
     }
 }
