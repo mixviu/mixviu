@@ -65,6 +65,9 @@ mod s7_preflight {
                 }))
                 .unwrap();
                 let mut snapshot = visual_colours(&current.style.visuals);
+                // A resting control's fill is the well, no longer the role.
+                let role = snapshot["inactive.bg_fill"];
+                snapshot.insert("inactive.weak_bg_fill".into(), role);
                 for (key, value) in &current.colours {
                     snapshot.insert(format!("palette.{key}"), value.to_array());
                 }
@@ -162,7 +165,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     )
     .map_err(str::to_owned)?;
     let mut style = egui::Style {
-        visuals: role_visuals(&roles, &tokens, context.mode),
+        visuals: role_visuals(
+            &roles,
+            &tokens,
+            context.mode,
+            context.contrast == design::Contrast::High,
+        ),
         ..Default::default()
     };
     let spacing = &mut style.spacing;
@@ -314,7 +322,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
 }
 /// Egui colour slots are direct role reads. Viu keeps its resting control
 /// fill; toolkit intentionally keeps resting controls on the shared surface.
-fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> Visuals {
+fn role_visuals(
+    roles: &design::roles::Roles,
+    t: &ResolvedStyle,
+    mode: Mode,
+    high_contrast: bool,
+) -> Visuals {
     let get = |name| colour(roles.colour(name).expect("complete design roles"));
     let surface = get("surface");
     let rgba = egui::Rgba::from(surface);
@@ -371,6 +384,19 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
     }
     // No separators: the role keeps its colour and paints nothing.
     v.widgets.noninteractive.bg_stroke.width = 0.0;
+    v.widgets.inactive.weak_bg_fill =
+        toolkit::chrome::well(get("control"), surface, get("ink"));
+    // A control is marked by its fill; high contrast adds the outline.
+    if !high_contrast {
+        for state in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            state.bg_stroke.width = 0.0;
+        }
+    }
     v.window_corner_radius = CornerRadius::same(t.radius_lg);
     v.menu_corner_radius = CornerRadius::same(t.radius);
     v.window_shadow = egui::Shadow {

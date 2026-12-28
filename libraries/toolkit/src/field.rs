@@ -367,7 +367,7 @@ impl Widget for ValueField<'_> {
 
         let inner = Rect::from_min_max(rect.min, pos2(rect.right() - reserve, rect.bottom()));
         let painter = ui.painter_at(rect.expand(1.0));
-        painter.rect_filled(rect, field.radius, p.field);
+        painter.rect_filled(rect, field.radius, p.well());
         // Both modes take the same ids from the parent (the box's auto id and
         // one child cell), so opening the editor never renumbers the widgets
         // drawn after the field.
@@ -630,7 +630,7 @@ impl TextField<'_> {
                 egui::Frame::new()
                     .inner_margin(padding)
                     .corner_radius(tokens::CONTROL_RADIUS)
-                    .fill(chrome.palette.field),
+                    .fill(chrome.palette.well()),
             )
             .min_size(vec2(0.0, height))
             .show(ui);
