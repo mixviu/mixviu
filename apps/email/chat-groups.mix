@@ -1,4 +1,36 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$addresses=require("addresses.mix")
+fn recipients($value,$enabled,$linked=false)
+  $list=if type($value)=="string" then split($value,",") else $value end
+  $invalid="Check each address. Separate addresses with commas."
+  if type($list)!="list" or len($list)==0 then return {note:$invalid} end
+  if (len($list)>1 or $linked) and not $enabled then
+    return {note:"This account can’t start a group chat. Write an email."}
+  end
+  if len($list)>5 then return {note:"A group can have six people. Choose up to five others or write an email."} end
+  $emails=[]
+  for $item in $list
+    if type($item)!="string" or byte_length($item)>4096 then return {note:$invalid} end
+    $email=trim($item)
+    try
+      $parsed=$addresses.decode($email)
+      if len($parsed)!=1 or $parsed[0].email!=$email or byte_length($email)>255 then return {note:$invalid} end
+    catch $bad
+      return {note:$invalid}
+    end
+    push($emails,$email)
+  end
+  if len(unique(map($emails,fn($email)=lower($email))))!=len($emails) then
+    return {note:"An address appears twice. Remove the extra address."}
+  end
+  return {emails:$emails,to:if len($emails)==1 and not $linked then $emails[0] else $emails end}
+end
+fn lookup_note($code)
+  if $code=="RATE" then return "Too many chat requests. Try again shortly." end
+  if $code=="CAPABILITY_CHANGED" then return "Chat is unavailable. Reconnect or write an email." end
+  if contains(["REFUSED","ROUTE","NOT_FOUND"],$code) then return "These addresses can’t chat together. Check them or write an email." end
+  return "Couldn’t check the addresses. Try again."
+end
 fn clean($text)
   return trim(re_replace($text ?? "","[\\p{Cc}\\p{Bidi_Control}\\p{Zl}\\p{Zp}]",""))
 end

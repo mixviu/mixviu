@@ -30,7 +30,9 @@ fn chat_owner_shown()
 end
 -- The session is new or was read again: say what it allows to the open chat.
 fn chat_owner_session($account)
+  global $chat_state
   if $account==$active then
+    $chat_state.groups=$owned_chat_view.availability($wire_sessions[$account]).groups==true
     $files=$owned_chat_files.support($wire_sessions[$account])!=nil
     if $files!=$chat_state.files_enabled then chat_owner_update({kind:"files_enabled",enabled:$files}) end
   end
@@ -76,7 +78,7 @@ fn chat_owner_update($event)
         if not $event.pane_only then wire_refresh_boxes($effect.account) end
       elif $op=="refresh-session" then wire_start("email.account.connect",{id:$effect.account},nil,"connect")
       elif $op=="write-email" then
-        $compose=composer_open({account:$effect.account,to:[$effect.to],subject:$effect.topic,body:$effect.text})
+        $compose=composer_open({account:$effect.account,to:split($effect.to,","),subject:$effect.topic,body:$effect.text})
         if $compose.rc!=0 then $status=$compose.body.message end
       else
         $guard=if $effect.purpose=="read" then {comp:env("MIX_COMP_SERVICE","viud"),pid:$ctx.pid} else nil end

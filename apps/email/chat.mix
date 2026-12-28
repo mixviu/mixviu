@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$groups=require("chat-groups.mix")
 $shape=require("chat-shape.mix")
 
 fn new($files_enabled=false)
@@ -202,6 +203,7 @@ fn submit($p,$enabled,$e,$now)
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
   if trim($text)=="" and len($files)==0 then return $p end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
+  if $p.id==nil and $p.group then $target.to=$p.recipients end
   $p.pending={lineId:$e.lineId,mine:true,text:$text,files:$files,state:"waiting",target:$target,at_ms:$now}
   if $text==$p.draft then $p.draft="" end
   if $enabled then $p.files=[] end
@@ -217,7 +219,7 @@ fn plan($p,$active,$focused)
   if $p.mutation=="send" then return {op:"send",purpose:"send",args:send_args($p)} end
   if contains(["discard","discard-found"],$p.mutation) then
     if $p.mutation=="discard" and ($p.id==nil or ($p.pending.state=="unknown" and $p.pending.seq==nil and $p.to!="")) then
-      return {op:"lookup",purpose:"find-discard",args:{to:$p.to,topic:$p.topic,lineId:$p.pending.lineId}}
+      return {op:"lookup",purpose:"find-discard",args:{to:$p.recipients ?? $p.to,topic:$p.topic,lineId:$p.pending.lineId}}
     end
     return {op:"set",purpose:"discard",args:{chatId:$p.id,patch:{discard:$p.pending.lineId}}}
   end
@@ -513,20 +515,40 @@ fn form_step($s,$e,$effects)
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
-      if len($form.topic)>200 then
+      $choice=$groups.recipients($form.to,$s.groups==true)
+      if $choice.note!=nil then
+        $s.form.note=$choice.note
+      elif len($form.topic)>200 then
         $s.form.note="The topic is too long. Use up to 200 characters."
       else
         $s.serial=$s.serial+1
+        $s.form.choice=$choice
         $s.form.ticket=$s.serial
         $s.form.note=""
-        push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:trim($form.to)}})
+        push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:$choice.to}})
       end
     elif $e.kind=="answer" and $e.ticket==$form.ticket and $form.ticket!=nil then
       $s.form.ticket=nil
       $result=$e.result ?? {}
       $r=$result.body ?? {}
       if $result.rc!=0 or type($r.available)!="bool" or ($r.chatId!=nil and not $shape.id_ok($r.chatId)) then
-        $s.form.note="Couldn’t check this address. Try again."
+        $s.form.note=$groups.lookup_note($r.error_code)
+      elif type($form.choice.to)=="list" then
+        if not $r.available or not $s.groups then
+          $s.form.note=$groups.lookup_note("ROUTE")
+        else
+          $to=join($form.choice.emails,", ")
+          $topic=trim($form.topic)
+          $draft_key=json_encode([$form.account,lower($to),$topic,"group"])
+          $slot=$s.provisional[$draft_key] ?? ""
+          if $s.panes[$slot]==nil or $s.panes[$slot].id!=nil then
+            $slot=json_encode([$form.account,"new",$form.ticket])
+            $s.provisional[$draft_key]=$slot
+            $s.panes[$slot]=merge(pane($form.account,nil,$to,$topic),{group:true,recipients:$form.choice.emails})
+          end
+          $s.active=$slot
+          $s.form=nil
+        end
       elif not $r.available then
         $s.form.note="You can’t reach this person by chat."
       elif trim($form.topic)=="" and $r.chatId!=nil then

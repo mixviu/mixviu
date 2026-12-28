@@ -14,7 +14,9 @@ fn support($session)
   $server=($raw.capabilities ?? {})[$cap] ?? {}
   $member=($raw.accounts ?? {})[$session.account] ?? {}
   $account=($member.accountCapabilities ?? {})[$cap] ?? {}
-  return {read:$server.version==1 and type($account.maySend)=="bool",send:$server.version==1 and $account.maySend==true}
+  $support={read:$server.version==1 and type($account.maySend)=="bool",send:$server.version==1 and $account.maySend==true}
+  if $support.read and $account.groupMembers==6 then $support.groups=true end
+  return $support
 end
 
 fn refusal($row)
@@ -206,7 +208,7 @@ fn dispatch($entry,$session,$op,$args,$transport)
   if $op=="get" then return get_answer($r,$args.ids) end
   if $op=="set" then return set_answer($r,$args.chatId,$args.patch) end
   if $op=="query" then return query_answer($r,$params) end
-  $shape.need(contains(keys($r),"chatId") and ($r.chatId==nil or $shape.id_ok($r.chatId)))
+  $shape.need((type($args.to)=="list" and $args.lineId==nil or contains(keys($r),"chatId")) and ($r.chatId==nil or $shape.id_ok($r.chatId)))
   if $args.lineId==nil then
     $shape.need(type($r.available)=="bool" and ($r.available or $r.chatId==nil))
   end

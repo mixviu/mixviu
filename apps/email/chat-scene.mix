@@ -184,6 +184,7 @@ fn model($state)
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
+  $hint=if $state.groups then "Addresses, separated by commas" else "Address" end
   $model={
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled,drop_enabled:$enabled and $has_pane and not $has_form,
     route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
@@ -205,11 +206,11 @@ fn model($state)
       attachment_label:"Files",attach_label:"Add",remove_label:"Remove",
       chooser:{open:$state.picking!=nil,title:"Add files",confirm:"Add",directory:env("HOME") ?? "/",instance:($state.picking ?? {}).instance ?? 0}}),
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
-    address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
+    address:control("chat-address","field",$hint,$f.to ?? "",{placeholder:$hint}),
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
     start:button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!=""),
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
-    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat."
+    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat." or contains(lower($f.note ?? ""),"write an email")
   }
   for $item in ["route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
