@@ -13,7 +13,7 @@ use std::{
     fs::File,
     io::Write,
     os::fd::{AsFd, AsRawFd, FromRawFd},
-    sync::{Arc, mpsc},
+    sync::{Arc, mpsc, atomic::{AtomicBool, Ordering}},
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
@@ -59,6 +59,7 @@ struct Request {
 }
 
 pub struct Source {
+    ready: Arc<AtomicBool>,
     tx: channel::Sender<Option<Request>>,
     rx: mpsc::Receiver<Outcome>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -91,6 +92,8 @@ impl Source {
         let conn = Connection::from_backend(backend);
         let (tx, requests) = channel::channel();
         let (answers, rx) = mpsc::channel();
+        let ready = Arc::new(AtomicBool::new(false));
+        let available = ready.clone();
         let thread = std::thread::Builder::new()
             .name("viu-file-drag".into())
             .spawn(move || {
@@ -112,7 +115,8 @@ impl Source {
                     shm: None,
                     answers,
                     wake,
-                    current: None,
+                    current: HashMap::new(),
+                    ready: available,
                     exit: false,
                 };
                 if WaylandSource::new(conn, queue)
@@ -135,11 +139,15 @@ impl Source {
                     return;
                 }
                 while !worker.exit && events.dispatch(None, &mut worker).is_ok() {}
-                worker.finish(false);
+                worker.ready.store(false, Ordering::Release);
+                for seat in worker.current.keys().copied().collect::<Vec<_>>() {
+                    worker.finish(seat, false);
+                }
                 let _ = worker.conn.flush();
             })
             .ok()?;
         Some(Self {
+            ready,
             tx,
             rx,
             thread: Some(thread),
@@ -154,6 +162,9 @@ impl Source {
         paths: &[String],
         icon: impl FnOnce() -> Option<Icon>,
     ) {
+        if !self.ready.load(Ordering::Acquire) || ctx.input(|i| i.any_touches()) {
+            return;
+        }
         let Some((press, pos)) = ctx.input(|i| {
             i.pointer
                 .primary_down()
@@ -205,7 +216,7 @@ struct Seat {
 }
 
 struct Drag {
-    seat: u32,
+    plain: Option<Arc<[u8]>>,
     source: WlDataSource,
     icon: Option<WlSurface>,
     paths: Vec<String>,
@@ -224,7 +235,8 @@ struct Worker {
     shm: Option<WlShm>,
     answers: mpsc::Sender<Outcome>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    current: Option<Drag>,
+    current: HashMap<u32, Drag>,
+    ready: Arc<AtomicBool>,
     exit: bool,
 }
 
@@ -234,8 +246,8 @@ impl Worker {
         (self.wake)();
     }
 
-    fn finish(&mut self, dropped: bool) {
-        if let Some(drag) = self.current.take() {
+    fn finish(&mut self, seat: u32, dropped: bool) {
+        if let Some(drag) = self.current.remove(&seat) {
             drag.source.destroy();
             if let Some(icon) = drag.icon {
                 icon.destroy()
@@ -245,9 +257,6 @@ impl Worker {
     }
 
     fn start(&mut self, request: &Request) -> Option<()> {
-        if self.current.is_some() {
-            return None;
-        }
         let manager = self.manager.as_ref()?;
         let mut matches = self.seats.iter().filter_map(|(&id, seat)| {
             let (serial, press) = seat.press?;
@@ -258,19 +267,30 @@ impl Worker {
             .then_some((id, serial, seat, surface))
         });
         let (id, serial, seat, surface) = matches.next()?;
-        if matches.next().is_some() {
+        if matches.next().is_some() || self.current.contains_key(&id) {
             return None;
         }
         let mut uris = String::new();
+        let mut plain = Some(Vec::new());
         for path in &request.paths {
             let bytes = files::chooser::location(&serde_json::Value::String(path.clone())).ok()?;
+            if bytes.contains(&b'\r') || bytes.contains(&b'\n') || std::str::from_utf8(&bytes).is_err() {
+                plain = None;
+            } else if let Some(text) = &mut plain {
+                if !text.is_empty() {
+                    text.push(b'\n');
+                }
+                text.extend_from_slice(&bytes);
+            }
             uris.push_str(&files::chooser::file_uri(&bytes).ok()?);
             uris.push_str("\r\n");
         }
         let icon = request.icon.as_ref().and_then(|i| self.icon(i));
-        let source = manager.create_data_source(&self.qh, ());
+        let source = manager.create_data_source(&self.qh, id);
         source.offer(URI.into());
-        source.offer(TEXT.into());
+        if plain.is_some() {
+            source.offer(TEXT.into());
+        }
         source.set_actions(DndAction::Copy);
         // Only need a device to issue this request. Leave incoming offers
         // entirely to the window and clipboard handlers.
@@ -290,8 +310,8 @@ impl Worker {
             s
         });
         self.seats.get_mut(&id)?.press = None;
-        self.current = Some(Drag {
-            seat: id,
+        self.current.insert(id, Drag {
+            plain: plain.map(Arc::from),
             source,
             icon,
             paths: request.paths.clone(),
@@ -414,13 +434,18 @@ impl Dispatch<WlRegistry, ()> for Worker {
                 _ => (),
             },
             wl_registry::Event::GlobalRemove { name } => {
-                if state.current.as_ref().is_some_and(|drag| drag.seat == name) {
-                    state.finish(false)
-                }
+                state.finish(name, false);
                 state.seats.remove(&name);
             }
             _ => (),
         }
+        state.update_ready();
+    }
+}
+
+impl Worker {
+    fn update_ready(&self) {
+        self.ready.store(self.manager.is_some() && self.seats.values().any(|s| s.pointer.is_some()), Ordering::Release);
     }
 }
 
@@ -449,10 +474,9 @@ impl Dispatch<WlSeat, u32> for Worker {
                 {
                     pointer.release()
                 }
-                if state.current.as_ref().is_some_and(|drag| drag.seat == *id) {
-                    state.finish(false)
-                }
+                state.finish(*id, false);
             }
+            state.update_ready();
         }
     }
 }
@@ -501,10 +525,12 @@ impl Dispatch<WlPointer, u32> for Worker {
             } => {
                 if button == wl_pointer::ButtonState::Pressed {
                     seat.press = Some((serial, seat.pos));
+                    // The old implicit grab is gone. No timer can distinguish
+                    // a slow target from a lost finish or an ignored serial.
+                    state.finish(*id, false);
                 } else {
                     seat.press = None;
-                    if let Some(drag) = &state.current
-                        && drag.seat == *id
+                    if let Some(drag) = state.current.get(id)
                         && !drag.performed
                     {
                         // A stale serial may be silently ignored. Give any
@@ -527,40 +553,41 @@ impl Dispatch<WlCallback, WlDataSource> for Worker {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if state
-            .current
-            .as_ref()
-            .is_some_and(|drag| drag.source == *source && !drag.performed)
+        if let Some(id) = source.data::<u32>()
+            && state.current.get(id).is_some_and(|drag| drag.source == *source && !drag.performed)
         {
-            state.finish(false)
+            state.finish(*id, false)
         }
     }
 }
 
-impl Dispatch<WlDataSource, ()> for Worker {
+impl Dispatch<WlDataSource, u32> for Worker {
     fn event(
         state: &mut Self,
         source: &WlDataSource,
         event: wl_data_source::Event,
-        _: &(),
+        id: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(drag) = state.current.as_mut().filter(|drag| drag.source == *source) else {
+        let Some(drag) = state.current.get_mut(id).filter(|drag| drag.source == *source) else {
             return;
         };
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let bytes = match mime_type.as_str() {
                     URI => drag.uris.clone(),
-                    TEXT => drag.paths.join("\n").into_bytes().into(),
+                    TEXT => {
+                        let Some(text) = &drag.plain else { return };
+                        text.clone()
+                    }
                     _ => return,
                 };
                 state.send(File::from(fd), bytes);
             }
-            wl_data_source::Event::Cancelled => state.finish(false),
+            wl_data_source::Event::Cancelled => state.finish(*id, false),
             wl_data_source::Event::DndDropPerformed => drag.performed = true,
-            wl_data_source::Event::DndFinished => state.finish(true),
+            wl_data_source::Event::DndFinished => state.finish(*id, true),
             _ => (),
         }
     }

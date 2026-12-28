@@ -29,7 +29,8 @@ pub(crate) fn icon(ui: &egui::Ui, paths: &[String]) -> Option<Icon> {
     let font = FontRef::from_index(fonts::inter_face(500).1, 0)?;
     let map = font.charmap();
     let label = if let [path] = paths {
-        let name = path.rsplit('/').next()?;
+        let decoded = files::chooser::location(&serde_json::json!(path)).ok()?;
+        let name = String::from_utf8_lossy(decoded.rsplit(|b| *b == b'/').next()?);
         if name.is_empty() || name.chars().any(|c| map.map(c) == 0) {
             "1 file".to_owned()
         } else {
