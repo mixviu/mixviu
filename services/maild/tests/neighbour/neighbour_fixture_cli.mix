@@ -32,6 +32,11 @@ $cut = fn($step)
   end
 end
 $rpc = fn($op, $body, $version)
+  if $op == "grant" and $stop == "other-grant-refused" then
+    $other = $ops.mutation("grant", merge($body, {note:"mail-neighbour ws-d2 2026-12-28"}))
+    if $other.rc != 0 then raise("INJECTED", "Could not write the competing grant") end
+    return {rc:10, message:"duplicate grant"}
+  end
   $r = $ops.mutation($op, $body, $version)
   if $r.rc == 0 and $stop == "grant-timeout" and $op == "grant" then
     $other = $ops.mutation("grant", merge($body, {note:"mail-neighbour ws-d2 2026-12-28"}))

@@ -82,6 +82,7 @@ fn prepare_baseline()
       -- Faults are injected at the reply boundary. Leave the rollback intact.
       $text = replace($text, 'return broker("noded.execute", {id:"allow." .. $name, params:$params})',
         '$answer = broker("noded.execute", {id:"allow." .. $name, params:$params})
+  if $name == "grant" and args()[3] == "other-grant-refused" then raise("INJECTED", "duplicate grant") end
   if $name == "grant" and args()[3] == "grant-timeout" then
     broker("noded.execute", {id:"allow.grant", params:$params})
     raise("INJECTED", "reply timed out")
@@ -89,6 +90,14 @@ fn prepare_baseline()
   return $answer')
       $text = replace($text, '      $now = mail_nodes()', '      $checkpoint("add.report")
       $now = mail_nodes()')
+      $text = replace($text, '  return $reply
+end
+
+fn account_name', '  if args()[3] == "setting-timeout" then raise("INJECTED", "reply timed out") end
+  return $reply
+end
+
+fn account_name')
     end
     write_file($baseline .. "/" .. $name .. ".mix", $text)
   end
@@ -189,13 +198,15 @@ try
   expect(not $r.ok and contains($r.stderr, "Add transport") and contains($r.stderr, "example allow"), $r.stderr)
   expect(deep_eq(stable_parts($missing), stable_parts(snapshot($a))), "A transport-less entry did not stop all changes")
   write_file($a.env.MIX_NODE_CONFIG, $initial.file)
-  for $fault in ["other-setting", "other-grant", "grant-timeout", "error:add.report"]
+  for $fault in ["other-setting", "other-grant", "other-grant-refused", "grant-timeout", "setting-timeout", "error:add.report"]
     $old = tool($a, "add", $fault, "", $noded, "ws-d2", $baseline .. "/cli.mix")
     $state = snapshot($a)
     if $fault == "other-setting" then
       expect(not $old.ok and not contains($state.settings.fields.neighbours, "beta"), "Expected the baseline to undo the other client")
     elif $fault == "other-grant" then
       expect($old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to accept concurrent timed grants")
+    elif $fault == "other-grant-refused" then
+      expect(not $old.ok and len($state.status.runtime_allows) == 0, "Expected the baseline to revoke the competing timed grant")
     elif $fault == "grant-timeout" then
       expect(not $old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to leave its unknown grant alongside the other grant")
     else
@@ -250,14 +261,14 @@ sleep(30)
   $bad_account = tool($a, "add", "", "invalid account")
   expect(not $bad_account.ok and contains($bad_account.stderr, "Invalid --account invalid account"), $bad_account.stderr)
   expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Invalid account changed state")
-  for $failure in ["other-setting", "other-grant", "grant-timeout", "setting-timeout"]
+  for $failure in ["other-setting", "other-grant", "other-grant-refused", "grant-timeout", "setting-timeout"]
     $r = tool($a, "add", $failure)
     expect(not $r.ok, "Expected add to stop at " .. $failure)
     $now = snapshot($a)
     expect($now.file == $initial.file, "Permanent config changed at " .. $failure)
     expect(contains($now.settings.fields.neighbours, "beta") == contains(["other-setting", "setting-timeout"], $failure),
       "chat_neighbours at " .. $failure .. ": " .. $r.stderr)
-    expect(len($now.status.runtime_allows) == (if contains(["other-grant", "grant-timeout"], $failure) then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
+    expect(len($now.status.runtime_allows) == (if contains(["other-grant", "other-grant-refused", "grant-timeout"], $failure) then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
     if $failure == "grant-timeout" then expect(contains($r.stderr, "Found this run's timed allow"), $r.stderr) end
     if $failure == "setting-timeout" then expect(contains($r.stderr, "writer cannot be identified"), $r.stderr) end
     succeeds(tool($a, "remove"))
