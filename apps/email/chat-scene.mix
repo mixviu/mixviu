@@ -212,7 +212,7 @@ fn model($state)
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
   $reason=if not $has_pane or $p.available or not $p.loaded then "" else $why end
-  if $p.group and $p.loaded and not $p.available then $reason=$why end
+  if ($p.group and $p.loaded and not $p.available) or $p.gone==true then $reason=$why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end

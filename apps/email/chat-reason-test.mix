@@ -195,6 +195,17 @@ check("so does a Discard that failed",$scene.model($s).notice.initial,"Couldn’
 go({kind:"event",account:"a",chatId:"c",what:"chat",seq:2})
 answer({chatId:"c",pages:[],meta:{list:[]}})
 check("the chat is gone",$scene.model($s).notice.initial,"This chat is no longer available.")
+$s.panes[$s.active].loaded=false
+check("also while it opens",[$scene.model($s).notice.initial,$scene.model($s).show_blocked],["This chat is no longer available.",false])
+$s.panes[$s.active].note="Couldn’t load the chat."
+check("or could not",$scene.model($s).notice.initial,"This chat is no longer available.")
+-- A chat that can’t be reached says why, when the details know it.
+$s=$chat.new(false)
+go({kind:"open",account:"a",chatId:"c"})
+answer({list:[merge(row(120,false),{stuck:{lineId:"line-6",seq:6,state:"waiting",reason:why("away")}})]})
+answer({chatId:"c",lines:$tail,lastSeq:120,more:true})
+$s.panes[$s.active].lines=[]
+check("away, and not to be reached",$scene.model($s).notice.initial,"beta is away. Try again later or write an email.")
 $s=$refused
 event(line(5,"waiting",why("notAllowed")))
 check("an old line is still refused",$scene.model($s).notice.initial,$sentence)
