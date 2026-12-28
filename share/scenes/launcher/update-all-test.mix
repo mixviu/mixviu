@@ -105,7 +105,7 @@ check(model().status=="Updated 2 apps","the result is back once the catalogue is
 $catalogue[0].status="error: offline"
 $state.check_due=0
 check_updates()
-check($state.check_due<monotonic()+700,"a failed check retries within ten minutes")
+check($state.check_due<monotonic()+700 and $state.check_due>monotonic()+500,"a failed check retries in ten minutes, not at once")
 check(model().status=="Updated 2 apps","a failed check does not hide the last result")
 $state.result=""
 check(model().status=="Could not check 1 of 2 apps for updates","a check that missed an app says so")
@@ -129,6 +129,9 @@ check_updates()
 check(model().status=="Could not check for updates","an answer that every app failed is an answer too")
 for $i=0 to len($catalogue)-1 $catalogue[$i].status=$was[$i] end
 $apps=$registry
+$state.unchecked=["photocraft","vectorcraft"]
+check(releases_op("update","photocraft").ok and deep_eq($state.unchecked,["vectorcraft"]),"an app that was just updated is not a missed one")
+$state.result=""
 $state.unchecked=["photocraft"]
 check(model().status=="Could not check 1 of 2 apps for updates","one missed app is counted")
 $registry=filter($registry,fn($e)=$e.id!="ai.storyteller.photocraft")
