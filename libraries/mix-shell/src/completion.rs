@@ -188,6 +188,7 @@ impl Completer for MixHelper {
                 "address",
                 "emit",
                 "source",
+                "provide",
                 "sh",
                 "true",
                 "false",

@@ -12,7 +12,7 @@ access, strict-data keys, `send` kwargs, `parse … with` delimiters) — see
 
 ## The full set
 
-The lexer reserves **49 words** across **48 token kinds** (`fn` and
+The lexer reserves **50 words** across **49 token kinds** (`fn` and
 `function` share one token):
 
 | Group | Lexemes |
@@ -25,6 +25,7 @@ The lexer reserves **49 words** across **48 token kinds** (`fn` and
 | Bus messaging | `send` `address` `emit` `on` |
 | Output | `print` `eprint` |
 | Shell & loading | `export` `alias` `source` `include` `sh` |
+| Testing | `provide` |
 | Operators & literals | `and` `or` `not` `eq` `ne` `true` `false` `nil` |
 
 `mix keywords` prints the complete set and `mix what NAME` resolves every
@@ -62,8 +63,8 @@ parse $s with $a to $b                          -- literal delimiter word
 
 Most keywords are covered in [syntax](syntax.md),
 [control flow](control-flow.md), [functions](functions.md),
-[operators](operators.md), [errors](errors.md), [Bus messaging](bus.md) and
-[data](data.md) (strict-data keys).
+[operators](operators.md), [errors](errors.md), [provide](provide.md),
+[Bus messaging](bus.md) and [data](data.md) (strict-data keys).
 
 ## See also
 

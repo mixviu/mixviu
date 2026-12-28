@@ -385,6 +385,13 @@ pub enum StmtKind {
     Include {
         path: Expr,
     },
+    /// Test fakes: `provide {read_file: fn($path) = "x"} … end` runs the
+    /// body in the current scope with the named builtins swapped. See
+    /// `crate::provide`.
+    Provide {
+        fakes: Expr,
+        body: Vec<Stmt>,
+    },
     /// Sh statement: `sh "command"` — run via /bin/sh, inherit stdio
     Sh {
         command: Expr,
@@ -438,6 +445,7 @@ impl StmtKind {
             StmtKind::Source { .. } => Some("source"),
             StmtKind::Include { .. } => Some("include"),
             StmtKind::Global(_) => Some("global"),
+            StmtKind::Provide { .. } => Some("provide"),
             StmtKind::Sh { .. } => Some("sh"),
             _ => None,
         };
@@ -486,6 +494,7 @@ impl StmtKind {
             StmtKind::Source { .. } => "Source",
             StmtKind::Include { .. } => "Include",
             StmtKind::Global(_) => "Global",
+            StmtKind::Provide { .. } => "Provide",
             StmtKind::Sh { .. } => "Sh",
             StmtKind::PipeToExternal { .. } => "PipeToExternal",
             StmtKind::Chain { .. } => "Chain",

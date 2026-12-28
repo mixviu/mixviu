@@ -82,6 +82,7 @@ pub enum Token {
     Source,
     Include,
     Global,
+    Provide,
     Sh,
     Label,
 

@@ -51,7 +51,7 @@ pub enum InputKind {
 pub const MIX_KEYWORDS: &[&str] = &[
     "if", "for", "while", "loop", "function", "fn", "return", "select", "print", "eprint", "die",
     "try", "parse", "export", "alias", "break", "continue", "send", "address", "emit", "source",
-    "sh", "label",
+    "sh", "label", "provide",
 ];
 
 /// Shell builtins handled by the REPL.

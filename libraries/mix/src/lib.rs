@@ -26,6 +26,7 @@ pub mod manual;
 mod native_events;
 mod numeric;
 pub mod parser;
+pub mod provide;
 mod rows;
 pub mod scope;
 pub mod script_help;
