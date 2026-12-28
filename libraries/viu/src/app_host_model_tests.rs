@@ -136,12 +136,7 @@ fn markdown_link_uses_apps_open_and_shows_a_refusal() {
     frame(vec![], false, &[unanswered]).drop_without_applying_deltas();
     let held_reply = next_open(unanswered).reply;
     wait(
-        &mut || {
-            check_notice(
-                frame(vec![], false, &[]),
-                "The app service did not answer.",
-            )
-        },
+        &mut || check_notice(frame(vec![], false, &[]), "The app service did not answer."),
         "missing reply did not reach the window",
     );
     drop(held_reply);
