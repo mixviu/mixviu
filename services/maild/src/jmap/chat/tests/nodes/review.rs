@@ -218,10 +218,19 @@ async fn bounded_people_and_binding() -> Result<()> {
     )?;
     let repeated = remote.call("maild.beta", LINE, send).await?;
     assert_eq!(repeated["to"][0]["state"], "filed");
-    let next = remote
-        .call("maild.beta", LINE, packet(&from, addr, &to))
-        .await?;
-    assert_eq!(next["to"][0]["reason"], "rate");
+    // Any other line gets one answer, whoever it is for.
+    let removed = key(&b, "d@beta.example.com")?;
+    let unknown = full_key(&Uuid::new_v4().to_string(), B);
+    db.execute("DELETE FROM accounts WHERE email='d@beta.example.com'", [])?;
+    for target in [&to, &removed, &unknown] {
+        let next = remote
+            .call("maild.beta", LINE, packet(&from, addr, target))
+            .await?;
+        assert_eq!(
+            next["to"][0],
+            json!({"key":target,"state":"later","reason":"rate"})
+        );
+    }
     assert_eq!(count()?, 5000);
     Ok(())
 }
