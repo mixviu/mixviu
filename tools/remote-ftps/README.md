@@ -32,3 +32,10 @@ The optional real-daemon reconnect check uses ProFTPD with `mod_tls`. On
 Ubuntu 24.04 the packages are `proftpd-core` and `proftpd-mod-crypto`. Run
 the check with a foreground instance, private config and high loopback port.
 The CI stage reports a skip if the binary or TLS module is missing.
+
+The provider interop test uses `REMOTE_FTPS_PROFTPD` for the absolute path to
+ProFTPD and runs with a private foreground server and default TLS session reuse.
+Run `cargo test -p remote-ftps-fixture --test proftpd -- --nocapture` to see
+the result or the skip when the variable is unset.
+
+Up to eight system hostname lookups can outlive their callers because the OS resolver cannot be interrupted.

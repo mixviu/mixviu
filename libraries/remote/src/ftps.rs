@@ -492,7 +492,13 @@ impl Control {
                 return Err(ProviderError::Protocol);
             }
         }
-        found.ok_or(ProviderError::NotFound)
+        // Plain LIST can omit dot names. A complete MLSD can still establish
+        // absence, and a positive LIST entry is usable even for a dot name.
+        found.ok_or(if !dir.machine && name.starts_with(b".") {
+            ProviderError::RemoteRefused
+        } else {
+            ProviderError::NotFound
+        })
     }
 
     fn file_metadata(&mut self, path: &BytePath, step: &Step<'_>) -> Result<Metadata> {
@@ -589,11 +595,9 @@ impl Directory {
             return Ok(None);
         };
         while let Some(line) = input.line(MAX_LINE, step)? {
-            if !self.machine {
-                self.bytes += line.len();
-                if self.bytes > LIST_LIMIT {
-                    return Err(ProviderError::Unsupported);
-                }
+            self.bytes += line.len();
+            if self.bytes > LIST_LIMIT {
+                return Err(ProviderError::Unsupported);
             }
             let line = line.strip_suffix(b"\r\n").ok_or(ProviderError::Protocol)?;
             let value = if self.machine {
@@ -660,6 +664,7 @@ impl Session for FtpsSession {
                 session: self.control.clone(),
                 active: Some((control, dir)),
                 pending: None,
+                finished: false,
             })),
             Err(error) => {
                 if control.healthy {
@@ -894,12 +899,17 @@ struct FtpsListing {
     session: SharedControl,
     active: Option<(Box<Control>, Directory)>,
     pending: Option<ListingEntry>,
+    finished: bool,
 }
 
 impl Listing for FtpsListing {
     fn next_page(&mut self, budget: PageBudget, step: &Step<'_>) -> Result<ListingPage> {
         let Some((mut control, mut dir)) = self.active.take() else {
-            return ListingPage::new(Vec::new(), false);
+            return if self.finished {
+                ListingPage::new(Vec::new(), false)
+            } else {
+                Err(ProviderError::Disconnected)
+            };
         };
         let mut entries = Vec::new();
         let mut bytes = 0;
@@ -911,6 +921,7 @@ impl Listing for FtpsListing {
             };
             let Some(entry) = candidate else {
                 *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(control);
+                self.finished = true;
                 return ListingPage::new(entries, false);
             };
             let encoded = entry.encoded_len()?;

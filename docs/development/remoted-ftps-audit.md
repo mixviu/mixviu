@@ -8,7 +8,14 @@ The remote library now owns a bounded byte codec and a blocking, sliced socket t
 
 ProFTPD reads control commands through a Telnet line reader. The codec doubles outbound IAC there and leaves data-channel names untouched. The 64 MiB LIST fallback selects the exact directory with CWD, sends no LIST argument and fails closed on unrecognised Unix listing records or ambiguous links. A private leaf needs a valid self-signature or a supplied issuer whose key verifies the leaf signature. Cancellation closes an interrupted transfer and requires reconnect. The OS resolver runs with at most eight outstanding lookups, and callers wait in step-budgeted slices. [ProFTPD Telnet control reader](https://fossies.org/linux/proftpd/src/netio.c).
 
-## Real ProFTPD runs pending before merge
+## Client interop with ProFTPD
+
+PR 4a needs the opt-in client test in `tools/remote-ftps/tests/proftpd.rs` run
+against ProFTPD with its default data session reuse requirement. The coordinator
+provides the absolute binary path in `REMOTE_FTPS_PROFTPD`. With the variable
+unset, the test prints a skip and passes.
+
+## Queue PR ProFTPD runs
 
 Use the private foreground loopback ProFTPD setup from fixture PR #1302 with `mod_tls`, a generated leaf and synthetic account. Run the candidate provider and production queue against it. Capture the attempt id, fixed result codes, mutation command counts and the directory state before and after each run. Record the ProFTPD version, TLS options and candidate head. Where commands are captured, restrict recording to the commands in the scenario and omit login traffic. Use distinct known byte contents and size and time values for the source, previous target, temporary and replacement entries. Reset the workspace between runs.
 
@@ -40,4 +47,4 @@ Persist publication intent through the queue with the recorded temporary size an
 
 For source-delete recovery, run once with the server-side delete applied and once with the name still present. Expect `done` in both cases and record whether the source stayed. Verify no second delete request. Also check that an opaque 550 with no successful parent enumeration cannot establish absence or authorise a mutation.
 
-These runs have not been executed. The builders lack ProFTPD. The publication and settlement runs also need the queue integration.
+The queue PR owns these publication and settlement proofs because they require durable queue state and recovery. They can run once that integration is available.

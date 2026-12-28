@@ -3,8 +3,9 @@
 //! and data directory, owns the process, and removes its workspace.
 
 use rustls::{
-    HandshakeKind, ServerConfig, ServerConnection, StreamOwned,
+    HandshakeKind, ServerConfig, ServerConnection, StreamOwned, SupportedProtocolVersion,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    sign::{CertifiedKey, SingleCertAndKey},
 };
 use std::{
     env, fs,
@@ -47,6 +48,10 @@ struct Faults {
     stall_handshake: bool,
     echo_pass: bool,
     opaque_stat: bool,
+    hide_list_dot: bool,
+    inject_auth_reply: bool,
+    hold_upload_open: bool,
+    stall_data_handshake: bool,
 }
 
 struct Fixture {
@@ -179,6 +184,8 @@ struct Transfer {
     cancel: Arc<AtomicBool>,
     task: JoinHandle<io::Result<()>>,
     upload: bool,
+    upload_ready: Arc<AtomicBool>,
+    completion_sent: bool,
 }
 
 impl Transfer {
@@ -246,8 +253,14 @@ fn data_transfer(
     command: DataCommand,
     protected: bool,
     cancel: &AtomicBool,
+    upload_ready: &AtomicBool,
 ) -> io::Result<()> {
     let tcp = data_socket(listener, cancel)?;
+    if fixture.faults.stall_data_handshake {
+        fixture.mark("DATA HANDSHAKE STALLED")?;
+        wait_for_transfer_stop(cancel);
+        return Err(invalid("data handshake intentionally stalled"));
+    }
     let mut wire = if protected && !fixture.faults.clear_data {
         Wire::secure(tcp, fixture.data_tls.clone())?
     } else {
@@ -271,6 +284,9 @@ fn data_transfer(
                 let entry = entry?;
                 let name = entry.file_name();
                 let name = name.as_bytes();
+                if !machine && fixture.faults.hide_list_dot && name.starts_with(b".") {
+                    continue;
+                }
                 if !name.iter().any(|&b| matches!(b, b'\r' | b'\n')) {
                     output.extend_from_slice(&listing(
                         &entry.path(),
@@ -303,6 +319,11 @@ fn data_transfer(
             output.seek(SeekFrom::Start(offset))?;
             let bytes = copy_data(&mut wire, &mut output, &fixture.faults, cancel)?;
             output.set_len(offset + bytes)?;
+            if fixture.faults.hold_upload_open {
+                upload_ready.store(true, Ordering::Release);
+                wait_for_transfer_stop(cancel);
+                return Ok(());
+            }
         }
     }
     if !(download && fixture.faults.no_notify)
@@ -311,6 +332,13 @@ fn data_transfer(
         tls.conn.send_close_notify();
     }
     wire.flush()
+}
+
+fn wait_for_transfer_stop(cancel: &AtomicBool) {
+    let deadline = Instant::now() + IO_LIMIT;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        thread::sleep(POLL);
+    }
 }
 
 struct Session {
@@ -363,7 +391,13 @@ impl Session {
             return self.reply("503 TLS is already active");
         };
         let tcp = tcp.try_clone()?;
-        self.reply("234 Begin TLS negotiation")?;
+        if self.fixture.faults.inject_auth_reply {
+            self.control
+                .get_mut()
+                .write_all(b"234 Begin TLS negotiation\r\n200 Injected plaintext reply\r\n")?;
+        } else {
+            self.reply("234 Begin TLS negotiation")?;
+        }
         self.fixture.mark("AUTH ACCEPTED")?;
         if self.fixture.faults.stall_handshake {
             thread::sleep(IO_LIMIT);
@@ -434,14 +468,26 @@ impl Session {
         let protected = self.protected;
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
+        let upload_ready = Arc::new(AtomicBool::new(false));
+        let task_ready = upload_ready.clone();
         let upload = matches!(command, DataCommand::Write { .. });
         let task = thread::spawn(move || {
-            data_transfer(&fixture, listener, &path, command, protected, &task_cancel)
+            data_transfer(
+                &fixture,
+                listener,
+                &path,
+                command,
+                protected,
+                &task_cancel,
+                &task_ready,
+            )
         });
         self.transfer = Some(Transfer {
             cancel,
             task,
             upload,
+            upload_ready,
+            completion_sent: false,
         });
         Ok(())
     }
@@ -685,6 +731,13 @@ impl Session {
         self.reply("220 Explicit FTPS fixture")?;
         let deadline = Instant::now() + SESSION_LIMIT;
         while Instant::now() < deadline {
+            if let Some(transfer) = &mut self.transfer
+                && transfer.upload_ready.swap(false, Ordering::AcqRel)
+            {
+                transfer.completion_sent = true;
+                self.reply("226 Transfer complete")?;
+                self.fixture.mark("226 WHILE DATA OPEN")?;
+            }
             if self
                 .transfer
                 .as_ref()
@@ -701,7 +754,9 @@ impl Session {
                     }
                     _ => "426 Transfer interrupted",
                 };
-                self.reply(status)?;
+                if !transfer.completion_sent {
+                    self.reply(status)?;
+                }
             }
             let remaining = 4097 - self.pending.len();
             match self
@@ -710,7 +765,10 @@ impl Session {
                 .take(remaining as u64)
                 .read_until(b'\n', &mut self.pending)
             {
-                Ok(0) => break,
+                Ok(0) => {
+                    self.fixture.mark("CONTROL EOF")?;
+                    break;
+                }
                 Ok(_) if self.pending.ends_with(b"\r\n") && self.pending.len() <= 4096 => {
                     let bytes = std::mem::take(&mut self.pending);
                     if !self.command(&bytes[..bytes.len() - 2])? {
@@ -718,6 +776,15 @@ impl Session {
                     }
                 }
                 Err(error) if retryable(&error) && self.pending.len() <= 4096 => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    self.fixture.mark("CONTROL EOF")?;
+                    break;
+                }
                 Err(error) => return Err(error),
                 Ok(_) => return Err(invalid("invalid FTP command line")),
             }
@@ -734,9 +801,15 @@ impl Drop for Session {
     }
 }
 
-fn tls_config(work: &Path, certificate: &str) -> io::Result<Arc<ServerConfig>> {
+fn tls_config(
+    work: &Path,
+    certificate: &str,
+    version: Option<&'static SupportedProtocolVersion>,
+    wrong_key: bool,
+) -> io::Result<Arc<ServerConfig>> {
     let leaf = CertificateDer::from(fs::read(work.join(format!("certs/{certificate}.der")))?);
-    let key = PrivatePkcs8KeyDer::from(fs::read(work.join(format!("certs/{certificate}.key")))?);
+    let key_file = if wrong_key { "changed" } else { certificate };
+    let key = PrivatePkcs8KeyDer::from(fs::read(work.join(format!("certs/{key_file}.key")))?);
     let mut chain = vec![leaf];
     if let Ok(issuer) = fs::read(work.join("certs/ca.der")) {
         chain.push(CertificateDer::from(issuer));
@@ -746,13 +819,28 @@ fn tls_config(work: &Path, certificate: &str) -> io::Result<Arc<ServerConfig>> {
         reason = "Use the workspace's ring provider for the fixture"
     )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(chain, key.into())
-        .map(Arc::new)
-        .map_err(io::Error::other)
+    let builder = ServerConfig::builder_with_provider(provider.clone());
+    let builder = match version {
+        Some(version) => builder.with_protocol_versions(&[version]),
+        None => builder.with_safe_default_protocol_versions(),
+    }
+    .map_err(io::Error::other)?
+    .with_no_client_auth();
+    if wrong_key {
+        let signing_key = provider
+            .key_provider
+            .load_private_key(key.into())
+            .map_err(io::Error::other)?;
+        let key = CertifiedKey::new(chain, signing_key);
+        Ok(Arc::new(builder.with_cert_resolver(Arc::new(
+            SingleCertAndKey::from(key),
+        ))))
+    } else {
+        builder
+            .with_single_cert(chain, key.into())
+            .map(Arc::new)
+            .map_err(io::Error::other)
+    }
 }
 
 fn main() -> io::Result<()> {
@@ -767,6 +855,7 @@ fn main() -> io::Result<()> {
     let mut changed_data = false;
     let mut changed_control = false;
     let mut no_reuse = false;
+    let mut bad_handshake = None;
     for option in args {
         match option.as_str() {
             "--no-mlsd" => faults.no_mlsd = true,
@@ -789,6 +878,12 @@ fn main() -> io::Result<()> {
             "--stall-handshake" => faults.stall_handshake = true,
             "--echo-pass" => faults.echo_pass = true,
             "--opaque-stat" => faults.opaque_stat = true,
+            "--hide-list-dot" => faults.hide_list_dot = true,
+            "--inject-auth-reply" => faults.inject_auth_reply = true,
+            "--hold-upload-open" => faults.hold_upload_open = true,
+            "--stall-data-handshake" => faults.stall_data_handshake = true,
+            "--bad-handshake-tls12" => bad_handshake = Some(&rustls::version::TLS12),
+            "--bad-handshake-tls13" => bad_handshake = Some(&rustls::version::TLS13),
             _ if option.starts_with("--refuse=") => faults.refuse = Some(option[9..].to_owned()),
             _ if option.starts_with("--lost=") => faults.lost_reply = Some(option[7..].to_owned()),
             _ if option.starts_with("--status=") => {
@@ -803,16 +898,18 @@ fn main() -> io::Result<()> {
             _ => return Err(invalid("unknown fixture option")),
         }
     }
-    let tls = tls_config(&work, certificate)?;
+    let tls = tls_config(&work, certificate, bad_handshake, false)?;
     let alternate = if changed_control {
-        Some(tls_config(&work, "changed")?)
+        Some(tls_config(&work, "changed", None, false)?)
+    } else if let Some(version) = bad_handshake {
+        Some(tls_config(&work, certificate, Some(version), true)?)
     } else {
         None
     };
     let data_tls = if changed_data {
-        tls_config(&work, "changed")?
+        tls_config(&work, "changed", None, false)?
     } else if no_reuse {
-        tls_config(&work, certificate)?
+        tls_config(&work, certificate, None, false)?
     } else {
         tls.clone()
     };

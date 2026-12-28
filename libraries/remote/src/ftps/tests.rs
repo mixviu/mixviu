@@ -5,6 +5,57 @@ use super::codec::{self, MAX_LINE, Reply, ReplyParser};
 use crate::{EntryType, ProviderError};
 
 #[test]
+fn connect_poll_uses_the_entire_slice() {
+    let timeout = super::wire::poll_timeout(std::time::Duration::new(2, 25_000_000));
+    assert_eq!(timeout.tv_sec, 2);
+    assert_eq!(timeout.tv_nsec, 25_000_000);
+}
+
+#[test]
+fn both_listing_formats_enforce_the_same_byte_limit() {
+    use rustls::RootCertStore;
+    use std::{
+        io::Write,
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use super::{
+        Control, Directory, LIST_LIMIT,
+        certificate::Tls,
+        wire::{Lines, Wire},
+    };
+
+    for (machine, row) in [
+        (true, b"type=file;size=1; f\r\n".as_slice()),
+        (false, b"-rw-r--r-- 1 fixture fixture 1 Dec 29 2026 f\r\n"),
+    ] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let mut control = Control {
+            input: Lines::new(Wire::new(client.try_clone().unwrap())),
+            tls: Tls::new("example.org", None, Arc::new(RootCertStore::empty()), false).unwrap(),
+            healthy: false,
+        };
+        let mut dir = Directory::new(Wire::new(client), machine);
+        dir.bytes = LIST_LIMIT - row.len();
+        server.write_all(row).unwrap();
+        server.write_all(row).unwrap();
+        let step = crate::Step {
+            deadline: Instant::now() + Duration::from_secs(1),
+            cancelled: &|| false,
+        };
+        assert!(dir.next(&mut control, &step).unwrap().is_some());
+        assert!(matches!(
+            dir.next(&mut control, &step),
+            Err(ProviderError::Unsupported)
+        ));
+    }
+}
+
+#[test]
 fn stalled_resolver_cannot_hold_the_connect_step() {
     use std::{
         sync::mpsc,

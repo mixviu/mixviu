@@ -36,6 +36,7 @@ struct Fixture {
     child: Child,
     endpoint: Endpoint,
     ca: CertificateDer<'static>,
+    expiry: Option<time::OffsetDateTime>,
 }
 
 impl Fixture {
@@ -53,6 +54,9 @@ impl Fixture {
         let ca_key = KeyPair::generate().unwrap();
         let ca = ca_params.self_signed(&ca_key).unwrap();
         fs::write(path.join("certs/ca.der"), ca.der()).unwrap();
+        let expiry = flags
+            .contains(&"--short-lived")
+            .then(|| time::OffsetDateTime::now_utc() + time::Duration::seconds(8));
         for (file, name) in [
             ("valid", "127.0.0.1"),
             ("changed", "127.0.0.1"),
@@ -62,6 +66,11 @@ impl Fixture {
         ] {
             let key = KeyPair::generate().unwrap();
             let mut params = CertificateParams::new(vec![name.into()]).unwrap();
+            if file == "valid"
+                && let Some(expiry) = expiry
+            {
+                params.not_after = expiry;
+            }
             if file == "expired" {
                 params.not_before = rcgen::date_time_ymd(2000, 1, 1);
                 params.not_after = rcgen::date_time_ymd(2001, 1, 1);
@@ -78,7 +87,7 @@ impl Fixture {
         let mut child = Command::new(env!("CARGO_BIN_EXE_remote-ftps-fixture"))
             .arg(path)
             .arg(path.join("ready"))
-            .args(flags)
+            .args(flags.iter().filter(|&&flag| flag != "--short-lived"))
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -102,6 +111,7 @@ impl Fixture {
             work,
             child,
             ca: ca.der().clone(),
+            expiry,
             endpoint: Endpoint {
                 host: "127.0.0.1".into(),
                 port,
@@ -159,6 +169,14 @@ impl Fixture {
 
     fn events(&self) -> String {
         fs::read_to_string(self.work.path().join("events")).unwrap_or_default()
+    }
+
+    fn wait_for_event(&self, event: &str, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self.events().lines().filter(|line| *line == event).count() < count {
+            assert!(Instant::now() < deadline, "fixture missed {event}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn data(&self, name: impl AsRef<Path>) -> std::path::PathBuf {
@@ -539,11 +557,143 @@ fn budget_and_refusal_cannot_prove_absence() {
         list.next_page(tiny, &step()),
         Err(ProviderError::Protocol)
     ));
-    assert!(!list.next_page(BUDGET, &step()).unwrap().more());
+    assert!(matches!(
+        list.next_page(BUDGET, &step()),
+        Err(ProviderError::Disconnected)
+    ));
     assert_eq!(
         session.stat(&path(b"/file"), &step()),
         Err(ProviderError::Disconnected)
     );
+}
+
+#[test]
+fn plain_list_cannot_prove_a_dot_name_absent() {
+    let fixture = Fixture::start(
+        &["--no-mlsd", "--hide-list-dot", "--status=RNFR:550"],
+        None,
+    );
+    fs::write(fixture.data(".hidden"), FILE).unwrap();
+    let mut session = fixture.session();
+    let hidden = path(b"/.hidden");
+    assert_eq!(session.stat(&hidden, &step()), Err(ProviderError::RemoteRefused));
+    assert_eq!(session.delete(&hidden, &step()), Ok(DeleteOutcome::Refused));
+    assert_eq!(
+        session.rename(&hidden, &path(b"/moved"), RenameMode::Plain, &step()),
+        Ok(RenameOutcome::Refused)
+    );
+    assert_eq!(fs::read(fixture.data(".hidden")).unwrap(), FILE);
+    assert_eq!(session.stat(&path(b"/absent"), &step()), Err(ProviderError::NotFound));
+    assert!(!fixture.events().contains("DELE"));
+    assert!(!fixture.events().contains("RNTO"));
+
+    let fixture = Fixture::start(&["--refuse=MLST", "--hide-list-dot"], None);
+    fs::write(fixture.data(".hidden"), FILE).unwrap();
+    let mut session = fixture.session();
+    assert_eq!(session.stat(&hidden, &step()).unwrap().size, Some(FILE.len() as u64));
+    assert_eq!(session.stat(&path(b"/.absent"), &step()), Err(ProviderError::NotFound));
+}
+
+#[test]
+fn plaintext_reply_after_auth_is_rejected_before_user() {
+    let fixture = Fixture::start(&["--inject-auth-reply"], None);
+    let credentials = Credentials::ordinary();
+    assert_eq!(
+        fixture.connect(&fixture.provider(), &credentials, None, &step()).err(),
+        Some(ProviderError::Protocol)
+    );
+    assert_eq!(credentials.calls(), 0);
+    assert!(!fixture.events().contains("USER"));
+}
+
+#[test]
+fn tls12_and_tls13_reject_the_wrong_handshake_key_even_with_a_pin() {
+    for flag in ["--bad-handshake-tls12", "--bad-handshake-tls13"] {
+        let fixture = Fixture::start(&[flag], None);
+        let pin = TrustBinding::CertificatePin(fixture.pin("valid"));
+        let credentials = Credentials::ordinary();
+        for binding in [None, Some(&pin)] {
+            assert_eq!(
+                fixture.connect(&fixture.provider(), &credentials, binding, &step()).err(),
+                Some(ProviderError::ProtectionRequired),
+                "{flag}"
+            );
+        }
+        assert_eq!(credentials.calls(), 0);
+        assert!(!fixture.events().contains("USER"));
+    }
+}
+
+#[test]
+fn resumed_data_rechecks_an_expired_pin() {
+    let fixture = Fixture::start(&["--short-lived", "--reuse-required"], None);
+    let pin = TrustBinding::CertificatePin(fixture.pin("valid"));
+    let credentials = Credentials::ordinary();
+    let mut session = connected(
+        fixture.connect(&FtpsProvider::default(), &credentials, Some(&pin), &step()).unwrap()
+    );
+    let wait = fixture.expiry.unwrap() + time::Duration::SECOND - time::OffsetDateTime::now_utc();
+    thread::sleep(Duration::try_from(wait).unwrap_or_default());
+    assert_eq!(
+        session.read(&path(b"/file"), ReadExtent::Full, &mut Vec::new(), &step()),
+        Err(ProviderError::TrustInvalid)
+    );
+    fixture.wait_for_event("DATA RESUMED", 1);
+}
+
+#[test]
+fn fixture_observes_control_close_on_question_review_and_drop() {
+    let fixture = Fixture::start(&[], None);
+    let credentials = Credentials::ordinary();
+    let (check, pending) = waiting(
+        fixture.connect(&FtpsProvider::default(), &credentials, None, &step()).unwrap()
+    );
+    // Check while the pending continuation still exists.
+    fixture.wait_for_event("CONTROL EOF", 1);
+    drop(pending);
+    fixture.provider().review(&ReviewRequest {
+        host: &fixture.endpoint.host, port: fixture.endpoint.port, pin: &check.identity,
+    }, &step()).unwrap();
+    fixture.wait_for_event("CONTROL EOF", 2);
+    assert_eq!(credentials.calls(), 0);
+
+    drop(fixture.session());
+    fixture.wait_for_event("CONTROL EOF", 3);
+    let mut session = fixture.session();
+    let list = session.list(&path(b"/"), &step()).unwrap();
+    drop(list);
+    fixture.wait_for_event("CONTROL EOF", 4);
+    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
+}
+
+#[test]
+fn early_226_does_not_complete_an_upload_with_the_data_side_open() {
+    let fixture = Fixture::start(&["--hold-upload-open"], None);
+    let mut session = fixture.session();
+    let deadline = Step { deadline: Instant::now() + Duration::from_millis(750), cancelled: &|| false };
+    assert_eq!(
+        session.write_temporary(&path(b"/staged.part"), &mut &FILE[..], &deadline),
+        Err(ProviderError::Timeout)
+    );
+    fixture.wait_for_event("226 WHILE DATA OPEN", 1);
+    assert_eq!(fs::read(fixture.data("staged.part")).unwrap(), FILE);
+    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
+}
+
+#[test]
+fn data_handshake_stops_on_cancel() {
+    let fixture = Fixture::start(&["--stall-data-handshake"], None);
+    let mut session = fixture.session();
+    let cancelled = cancel_after(|| fixture.events().contains("DATA HANDSHAKE STALLED"));
+    let active_step = Step { cancelled: &cancelled, ..step() };
+    let start = Instant::now();
+    assert_eq!(
+        session.read(&path(b"/file"), ReadExtent::Full, &mut Vec::new(), &active_step),
+        Err(ProviderError::Cancelled)
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+    fixture.wait_for_event("CONTROL EOF", 1);
+    assert_eq!(session.stat(&path(b"/file"), &step()), Err(ProviderError::Disconnected));
 }
 
 #[test]

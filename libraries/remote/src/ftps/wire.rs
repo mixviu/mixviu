@@ -103,10 +103,7 @@ pub(super) fn connect(address: SocketAddr, step: &Step<'_>) -> Result<TcpStream>
         }
         loop {
             let wait = step.network_wait()?;
-            let timeout = Timespec {
-                tv_sec: 0,
-                tv_nsec: i64::from(wait.subsec_nanos()),
-            };
+            let timeout = poll_timeout(wait);
             let ready = poll(&mut [PollFd::new(&socket, PollFlags::OUT)], Some(&timeout));
             step.check()?;
             match ready {
@@ -131,6 +128,13 @@ pub(super) fn connect(address: SocketAddr, step: &Step<'_>) -> Result<TcpStream>
         .map_err(|_| ProviderError::Unavailable)?;
     step.check()?;
     Ok(socket.into())
+}
+
+pub(super) fn poll_timeout(wait: std::time::Duration) -> Timespec {
+    Timespec {
+        tv_sec: i64::try_from(wait.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(wait.subsec_nanos()),
+    }
 }
 
 fn retry(error: &io::Error) -> bool {
