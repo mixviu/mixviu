@@ -118,14 +118,23 @@ impl ReencodeJob {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-        let mut child = child_spawn::spawn_awaited(&mut cmd)
-            .map_err(|e| warn!("reencode: ffmpeg spawn failed: {e}"))
-            .ok()?;
+        let job = Self::start_with_progress(&mut cmd, output, total_us, std::thread::Builder::new())?;
+        info!("reencode: started {codec:?} → {}", job.output.display());
+        Some(job)
+    }
 
-        let stdout = child.stdout.take()?;
+    fn start_with_progress(
+        cmd: &mut std::process::Command,
+        output: PathBuf,
+        total_us: i64,
+        builder: std::thread::Builder,
+    ) -> Option<Self> {
+        // Start the reader first so a thread shortage cannot orphan ffmpeg.
+        let (tx, rx) = std::sync::mpsc::channel::<std::process::ChildStdout>();
         let progress_ppm = Arc::new(AtomicU32::new(0));
         let shared = progress_ppm.clone();
-        let join = std::thread::spawn(move || {
+        let read_progress = move || {
+            let Ok(stdout) = rx.recv() else { return };
             // ffmpeg `-progress` emits `key=value` lines; `out_time_us=<n>`
             // marks how far in the input it has consumed.
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -138,9 +147,18 @@ impl ReencodeJob {
                     shared.store(ppm, Ordering::Relaxed);
                 }
             }
-        });
-
-        info!("reencode: started {codec:?} → {}", output.display());
+        };
+        let join = builder.name("viud-progress".into()).spawn(read_progress)
+            .map_err(|e| warn!("reencode: cannot start progress reader ({e}), use lossless save"))
+            .ok()?;
+        let mut child = child_spawn::spawn_awaited(cmd)
+            .map_err(|e| warn!("reencode: ffmpeg spawn failed: {e}"))
+            .ok()?;
+        if !child.stdout.take().is_some_and(|stdout| tx.send(stdout).is_ok()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
         Some(ReencodeJob {
             child: Some(child),
             join: Some(join),
@@ -238,7 +256,19 @@ pub fn reencode_detached(
     cfr: bool,
     render_node: String,
 ) {
-    std::thread::spawn(move || {
+    start_detached(temp, target, codec, cfr, render_node, std::thread::Builder::new());
+}
+
+fn start_detached(
+    temp: PathBuf,
+    target: PathBuf,
+    codec: OptimizedCodec,
+    cfr: bool,
+    render_node: String,
+    builder: std::thread::Builder,
+) {
+    let fallback = (temp.clone(), target.clone());
+    let encode = move || {
         let partial = partial_path(&target);
         let fmt = ffmpeg_format(&target);
         if run_blocking(&temp, &partial, codec, cfr, fmt, &render_node)
@@ -254,7 +284,34 @@ pub fn reencode_detached(
                 target.display()
             );
         }
-    });
+    };
+    if let Err(e) = builder.name("viud-reencode".into()).spawn(encode) {
+        let (temp, target) = fallback;
+        warn!("Cannot start re-encode ({e}), saving lossless to {}. If saving fails, recover {}", target.display(), temp.display());
+        save_fallback(&temp, &target);
+    }
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn progress_thread_start_declines_job_before_child() {
+    let builder = std::thread::Builder::new().stack_size(1 << 60);
+    let mut cmd = command("true");
+    cmd.stdout(Stdio::piped());
+    assert!(ReencodeJob::start_with_progress(&mut cmd, PathBuf::new(), 0, builder).is_none());
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn detached_thread_start_saves_lossless() {
+    let root = std::env::temp_dir().join(format!("viud-reencode-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let temp = root.join("input");
+    let target = root.join("output");
+    std::fs::write(&temp, b"original").unwrap();
+    start_detached(temp, target.clone(), OptimizedCodec::H264, false, String::new(), std::thread::Builder::new().stack_size(1 << 60));
+    assert_eq!(std::fs::read(target).unwrap(), b"original");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Move (or copy, cross-device) the lossless `temp` to `target` as the final file.
