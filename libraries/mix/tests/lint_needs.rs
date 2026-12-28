@@ -155,7 +155,10 @@ fn send_forms_are_bus_and_their_operands_count() {
 #[test]
 fn a_provide_body_is_followed_and_is_not_bus() {
     check(&[
-        ("provide {time: fn() = 5}\n  write_file($p, $q)\nend", "fs-write"),
+        (
+            "provide {time: fn() = 5}\n  write_file($p, $q)\nend",
+            "fs-write",
+        ),
         ("provide {time: fn() = 5}\n  len($p)\nend", ""),
     ]);
     // The value of the block may be what the function hands back.
