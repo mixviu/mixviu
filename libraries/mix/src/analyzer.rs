@@ -4878,8 +4878,15 @@ fn check_provide(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig, a: &mu
                     let (min, max) = crate::scope::param_arity(params);
                     EntryShape::Fake(min, max)
                 }
-                Expr::StringLiteral(s) if s == "real" => EntryShape::Real,
-                Expr::StringLiteral(s) => EntryShape::Text(s),
+                Expr::StringLiteral(s) | Expr::EscapedQuoteStringLiteral(s) => {
+                    if s == "real" {
+                        EntryShape::Real
+                    } else {
+                        EntryShape::Text(s)
+                    }
+                }
+                // It may come out as "real".
+                Expr::InterpolatedString(_) | Expr::Heredoc(_) => EntryShape::Unknown,
                 other => literal_type(other).map_or(EntryShape::Unknown, EntryShape::Other),
             };
             let extension = MIX_SHELL_EXTENSIONS.contains(&name.as_str())

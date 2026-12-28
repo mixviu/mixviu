@@ -55,7 +55,8 @@ local `ssh`, so a fake in `process` or in `network` closes them. `fs-read` and
 A refusal fails the block even if the code under test catches it. The first one
 is raised again when the body ends, also by `return`, `break`, `continue` or
 `exit`. If the body ends with an error of its own, that error stays and
-mentions the refusal. To test for a refusal, put the `try` around the block.
+mentions the refusal. Of nested blocks, the one that fails is the innermost one
+that closed the class. To test for a refusal, put the `try` around that block.
 
 To let one call through on purpose, say so in the same map. Shell syntax
 (`sh`, `$(…)`, a pipe to a command) goes by the name `sh`:
@@ -69,15 +70,19 @@ end
 The rules hold inside a fake as well. A fake that calls another faked builtin
 gets that fake, and one that calls its own name is refused.
 
-Blocks nest, and the innermost fake wins. `"real"` passes the call outwards,
-so an outer fake still catches it, and every block that closed the class must
-let the name through.
+Blocks nest, and the innermost fake wins. An outer fake answers a call that no
+inner block fakes, even if an inner block says `"real"` or closed the class.
+When no open block fakes the name, every block that closed the class must let
+it through.
 
 ## Parameters and arguments
 
 A fake must accept every call the builtin accepts. `run_argv` takes a list and
 an optional map, so its fake is `fn($argv, $opts = nil)`. A fake with the wrong
 parameters raises `PROVIDE_ARITY` before the body runs, with the list to copy.
+When a builtin has no upper limit, or the host adds it, the count is checked at
+each call instead: a `PROVIDE_ARITY` there fails the block even if it is
+caught, as a refusal does.
 
 Each call is checked against the real builtin's contract, for the number of
 arguments and their types. Checks on a value, such as a number's range, belong
@@ -110,9 +115,11 @@ local list changes the copy, and the list outside stays empty.
 
 - The fakes belong to the code that runs the block. An `on` handler or a task
   that runs meanwhile keeps the real builtins.
-- `task_start`, `timer_once`, `interval`, `fs_watch`, `net_watch`,
-  `uevent_watch` and `on` are refused inside the block, because their work
-  runs after the fakes have gone. You can fake all but `on`.
+- `task_start`, `timer_once`, `interval` and `on` are refused inside the block,
+  because their work runs after the fakes have gone. You can fake all but `on`.
+- `fs_watch`, `net_watch` and `uevent_watch` are refused too, until the map
+  fakes them or lets them through. Write `fs_watch: "real"` when `fs_wait` uses
+  the watch inside the block.
 - `require` works inside the block for a module that is already loaded. A
   first load is refused, because the module would keep what it worked out from
   the fakes. Require it before the block. `include` follows the same rule.

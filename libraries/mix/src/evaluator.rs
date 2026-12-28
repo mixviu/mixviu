@@ -16845,11 +16845,12 @@ impl Evaluator {
     }
 
     /// An error that says the test missed something. The code under test may
-    /// catch it, so the open block keeps it too and raises it when it ends.
-    fn provide_refusal(&self, code: &str, msg: String) -> MixError {
+    /// catch it, so the block that caused it (`owner`, its depth) keeps it too
+    /// and raises it when it ends.
+    fn provide_refusal(&self, owner: Option<usize>, code: &str, msg: String) -> MixError {
         let error = self.coded_err(code, msg);
         if let Some(stack) = &self.ctx.provides {
-            stack.note_refusal(&error);
+            stack.note_refusal(owner, &error);
         }
         error
     }
@@ -16930,7 +16931,9 @@ impl Evaluator {
             let (depth, func) = match stack.decide(name, name, Some(args), self.is_extension(name))
             {
                 Verdict::Real => return Ok(None),
-                Verdict::Refused(msg) => return Err(self.provide_refusal("PROVIDE_UNFAKED", msg)),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
                 Verdict::Fake(depth, func) => (depth, func),
             };
             // The real builtin would have checked these itself; the fake
@@ -16942,7 +16945,7 @@ impl Evaluator {
             }
             let (_, most) = crate::scope::param_arity(&func.params);
             if let Some(msg) = crate::provide::too_many_for_fake(name, args.len(), most) {
-                return Err(self.provide_refusal("PROVIDE_ARITY", msg));
+                return Err(self.provide_refusal(Some(depth), "PROVIDE_ARITY", msg));
             }
             let _running = stack.enter_fake(depth, name);
             self.call_function(&func, args).await.map(Some)
@@ -16958,15 +16961,18 @@ impl Evaluator {
         let Some(stack) = &self.ctx.provides else {
             return Ok(());
         };
-        let msg = match stack.decide(name, shown, None, self.is_extension(name)) {
+        let (owner, msg) = match stack.decide(name, shown, None, self.is_extension(name)) {
             Verdict::Real => return Ok(()),
-            Verdict::Refused(msg) => msg,
-            Verdict::Fake(..) => format!(
-                "{shown}: '{name}' is faked in this provide block, and this call can't reach the \
-                 fake (see: mix man provide)"
+            Verdict::Refused(owner, msg) => (owner, msg),
+            Verdict::Fake(depth, _) => (
+                Some(depth),
+                format!(
+                    "{shown}: '{name}' is faked in this provide block, and this call can't reach \
+                     the fake (see: mix man provide)"
+                ),
             ),
         };
-        Err(self.provide_refusal("PROVIDE_UNFAKED", msg))
+        Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg))
     }
 
     /// Work that must not start, or load, while fakes are in place: what it
@@ -16981,6 +16987,7 @@ impl Evaluator {
             return Ok(());
         }
         Err(self.provide_refusal(
+            None,
             "PROVIDE_UNFAKED",
             format!(
                 "{what}: not inside a provide block; {instead} before the provide block \

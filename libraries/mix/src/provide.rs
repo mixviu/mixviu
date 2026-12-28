@@ -38,14 +38,11 @@ const SWAPPABLE_PURE: &[&str] = &[
 const ALWAYS_REAL: &[&str] = &["exit", "panic"];
 
 /// Start work that outlives the block, where the fakes are gone.
-const DEFERRED: &[&str] = &[
-    "task_start",
-    "timer_once",
-    "interval",
-    "fs_watch",
-    "net_watch",
-    "uevent_watch",
-];
+const DEFERRED: &[&str] = &["task_start", "timer_once", "interval"];
+
+/// Start a watch whose events may come after the block. `fs_wait` can also use
+/// one inside the block, so the map may let these through.
+const WATCHES: &[&str] = &["fs_watch", "net_watch", "uevent_watch"];
 
 /// Bus builtins the evaluator serves without an entry in the builtin table:
 /// name, fewest and most arguments, and the parameters a fake takes.
@@ -420,8 +417,9 @@ pub(crate) enum Verdict {
     Real,
     /// Run this fake, which belongs to the layer at this depth.
     Fake(usize, Rc<MixFunction>),
-    /// Refuse, with this message.
-    Refused(String),
+    /// Refuse, with this message. The depth is that of the layer that caused
+    /// it, and `None` when any open block would have.
+    Refused(Option<usize>, String),
 }
 
 /// The open `provide` blocks of one invocation, outermost first. It lives in
@@ -482,9 +480,15 @@ impl ProvideStack {
         }
     }
 
-    /// Keep a refusal for the end of the innermost block, if it is the first.
-    pub(crate) fn note_refusal(&self, error: &MixError) {
-        if let Some(layer) = self.layers.borrow().last() {
+    /// Keep a refusal for the end of the block that caused it, if it is the
+    /// first there. A refusal that no block owns goes to the innermost one.
+    pub(crate) fn note_refusal(&self, owner: Option<usize>, error: &MixError) {
+        let layers = self.layers.borrow();
+        let layer = match owner {
+            Some(depth) => layers.get(depth),
+            None => layers.last(),
+        };
+        if let Some(layer) = layer {
             layer
                 .refusal
                 .borrow_mut()
@@ -492,7 +496,7 @@ impl ProvideStack {
         }
     }
 
-    /// The first refusal inside the innermost block.
+    /// The first refusal that the innermost block has to answer for.
     pub(crate) fn take_refusal(&self) -> Option<MixError> {
         let layers = self.layers.borrow();
         layers.last()?.refusal.borrow_mut().take()
@@ -502,9 +506,10 @@ impl ProvideStack {
     /// from the map key: `$()` for `sh`.
     ///
     /// The innermost block with a fake for the name wins. `"real"` passes the
-    /// call outwards, so an outer fake still catches it. With no fake found,
-    /// every block that closed one of the call's classes must have let this
-    /// name through.
+    /// call outwards, so an outer fake still catches it, also when a block
+    /// between them closed the class. With no fake found, every block that
+    /// closed one of the call's classes must have let this name through; the
+    /// innermost one that did not owns the refusal.
     pub(crate) fn decide(
         &self,
         name: &str,
@@ -518,6 +523,7 @@ impl ProvideStack {
         let classes = classes_used_by(name, args);
         let layers = self.layers.borrow();
         let mut refusal = None;
+        let mut let_through = false;
         for (depth, layer) in layers.iter().enumerate().rev() {
             match layer.entries.get(name) {
                 Some(Entry::Fake(func)) => {
@@ -527,22 +533,27 @@ impl ProvideStack {
                         .iter()
                         .any(|(at, running)| *at == depth && running == name)
                     {
-                        return Verdict::Refused(format!(
-                            "{shown}: the fake for '{name}' calls {name} itself, and the real one \
-                             is closed inside the provide block {SEE}"
-                        ));
+                        return Verdict::Refused(
+                            Some(depth),
+                            format!(
+                                "{shown}: the fake for '{name}' calls {shown}, which would run the \
+                                 same fake again, and the real one is closed inside the provide \
+                                 block {SEE}"
+                            ),
+                        );
                     }
                     return Verdict::Fake(depth, Rc::clone(func));
                 }
-                Some(Entry::Real) => {}
+                Some(Entry::Real) => let_through = true,
                 None if refusal.is_some() => {}
                 None if is_extension => {
                     refusal = layer.closes_anything().map(|fake| {
-                        format!(
+                        let message = format!(
                             "{shown}: a host extension may reach anything, and this provide \
                              block fakes '{fake}'; add {name}: \"real\", or a fake, to its map \
                              {SEE}"
-                        )
+                        );
+                        (depth, message)
                     });
                 }
                 None => {
@@ -552,23 +563,40 @@ impl ProvideStack {
                         } else {
                             format!("a fake {name}, or {name}: \"real\",")
                         };
-                        format!(
+                        let message = format!(
                             "{shown}: this provide block fakes '{fake}', which closes the whole \
                              {} class; add {fix} to its map {SEE}",
                             class.as_str()
-                        )
+                        );
+                        (depth, message)
                     });
                 }
             }
         }
-        if let Some(message) = refusal {
-            return Verdict::Refused(message);
+        if let Some((depth, message)) = refusal {
+            return Verdict::Refused(Some(depth), message);
         }
-        if DEFERRED.contains(&name) && !layers.is_empty() {
-            return Verdict::Refused(format!(
-                "{shown}: can't start inside a provide block, because the fakes are gone when it \
-                 fires; call it before the block, or fake it {SEE}"
-            ));
+        if layers.is_empty() {
+            return Verdict::Real;
+        }
+        if DEFERRED.contains(&name) {
+            return Verdict::Refused(
+                None,
+                format!(
+                    "{shown}: can't start inside a provide block, because the fakes are gone when \
+                     it fires; call it before the block, or fake it {SEE}"
+                ),
+            );
+        }
+        if WATCHES.contains(&name) && !let_through {
+            return Verdict::Refused(
+                None,
+                format!(
+                    "{shown}: not inside a provide block, because its events may come when the \
+                     fakes are gone; call it before the block, fake it, or add {name}: \"real\" to \
+                     the map if the watch ends inside the block {SEE}"
+                ),
+            );
         }
         Verdict::Real
     }
@@ -577,7 +605,8 @@ impl ProvideStack {
 /// How a block ends when it refused a call. A body that got to its end, or
 /// left by `return`, `break`, `continue` or `exit`, must have caught the
 /// refusal, so it is raised now: the test did not see what it thinks it saw.
-/// An error of the body's own stays, and mentions the refusal.
+/// An error of the body's own stays, and mentions the refusal. Every variant is
+/// listed, so a new one has to choose.
 pub(crate) fn settle(result: MixResult<Value>, refusal: Option<MixError>) -> MixResult<Value> {
     let Some(MixError::Structured(mut refusal)) = refusal else {
         return result;
@@ -603,6 +632,37 @@ pub(crate) fn settle(result: MixResult<Value>, refusal: Option<MixError>) -> Mix
             add(&mut msg);
             Err(MixError::DieError { msg })
         }
+        // Source or data that the body loaded, and a value it could not write.
+        Err(MixError::LexerError { mut msg, span }) => {
+            add(&mut msg);
+            Err(MixError::LexerError { msg, span })
+        }
+        Err(MixError::ParseError { mut msg, span }) => {
+            add(&mut msg);
+            Err(MixError::ParseError { msg, span })
+        }
+        Err(MixError::IncompleteInput { mut msg, span }) => {
+            add(&mut msg);
+            Err(MixError::IncompleteInput { msg, span })
+        }
+        Err(MixError::StrictDataViolation {
+            construct,
+            line,
+            mut hint,
+        }) => {
+            add(&mut hint);
+            Err(MixError::StrictDataViolation {
+                construct,
+                line,
+                hint,
+            })
+        }
+        Err(MixError::DataSerializeError { mut msg }) => {
+            add(&mut msg);
+            Err(MixError::DataSerializeError { msg })
+        }
+        // It holds an operator and no text, so there is nowhere to say it.
+        Err(own @ MixError::AssignmentChainParseError { .. }) => Err(own),
         Ok(_)
         | Err(
             MixError::Return { .. }
@@ -615,7 +675,6 @@ pub(crate) fn settle(result: MixResult<Value>, refusal: Option<MixError>) -> Mix
                 .push_str("; the code under test caught this, so the block raises it as it ends");
             Err(MixError::Structured(refusal))
         }
-        other => other,
     }
 }
 
@@ -632,7 +691,12 @@ mod tests {
             };
             assert_eq!(is_swappable(info.name), expected, "{}", info.name);
         }
-        for name in SWAPPABLE_PURE.iter().chain(ALWAYS_REAL).chain(DEFERRED) {
+        for name in SWAPPABLE_PURE
+            .iter()
+            .chain(ALWAYS_REAL)
+            .chain(DEFERRED)
+            .chain(WATCHES)
+        {
             assert!(builtins::builtin_info_of(name).is_some(), "{name}");
         }
         for (name, _) in ALSO_USES {
@@ -691,6 +755,50 @@ mod tests {
                 Ok(()),
                 "{name}: {source}"
             );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_error_of_the_body_mentions_the_refusal() {
+        let span = crate::error::Span {
+            line: 1,
+            column: 1,
+            file: None,
+        };
+        let text = || "own".to_string();
+        for own in [
+            MixError::structured("WRONG", text()),
+            MixError::RuntimeError {
+                msg: text(),
+                span: None,
+            },
+            MixError::DieError { msg: text() },
+            MixError::LexerError {
+                msg: text(),
+                span: span.clone(),
+            },
+            MixError::ParseError {
+                msg: text(),
+                span: span.clone(),
+            },
+            MixError::IncompleteInput { msg: text(), span },
+            MixError::StrictDataViolation {
+                construct: "a call".to_string(),
+                line: 1,
+                hint: text(),
+            },
+            MixError::DataSerializeError { msg: text() },
+        ] {
+            let kind = std::mem::discriminant(&own);
+            let refusal = MixError::structured("PROVIDE_UNFAKED", "run_rc: refused");
+            let end = settle(Err(own), Some(refusal)).unwrap_err();
+            assert_eq!(std::mem::discriminant(&end), kind, "{end}");
+            let said = end.to_string();
+            assert!(
+                said.contains("own (the provide block also refused"),
+                "{said}"
+            );
+            assert!(said.contains("run_rc: refused"), "{said}");
         }
     }
 

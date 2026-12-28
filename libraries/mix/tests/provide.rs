@@ -553,6 +553,86 @@ async fn a_refusal_the_code_catches_still_fails_the_block() {
     }
 }
 
+/// The block that caused the refusal fails, not the innermost one open.
+#[tokio::test]
+async fn a_refusal_belongs_to_the_block_that_closed_the_class() {
+    const INNER: &str = "provide {time: fn() = 1}\n run_rc(\"true\")\n end";
+    // The `try` is around an inner block that closes nothing.
+    let mut host = Host::new();
+    let (code, msg) = refusal_of(
+        &mut host,
+        &format!("provide {RUN}\n try\n {INNER}\n catch $e\n print(\"caught\")\n end\nend"),
+    )
+    .await;
+    assert_eq!(code, "PROVIDE_UNFAKED", "{msg}");
+    assert!(msg.ends_with("raises it as it ends"), "{msg}");
+    assert_eq!(host.out.to_string_lossy(), "caught\n");
+
+    // Around the block that closed the class, it catches the refusal cleanly,
+    // also when a block outside that one closed the class as well.
+    for source in [
+        format!("try\n provide {RUN}\n {INNER}\n end\ncatch $e\n print(\"caught\")\nend"),
+        format!(
+            "provide {{time: fn() = 1}}\n try\n provide {RUN}\n {INNER}\n end\n catch $e\n \
+             print(\"caught\")\n end\nend"
+        ),
+        format!(
+            "provide {RUN}\n try\n provide {RUN}\n run_rc(\"true\")\n end\n catch $e\n \
+             print(\"caught\")\n end\nend"
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{source}\nprint(\"after\")")).await,
+            "caught\nafter",
+            "{source}"
+        );
+    }
+}
+
+/// The other refusals that a block owns, each caught around an inner block.
+#[tokio::test]
+async fn a_fakes_own_faults_belong_to_the_block_that_holds_it() {
+    for (map, call, code) in [
+        (
+            "{read_file: fn($path) = read_file($path)}",
+            "$x = read_file(\"/etc/hostname\")",
+            "PROVIDE_UNFAKED",
+        ),
+        ("{ask_host: fn($q) = 1}", "ask_host(1, 2)", "PROVIDE_ARITY"),
+        // An extension the outer block closed.
+        (RUN, "ask_host(1)", "PROVIDE_UNFAKED"),
+    ] {
+        let inner = format!("provide {{time: fn() = 1}}\n {call}\n end");
+        let mut host = Host::new();
+        host.eval.register("ask_host", sync_ext(|_| Ok(Value::Nil)));
+        let (got, msg) = refusal_of(
+            &mut host,
+            &format!("provide {map}\n try\n {inner}\n catch $e\n end\nend"),
+        )
+        .await;
+        assert_eq!(got, code, "{call}: {msg}");
+        assert!(msg.ends_with("raises it as it ends"), "{call}: {msg}");
+        assert_eq!(
+            host.run(&format!(
+                "try\n provide {map}\n {inner}\n end\ncatch $e\n print(\"caught\")\nend"
+            ))
+            .await
+            .unwrap(),
+            "caught",
+            "{call}"
+        );
+    }
+    // No block owns this one, so it stays with the innermost.
+    assert_eq!(
+        run(&format!(
+            "provide {RUN}\n try\n provide {{time: fn() = 1}}\n interval(1, \"t\")\n end\n \
+             catch $e\n print(\"caught\")\n end\nend"
+        ))
+        .await,
+        "caught"
+    );
+}
+
 #[tokio::test]
 async fn the_first_refusal_is_the_one_raised() {
     let (_, msg) = refusal(&format!(
@@ -685,7 +765,7 @@ async fn a_fake_that_calls_its_own_name_is_refused() {
         ))
         .await;
         assert_eq!(code, "PROVIDE_UNFAKED", "{msg}");
-        assert!(msg.contains("calls read_file itself"), "{msg}");
+        assert!(msg.contains("calls read_file, which"), "{msg}");
     }
     // Twice in a row is not recursion, and neither is a call from an argument.
     assert_eq!(
@@ -841,6 +921,39 @@ async fn work_that_outlives_the_block_cannot_start_in_it() {
 }
 
 // ── 8. Loading code ──────────────────────────────────────────────────
+
+/// `fs_wait` uses the watch inside the block, so the map may let it through.
+#[tokio::test(flavor = "current_thread")]
+async fn a_watch_can_be_let_through() {
+    let dir = tempdir("watch");
+    let mut host = Host::new();
+    host.eval
+        .set_global("root", Value::String(dir.to_str().unwrap().to_string()));
+    let out = host
+        .run(
+            "provide {run: fn($cmd, $opts = nil) = \"\", fs_watch: \"real\"}\n \
+             $w = fs_watch($root)\n print(fs_wait($w, {timeout: 0.1}).timed_out)\n \
+             fs_unwatch($w)\nend",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out, "true");
+    // Only the name that was let through.
+    let (code, msg) = refusal("provide {fs_watch: \"real\"}\n $w = net_watch()\nend").await;
+    assert_eq!(code, "PROVIDE_UNFAKED", "{msg}");
+    assert!(msg.contains("add net_watch: \"real\""), "{msg}");
+    for name in ["fs_watch", "net_watch", "uevent_watch"] {
+        let source = format!("provide {{{name}: \"real\"}}\n print(1)\nend");
+        assert_eq!(run(&source).await, "1");
+        assert_eq!(lint_codes(&source, None), Vec::<String>::new());
+    }
+    for name in ["task_start", "timer_once", "interval"] {
+        let source = format!("provide {{{name}: \"real\"}}\n print(1)\nend");
+        assert_eq!(refusal(&source).await.0, "PROVIDE_NAME", "{name}");
+        assert_eq!(lint_codes(&source, None), ["MIX-E1591"], "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
 
 #[tokio::test]
 async fn a_first_require_is_refused_and_a_loaded_module_works() {
@@ -1088,9 +1201,25 @@ async fn lint_reports_what_the_run_time_refuses() {
         "$f = fn($p) = 1\nprovide {read_file: $f}\n print(1)\nend",
         "$fakes = {read_file: 1}\nprovide $fakes\n print(1)\nend",
         "provide {ai: \"real\", read_file: fn($path) = 1}\n print(1)\nend",
+        "$m = \"real\"\nprovide {read_file: \"${m}\"}\n print(1)\nend",
+        "$m = \"real\"\nprovide {read_file: <<TEXT\n${m}\nTEXT\n}\n print(1)\nend",
+        "provide {read_file: 'real'}\n print(1)\nend",
     ] {
         assert_eq!(lint_codes(quiet, None), Vec::<String>::new(), "{quiet}");
     }
+    // The run time takes any string that reads "real".
+    for real in ["'real'", "\"real\"", "\"${m}\""] {
+        let source = format!("$m = \"real\"\nprovide {{read_file: {real}}}\n print(1)\nend");
+        assert_eq!(run(&source).await, "1", "{real}");
+    }
+    // A string written out in full, with an escaped quote, still isn't one.
+    assert_eq!(
+        lint_codes(
+            "provide {read_file: \"\\\"real\\\"\"}\n print(1)\nend",
+            None
+        ),
+        ["MIX-E1591"]
+    );
 }
 
 #[test]
