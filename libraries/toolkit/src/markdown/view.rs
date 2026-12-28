@@ -17,7 +17,7 @@ use egui::{
     Shape, Stroke, TextStyle, Ui, Vec2, pos2, vec2,
 };
 
-use super::{Block, Document, Inline, Item, Link};
+use super::{Align, Block, Document, Inline, Item, Link};
 use crate::chrome::{Chrome, Palette};
 use crate::strings::{own, own_with};
 
@@ -221,7 +221,7 @@ impl View {
             }
             Block::Quote(blocks) => self.quote(ui, blocks, depth, target),
             Block::List { start, items } => self.list(ui, *start, items, depth, target),
-            Block::Table { head, rows, .. } => self.table(ui, head, rows),
+            Block::Table { align, head, rows } => self.table(ui, align, head, rows),
             Block::Rule => {
                 ui.add_space(self.em(0.25));
                 crate::bars::hairline(ui);
@@ -245,6 +245,32 @@ impl View {
     /// One run of inline text as one selectable label, its links live; the
     /// label's rect, unless the run is empty.
     fn inline(&mut self, ui: &mut Ui, inline: &Inline, base: &Base) -> Option<Rect> {
+        self.inline_after(ui, inline, base, 0.0)
+    }
+
+    /// `inline`, with `lead` points of empty space before the first line.
+    fn inline_after(
+        &mut self,
+        ui: &mut Ui,
+        inline: &Inline,
+        base: &Base,
+        lead: f32,
+    ) -> Option<Rect> {
+        let (galley, links) = self.layout(ui, inline, base, lead)?;
+        let response = ui.add(Label::new(galley.clone()).selectable(true));
+        let rect = response.rect;
+        self.follow(ui, response, &galley, &links);
+        Some(rect)
+    }
+
+    /// The text of `inline_after` laid out, and the characters of its links.
+    fn layout<'a>(
+        &self,
+        ui: &Ui,
+        inline: &'a Inline,
+        base: &Base,
+        lead: f32,
+    ) -> Option<(Arc<Galley>, Vec<(Range<usize>, &'a Link)>)> {
         if inline.is_empty() {
             return None;
         }
@@ -301,13 +327,10 @@ impl View {
                 links.push((chars..chars + count, link));
             }
             chars += count;
-            job.append(&text, 0.0, format);
+            let space = if job.sections.is_empty() { lead } else { 0.0 };
+            job.append(&text, space, format);
         }
-        let galley = ui.painter().layout_job(job);
-        let response = ui.add(Label::new(galley.clone()).selectable(true));
-        let rect = response.rect;
-        self.follow(ui, response, &galley, &links);
-        Some(rect)
+        Some((ui.painter().layout_job(job), links))
     }
 
     /// The link under the pointer of the label `response` shows `galley`
@@ -512,10 +535,34 @@ impl View {
 
     /// A table: a grid with a strong header row, in a frame that
     /// scrolls sideways when it is wider than the column. Cells are
-    /// unwrapped and start-aligned: egui's grid sizes a column from its
-    /// cells, so a right-aligned cell would claim the whole row.
-    fn table(&mut self, ui: &mut Ui, head: &[Inline], rows: &[Vec<Inline>]) {
+    /// unwrapped. egui's grid sizes a column from its cells, so a
+    /// right-aligned cell would claim the whole row: a centred or
+    /// right-aligned one is measured first and starts with empty space.
+    fn table(&mut self, ui: &mut Ui, align: &[Align], head: &[Inline], rows: &[Vec<Inline>]) {
         let spacing = vec2(self.em(1.0), self.em(0.35));
+        let mut header = self.body_base(ui);
+        header.font = header.strong.clone();
+        header.wrap = false;
+        let mut base = self.body_base(ui);
+        base.wrap = false;
+        let columns: Vec<(f32, f32)> = align
+            .iter()
+            .enumerate()
+            .map(|(column, align)| {
+                let share = match align {
+                    Align::None | Align::Left => return (0.0, 0.0),
+                    Align::Center => 0.5,
+                    Align::Right => 1.0,
+                };
+                let head = head.get(column).map(|cell| self.width(ui, cell, &header));
+                let rows = rows.iter().filter_map(|row| row.get(column));
+                let widest = rows
+                    .map(|cell| self.width(ui, cell, &base))
+                    .chain(head)
+                    .fold(0.0, f32::max);
+                (share, widest)
+            })
+            .collect();
         Frame::new()
             .stroke(Stroke::new(
                 Chrome::of(ui.ctx()).style.hairline_width as f32,
@@ -539,20 +586,15 @@ impl View {
                             .striped(false)
                             .spacing(spacing)
                             .show(ui, |ui| {
-                                let mut header = self.body_base(ui);
-                                header.font = header.strong.clone();
-                                header.wrap = false;
-                                for cell in head {
-                                    let rect = self.cell(ui, cell, &header);
+                                for (index, cell) in head.iter().enumerate() {
+                                    let rect = self.cell(ui, cell, &header, columns.get(index));
                                     header_bottom = header_bottom.max(rect.bottom());
                                 }
                                 ui.end_row();
-                                let mut base = self.body_base(ui);
-                                base.wrap = false;
                                 for row in rows {
                                     let top = ui.cursor().top();
-                                    for cell in row {
-                                        self.cell(ui, cell, &base);
+                                    for (index, cell) in row.iter().enumerate() {
+                                        self.cell(ui, cell, &base, columns.get(index));
                                     }
                                     ui.end_row();
                                     let bottom = ui.cursor().top() - spacing.y;
@@ -588,9 +630,27 @@ impl View {
             });
     }
 
-    /// One table cell; an empty one still takes its column.
-    fn cell(&mut self, ui: &mut Ui, cell: &Inline, base: &Base) -> Rect {
-        match self.inline(ui, cell, base) {
+    fn width(&self, ui: &Ui, cell: &Inline, base: &Base) -> f32 {
+        self.layout(ui, cell, base, 0.0)
+            .map_or(0.0, |(galley, _)| galley.size().x)
+    }
+
+    /// One table cell; an empty one still takes its column. `column` is the
+    /// share of the spare room that goes before the text, and the width.
+    fn cell(
+        &mut self,
+        ui: &mut Ui,
+        cell: &Inline,
+        base: &Base,
+        column: Option<&(f32, f32)>,
+    ) -> Rect {
+        let lead = match column {
+            Some(&(share, widest)) if share > 0.0 => {
+                (share * (widest - self.width(ui, cell, base))).max(0.0)
+            }
+            _ => 0.0,
+        };
+        match self.inline_after(ui, cell, base, lead) {
             Some(rect) => rect,
             None => ui.label("").rect,
         }
@@ -775,6 +835,59 @@ let x = 1;
         h.event(egui::Event::PointerGone);
         h.step();
         assert!(fills(&h).is_empty());
+    }
+
+    /// Where the glyphs of the text `text` start and end.
+    fn drawn(h: &Harness<'_, Seen>, text: &str) -> (f32, f32) {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(shape) if shape.galley.text() == text => {
+                    let row = shape.galley.rows.first()?;
+                    let left = shape.pos.x + row.pos.x;
+                    let last = row.glyphs.last()?;
+                    Some((
+                        left + row.glyphs.first()?.pos.x,
+                        left + last.pos.x + last.advance_width,
+                    ))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text} is not drawn"))
+    }
+
+    #[test]
+    fn table_cells_follow_their_column() {
+        let h = harness(Document::parse(
+            "| Name | Centred | Amount |\n|:--|:-:|--:|\n| Tea | x | 7 |\n| Longer name | wide centred cell | 1234567 |",
+        ));
+        let near = |a: f32, b: f32| (a - b).abs() <= 1.5;
+        let middle = |(left, right): (f32, f32)| (left + right) / 2.0;
+
+        let left = drawn(&h, "Longer name").0;
+        assert!(near(drawn(&h, "Name").0, left));
+        assert!(near(drawn(&h, "Tea").0, left));
+        let centre = middle(drawn(&h, "wide centred cell"));
+        assert!(near(middle(drawn(&h, "Centred")), centre));
+        assert!(near(middle(drawn(&h, "x")), centre));
+        let right = drawn(&h, "1234567").1;
+        assert!(near(drawn(&h, "Amount").1, right));
+        assert!(near(drawn(&h, "7").1, right));
+        assert!(drawn(&h, "7").0 > drawn(&h, "1234567").0 + 10.0);
+    }
+
+    #[test]
+    fn a_link_in_a_right_aligned_cell_is_where_it_is_drawn() {
+        let mut h = harness(Document::parse(
+            "| A much wider heading |\n|--:|\n| [docs](https://mixviu.ai/) |",
+        ));
+        let (left, right) = drawn(&h, "docs");
+        let rect = h.get_by_label("docs").rect();
+        click_at(&mut h, egui::pos2(left - 10.0, rect.center().y));
+        assert_eq!(h.state().clicked, None);
+        click_at(&mut h, egui::pos2((left + right) / 2.0, rect.center().y));
+        assert_eq!(h.state().clicked.as_deref(), Some("https://mixviu.ai/"));
     }
 
     #[test]
