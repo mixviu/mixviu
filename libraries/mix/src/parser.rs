@@ -1324,7 +1324,12 @@ impl Parser {
     fn parse_return(&mut self) -> MixResult<StmtKind> {
         self.advance(); // skip 'return'
         match self.peek() {
-            Token::Newline | Token::Semicolon | Token::Eof | Token::End => {
+            // `return | cmd` and `return && x` stay errors: a bare return has
+            // no output to pipe and no result to test.
+            token
+                if Self::is_statement_terminator(token)
+                    && !matches!(token, Token::Pipe | Token::AndAnd | Token::OrOr) =>
+            {
                 self.expect_end_of_statement()?;
                 Ok(StmtKind::Return(None))
             }
