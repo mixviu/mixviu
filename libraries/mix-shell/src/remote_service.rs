@@ -5,8 +5,9 @@
 //! tickets belong to its Mix script. Native handles stay in this generation.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
     time::{Duration, Instant},
 };
 
@@ -18,7 +19,7 @@ use mix::{
 use remote::{
     AuthSelection, BytePath, CertificateCheck, CertificateIdentity, ConnectOutcome, ConnectRequest,
     CredentialHandle, CredentialKind, CredentialSource, DeleteOutcome, Endpoint, ErrorCode,
-    Listing, PageBudget, PendingConnect, ProviderError, Registry, RenameMode, RenameOutcome,
+    Listing, MkdirOutcome, PageBudget, PendingConnect, ProviderError, Registry, RenameMode, RenameOutcome,
     ReviewRequest, Session, SessionRole, Step, TrustBinding, TrustChallenge,
 };
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,10 @@ const SNAPSHOT_IDLE: Duration = Duration::from_secs(60);
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(120);
 
 type Result<T> = std::result::Result<T, ErrorCode>;
-type SessionSlot = Arc<Mutex<Option<Browse>>>;
+struct SessionSlot {
+    closed: AtomicBool,
+    browse: Mutex<Option<Browse>>,
+}
 
 #[cfg(not(test))]
 struct Unavailable;
@@ -56,8 +60,14 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
     let (registry, credentials) = {
         use remote::fake::{FakeCredentialSource, FakeProvider};
         let mut registry = registry;
+        let provider = FakeProvider::new("r1");
+        if std::env::var_os("REMOTED_PROOF_NEW_PEER").is_some() {
+            let mut check = FakeProvider::certificate();
+            check.identity.fingerprint_sha256 = [3; 32];
+            provider.set_peer(remote::fake::FakePeer::Ftps(check));
+        }
         registry
-            .register(Box::new(FakeProvider::new("r1")))
+            .register(Box::new(provider))
             .expect("fixture scheme");
         (registry, Box::<FakeCredentialSource>::default())
     };
@@ -68,6 +78,20 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
         "credential_kinds": provider.credential_kinds, "host_suggestions": [],
     })).collect::<Vec<_>>();
     let native = Arc::new(Native::new(registry, credentials));
+    let reaper = Arc::clone(&native);
+    evaluator.register("remote_reap", sync_ext(move |_| {
+        reaper.reap();
+        Ok(Value::Nil)
+    }));
+    evaluator.register("remote_forget", sync_ext(|_| Ok(Value::Bool(cfg!(test)))));
+    evaluator.register("remote_event_stream", sync_ext(|_| {
+        #[cfg(test)]
+        if std::env::var_os("REMOTED_PROOF_EVENTS").is_some() {
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(false))
+    }));
+    register_history(evaluator);
     evaluator.register(
         "remote_providers",
         sync_ext(move |args| {
@@ -110,6 +134,15 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
                         deadline: Instant::now() + Duration::from_secs(15),
                         cancelled: &|| sender.is_cancelled(),
                     };
+                    #[cfg(test)]
+                    if std::env::var_os("REMOTED_PROOF_SLOW_LIST").is_some()
+                        && matches!(&request, Request::List { .. })
+                    {
+                        for _ in 0..20 {
+                            if step.check().is_err() { break; }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    }
                     let record = match native.run(request, &step) {
                         Ok(body) => json!({"result": body}),
                         Err(code) => json!({"code": code}),
@@ -120,6 +153,54 @@ pub(super) fn install(service: &str, evaluator: &mut Evaluator) {
             Ok(Value::String(handle))
         }),
     );
+}
+
+fn register_history(evaluator: &mut Evaluator) {
+    use history::{History, Query};
+    let store = RefCell::new(None);
+    evaluator.register("remote_history_store", sync_ext(move |args| {
+        let [Value::String(path), Value::String(command), argument] = args.as_slice() else {
+            return Err(MixError::structured("ARGUMENT", "Invalid history request."));
+        };
+        let argument = value_to_json(argument);
+        let mut store = store.borrow_mut();
+        let history: &mut History = store.get_or_insert_with(|| History::new(path.into(), "remote".into()));
+        let degraded = |_| MixError::structured("HISTORY_DEGRADED", "Remote history storage is unavailable.");
+        let invalid = || MixError::structured("ARGUMENT", "Invalid history filters.");
+        match command.as_str() {
+            "append" => {
+                let seq = history.append(
+                    argument["node"].as_str().ok_or_else(invalid)?,
+                    argument["kind"].as_str().ok_or_else(invalid)?,
+                    argument["ref"].clone(),
+                    argument["data"].clone(),
+                ).map_err(degraded)?;
+                Ok(Value::String(seq.to_string()))
+            }
+            "query" => {
+                let utc = |value: &Json| {
+                    if value.is_null() {
+                        return Ok(None);
+                    }
+                    let value = value.as_str().filter(|s| s.ends_with('Z')).ok_or_else(invalid)?;
+                    datetime::DateTime::parse_from_rfc3339(value)
+                        .map(|time| Some(time.with_timezone(&datetime::Utc)))
+                        .map_err(|_| invalid())
+                };
+                let query = Query {
+                    after_seq: argument["after_seq"].as_u64().unwrap_or_default(),
+                    since_utc: utc(&argument["since_utc"])?,
+                    until_utc: utc(&argument["until_utc"])?,
+                    limit: argument["limit"].as_u64().map(|limit| limit as usize),
+                };
+                let page = history.query(query).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::InvalidInput { invalid() } else { degraded(error) }
+                })?;
+                Ok(json_to_value(&json!(page)))
+            }
+            _ => Err(invalid()),
+        }
+    }));
 }
 
 #[derive(Deserialize)]
@@ -194,28 +275,30 @@ impl From<&CertificateIdentity> for CertificateRecord {
             fingerprint_sha256: identity.fingerprint_sha256,
             subject: identity.subject.clone(),
             names: identity.names.clone(),
-            valid_from_utc: identity.valid_from_utc.clone(),
-            valid_until_utc: identity.valid_until_utc.clone(),
+            valid_from_utc: identity.valid_from_utc.as_str().to_owned(),
+            valid_until_utc: identity.valid_until_utc.as_str().to_owned(),
         }
     }
 }
 
-impl From<CertificateRecord> for CertificateIdentity {
-    fn from(record: CertificateRecord) -> Self {
-        Self {
+impl TryFrom<CertificateRecord> for CertificateIdentity {
+    type Error = ProviderError;
+
+    fn try_from(record: CertificateRecord) -> remote::Result<Self> {
+        Ok(Self {
             fingerprint_sha256: record.fingerprint_sha256,
             subject: record.subject,
             names: record.names,
-            valid_from_utc: record.valid_from_utc,
-            valid_until_utc: record.valid_until_utc,
-        }
+            valid_from_utc: record.valid_from_utc.parse()?,
+            valid_until_utc: record.valid_until_utc.parse()?,
+        })
     }
 }
 
 struct Native {
     registry: Registry,
     credentials: Box<dyn CredentialSource>,
-    sessions: Mutex<HashMap<String, SessionSlot>>,
+    sessions: Mutex<HashMap<String, Arc<SessionSlot>>>,
     pending: Mutex<HashMap<String, Pending>>,
     // All sessions together share the 16 snapshot slots.
     snapshots: Arc<std::sync::atomic::AtomicUsize>,
@@ -273,14 +356,11 @@ impl Native {
             } => self.connect(*site, session, challenge, step),
             Request::Answer { challenge, accept } => self.answer(&challenge, accept, step),
             Request::Disconnect { session } => {
-                let slot = self.slot(&session)?;
-                let mut sessions = self.sessions.lock().unwrap();
-                let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+                let slot = self.sessions.lock().unwrap().remove(&session)
+                    .ok_or(ProviderError::Disconnected)?;
+                slot.closed.store(true, Relaxed);
+                let mut guard = slot.browse.lock().unwrap();
                 let browse = guard.take().ok_or(ProviderError::Disconnected)?;
-                // Lock acquisition is the only place that can fail before
-                // retirement. No new request can use the detached session.
-                sessions.remove(&session);
-                drop(sessions);
                 drop(guard);
                 drop(browse.listings);
                 browse.session.close(step)?;
@@ -294,32 +374,26 @@ impl Native {
                 limit,
                 pane_generation,
             } => {
-                // Reap idle cursors across connections before reserving a slot.
-                for slot in self.sessions.lock().unwrap().values() {
-                    if let Ok(mut guard) = slot.try_lock()
-                        && let Some(browse) = guard.as_mut()
-                    {
-                        browse
-                            .listings
-                            .retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
-                    }
-                }
+                self.reap();
                 let slot = self.slot(&session)?;
-                let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+                let step = Step { deadline: step.deadline, cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)() };
+                let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
                 let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
-                self.list(browse, path, cursor, next, limit, pane_generation, step)
+                self.list(browse, path, cursor, next, limit, pane_generation, &step)
             }
-            Request::Stat { session, path } => self.with_session(&session, |browse| {
+            Request::Stat { session, path } => self.with_session(&session, step, |browse, step| {
                 Ok(json!({"meta": browse.stat(&path, step)?}))
             }),
-            Request::Mkdir { session, path } => self.with_session(&session, |browse| {
+            Request::Mkdir { session, path } => self.with_session(&session, step, |browse, step| {
                 if !browse.capabilities_at(&path, step)?.mkdir {
                     return Err(ProviderError::Unsupported.into());
                 }
-                browse.mkdir(&path, step)?;
-                Ok(json!({"created": true}))
+                match browse.mkdir(&path, step)? {
+                    MkdirOutcome::Created => Ok(json!({"created": true})),
+                    MkdirOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
+                }
             }),
-            Request::Rename { session, from, to } => self.with_session(&session, |browse| {
+            Request::Rename { session, from, to } => self.with_session(&session, step, |browse, step| {
                 if !browse.capabilities_at(&to, step)?.no_clobber_rename {
                     return Err(ProviderError::Unsupported.into());
                 }
@@ -328,10 +402,12 @@ impl Native {
                     RenameOutcome::TargetExists => Err(ProviderError::Exists.into()),
                     RenameOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
                     RenameOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
-                    RenameOutcome::Unknown => Err(ErrorCode::PublicationUncertain),
+                    RenameOutcome::NotFound => Err(ProviderError::NotFound.into()),
+                    RenameOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
+                    RenameOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
                 }
             }),
-            Request::Delete { session, path } => self.with_session(&session, |browse| {
+            Request::Delete { session, path } => self.with_session(&session, step, |browse, step| {
                 if !browse.capabilities_at(&path, step)?.delete {
                     return Err(ProviderError::Permission.into());
                 }
@@ -342,13 +418,24 @@ impl Native {
                     DeleteOutcome::PermissionDenied => Err(ProviderError::Permission.into()),
                     DeleteOutcome::Refused => Err(ProviderError::RemoteRefused.into()),
                     DeleteOutcome::Unsupported => Err(ProviderError::Unsupported.into()),
-                    DeleteOutcome::Unknown => Err(ErrorCode::SourceDeleteUncertain),
+                    DeleteOutcome::Unknown => Err(ErrorCode::OutcomeUnknown),
                 }
             }),
         }
     }
 
-    fn slot(&self, session: &str) -> Result<SessionSlot> {
+    fn reap(&self) {
+        for slot in self.sessions.lock().unwrap().values() {
+            if let Ok(mut guard) = slot.browse.try_lock()
+                && let Some(browse) = guard.as_mut()
+            {
+                browse.listings.retain(|_, snapshot| snapshot.touched.elapsed() < SNAPSHOT_IDLE);
+            }
+        }
+        self.pending.lock().unwrap().retain(|_, pending| pending.expires > Instant::now());
+    }
+
+    fn slot(&self, session: &str) -> Result<Arc<SessionSlot>> {
         self.sessions
             .lock()
             .unwrap()
@@ -360,12 +447,15 @@ impl Native {
     fn with_session(
         &self,
         id: &str,
-        action: impl FnOnce(&mut dyn Session) -> Result<Json>,
+        step: &Step<'_>,
+        action: impl FnOnce(&mut dyn Session, &Step<'_>) -> Result<Json>,
     ) -> Result<Json> {
         let slot = self.slot(id)?;
-        let mut guard = slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+        let step = Step { deadline: step.deadline, cancelled: &|| slot.closed.load(Relaxed) || (step.cancelled)() };
+        let mut guard = slot.browse.try_lock().map_err(|_| ErrorCode::Busy)?;
         let browse = guard.as_mut().ok_or(ProviderError::Disconnected)?;
-        action(browse.session.as_mut())
+        step.check()?;
+        action(browse.session.as_mut(), &step)
     }
 
     fn connected(&self, id: String, session: Box<dyn Session>) -> Result<Json> {
@@ -376,10 +466,10 @@ impl Native {
         }
         sessions.insert(
             id.clone(),
-            Arc::new(Mutex::new(Some(Browse {
-                session,
-                listings: HashMap::new(),
-            }))),
+            Arc::new(SessionSlot {
+                closed: AtomicBool::new(false),
+                browse: Mutex::new(Some(Browse { session, listings: HashMap::new() })),
+            }),
         );
         Ok(json!({"session_id": id, "effective_caps": caps}))
     }
@@ -392,7 +482,7 @@ impl Native {
         step: &Step<'_>,
     ) -> Result<Json> {
         let provider = self.registry.get(&site.scheme)?;
-        let pin = site.pin.map(CertificateIdentity::from);
+        let pin = site.pin.map(CertificateIdentity::try_from).transpose()?;
         if site.review {
             let pin = pin.ok_or(ErrorCode::Stale)?;
             let next = provider.review(
@@ -403,7 +493,7 @@ impl Native {
                 },
                 step,
             )?;
-            let old_valid_until = datetime::DateTime::parse_from_rfc3339(&pin.valid_until_utc)
+            let old_valid_until = datetime::DateTime::parse_from_rfc3339(pin.valid_until_utc.as_str())
                 .map_err(|_| code(ProviderError::Protocol))?;
             let old_expired_or_near =
                 old_valid_until.timestamp() <= datetime::Utc::now().timestamp() + 30 * 86_400;
@@ -461,8 +551,8 @@ impl Native {
                             certificate.acceptable(),
                         )
                     }
-                    TrustChallenge::HostKey { fingerprint_sha256 } => (
-                        json!({"identity_kind": "host_key", "fingerprint": fingerprint(fingerprint_sha256), "fields": []}),
+                    TrustChallenge::HostKey(identity) => (
+                        json!({"identity_kind": "host_key", "fingerprint": fingerprint(identity.fingerprint_sha256), "fields": []}),
                         None,
                         true,
                     ),
@@ -593,8 +683,8 @@ fn cert_view(identity: &CertificateIdentity) -> Json {
         "fields": [
             {"label": "Subject", "value": identity.subject},
             {"label": "SAN", "value": identity.names.join(", ")},
-            {"label": "Valid from", "value": identity.valid_from_utc},
-            {"label": "Valid until", "value": identity.valid_until_utc},
+            {"label": "Valid from", "value": identity.valid_from_utc.as_str()},
+            {"label": "Valid until", "value": identity.valid_until_utc.as_str()},
         ],
     })
 }
@@ -603,6 +693,10 @@ fn persisted_pin(certificate: &CertificateCheck) -> Option<CertificateRecord> {
     (certificate.acceptable() && !certificate.trusted_without_pin())
         .then(|| CertificateRecord::from(&certificate.identity))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "remote_service_bus_test.rs"]
+mod bus_test;
 
 #[cfg(test)]
 mod tests {

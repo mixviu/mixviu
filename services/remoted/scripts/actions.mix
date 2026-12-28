@@ -8,8 +8,8 @@ fn row($id, $label, $class, $properties, $required, $args, $defs = {})
   $schema = object($properties, $required)
   if len(keys($defs)) > 0 then $schema["$" .. "defs"] = $defs end
   $queue = starts_with($id, "queue.") or $id == "overwrite.answer"
-  $enabled = $id == "providers"
-  $reason = if $queue then "Transfer queue support is pending PR 5." else "Remote history storage is unavailable." end
+  $enabled = not $queue
+  $reason = "Transfer queue support is pending PR 5."
   return {
     id: $id, label: $label, class: $class, schema: $schema, args: $args,
     menu: nil, shortcut: nil, more: [], checked: nil, enabled: $enabled,

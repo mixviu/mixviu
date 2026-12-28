@@ -6460,6 +6460,7 @@ dependencies = [
  "dirs",
  "ed25519-dalek",
  "glob",
+ "history",
  "indexmap",
  "lib-mix",
  "libc",
