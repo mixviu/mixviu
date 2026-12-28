@@ -59,7 +59,7 @@ impl Relay {
                 assert_eq!(mime_type, URI);
                 assert_eq!(Some(item), self.chosen.as_ref());
                 if matches!(
-                    std::env::var("MIX_TEST_RELAY").unwrap().as_str(),
+                    std::env::var("MIX_TEST_DRAG_RELAY").unwrap().as_str(),
                     "stall" | "child-close"
                 ) {
                     self.stalled = Some(File::from(fd));
@@ -90,7 +90,7 @@ impl Relay {
 #[test]
 #[ignore = "peer for two hosted apps"]
 fn relay_between_apps() {
-    let mode = std::env::var("MIX_TEST_RELAY").unwrap();
+    let mode = std::env::var("MIX_TEST_DRAG_RELAY").unwrap();
     let (x, y): (f64, f64) =
         serde_json::from_str(&std::env::var("MIX_TEST_DRAG_ROW").unwrap()).unwrap();
     let mut server = Server::default();
@@ -104,7 +104,7 @@ fn relay_between_apps() {
     let sender = dh
         .insert_client(UnixStream::from(input), Arc::new(()))
         .unwrap();
-    let socket = UnixStream::connect(std::env::var_os("MIX_TEST_TARGET").unwrap()).unwrap();
+    let socket = UnixStream::connect(std::env::var_os("MIX_TEST_DRAG_TARGET").unwrap()).unwrap();
     let receiver = dh.insert_client(socket, Arc::new(())).unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut wait = |name: &str, condition: fn(&State) -> bool| {

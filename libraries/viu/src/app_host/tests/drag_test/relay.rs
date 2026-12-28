@@ -182,8 +182,8 @@ fn relay(mode: &str) {
             "MIX_TEST_DRAG_ROW",
             serde_json::json!([pos.x, pos.y]).to_string(),
         )
-        .env("MIX_TEST_RELAY", mode)
-        .env("MIX_TEST_TARGET", socket)
+        .env("MIX_TEST_DRAG_RELAY", mode)
+        .env("MIX_TEST_DRAG_TARGET", socket)
         .spawn()
         .unwrap();
     let mut peer = Peer(child);
