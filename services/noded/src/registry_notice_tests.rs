@@ -263,6 +263,28 @@ async fn restart_inside_the_window_is_listed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn owner_change_inside_the_window_is_listed() {
+    let (mut fixture, mut rx) = Fixture::new(&[("comp", IDS[0]), ("shell", "shell")]).await;
+    // Another arrival sends at once; the change of owner lands in its cap.
+    fixture.step("register:other", "other", Some("other")).await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["comp", "other", "shell"], &[])
+    );
+    tokio::time::advance(Duration::from_millis(30)).await;
+    fixture.step("disconnect:comp", "comp", None).await;
+    tokio::time::advance(Duration::from_millis(30)).await;
+    // A new connection takes the name: a new id under the same roster.
+    fixture.step("register:comp", "comp", Some(IDS[1])).await;
+    held(&mut rx);
+    fixture.settle().await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["comp", "other", "shell"], &["comp"])
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn leave_return_leave_inside_the_window_is_a_departure() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
     fixture.step("register:comp", "comp", Some(IDS[0])).await;
