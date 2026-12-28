@@ -77,6 +77,9 @@ impl Service {
         let who = self.0.ready(&header, conn).await?;
         self.0.health(who).await?;
         let mut objects = self.0.objects.lock().await;
+        if !self.0.owned.load(Ordering::Acquire) {
+            return Err(Error::unavailable());
+        }
         if objects.sessions.len() >= 256 || objects.sessions.values().filter(|s| s.owner == who).count() >= 16 {
             return Err(Error::failed("The Secret Service session limit was reached."));
         }
@@ -115,6 +118,9 @@ impl Service {
     ) -> Result<(Paths, OwnedObjectPath)> {
         let who = self.0.ready(&header, conn).await?;
         let mut served = self.0.objects.lock().await;
+        if !self.0.owned.load(Ordering::Acquire) {
+            return Err(Error::unavailable());
+        }
         let collection = objects.iter().any(|p| matches!(p.as_str(), LOGIN | DEFAULT));
         let requested: Vec<_> = objects.iter().filter_map(item_id).collect();
         if !collection && requested.is_empty() {

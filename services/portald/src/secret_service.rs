@@ -8,13 +8,13 @@ mod objects;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
-use bus::SupervisedClient;
+use bus::native_client::{NodedClient, VerifiedConnection};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use zeroize::{Zeroize, Zeroizing};
 use zbus::{Connection, message::Header, zvariant::OwnedObjectPath};
 
@@ -140,36 +140,25 @@ impl Drop for Json {
 }
 
 struct Face {
-    bus: SupervisedClient,
-    // A broker generation is usable only after its binding check succeeds.
-    verified: AtomicU64,
+    // Publish the exact socket that passed noded.info. An in-flight call
+    // retains that socket even if a new one connects before it sends.
+    bus: RwLock<Option<Arc<VerifiedConnection>>>,
     owned: AtomicBool,
     objects: Mutex<objects::Objects>,
 }
 
 impl Face {
     async fn broker(&self, service: &str, command: &str, body: &str) -> Result<(u8, Json)> {
-        let (rc, bytes, _) = self.bus.call_with_headers_raw_within(
-            service, command, &BTreeMap::new(), body, TIMEOUT,
-        ).await.map_err(|_| Error::unavailable())?;
-        let bytes = Zeroizing::new(bytes);
-        let value = serde_json::from_str(&bytes).map_err(|_| Error::unavailable())?;
-        Ok((rc, Json(value)))
+        let link = self.bus.read().await.clone().ok_or_else(Error::unavailable)?;
+        rpc(link.client(), service, command, &BTreeMap::new(), body).await
     }
 
     async fn store(&self, who: &str, command: &str, body: Value) -> Result<Json> {
         let mut body = Json(body);
-        let generation = self.verified.load(Ordering::Acquire);
-        if generation == 0 || generation != self.bus.connection_generation() {
-            return Err(Error::unavailable());
-        }
         body.0["on_behalf_of"] = json!({"sender": who});
         let bytes = Zeroizing::new(body.0.to_string());
         drop(body);
         let (rc, reply) = self.broker("secret", command, &bytes).await?;
-        if generation != self.bus.connection_generation() {
-            return Err(Error::unavailable());
-        }
         if rc == 0 {
             return Ok(reply);
         }
@@ -216,6 +205,18 @@ impl Face {
         let reply = self.store(who, "secret.search", json!({"attributes":attributes.0.take()})).await?;
         Ok((ids(&reply.0["unlocked"])?, ids(&reply.0["locked"])?))
     }
+}
+
+async fn rpc(
+    client: &NodedClient, service: &str, command: &str, headers: &BTreeMap<String, String>, body: &str,
+) -> Result<(u8, Json)> {
+    let result = tokio::time::timeout(TIMEOUT, client.call_with_headers_raw_within(
+        service, command, headers, body, TIMEOUT,
+    )).await.map_err(|_| Error::unavailable())?;
+    let (rc, bytes, _) = result.map_err(|_| Error::unavailable())?;
+    let bytes = Zeroizing::new(bytes);
+    let value = serde_json::from_str(&bytes).map_err(|_| Error::unavailable())?;
+    Ok((rc, Json(value)))
 }
 
 fn ids(value: &Value) -> Result<Vec<String>> {
