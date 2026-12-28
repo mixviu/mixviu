@@ -213,8 +213,8 @@ fn icon_toolbar_wraps_so_every_button_shows_whole() {
         .reply
         .unwrap()
         .body;
-    // The default window, and one wide enough for a single line of buttons.
-    for (width, lines) in [(740., 2), (1500., 1)] {
+    // The default window, and one so narrow that its only column is wider.
+    for (width, lines) in [(740., 2), (410., 1)] {
         let mut view = viu::view::SceneView::with_model(
             include_str!("../../../apps/gallery/scene.mix"),
             model.clone(),
@@ -229,7 +229,7 @@ fn icon_toolbar_wraps_so_every_button_shows_whole() {
                     time: Some(frame as f64),
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(width, 1200.),
+                        egui::vec2(width, 3000.),
                     )),
                     ..Default::default()
                 },
