@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -416,12 +416,21 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn directory(path: &Path) -> io::Result<()> {
+fn create_directory(path: &Path) -> io::Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => sync_parent(path)?,
+        Ok(()) => {
+            // The caller owns this directory's parent.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            sync_parent(path)?;
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
+    Ok(())
+}
+
+fn directory(path: &Path) -> io::Result<()> {
+    create_directory(path)?;
     let metadata = path.symlink_metadata()?;
     if !metadata.is_dir() || metadata.uid() != uid() || metadata.mode() & 0o7777 != 0o700 {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -446,6 +455,53 @@ fn private(path: &Path, create: bool) -> io::Result<File> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
+}
+
+/// Check SQLite's database and any existing journal files under a private
+/// directory owned by the caller. Create the database exclusively if needed.
+pub fn prepare_sqlite(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let base = parent.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if !base.is_dir() {
+        fs::create_dir_all(base.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        create_directory(base)?;
+    }
+    directory(parent)?;
+    sqlite_journals(path)?;
+    match private(path, false) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            sync_parent(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Check the open's result, including sidecars first created by SQLite.
+pub fn check_sqlite(path: &Path) -> io::Result<()> {
+    directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    private(path, false)?;
+    sqlite_journals(path)
+}
+
+fn sqlite_journals(path: &Path) -> io::Result<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match private(Path::new(&name), false) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn sync_parent(path: &Path) -> io::Result<()> {

@@ -47,10 +47,7 @@ Successful queries add no journal row. Refusals are recorded at most once
 per action and code in a rolling 60-second window. The row schema has no
 field for a suppressed count.
 
-Receipts last for the service run. Each stores the 36-byte request UUID,
-a 64-byte hex BLAKE3 digest of the canonical action and parameters, and the
-reply (up to 160 bytes in compact JSON for the current reply shapes).
-Allocator and map overhead are additional.
+Each run keeps up to 20,000 receipts for at least ten minutes after their operations end, refuses new requests while the limit is full of protected receipts, and treats a repeat after eviction as new.
 
 `remote.op` is held off in product builds. The test route uses the store's
 topic publisher. An unverified loopback TCP subscriber can receive those
