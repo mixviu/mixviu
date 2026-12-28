@@ -94,8 +94,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[tokio::test]
-    async fn deck_generated_constants_and_spans_preserve_literal_text() {
+    #[test]
+    fn deck_generated_constants_and_spans_preserve_literal_text() {
         // Run the actual deck generator, then viu's scene binding evaluator
         // and span painter. Do not duplicate the generator's quoting formula.
         let literals = [
@@ -114,7 +114,21 @@ mod tests {
                 .unwrap()
                 .replace('$', "\\$"),
         );
-        let (_, output, _) = mix::run_capturing(&source).await.unwrap();
+        // As in viu itself: a debug evaluator outgrows a test thread's stack.
+        let output = std::thread::Builder::new()
+            .stack_size(crate::runtime::EVALUATOR_STACK)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(mix::run_capturing(&source))
+                    .unwrap()
+                    .1
+            })
+            .unwrap()
+            .join()
+            .unwrap();
         let scenes: Vec<String> = serde_json::from_str(output.trim()).unwrap();
         let ctx = egui::Context::default();
         for (source, literal) in scenes.iter().zip(literals) {
