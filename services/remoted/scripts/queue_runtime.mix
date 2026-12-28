@@ -211,6 +211,9 @@ fn probed($state, $saved, $body)
   $row = $saved.row
   if $body.source.present != true then return failed($state, $saved, $body.source.code ?? "IO") end
   if not contains(["file", "directory"], $body.source.type) then return failed($state, $saved, "UNSUPPORTED") end
+  if $row.resume_verified and $row.partial != nil and not deep_eq($row.partial.binding, $body.source) then
+    return failed($state, $saved, "SOURCE_CHANGED")
+  end
   if $body.target.present == nil then return failed($state, $saved, $body.target.code ?? "REMOTE_REFUSED") end
   if $body.source.type == "directory" then
     if $body.target.present and $body.target.type != "directory" then return failed($state, $saved, "EXISTS") end
@@ -727,7 +730,7 @@ end
 
 fn maintenance_delete($state, $row)
   $part = $row.partial
-  $path = if $part != nil then $part.path else $row.leftovers[0].path end
+  $path = if $part != nil then $part.path else ($row.leftovers[0] ?? {}).path end
   if $path == nil then return finish_work(release($state, $row), $row) end
   $expected = if $row.destination.scheme == "file" and $part != nil and $part.inode != nil then
     {inode: $part.inode, device: $part.device, type: "file"} else nil end

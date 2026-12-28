@@ -228,7 +228,8 @@ fn argument() -> MixError {
 
 #[cfg(test)]
 pub(super) fn fixture_fault(point: &str) {
-    if std::env::var("REMOTED_PROOF_FAULT").as_deref() != Ok(point) { return; }
+    let Ok(points) = std::env::var("REMOTED_PROOF_FAULT") else { return };
+    if !points.split(',').any(|choice| choice == point) { return; }
     let root = std::env::var_os("XDG_STATE_HOME").unwrap();
     let root = std::path::Path::new(&root);
     std::fs::write(root.join("fault"), point).unwrap();

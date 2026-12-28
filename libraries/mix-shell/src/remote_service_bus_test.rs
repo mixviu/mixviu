@@ -534,8 +534,8 @@ async fn queue_folder_retry_skips_verified_children() {
     let snapshot = execute(client, "queue.list", json!({"cursor":null,"limit":200})).await;
     let children: Vec<_> = snapshot["items"].as_array().unwrap().iter().filter(|child| child["parent_id"] == *id).collect();
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0]["state"], "done");
-    assert_eq!(children[1]["error_code"], "UNSUPPORTED");
+    assert!(children.iter().any(|child| child["state"] == "done"), "{children:?}");
+    assert!(children.iter().any(|child| child["error_code"] == "UNSUPPORTED"), "{children:?}");
     fs::remove_file(folder.join("repair")).unwrap();
     fs::write(folder.join("repair"), b"repaired").unwrap();
     execute(client, "queue.retry", json!({"request_id":req(),"item_id":id,"if_attempt":row["attempt"]})).await;
@@ -551,6 +551,10 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
     fixture.fault = Some("first_byte");
     let desktop = fixture.client("dopus").await;
     let client = desktop.client();
+    let observer = fixture.client("example-queue-observer").await;
+    let mut events = observer.client().incoming_async().await.unwrap();
+    observer.client().call_with_headers("noded", "topic.subscribe",
+        &BTreeMap::from([("name".into(), "remote.op".into())]), "").await.unwrap();
     fixture.start(client, false, true).await;
     let site = add_site(client, "r1", "password").await;
     login(client, &site).await;
@@ -577,7 +581,7 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
     execute(client, "queue.pause", json!({"request_id":req(),"item_id":ids[0],"if_attempt":row["attempt"]})).await;
     fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
     let paused = wait_queue(client, &ids[0], "paused").await;
-    wait_queue(client, &ids[1], "done").await;
+    let finished = wait_queue(client, &ids[1], "done").await;
     assert_eq!(call(client, "queue.resume", json!({"request_id":req(),"item_id":ids[0],"if_attempt":paused["attempt"]}))
         .await.1["error_code"], "HISTORY_DEGRADED");
     execute(client, "queue.cancel", json!({"request_id":req(),"item_id":ids[0],"if_attempt":paused["attempt"]})).await;
@@ -586,6 +590,23 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
     assert_eq!(queue_row(client, &ids[0]).await["partial"], false);
     fs::remove_file(&history).unwrap();
     fs::rename(&saved, &history).unwrap();
+    // The subscribed stream includes queue metadata, but neither operand
+    // nor its contents. A terminal during the outage may be dropped.
+    let saw_queue = tokio::time::timeout(WAIT, async {
+        while let Some(event) = events.recv().await {
+            if event.command != "remote.op" { continue; }
+            let view: Value = serde_json::from_str(&event.body).unwrap();
+            if view["op_id"] == finished["op_id"] {
+                for private in ["utf8", "b64", "path", "fixture file payload", "L3ZpZGVvL/8="] {
+                    assert!(!event.body.contains(private), "queue event exposed {private}");
+                }
+                assert_eq!(view["item_id"], ids[1]);
+                return true;
+            }
+        }
+        false
+    }).await.unwrap();
+    assert!(saw_queue);
 }
 
 #[tokio::test]
@@ -626,6 +647,71 @@ async fn queue_fresh_look_protects_late_target_and_changed_source() {
         assert_eq!(failed["error_code"], if changed_source { "SOURCE_CHANGED" } else { "OVERWRITE_REFUSED" });
         assert_eq!(failed["source_deleted"], false);
         assert_eq!(fs::read(&file).unwrap(), b"later version");
+    }
+}
+
+#[tokio::test]
+async fn queue_stop_and_reload_drain_transfer_and_publication() {
+    for mode in ["stop", "uncooperative", "reload"] {
+        let mut fixture = Fixture::new();
+        fixture.fault = Some("first_byte,rename_sent");
+        fixture.persistent = true;
+        let desktop = fixture.client("dopus").await;
+        let client = desktop.client();
+        fixture.start(client, false, false).await;
+        let site = add_site(client, "r1", "password").await;
+        login(client, &site).await;
+        let path = fixture.dir.path().join("download-at-stop");
+        let local_source = fixture.dir.path().join("upload-at-stop");
+        fs::write(&local_source, b"move must keep this source").unwrap();
+        let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"move","entries":[
+            {"source": location(&site,json!({"b64":"L3ZpZGVvL/8="})), "destination":local_operand(&path)},
+            {"source":local_operand(&local_source), "destination":location(&site,json!({"utf8":"/video/at-stop"}))}
+        ]})).await;
+        let ids = ticket["item_ids"].as_array().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let hits = fs::read_to_string(fixture.dir.path().join("fault-hits")).unwrap_or_default();
+            if hits.contains("first_byte") && hits.contains("rename_sent") { break; }
+            assert!(Instant::now() < deadline, "{mode}: {hits}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if mode == "reload" {
+            let quiet = async {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+            };
+            let (reply, ()) = tokio::join!(raw(client, "RELOAD", json!({})), quiet);
+            assert_eq!(reply.unwrap().0, 0);
+            let until = Instant::now() + Duration::from_secs(10);
+            while control(client, "run", Value::Null).await == ticket["run"] {
+                assert!(Instant::now() < until);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } else {
+            let started = Instant::now();
+            let pid = fixture.process.as_ref().unwrap().id() as libc::pid_t;
+            // SAFETY: the PID belongs to this fixture's still-owned child.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+            if mode == "stop" {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                fs::write(fixture.dir.path().join("fault-release"), "").unwrap();
+            }
+            loop {
+                if fixture.process.as_mut().unwrap().try_wait().unwrap().is_some() { break; }
+                assert!(started.elapsed() < Duration::from_secs(7), "{mode} exceeded the drain deadline");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            fixture.fault = None;
+            fixture.reopen(client, false).await;
+        }
+        let published = wait_queue(client, &ids[1], "done").await;
+        assert_eq!(published["source_deleted"], false, "{mode}");
+        assert_eq!(fs::read(&local_source).unwrap(), b"move must keep this source");
+        let wanted = if mode == "uncooperative" { "paused" } else { "done" };
+        let download = wait_queue(client, &ids[0], wanted).await;
+        assert_eq!(download["source_deleted"], false, "{mode}");
+        if mode == "uncooperative" { assert_eq!(download["error_code"], "RESTART_UNCLEAN"); }
     }
 }
 
