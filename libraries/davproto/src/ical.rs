@@ -43,8 +43,12 @@ pub fn check_size(bytes: usize) -> anyhow::Result<()> {
 }
 
 fn check_text(value: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(value.match_indices('\r').all(|(offset, _)| value.as_bytes().get(offset + 1) == Some(&b'\n')),
-        "calendar text contains a bare carriage return");
+    anyhow::ensure!(
+        value
+            .match_indices('\r')
+            .all(|(offset, _)| value.as_bytes().get(offset + 1) == Some(&b'\n')),
+        "calendar text contains a bare carriage return"
+    );
     Ok(())
 }
 

@@ -200,7 +200,8 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
 
 fn validate_calendar_zone(object: &serde_json::Value) -> std::result::Result<(), SetError> {
     if let Some(zone) = object.get("timezone")
-        && !zone.is_null() && !zone.as_str().is_some_and(ical::known_zone)
+        && !zone.is_null()
+        && !zone.as_str().is_some_and(ical::known_zone)
     {
         return Err(SetError {
             error_type: "invalidProperties".into(),
@@ -248,22 +249,32 @@ pub async fn event_get(
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
-    let ids = args.get("ids").filter(|ids| !ids.is_null()).map(|ids| {
-        let ids = ids.as_array().ok_or_else(|| JmapMethodError {
-            error_type: "invalidArguments".into(),
-            description: Some("ids must be a list".into()),
-        })?;
-        if ids.len() > super::MAX_OBJECTS_PER_CALL {
-            return Err(JmapMethodError {
-                error_type: "requestTooLarge".into(),
-                description: Some(format!("ids is limited to {} entries", super::MAX_OBJECTS_PER_CALL)),
-            });
-        }
-        Ok(ids)
-    }).transpose()?;
+    let ids = args
+        .get("ids")
+        .filter(|ids| !ids.is_null())
+        .map(|ids| {
+            let ids = ids.as_array().ok_or_else(|| JmapMethodError {
+                error_type: "invalidArguments".into(),
+                description: Some("ids must be a list".into()),
+            })?;
+            if ids.len() > super::MAX_OBJECTS_PER_CALL {
+                return Err(JmapMethodError {
+                    error_type: "requestTooLarge".into(),
+                    description: Some(format!(
+                        "ids is limited to {} entries",
+                        super::MAX_OBJECTS_PER_CALL
+                    )),
+                });
+            }
+            Ok(ids)
+        })
+        .transpose()?;
 
     let events = if let Some(ids) = ids {
-        let uuids: Vec<Uuid> = ids.iter().filter_map(|s| s.as_str()?.parse().ok()).collect();
+        let uuids: Vec<Uuid> = ids
+            .iter()
+            .filter_map(|s| s.as_str()?.parse().ok())
+            .collect();
         db::calendar::get_events_by_ids(&db.conn, account_id, &uuids).await?
     } else {
         db::calendar::get_all_events(&db.conn, account_id, 100).await?
@@ -334,12 +345,18 @@ pub async fn event_query(
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
     let filter = args.get("filter");
-    let calendar_id = filter.and_then(|filter| filter.get("calendarId")).map(|value| {
-        value.as_str().and_then(|id| id.parse::<Uuid>().ok()).ok_or_else(|| JmapMethodError {
-            error_type: "invalidArguments".into(),
-            description: Some("calendarId must be a valid calendar id".into()),
+    let calendar_id = filter
+        .and_then(|filter| filter.get("calendarId"))
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .ok_or_else(|| JmapMethodError {
+                    error_type: "invalidArguments".into(),
+                    description: Some("calendarId must be a valid calendar id".into()),
+                })
         })
-    }).transpose()?;
+        .transpose()?;
     let after = event_date(filter.and_then(|f| f.get("after")));
     let before = event_date(filter.and_then(|f| f.get("before")));
     let person = filter

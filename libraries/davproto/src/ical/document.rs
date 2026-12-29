@@ -44,7 +44,13 @@ impl Property {
             .skip(1)
             .map(|part| {
                 let (key, value) = part.split_once('=').unwrap_or((part, ""));
-                (key, value.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(value))
+                (
+                    key,
+                    value
+                        .strip_prefix('"')
+                        .and_then(|value| value.strip_suffix('"'))
+                        .unwrap_or(value),
+                )
             })
     }
 }
@@ -170,8 +176,10 @@ impl<'a> Document<'a> {
                     };
                     ensure!(
                         (property.name != "TZID" || super::time::valid_tzid(&property.value))
-                        && property.parameters().filter(|(name, _)| name.eq_ignore_ascii_case("TZID"))
-                            .all(|(_, zone)| super::time::valid_tzid(zone)),
+                            && property
+                                .parameters()
+                                .filter(|(name, _)| name.eq_ignore_ascii_case("TZID"))
+                                .all(|(_, zone)| super::time::valid_tzid(zone)),
                         "invalid calendar TZID"
                     );
                     components[index].properties.push(property);
@@ -219,7 +227,9 @@ impl<'a> Document<'a> {
     }
 
     pub fn patch_properties(
-        component: &Component, edits: &[(&str, Vec<String>)], spans: &mut Vec<Splice>,
+        component: &Component,
+        edits: &[(&str, Vec<String>)],
+        spans: &mut Vec<Splice>,
     ) {
         for (name, lines) in edits {
             let mut properties = component.properties.iter().filter(|p| p.name == *name);
@@ -241,7 +251,11 @@ impl<'a> Document<'a> {
     }
 
     pub fn replace_children(
-        &self, parent: &Component, kind: &str, lines: Vec<String>, spans: &mut Vec<Splice>,
+        &self,
+        parent: &Component,
+        kind: &str,
+        lines: Vec<String>,
+        spans: &mut Vec<Splice>,
     ) {
         let index = self.components.iter().position(|c| std::ptr::eq(c, parent));
         let mut children = self

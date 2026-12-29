@@ -151,8 +151,10 @@ pub(super) fn duration_span(value: &str) -> Result<super::Span> {
                 .all(|c| c.is_ascii_digit() || b"+PWDTHMS".contains(&c.to_ascii_uppercase())),
         "calendar duration must use whole weeks, days, hours, minutes or seconds"
     );
-    ensure!(span_seconds(span).is_some_and(|seconds| seconds <= super::MAX_DURATION_SECONDS),
-        "calendar duration exceeds 732 days");
+    ensure!(
+        span_seconds(span).is_some_and(|seconds| seconds <= super::MAX_DURATION_SECONDS),
+        "calendar duration exceeds 732 days"
+    );
     Ok(span)
 }
 
@@ -164,7 +166,11 @@ pub(super) fn span_seconds(span: super::Span) -> Option<i64> {
         .checked_add(span.get_seconds())
 }
 
-pub(super) fn validate_item(document: &Document<'_>, master: &Component, zones: &Zones) -> Result<()> {
+pub(super) fn validate_item(
+    document: &Document<'_>,
+    master: &Component,
+    zones: &Zones,
+) -> Result<()> {
     if master.kind == "VEVENT" {
         ensure!(
             time_property(master, "DTSTART").is_some(),
@@ -189,18 +195,24 @@ pub(super) fn validate_item(document: &Document<'_>, master: &Component, zones: 
 pub(super) fn validate_end(component: &Component, zones: &Zones) -> Result<()> {
     if let Some(seconds) = explicit_length(component, zones) {
         ensure!(seconds >= 0, "calendar DTEND precedes DTSTART");
-        ensure!(seconds <= super::MAX_DURATION_SECONDS, "calendar duration exceeds 732 days");
+        ensure!(
+            seconds <= super::MAX_DURATION_SECONDS,
+            "calendar duration exceeds 732 days"
+        );
     }
     Ok(())
 }
 
 fn explicit_length(component: &Component, zones: &Zones) -> Option<i64> {
-    let start = time_property(component, "DTSTART").or_else(|| time_property(component, "RECURRENCE-ID"))?;
+    let start = time_property(component, "DTSTART")
+        .or_else(|| time_property(component, "RECURRENCE-ID"))?;
     let end = time_property(component, "DTEND")?;
     if matches!((&start, &end), (WrittenTime::Date(_), WrittenTime::Date(_))) {
         Some(start.local().duration_until(end.local()).as_secs())
     } else {
-        zones.instant(&end, false)?.checked_sub(zones.instant(&start, false)?)
+        zones
+            .instant(&end, false)?
+            .checked_sub(zones.instant(&start, false)?)
     }
 }
 
@@ -232,14 +244,24 @@ fn date_length(
     edits: &mut Vec<(&'static str, Vec<String>)>,
 ) -> Result<()> {
     if kind != "VEVENT"
-        || !matches!(patch.get("start").and_then(WrittenTime::from_json), Some(WrittenTime::Date(_)))
+        || !matches!(
+            patch.get("start").and_then(WrittenTime::from_json),
+            Some(WrittenTime::Date(_))
+        )
     {
         return Ok(());
     }
-    let current = patch.get("duration").and_then(Value::as_str).map(str::to_owned)
+    let current = patch
+        .get("duration")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .or(previous);
-    let seconds = current.as_deref().map(duration_span).transpose()?
-        .map_or(Some(0), span_seconds).context("calendar duration is too long")?;
+    let seconds = current
+        .as_deref()
+        .map(duration_span)
+        .transpose()?
+        .map_or(Some(0), span_seconds)
+        .context("calendar duration is too long")?;
     let days = (seconds / 86_400 + i64::from(seconds % 86_400 > 0)).max(1);
     edits.retain(|(property, _)| !matches!(*property, "DTEND" | "DURATION"));
     edits.push(("DTEND", Vec::new()));
@@ -249,11 +271,18 @@ fn date_length(
 
 fn validate_patch(kind: &str, patch: &Value) -> Result<()> {
     if kind == "VEVENT" {
-        ensure!(patch.get("start").is_none_or(|start| !start.is_null()), "an event requires a valid DTSTART");
+        ensure!(
+            patch.get("start").is_none_or(|start| !start.is_null()),
+            "an event requires a valid DTSTART"
+        );
     }
     if kind != "VTODO" {
-        ensure!(["due", "done"].into_iter().all(|field| patch.get(field).is_none_or(Value::is_null)),
-            "due and done are only valid on a to-do");
+        ensure!(
+            ["due", "done"]
+                .into_iter()
+                .all(|field| patch.get(field).is_none_or(Value::is_null)),
+            "due and done are only valid on a to-do"
+        );
     }
     Ok(())
 }
@@ -746,26 +775,41 @@ fn patch_changes(
     master_edits: &[(&str, Vec<String>)],
     spans: &mut Vec<Splice>,
 ) -> Result<()> {
-    let changes = patch["changes"].as_object().context("expected calendar changes")?;
+    let changes = patch["changes"]
+        .as_object()
+        .context("expected calendar changes")?;
     ensure!(changes.len() < MAX_COMPONENTS, ItemLimit("component"));
     if changes.is_empty() {
         return Ok(());
     }
-    let start = patch.get("start").and_then(WrittenTime::from_json)
-        .or_else(|| time_property(master, "DTSTART")).context("recurrence requires a start")?;
-    let duration = if let Some((_, lines)) = master_edits.iter().find(|(name, _)| *name == "DURATION") {
-        lines.first().and_then(|line| line.strip_prefix("DURATION:")).map(str::to_owned)
-    } else {
-        duration(master, zones)
-    };
-    let stamp = master.value("DTSTAMP")
-        .filter(|stamp| matches!(WrittenTime::from_ical(stamp, None), Some(WrittenTime::Utc(_))))
+    let start = patch
+        .get("start")
+        .and_then(WrittenTime::from_json)
+        .or_else(|| time_property(master, "DTSTART"))
+        .context("recurrence requires a start")?;
+    let duration =
+        if let Some((_, lines)) = master_edits.iter().find(|(name, _)| *name == "DURATION") {
+            lines
+                .first()
+                .and_then(|line| line.strip_prefix("DURATION:"))
+                .map(str::to_owned)
+        } else {
+            duration(master, zones)
+        };
+    let stamp = master
+        .value("DTSTAMP")
+        .filter(|stamp| {
+            matches!(
+                WrittenTime::from_ical(stamp, None),
+                Some(WrittenTime::Utc(_))
+            )
+        })
         .map(str::to_owned)
         .unwrap_or_else(|| datetime::Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
     let mut existing = HashMap::new();
     for component in doc.items() {
-        if let Some(key) = time_property(component, "RECURRENCE-ID")
-            .and_then(|id| zones.original_key(&id, &start))
+        if let Some(key) =
+            time_property(component, "RECURRENCE-ID").and_then(|id| zones.original_key(&id, &start))
         {
             existing.entry(key).or_insert(component);
         }
@@ -781,8 +825,13 @@ fn patch_changes(
         } else {
             start.at(key.parse()?)
         };
-        let key = zones.original_key(&original, &start).context("unknown recurrence time zone")?;
-        ensure!(seen.insert(key.clone()), "multiple changes name the same occurrence");
+        let key = zones
+            .original_key(&original, &start)
+            .context("unknown recurrence time zone")?;
+        ensure!(
+            seen.insert(key.clone()),
+            "multiple changes name the same occurrence"
+        );
         let component = existing.get(&key).copied();
         if change.is_null() {
             if let Some(component) = component {
@@ -792,10 +841,15 @@ fn patch_changes(
         }
 
         let patch = change.get("patch");
-        ensure!(change.get("alarms").is_none() && patch.and_then(|patch| patch.get("alarms")).is_none(),
-            "editing alarms on one occurrence is unsupported");
+        ensure!(
+            change.get("alarms").is_none() && patch.and_then(|patch| patch.get("alarms")).is_none(),
+            "editing alarms on one occurrence is unsupported"
+        );
         if let Some(patch) = patch {
-            ensure!(patch.get("start").is_none_or(|start| !start.is_null()), "an occurrence requires DTSTART");
+            ensure!(
+                patch.get("start").is_none_or(|start| !start.is_null()),
+                "an occurrence requires DTSTART"
+            );
             validate_patch(&master.kind, patch)?;
         }
 
@@ -811,13 +865,20 @@ fn patch_changes(
                 if time_property(component, "DTSTART").is_none() {
                     edits.push(("DTSTART", vec![original.line("DTSTART")]));
                 }
-                if !matches!(time_property(component, "DTSTAMP"), Some(WrittenTime::Utc(_))) {
+                if !matches!(
+                    time_property(component, "DTSTAMP"),
+                    Some(WrittenTime::Utc(_))
+                ) {
                     edits.push(("DTSTAMP", vec![format!("DTSTAMP:{stamp}")]));
                 }
             } else {
                 if let Some(patch) = patch {
-                    date_length(&component.kind, patch,
-                        self::duration(component, zones).or_else(|| duration.clone()), &mut edits)?;
+                    date_length(
+                        &component.kind,
+                        patch,
+                        self::duration(component, zones).or_else(|| duration.clone()),
+                        &mut edits,
+                    )?;
                 }
                 if cancelled(component) && !edits.iter().any(|(name, _)| *name == "STATUS") {
                     edits.push(("STATUS", Vec::new()));
@@ -840,7 +901,8 @@ fn patch_changes(
         if !edits.iter().any(|(name, _)| *name == "DTSTART") {
             appended.push(original.line("DTSTART"));
         }
-        if master.kind == "VEVENT" && !cancel
+        if master.kind == "VEVENT"
+            && !cancel
             && !edits.iter().any(|(name, _)| *name == "DURATION")
             && let Some(duration) = &duration
         {
@@ -971,7 +1033,12 @@ mod tests {
 
     #[test]
     fn calendar_tzid_has_equal_limits_in_ical_and_json() {
-        for zone in ["x".repeat(256), "x\ty".into(), "x\"y".into(), "x\u{0085}y".into()] {
+        for zone in [
+            "x".repeat(256),
+            "x\ty".into(),
+            "x\"y".into(),
+            "x\u{0085}y".into(),
+        ] {
             let raw = series("").replace("Australia/Sydney", &format!("\"{zone}\""));
             assert!(Document::parse(&raw).is_err());
             let time = json!({"local":"2026-01-01T10:00:00","zone":zone});
@@ -980,7 +1047,9 @@ mod tests {
         let legal = "é".repeat(255);
         let raw = series("").replace("Australia/Sydney", &legal);
         assert!(Document::parse(&raw).is_ok());
-        assert!(WrittenTime::from_json(&json!({"local":"2026-01-01T10:00:00","zone":legal})).is_some());
+        assert!(
+            WrittenTime::from_json(&json!({"local":"2026-01-01T10:00:00","zone":legal})).is_some()
+        );
     }
 
     #[test]
@@ -1003,10 +1072,17 @@ mod tests {
         assert_eq!(item["duration"], "P2D");
         let new = patch_item(&series(""), &json!({"start":{"date":"2026-01-01"}})).unwrap();
         assert_eq!(item_model(&new).unwrap()["duration"], "P1D");
-        let moved = patch_item(&raw, &json!({"changes":{
-            "2026-01-02T09:00:00":{"patch":{"start":{"date":"2026-01-03"}}}
-        }})).unwrap();
-        assert_eq!(item_model(&moved).unwrap()["changes"]["2026-01-02T09:00:00"]["patch"]["duration"], "P2D");
+        let moved = patch_item(
+            &raw,
+            &json!({"changes":{
+                "2026-01-02T09:00:00":{"patch":{"start":{"date":"2026-01-03"}}}
+            }}),
+        )
+        .unwrap();
+        assert_eq!(
+            item_model(&moved).unwrap()["changes"]["2026-01-02T09:00:00"]["patch"]["duration"],
+            "P2D"
+        );
     }
 
     #[test]
@@ -1017,15 +1093,28 @@ mod tests {
         ));
         let mut changes = Map::new();
         for day in 2..=15 {
-            changes.insert(format!("2026-01-{day:02}T09:00:00"), json!({"patch":{"title":format!("Day {day}")}}));
+            changes.insert(
+                format!("2026-01-{day:02}T09:00:00"),
+                json!({"patch":{"title":format!("Day {day}")}}),
+            );
         }
         let start = super::super::document::PARSES.get();
         let updated = patch_item(&raw, &json!({"changes":changes})).unwrap();
-        assert_eq!(super::super::document::PARSES.get() - start, 2, "input and final limit validation");
+        assert_eq!(
+            super::super::document::PARSES.get() - start,
+            2,
+            "input and final limit validation"
+        );
         let item = item_model(&updated).unwrap();
         assert_eq!(item["changes"].as_object().unwrap().len(), 14);
-        assert_eq!(item["changes"]["2026-01-02T09:00:00"]["patch"]["title"], "Day 2");
-        assert_eq!(item["changes"]["2026-01-15T09:00:00"]["patch"]["title"], "Day 15");
+        assert_eq!(
+            item["changes"]["2026-01-02T09:00:00"]["patch"]["title"],
+            "Day 2"
+        );
+        assert_eq!(
+            item["changes"]["2026-01-15T09:00:00"]["patch"]["title"],
+            "Day 15"
+        );
     }
 
     #[test]
@@ -1034,6 +1123,11 @@ mod tests {
         assert!(duration_span("P733D").is_err());
         assert!(duration_span("PT9223372036854775807M").is_err());
         let raw = series("").replace("20260101T100000", "20360101T100000");
-        assert!(super::super::validate_item(&raw).unwrap_err().to_string().contains("732 days"));
+        assert!(
+            super::super::validate_item(&raw)
+                .unwrap_err()
+                .to_string()
+                .contains("732 days")
+        );
     }
 }

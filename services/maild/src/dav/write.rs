@@ -18,9 +18,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
+use crate::db::calendar::EventPutOutcome;
 use crate::db::contact::{ContactMetadata, MAX_CARD_BYTES};
 use crate::db::{self, DavPrecondition, DeleteOutcome, IfClause, UpsertOutcome};
-use crate::db::calendar::EventPutOutcome;
 use crate::jmap::{AppState, StateChange};
 
 use super::href::Resource;

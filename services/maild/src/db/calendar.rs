@@ -446,7 +446,11 @@ pub async fn list_events_in_calendar(
 
 /// The result of a conditional CalDAV write, including its committed ETag.
 pub enum EventPutOutcome {
-    Stored { id: Uuid, created: bool, etag: String },
+    Stored {
+        id: Uuid,
+        created: bool,
+        etag: String,
+    },
     CollectionMissing,
     PreconditionFailed,
 }

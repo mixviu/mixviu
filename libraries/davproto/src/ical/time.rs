@@ -8,7 +8,8 @@ pub use jiff::Span;
 pub use jiff::civil::{Date as CivilDate, DateTime as CivilDateTime, Weekday};
 
 pub(super) fn valid_tzid(zone: &str) -> bool {
-    !zone.is_empty() && zone.chars().take(256).count() <= 255
+    !zone.is_empty()
+        && zone.chars().take(256).count() <= 255
         && !zone.chars().any(|ch| ch == '"' || ch.is_control())
 }
 

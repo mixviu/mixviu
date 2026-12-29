@@ -11,7 +11,9 @@ async fn query_ready(db: &Db, query: serde_json::Value) -> serde_json::Value {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-    }).await.unwrap()
+    })
+    .await
+    .unwrap()
 }
 
 async fn setup() -> (tempfile::TempDir, Db, Uuid) {
@@ -149,9 +151,14 @@ async fn calendar_legacy_row_without_start_accepts_a_title_edit() {
         "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title) VALUES(?1,?2,1,'legacy','{}','Old')",
         [id.to_string(), calendar.to_string()],
     ).unwrap();
-    let result = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}})).await.unwrap();
+    let result = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}}))
+        .await
+        .unwrap();
     assert!(result["updated"].get(id.to_string()).is_some());
-    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "legacy").await.unwrap().unwrap();
+    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "legacy")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.title.as_deref(), Some("New"));
     assert!(row.start_dt.is_none());
     assert!(row.document().unwrap().contains("SUMMARY:New"));
@@ -204,7 +211,10 @@ async fn calendar_jmap_title_edit_preserves_dav_document() {
     )
     .await
     .unwrap();
-    let db::calendar::EventPutOutcome::Stored { id, created: true, .. } = outcome else {
+    let db::calendar::EventPutOutcome::Stored {
+        id, created: true, ..
+    } = outcome
+    else {
         panic!("expected created event")
     };
     let response = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}}))
@@ -365,8 +375,13 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
         &db,
         1,
         json!({"update":{calendar.to_string():{"timezone":"Unknown/Zone"}}}),
-    ).await.unwrap();
-    assert_eq!(bad["notUpdated"][calendar.to_string()]["type"], "invalidProperties");
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bad["notUpdated"][calendar.to_string()]["type"],
+        "invalidProperties"
+    );
     set(
         &db,
         1,
@@ -377,7 +392,8 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
     let page = query_ready(
         &db,
         json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}}),
-    ).await;
+    )
+    .await;
     check("2027-01-01T01:00:00Z", "2027-01-01T02:30:00Z").await;
     assert_eq!(page["ids"], json!([id]));
     set(
@@ -390,7 +406,8 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
     let page = query_ready(
         &db,
         json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}}),
-    ).await;
+    )
+    .await;
     check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
     assert_eq!(page["total"], 0);
 }
@@ -426,7 +443,8 @@ async fn calendar_expansion_limit_is_read_from_the_index() {
         json!({"filter":{
             "after":"2027-01-01T00:00:00Z","before":"2027-02-01T00:00:00Z"
         }}),
-    ).await;
+    )
+    .await;
     assert_eq!(page["recurrenceLimited"], true);
     let result = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(result["list"][0]["item"]["recurrenceStatus"], "limit");
@@ -435,10 +453,16 @@ async fn calendar_expansion_limit_is_read_from_the_index() {
 #[tokio::test]
 async fn calendar_distant_queries_leave_the_account_index_intact() {
     let (_dir, db, calendar) = setup().await;
-    let created = event_set(&db, 1, json!({"create":{
-        "near":{"calendarId":calendar,"item":{"start":{"date":"2027-01-01"}}},
-        "far":{"calendarId":calendar,"item":{"start":{"date":"2030-01-01"}}}
-    }})).await.unwrap();
+    let created = event_set(
+        &db,
+        1,
+        json!({"create":{
+            "near":{"calendarId":calendar,"item":{"start":{"date":"2027-01-01"}}},
+            "far":{"calendarId":calendar,"item":{"start":{"date":"2030-01-01"}}}
+        }}),
+    )
+    .await
+    .unwrap();
     let near = json!({"filter":{"after":"2027-01-01T00:00:00Z","before":"2027-01-02T00:00:00Z"}});
     let far = json!({"filter":{"after":"2030-01-01T00:00:00Z","before":"2030-01-02T00:00:00Z"}});
     let initial = query_ready(&db, near.clone()).await;
@@ -456,12 +480,20 @@ async fn calendar_distant_queries_leave_the_account_index_intact() {
 async fn calendar_rejects_malformed_calendar_filter_and_excess_ids() {
     let (_dir, db, _) = setup().await;
     for id in [json!("typo"), json!(42), json!(null)] {
-        let error = event_query(&db, 1, json!({"filter":{"calendarId":id}})).await.unwrap_err();
-        assert_eq!(error.downcast_ref::<JmapMethodError>().unwrap().error_type, "invalidArguments");
+        let error = event_query(&db, 1, json!({"filter":{"calendarId":id}}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+            "invalidArguments"
+        );
     }
     let ids = vec![Uuid::nil().to_string(); super::super::MAX_OBJECTS_PER_CALL + 1];
     let error = event_get(&db, 1, json!({"ids":ids})).await.unwrap_err();
-    assert_eq!(error.downcast_ref::<JmapMethodError>().unwrap().error_type, "requestTooLarge");
+    assert_eq!(
+        error.downcast_ref::<JmapMethodError>().unwrap().error_type,
+        "requestTooLarge"
+    );
 }
 
 #[tokio::test]
@@ -472,18 +504,51 @@ async fn calendar_put_receipt_keeps_the_etag_of_its_own_write() {
             .unwrap().data
     };
     let first = db::calendar::conditional_upsert_event_by_uid(
-        &db.conn, 1, calendar, "a", &data("First"), &Default::default(),
-    ).await.unwrap();
-    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "a").await.unwrap().unwrap();
-    let expected = davproto::etag::for_event("a", row.title.as_deref(), row.start_dt.as_deref(),
-        row.end_dt.as_deref(), row.updated_at.as_deref(), &row.data);
+        &db.conn,
+        1,
+        calendar,
+        "a",
+        &data("First"),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "a")
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = davproto::etag::for_event(
+        "a",
+        row.title.as_deref(),
+        row.start_dt.as_deref(),
+        row.end_dt.as_deref(),
+        row.updated_at.as_deref(),
+        &row.data,
+    );
     let second = db::calendar::conditional_upsert_event_by_uid(
-        &db.conn, 1, calendar, "a", &data("Second"), &Default::default(),
-    ).await.unwrap();
-    let db::calendar::EventPutOutcome::Stored { etag: first, created: true, .. } = first else {
+        &db.conn,
+        1,
+        calendar,
+        "a",
+        &data("Second"),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let db::calendar::EventPutOutcome::Stored {
+        etag: first,
+        created: true,
+        ..
+    } = first
+    else {
         panic!("expected a created resource receipt");
     };
-    let db::calendar::EventPutOutcome::Stored { etag: second, created: false, .. } = second else {
+    let db::calendar::EventPutOutcome::Stored {
+        etag: second,
+        created: false,
+        ..
+    } = second
+    else {
         panic!("expected an updated resource receipt");
     };
     assert_eq!(first, expected);
