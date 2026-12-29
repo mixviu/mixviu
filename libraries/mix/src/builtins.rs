@@ -9675,10 +9675,12 @@ where
 /// threads cannot be cancelled safely; dropping the JoinHandle detaches that
 /// reader, while the returned truncation flag records that EOF was not seen.
 fn spawn_capped_drain(
+    caller: &str,
+    stream: &str,
     mut pipe: Box<dyn std::io::Read + Send>,
     cap: Option<usize>,
     mut live: Option<LiveStream>,
-) -> DrainTask {
+) -> MixResult<DrainTask> {
     use std::io::Read;
     use std::sync::atomic::Ordering;
 
@@ -9734,12 +9736,62 @@ fn spawn_capped_drain(
         }
         thread_done.store(true, Ordering::Release);
     })
-    .expect("failed to spawn thread");
-    DrainTask {
+    .map_err(|error| {
+        MixError::structured(
+            "PROCESS_INTERNAL",
+            format!("{caller}: starting {stream} drain thread failed: {error}"),
+        )
+    })?;
+    Ok(DrainTask {
         state,
         done,
         live_enabled,
         handle: Some(handle),
+    })
+}
+
+fn reap_child_blocking(child: &mut std::process::Child) {
+    loop {
+        match child.wait() {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+/// Clean up helper threads that had already started before a later thread
+/// failed to start, after the child(ren) and process group(s) have been killed
+/// and reaped. Joins threads that reach EOF promptly so OS thread slots are
+/// reclaimed; detaches any thread still blocked by an escaped descendant after
+/// a short bounded window so the error return never blocks.
+fn abandon_process_threads(
+    stdin_handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+    mut drain_tasks: Vec<DrainTask>,
+) {
+    for task in &drain_tasks {
+        task.stop_live_tee();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while (stdin_handle
+        .as_ref()
+        .is_some_and(|handle| !handle.is_finished())
+        || drain_tasks.iter().any(|task| !task.is_done()))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if let Some(handle) = stdin_handle
+        && handle.is_finished()
+    {
+        let _ = handle.join();
+    }
+    for task in &mut drain_tasks {
+        if task.is_done()
+            && let Some(handle) = task.handle.take()
+        {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -9988,7 +10040,12 @@ fn open_process_input(
             options.read(true).custom_flags(libc::O_CLOEXEC);
             let _ = sender.send(options.open(worker_path));
         })
-        .expect("failed to spawn thread");
+        .map_err(|error| {
+            MixError::structured(
+                "PROCESS_STDIO",
+                format!("{caller}: starting stdin file opener thread failed: {error}"),
+            )
+        })?;
         let result = match deadline {
             Some(deadline) => {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -10064,7 +10121,12 @@ fn open_process_input(
             options.read(true);
             let _ = sender.send(options.open(owned_path));
         })
-        .expect("failed to spawn thread");
+        .map_err(|error| {
+            MixError::structured(
+                "PROCESS_STDIO",
+                format!("{caller}: starting stdin file opener thread failed: {error}"),
+            )
+        })?;
         recv_open_result(caller, "stdin", path, deadline, receiver)
     }
 }
@@ -10092,7 +10154,12 @@ fn open_process_output(
         }
         let _ = sender.send(options.open(owned_route.path));
     })
-    .expect("failed to spawn thread");
+    .map_err(|error| {
+        MixError::structured(
+            "PROCESS_STDIO",
+            format!("{caller}: starting {stream} file opener thread failed: {error}"),
+        )
+    })?;
     recv_open_result(caller, stream, &route.path, deadline, receiver)
 }
 
@@ -10305,14 +10372,20 @@ fn signal_pipeline_groups(_children: &[PipelineChildRuntime], _signal: i32) {}
 fn reap_pipeline_after_setup_failure(children: &mut [PipelineChildRuntime]) {
     #[cfg(unix)]
     signal_pipeline_groups(children, libc::SIGKILL);
-    #[cfg(not(unix))]
     for runtime in children.iter_mut() {
         let _ = runtime.child.kill();
     }
     for runtime in children {
-        if let Ok(status) = runtime.child.wait() {
-            runtime.status = Some(status);
-            runtime.duration_ms = runtime.started.elapsed().as_millis();
+        loop {
+            match runtime.child.wait() {
+                Ok(status) => {
+                    runtime.status = Some(status);
+                    runtime.duration_ms = runtime.started.elapsed().as_millis();
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
         }
     }
 }
@@ -10728,16 +10801,51 @@ fn run_pipeline_processes(
         }
     }
 
+    let abort_pipeline_after_thread_failure =
+        |children: &mut [PipelineChildRuntime],
+         stdin_handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+         drain_tasks: Vec<DrainTask>,
+         error: MixError|
+         -> MixError {
+            for task in &drain_tasks {
+                task.stop_live_tee();
+            }
+            reap_pipeline_after_setup_failure(children);
+            abandon_process_threads(stdin_handle, drain_tasks);
+            let partial_stages = pipeline_started_stage_values(stages, children);
+            match pipeline_process_error(error) {
+                MixError::Structured(mut info) => {
+                    info.details = partial_stages;
+                    MixError::Structured(info)
+                }
+                other => other,
+            }
+        };
+
     let stdin_handle = match &stages[0].opts.stdin {
         RunArgvStdin::Data(data) => {
             let data = data.clone();
             let mut writer = stdin_data_writer.expect("pipeline stdin pipe was pre-created");
-            Some(
-                spawn_process_thread("mix-pipe-stdin", move || -> std::io::Result<()> {
-                    writer.write_all(&data)
-                })
-                .expect("failed to spawn thread"),
-            )
+            match spawn_process_thread("mix-pipe-stdin", move || -> std::io::Result<()> {
+                writer.write_all(&data)
+            }) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    drop(final_stdout_reader);
+                    drop(stderr_capture_readers);
+                    return Err(abort_pipeline_after_thread_failure(
+                        &mut children,
+                        None,
+                        Vec::new(),
+                        MixError::structured(
+                            "PIPELINE_INTERNAL",
+                            format!(
+                                "{caller}: starting pipeline stdin writer thread failed: {error}"
+                            ),
+                        ),
+                    ));
+                }
+            }
         }
         RunArgvStdin::Null | RunArgvStdin::Inherit | RunArgvStdin::File(_) => None,
     };
@@ -10746,7 +10854,21 @@ fn run_pipeline_processes(
         .take()
         .map(|reader| Box::new(reader) as Box<dyn std::io::Read + Send>);
     let cap = opts.max_output;
-    let stdout_task = final_stdout_pipe.map(|pipe| spawn_capped_drain(pipe, cap, None));
+    let stdout_task = match final_stdout_pipe {
+        Some(pipe) => match spawn_capped_drain(caller, "final stdout", pipe, cap, None) {
+            Ok(task) => Some(task),
+            Err(error) => {
+                drop(stderr_capture_readers);
+                return Err(abort_pipeline_after_thread_failure(
+                    &mut children,
+                    stdin_handle,
+                    Vec::new(),
+                    error,
+                ));
+            }
+        },
+        None => None,
+    };
 
     let mut stderr_tasks = Vec::with_capacity(stages.len());
     for (index, stage) in stages.iter().enumerate() {
@@ -10755,7 +10877,29 @@ fn run_pipeline_processes(
             let pipe = stderr_capture_readers[index]
                 .take()
                 .expect("stderr capture reader was pre-created");
-            Some(spawn_capped_drain(Box::new(pipe), cap, None))
+            match spawn_capped_drain(
+                caller,
+                &format!("stage[{index}] stderr"),
+                Box::new(pipe),
+                cap,
+                None,
+            ) {
+                Ok(task) => Some(task),
+                Err(error) => {
+                    drop(stderr_capture_readers);
+                    let mut started_drains = Vec::new();
+                    if let Some(task) = stdout_task {
+                        started_drains.push(task);
+                    }
+                    started_drains.extend(stderr_tasks.into_iter().flatten());
+                    return Err(abort_pipeline_after_thread_failure(
+                        &mut children,
+                        stdin_handle,
+                        started_drains,
+                        error,
+                    ));
+                }
+            }
         } else {
             None
         };
@@ -11786,19 +11930,50 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
     #[cfg(unix)]
     let child_pid = child.id() as i32;
 
+    let abort_after_thread_failure =
+        |mut child: std::process::Child,
+         stdin_handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+         drain_tasks: Vec<DrainTask>,
+         error: MixError|
+         -> MixError {
+            let _ = child.stdin.take();
+            let _ = child.stdout.take();
+            let _ = child.stderr.take();
+            for task in &drain_tasks {
+                task.stop_live_tee();
+            }
+            #[cfg(unix)]
+            terminate_process_group(child_pid, Duration::ZERO);
+            let _ = child.kill();
+            reap_child_blocking(&mut child);
+            abandon_process_threads(stdin_handle, drain_tasks);
+            error
+        };
+
     // Spawn stdin writer concurrently with the drain threads below — a
     // child that emits >64K stdout while we push >64K stdin would dead-
     // lock if the write happened inline.
     let stdin_handle = if let Some(mut writer) = child.stdin.take() {
         let data: Vec<u8> = stdin_data.unwrap_or(&[]).to_vec();
-        Some(
-            spawn_process_thread("mix-proc-stdin", move || -> std::io::Result<()> {
-                writer.write_all(&data)?;
-                // `writer` drops here → pipe closes → remote sees EOF.
-                Ok(())
-            })
-            .expect("failed to spawn thread"),
-        )
+        match spawn_process_thread("mix-proc-stdin", move || -> std::io::Result<()> {
+            writer.write_all(&data)?;
+            // `writer` drops here → pipe closes → remote sees EOF.
+            Ok(())
+        }) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                drop(merged_stdout_reader);
+                return Err(abort_after_thread_failure(
+                    child,
+                    None,
+                    Vec::new(),
+                    MixError::structured(
+                        "PROCESS_INTERNAL",
+                        format!("{caller}: starting stdin writer thread failed: {error}"),
+                    ),
+                ));
+            }
+        }
     } else {
         None
     };
@@ -11827,10 +12002,47 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
         None
     };
     let cap = *max_output;
-    let stdout_task =
-        stdout_pipe.map(|pipe| spawn_capped_drain(pipe, cap, stream.then_some(LiveStream::Stdout)));
-    let stderr_task =
-        stderr_pipe.map(|pipe| spawn_capped_drain(pipe, cap, stream.then_some(LiveStream::Stderr)));
+    let stdout_task = match stdout_pipe {
+        Some(pipe) => match spawn_capped_drain(
+            caller,
+            "stdout",
+            pipe,
+            cap,
+            stream.then_some(LiveStream::Stdout),
+        ) {
+            Ok(task) => Some(task),
+            Err(error) => {
+                drop(stderr_pipe);
+                return Err(abort_after_thread_failure(
+                    child,
+                    stdin_handle,
+                    Vec::new(),
+                    error,
+                ));
+            }
+        },
+        None => None,
+    };
+    let stderr_task = match stderr_pipe {
+        Some(pipe) => match spawn_capped_drain(
+            caller,
+            "stderr",
+            pipe,
+            cap,
+            stream.then_some(LiveStream::Stderr),
+        ) {
+            Ok(task) => Some(task),
+            Err(error) => {
+                return Err(abort_after_thread_failure(
+                    child,
+                    stdin_handle,
+                    stdout_task.into_iter().collect(),
+                    error,
+                ));
+            }
+        },
+        None => None,
+    };
 
     // The deadline starts before route opening. Opening a FIFO, device, or
     // remote filesystem must not consume an unbounded pre-command interval.
