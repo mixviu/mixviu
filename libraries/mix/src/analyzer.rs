@@ -6153,7 +6153,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
 const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
-const TIME_CAVEAT: &str = " (seconds as a number; now_iso() gives text)";
+const TIME_CAVEAT: &str = " (seconds, not milliseconds; now_iso() gives text)";
 const KEY_ORDER_CAVEAT: &str = " (map first, then the key)";
 const HAS_KEY_CAVEAT: &str = " (map, key; contains(list, value) for a list)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
@@ -8507,7 +8507,7 @@ mod instructional_error_tests {
     #[test]
     fn time_and_map_key_guesses_name_the_builtin_that_does_it() {
         for (name, target, caveat) in [
-            ("now", "time", "now_iso()"),
+            ("now", "time", "seconds, not milliseconds"),
             ("now_ms", "time", "* 1000"),
             ("epoch", "time", "seconds"),
             ("timestamp", "time", "seconds"),
