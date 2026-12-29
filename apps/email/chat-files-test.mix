@@ -380,7 +380,7 @@ $far={}
 -- Stop ends it, tidies its folder, and offers Save again.
 $tidied=[]
 $owned_chat_files.tidy=fn($effect)=$effect
-$stop=filter($owned_chat_scene.model($chat_state).lines.initial,fn($row)=$row.kind=="choices" and $row.choices[0].id=="file_stop")
+$stop=filter($owned_chat_scene.model($chat_state).lines.initial,fn($row)=len($row.choices ?? [])>0 and $row.choices[0].id=="file_stop")
 equal(len($stop),1)
 chat_owner_update(merge($stop[0].choices[0].value,{kind:"file_stop"}))
 equal([$stopped[len($stopped)-1],row_of("theirs")],[$started[4].id,"theirs.pdf · 47 KB"])
