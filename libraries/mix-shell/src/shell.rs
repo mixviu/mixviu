@@ -238,7 +238,19 @@ pub fn classify_input_fns(
             // silently flips from two command attempts (exit 127) to Mix
             // success. `$`/keyword/call heads have already routed elsewhere;
             // this guard owns only the command-like last-resort branch.
-            if is_command_like_semicolon_list(work, first_word) {
+            //
+            // The second guard is the same disease without the `;`: a bare
+            // word that is not on PATH parses as a discarded String literal
+            // and exits 0 having printed nothing — `nosuchcmd`,
+            // `nosuchcmd --x` (`--x` opens a Mix comment) and
+            // `nosuchcmd | head -1` (PipeToExternal feeds the string's text
+            // to `head`) all reported success for a command that does not
+            // exist. When the whole line is a pipeline of simple commands
+            // over an unfound bareword head, the shell's command-not-found
+            // (name on stderr, exit 127, nothing on stdout) must win.
+            if is_command_like_semicolon_list(work, first_word)
+                || is_unfound_bareword_command(work, functions)
+            {
                 InputKind::ExternalCommand(work.to_string())
             } else {
                 InputKind::MixCode(stmts)
@@ -456,6 +468,166 @@ pub(crate) fn is_command_like_semicolon_list(work: &str, first_word: &str) -> bo
         .iter()
         .skip(1)
         .any(|(connector, _)| matches!(connector, exec::Connector::Always))
+}
+
+/// One whitespace-delimited word of a scanned command line: the characters
+/// outside quotes (the acceptance checks read only these) and whether a
+/// quoted section appeared (quotes group literal argument text).
+#[derive(Default)]
+struct Word {
+    /// Characters outside quotes, in order.
+    bare: String,
+    /// Whether a quoted section appeared in the word.
+    quoted: bool,
+}
+
+/// Whether a last-resort line is an unfound bareword command the shell must
+/// report, not a Mix expression whose discarded value would exit 0 in
+/// silence.
+///
+/// A bare word not on PATH parses as Mix as a String literal, and a
+/// discarded literal prints nothing and exits 0: `nosuchcmd`,
+/// `nosuchcmd --x` (`--x` opens a Mix comment) and `nosuchcmd | head -1`
+/// (PipeToExternal feeds the string's text to `head`) all reported success
+/// for a command that does not exist. The shell reports the same shapes as
+/// command-not-found, and the last resort must not out-rank that.
+///
+/// The scanner reads `work` as a pipeline of simple commands: `|`-separated
+/// segments, each a head word plus argument words, quotes grouping. The
+/// FIRST segment's head must be a pure identifier that is not a Mix keyword
+/// (`nil` has no binary and stays Mix), a builtin (`upper` stays a value) or
+/// a defined function. Later segments' heads need only be plain identifiers:
+/// a pipe tail is a process word on every reading — Mix's PipeToExternal
+/// runs it through `sh` — so `head` is a valid tail even though it is also
+/// a Mix builtin. Argument words are bare identifier characters, `-`-led
+/// options, or quoted text.
+///
+/// Deliberately conservative — anything else keeps today's classification,
+/// because the guard only ever moves lines whose Mix reading silently
+/// discards them:
+///   - `;`, `&&`, `||`, `&`, newlines, `<`, `>` (chains, lists, redirects —
+///     the semicolon-list guard and the failed-parse tie-break own those);
+///   - a first head that is not a bare identifier: calls `foo(1)`, field
+///     access `foo.bar`, arithmetic `1 + 2`, `"quoted"` heads;
+///   - a lone `-` argument (subtraction: `a - b` stays Mix) and any word
+///     carrying punctuation the scanner cannot read as an argument (`$`,
+///     `#`, `(`, operators, non-ASCII).
+fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool {
+    let mut segments: Vec<Vec<Word>> = Vec::new();
+    let mut words: Vec<Word> = Vec::new();
+    let mut cur = Word::default();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = work.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            // Inside quotes everything is literal argument text; only the
+            // matching closing quote ends the section. A backslash is NOT an
+            // escape here: it lands in the bare run (outside quotes) or is
+            // ignored (inside), and the character classes below reject it —
+            // an escaped shape keeps today's classification.
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    cur.quoted = true;
+                    in_word = true;
+                }
+                ' ' | '\t' => {
+                    if in_word {
+                        words.push(std::mem::take(&mut cur));
+                        in_word = false;
+                    }
+                }
+                '\n' | '\r' | ';' | '&' | '<' | '>' => return false,
+                '|' => {
+                    if chars.peek() == Some(&'|') {
+                        return false; // `||` is a Mix chain operator
+                    }
+                    if in_word {
+                        words.push(std::mem::take(&mut cur));
+                    }
+                    segments.push(std::mem::take(&mut words));
+                }
+                _ => {
+                    cur.bare.push(c);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return false; // unbalanced quote
+    }
+    if in_word {
+        words.push(cur);
+    }
+    segments.push(words);
+
+    for (idx, segment) in segments.iter().enumerate() {
+        let Some((head, tails)) = segment.split_first() else {
+            return false; // empty segment (`nosuchcmd |`)
+        };
+        if !is_plain_identifier(&head.bare) || head.quoted {
+            return false;
+        }
+        if idx == 0
+            && (mix::lexer::KEYWORDS.contains(&head.bare.as_str())
+                || mix::builtins::is_reserved_callable(&head.bare)
+                || functions.contains(&head.bare))
+        {
+            return false;
+        }
+        for word in tails {
+            if !is_plain_argument(word) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A pure Mix bareword identifier: the lexer's identifier rule — an ASCII
+/// letter or `_` first, then alphanumerics and `_`.
+fn is_plain_identifier(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// An argument word the scanner reads as plain command text: a bare
+/// identifier (`foo`, `2`), a `-`-led option (`--x`, `-1`, `-la`; a lone
+/// `-` is Mix subtraction and rejects), or a word carrying quoted sections
+/// whose bare characters are still plain. Any other character — `$`, `#`,
+/// `(`, an operator, non-ASCII — rejects the whole shape.
+fn is_plain_argument(word: &Word) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if word.quoted {
+        return word.bare.chars().all(plain);
+    }
+    let bare = &word.bare;
+    if let Some(rest) = bare.strip_prefix('-') {
+        // An option: at least one character after the dash, and only
+        // option-safe characters in it (`--filter=a.b`, `-p:8080`).
+        return !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| plain(c) || matches!(c, '.' | '/' | '=' | ':' | '@' | ',' | '-'));
+    }
+    bare.chars().all(plain)
 }
 
 /// Whether a Mix call/index opener is glued to or follows the head — `foo(`,
@@ -1340,5 +1512,103 @@ mod function_dispatch_tests {
             split_function_args("f \"a|b\"", "f"),
             Some(vec!["a|b".to_string()])
         );
+    }
+}
+
+#[cfg(test)]
+mod unfound_bareword_tests {
+    use super::{classify_input, classify_input_fns, InputKind};
+    use std::collections::{HashMap, HashSet};
+
+    fn classify(line: &str) -> InputKind {
+        classify_input_fns(line, &HashMap::new(), &HashSet::new())
+    }
+
+    fn assert_external(line: &str) {
+        assert!(
+            matches!(classify(line), InputKind::ExternalCommand(_)),
+            "{line:?} should be an unfound command the shell reports"
+        );
+    }
+
+    fn assert_mix(line: &str) {
+        assert!(
+            matches!(classify(line), InputKind::MixCode(_)),
+            "{line:?} should stay executable Mix"
+        );
+    }
+
+    /// The bug rows: a bareword head that is not on PATH must classify as an
+    /// external command so the spawn reports command-not-found (127), not a
+    /// discarded String literal at exit 0. (`zqxbare` is unlikely on a test
+    /// PATH.) Options, arguments and pipe pipelines of the same shape route
+    /// too — including the glued pipe, whose head word contains the `|`.
+    #[test]
+    fn missing_bareword_commands_route_to_the_shell() {
+        for line in [
+            "zqxbare",
+            "zqxbare --x",
+            "zqxbare --x foo",
+            "zqxbare foo",
+            "zqxbare -1",
+            "zqxbare | head -1",
+            "zqxbare|head -1",
+            "zqxbare | head -1 | wc -l",
+            "zqxbare \"a b\"",
+            "zqxbare 'a b' c",
+        ] {
+            assert_external(line);
+        }
+    }
+
+    /// Shapes that parse as Mix and must NOT be stolen by the guard: keyword
+    /// and builtin heads, subtraction (`a - b`), numbers, spaced calls, field
+    /// access, chains, quoted heads, comment tails and every punctuation
+    /// shape the scanner cannot read as a simple command.
+    #[test]
+    fn mix_expression_shapes_stay_mix() {
+        for line in [
+            "nil",
+            "upper",
+            "a - b",
+            "1 - 2",
+            "foo(1)",
+            "foo.bar",
+            "zqxfoo && zqxbar",
+            "$x = 1",
+            "print(1)",
+            "'quoted'",
+            "\"quoted\" | head -1",
+            "zqxbare # comment",
+            "zqxbare |",
+            "zqxbare (x)",
+        ] {
+            assert_mix(line);
+        }
+    }
+
+    /// A defined function head is never a missing binary: a simple call
+    /// routes to FunctionCommand, and a piped form (which
+    /// `split_function_args` bails on) must not be stolen by the
+    /// last-resort guard either. A pipe tail is a process word on every
+    /// reading, so a builtin NAME in tail position (`head` is both a
+    /// coreutils binary and a Mix builtin) still routes the line.
+    #[test]
+    fn function_heads_and_pipe_tails() {
+        let mut f = HashSet::new();
+        f.insert("zqxfn".to_string());
+        assert!(matches!(
+            classify_input_fns("zqxfn arg", &HashMap::new(), &f),
+            InputKind::FunctionCommand { .. }
+        ));
+        assert!(matches!(
+            classify_input_fns("zqxfn | head", &HashMap::new(), &f),
+            InputKind::MixCode(_)
+        ));
+        // `head` is a Mix builtin — as a pipe tail it is still a command.
+        assert!(matches!(
+            classify_input("zqxbare | head -1", &HashMap::new()),
+            InputKind::ExternalCommand(_)
+        ));
     }
 }
