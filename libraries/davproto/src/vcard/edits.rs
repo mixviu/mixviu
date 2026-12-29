@@ -370,28 +370,37 @@ pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
         .filter_map(ContentLine::parse)
         .map(|line| line.name)
         .collect();
-    let extra: Vec<_> = old
+    let mut extra = old
         .lines()
         .filter(|line| {
             ContentLine::parse(line)
                 .is_some_and(|line| unmapped(&line) && !names.contains(&line.name))
         })
-        .collect();
-    if extra.is_empty() {
+        .peekable();
+    if extra.peek().is_none() {
         return incoming.into();
     }
     let mut out = String::new();
     for line in new.lines() {
-        if line.eq_ignore_ascii_case("END:VCARD") {
-            for line in &extra {
-                out.push_str(line);
-                out.push_str("\r\n");
-            }
+        if end_property(line) {
+            append_lines(&mut out, extra.by_ref());
         }
         out.push_str(line);
         out.push_str("\r\n");
     }
+    append_lines(&mut out, extra);
     out
+}
+
+fn end_property(raw: &str) -> bool {
+    ContentLine::parse(raw).is_some_and(|line| line.name == "END")
+}
+
+fn append_lines(out: &mut String, lines: impl IntoIterator<Item = impl AsRef<str>>) {
+    for line in lines {
+        out.push_str(line.as_ref());
+        out.push_str("\r\n");
+    }
 }
 
 fn unmapped(line: &ContentLine<'_>) -> bool {
@@ -444,15 +453,13 @@ fn replace_unmapped(stored: &str, incoming: &str) -> String {
                 continue;
             }
             if line.name == "END" {
-                for extra in replacements.iter().flatten() {
-                    out.push_str(extra);
-                    out.push_str("\r\n");
-                }
+                append_lines(&mut out, replacements.iter_mut().filter_map(Option::take));
             }
         }
         out.push_str(raw);
         out.push_str("\r\n");
     }
+    append_lines(&mut out, replacements.into_iter().flatten());
     if out == source { stored.into() } else { out }
 }
 
@@ -675,11 +682,8 @@ fn replace_view_lines(
     }
     let mut out = String::with_capacity(stored.len());
     for (i, raw) in source.lines().enumerate() {
-        if raw.eq_ignore_ascii_case("END:VCARD") {
-            for line in &append {
-                out.push_str(line);
-                out.push_str("\r\n");
-            }
+        if !append.is_empty() && end_property(raw) {
+            append_lines(&mut out, append.drain(..));
         }
         let line = changes.get(&i).map_or(Some(raw), Option::as_deref);
         if let Some(line) = line {
@@ -687,6 +691,7 @@ fn replace_view_lines(
             out.push_str("\r\n");
         }
     }
+    append_lines(&mut out, append);
     out
 }
 
@@ -923,10 +928,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     for (i, line) in unfolded.lines().enumerate() {
         if let Some(prop) = ContentLine::parse(line) {
             if prop.name == "END" {
-                for value in &append {
-                    out.push_str(value);
-                    out.push_str("\r\n");
-                }
+                append_lines(&mut out, append.drain(..));
             } else if let Some(change) = changes.get(&i.to_string()) {
                 if let Some(change) = change.as_str() {
                     if changed(&prop.name) {
@@ -942,6 +944,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         out.push_str(line);
         out.push_str("\r\n");
     }
+    append_lines(&mut out, append);
     Ok(out)
 }
 
@@ -949,6 +952,23 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn additions_survive_an_odd_or_missing_end() {
+        let base = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:test\r\nFN:Example\r\n";
+        let additions = "X-NEW:unknown\r\nPHOTO;ENCODING=b:BBBB\r\nNOTE:listed\r\n";
+        for end in ["eNd:vCaRd \r\n", ""] {
+            let raw = format!("{base}{end}");
+            let incoming = format!("{}{additions}END:VCARD\r\n", base.replace("3.0", "4.0"));
+            let old = parse_vcf(&raw).unwrap().data;
+            let new = crate::vcard::inspect_vcf(&incoming).data;
+            let patched = patch_dav_card(&raw, &old, &new, &incoming, true).unwrap();
+            let body = patched.strip_suffix(end).unwrap();
+            for line in additions.lines() {
+                assert_eq!(body.lines().filter(|raw| *raw == line).count(), 1, "{patched}");
+            }
+        }
+    }
 
     #[test]
     fn oddly_written_cards_round_trip_without_panicking() {
