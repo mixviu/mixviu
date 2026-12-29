@@ -8353,6 +8353,72 @@ mod instructional_error_tests {
             Some(" — did you mean '$greeting'?".to_string())
         );
     }
+
+    #[test]
+    fn file_delete_synonyms_suggest_remove_and_remove_dir() {
+        for name in ["remove_file", "delete_file", "unlink", "rm"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("file-delete suggests");
+            assert_eq!(suggestion, "did you mean 'remove'?", "{name}");
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        for name in ["rmdir", "rmtree", "remove_tree"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("dir-delete suggests");
+            assert!(
+                suggestion.starts_with("did you mean 'remove_dir'?")
+                    && suggestion.contains("recursive"),
+                "{name}: {suggestion}"
+            );
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        let user_src = "fn remove_file($p)\n  return $p\nend\nfn rm($p)\n  return $p\nend\nfn rmdir($p)\n  return $p\nend\nprint(remove_file(\"a\"))\nprint(rm(\"b\"))\nprint(rmdir(\"c\"))\n";
+        let tokens = crate::lexer::Lexer::new(user_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, user_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1102"), "{diags:?}");
+    }
+
+    #[test]
+    fn delete_with_one_argument_hints_at_remove() {
+        for src in [
+            "delete(\"/tmp/x\")\n",
+            "$p = \"/tmp/x\"\ndelete($p)\n",
+        ] {
+            let tokens = crate::lexer::Lexer::new(src).tokenize().unwrap();
+            let stmts = crate::parser::Parser::new(tokens, src)
+                .parse_program()
+                .unwrap();
+            let e1201 = analyze(&stmts, None, &AnalyzerConfig::default())
+                .diagnostics
+                .into_iter()
+                .find(|d| d.code == "MIX-E1201")
+                .expect("MIX-E1201 fires for 1-arg delete");
+            let hint = e1201.hint.expect("MIX-E1201 carries a hint");
+            assert!(hint.contains("remove(path)"), "{src}: {hint}");
+        }
+        let ok_src = "print(delete({a: 1}, \"a\"))\n";
+        let tokens = crate::lexer::Lexer::new(ok_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, ok_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1201"), "{diags:?}");
+    }
 }
 
 #[cfg(test)]

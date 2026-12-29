@@ -330,3 +330,186 @@ fn brief_categories_keep_every_signature_and_shorten_the_descriptions() {
         }
     }
 }
+
+#[test]
+fn file_delete_guesses_suggest_remove_and_keep_shell_rm_and_user_fns() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("probe.mix");
+
+    for name in ["remove_file", "delete_file", "unlink", "rm"] {
+        let src = format!("{name}(\"/tmp/x\")\n");
+        std::fs::write(&script, &src).unwrap();
+
+        let run = mix(&home, &["-c", src.trim()]);
+        let run_err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name} runtime: {run:?}");
+        assert!(
+            run_err.contains("did you mean 'remove'?"),
+            "{name} runtime: {run_err}"
+        );
+
+        let lint = mix(&home, &["lint", "probe.mix"]);
+        let lint_out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&lint.stdout),
+            String::from_utf8_lossy(&lint.stderr)
+        );
+        assert!(!lint.status.success(), "{name} lint: {lint_out}");
+        assert!(
+            lint_out.contains("did you mean 'remove'?"),
+            "{name} lint: {lint_out}"
+        );
+    }
+
+    for name in ["rmdir", "rmtree", "remove_tree"] {
+        let src = format!("{name}(\"/tmp/x\")\n");
+        std::fs::write(&script, &src).unwrap();
+
+        let run = mix(&home, &["-c", src.trim()]);
+        let run_err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name} runtime: {run:?}");
+        assert!(
+            run_err.contains("did you mean 'remove_dir'?") && run_err.contains("recursive"),
+            "{name} runtime: {run_err}"
+        );
+
+        let lint = mix(&home, &["lint", "probe.mix"]);
+        let lint_out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&lint.stdout),
+            String::from_utf8_lossy(&lint.stderr)
+        );
+        assert!(!lint.status.success(), "{name} lint: {lint_out}");
+        assert!(
+            lint_out.contains("did you mean 'remove_dir'?") && lint_out.contains("recursive"),
+            "{name} lint: {lint_out}"
+        );
+    }
+
+    // A user's own function with any of these names is still called.
+    let user_src = r#"
+fn remove_file($p)
+  return "user-remove_file:" .. $p
+end
+fn rm($p)
+  return "user-rm:" .. $p
+end
+fn rmdir($p)
+  return "user-rmdir:" .. $p
+end
+print(remove_file("a"))
+print(rm("b"))
+print(rmdir("c"))
+"#;
+    std::fs::write(&script, user_src).unwrap();
+    let user_out = mix(&home, &["probe.mix"]);
+    assert!(user_out.status.success(), "{user_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&user_out.stdout).trim(),
+        "user-remove_file:a\nuser-rm:b\nuser-rmdir:c"
+    );
+
+    // `rm FILE` typed as a shell command still runs the program `rm`.
+    let victim = home.path().join("shell-victim.txt");
+    std::fs::write(&victim, "bye").unwrap();
+    assert!(victim.exists());
+    let shell_rm = mix(&home, &["-c", "rm shell-victim.txt"]);
+    assert!(shell_rm.status.success(), "{shell_rm:?}");
+    assert!(!victim.exists(), "shell rm should have deleted the file");
+}
+
+#[test]
+fn delete_one_arg_points_to_remove_and_two_arg_is_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+
+    for args in [
+        &["-c", "delete(\"/tmp/x\")"][..],
+        &["-c", "$p = \"/tmp/x\"; delete($p)"][..],
+        &["--no-lint", "-c", "delete(\"/tmp/x\")"][..],
+        &["--no-lint", "--compat-arity", "-c", "delete(\"/tmp/x\")"][..],
+    ] {
+        let out = mix(&home, args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert!(err.contains("remove(path)"), "{args:?}: {err}");
+    }
+
+    let ok = mix(&home, &["-c", "print(delete({a: 1, b: 2}, \"a\"))"]);
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "{b: 2}");
+
+    let wrong_type = mix(&home, &["--no-lint", "-c", "delete(\"not-a-map\", \"a\")"]);
+    let wrong_err = String::from_utf8_lossy(&wrong_type.stderr);
+    assert!(!wrong_type.status.success(), "{wrong_type:?}");
+    assert!(wrong_err.contains("TYPE_MISMATCH"), "{wrong_err}");
+    assert!(
+        !wrong_err.contains("remove(path)"),
+        "2-arg delete error should be unchanged: {wrong_err}"
+    );
+}
+
+#[test]
+fn from_bash_covers_rm_rows_and_runtime_matches_them() {
+    let home = tempfile::tempdir().unwrap();
+    let man = mix(&home, &["man", "from-bash"]);
+    assert!(man.status.success(), "{man:?}");
+    let page = String::from_utf8(man.stdout).unwrap();
+    for needle in ["`rm FILE`", "`rm -f FILE`", "`rm -r DIR`"] {
+        assert!(page.contains(needle), "from-bash missing {needle}:\n{page}");
+    }
+    assert!(
+        page.contains("remove(") && page.contains("remove_dir("),
+        "from-bash should show remove() and remove_dir():\n{page}"
+    );
+
+    // Prove the documented behaviour by running remove() and remove_dir().
+    let probe = r#"
+write_file("f.txt", "hello")
+mkdir("empty_dir")
+mkdir("tree/sub", {parents: true})
+write_file("tree/sub/a.txt", "a")
+symlink("empty_dir", "dir_link")
+
+-- remove on missing: no-op
+print("remove_missing=" .. to_string(remove("no_such_file")))
+-- remove on file: removes it
+remove("f.txt")
+print("file_gone=" .. to_string(not exists("f.txt")))
+-- remove on symlink to dir: removes link, keeps dir
+remove("dir_link")
+print("link_gone=" .. to_string(not exists("dir_link")) .. ",dir_kept=" .. to_string(is_dir("empty_dir")))
+-- remove on directory: raises
+try
+  remove("empty_dir")
+  print("remove_dir_unexpected_ok")
+catch $m, $e
+  print("remove_on_dir=" .. $e.code)
+end
+
+-- remove_dir on missing: no-op
+print("remove_dir_missing=" .. to_string(remove_dir("no_such_dir")))
+-- remove_dir on regular file: raises
+write_file("f2.txt", "hi")
+try
+  remove_dir("f2.txt")
+  print("remove_dir_on_file_unexpected_ok")
+catch $m, $e
+  print("remove_dir_on_file=" .. $e.code)
+end
+-- remove_dir on non-empty dir: removes recursively
+remove_dir("tree")
+print("tree_gone=" .. to_string(not exists("tree")))
+"#;
+    let script = home.path().join("rm_probe.mix");
+    std::fs::write(&script, probe).unwrap();
+    let out = mix(&home, &["rm_probe.mix"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "remove_missing=nil\nfile_gone=true\nlink_gone=true,dir_kept=true\nremove_on_dir=RUNTIME_ERROR\nremove_dir_missing=nil\nremove_dir_on_file=RUNTIME_ERROR\ntree_gone=true"
+    );
+}

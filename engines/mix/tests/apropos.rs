@@ -48,3 +48,34 @@ fn what_falls_through_to_apropos_for_a_non_exact_name() {
     assert!(fuzzy.contains("searching"), "{fuzzy}");
     assert!(fuzzy.contains("lpad"), "{fuzzy}");
 }
+
+#[test]
+fn what_delete_and_delete_a_file_surface_remove() {
+    let phrase = stdout(&["what", "delete a file"]);
+    assert!(
+        phrase.contains("BUILTINS") && phrase.contains("  remove  (io)"),
+        "mix what \"delete a file\" must list remove:\n{phrase}"
+    );
+
+    let multi = stdout(&["what", "delete", "a", "file"]);
+    assert!(
+        multi.contains("BUILTINS") && multi.contains("  remove  (io)"),
+        "mix what delete a file must list remove:\n{multi}"
+    );
+
+    let exact = stdout(&["what", "delete"]);
+    assert!(
+        exact.starts_with("delete:"),
+        "mix what delete must still find delete:\n{exact}"
+    );
+    assert!(
+        exact.contains("remove"),
+        "mix what delete must surface remove:\n{exact}"
+    );
+
+    let apropos = stdout(&["apropos", "delete"]);
+    assert!(
+        apropos.contains("  delete  (map)") && apropos.contains("  remove  (io)"),
+        "mix apropos delete must list delete and remove:\n{apropos}"
+    );
+}
