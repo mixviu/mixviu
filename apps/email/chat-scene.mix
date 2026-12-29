@@ -206,7 +206,7 @@ end
 fn recipient_header($f)
   $s=$f.suggest ?? {}
   return {enabled:not $f.busy,identity:form_context($f),native_spacing:true,
-    focus_instance:$f.instance,fields:[merge($message_view.recipient_field("to","",$f.to ?? "",$s),{focus:$f.focus=="chat-address"})],
+    focus_instance:$f.instance,fields:[merge($message_view.recipient_field("to","",$f.to ?? "",$s),{focus:$f.focus=="chat-address",hint:"To"})],
     attachments:[],attachment_label:"",attach_label:"",remove_label:"Remove",
     chooser:{open:false,title:"",directory:"/"}}
 end

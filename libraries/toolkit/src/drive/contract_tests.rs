@@ -105,7 +105,18 @@ fn a_box_answers_to_the_caption_that_names_it() {
         ctx.run_ui(RawInput::default(), |ui| {
             crate::header_form::row(ui, "Subject", 80.0, |ui, caption| {
                 let mut text = "Lunch".to_owned();
-                crate::header_form::text(ui, ui.id().with("subject"), caption, &mut text, 200.0);
+                crate::header_form::text(
+                    ui,
+                    ui.id().with("subject"),
+                    caption,
+                    &mut text,
+                    "",
+                    200.0,
+                );
+            });
+            crate::header_form::row(ui, "", 0.0, |ui, caption| {
+                let mut text = "ann@example.org".to_owned();
+                crate::header_form::text(ui, ui.id().with("to"), caption, &mut text, "To", 200.0);
             });
             // A value shown as plain text keeps its own words, so the caption
             // stays the one match for its name.
@@ -126,6 +137,10 @@ fn a_box_answers_to_the_caption_that_names_it() {
             })
             .collect::<Vec<_>>()
     };
+    assert_eq!(
+        named(3, "To"),
+        [(json!("TextInput"), json!("ann@example.org"))]
+    );
     assert_eq!(
         named(1, "Subject"),
         [
