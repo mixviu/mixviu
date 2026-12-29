@@ -30,6 +30,28 @@ fn display_name($name,$fallback="")
   $name=$groups.clean($name)
   return if $name=="" then $fallback else grapheme_substr($name,0,120) end
 end
+-- A contact that came in over CardDAV can keep its address and name outside the
+-- JSContact fields. Without a list of properties the server gives those too.
+fn older_addresses($entry,$session,$cards,$batch,$transport)
+  $bare=map(filter($cards,fn($card)=$card.kind!="group" and len(keys($card.emails ?? {}))==0),fn($card)=$card.id)
+  $found={};$at=0
+  while $at<min(len($bare),1000)
+    $ids=slice($bare,$at,$at+$batch)
+    $page=$protocol.call($entry,$session,"ContactCard/get",{ids:$ids},$transport)
+    if $page.accountId!=$session.account or type($page.list)!="list" then raise("SERVER","Invalid contacts list.") end
+    for $card in $page.list
+      if contains($ids,$card.id) then $found[$card.id]={email:$card.email,name:$card.full_name} end
+    end
+    $at=$at+$batch
+  end
+  return map($cards,fn($card)=with_older($card,$found[$card.id]))
+end
+fn with_older($card,$old)
+  if $old==nil then return $card end
+  if type($old.email)=="string" and $old.email!="" then $card.emails={default:{address:$old.email}} end
+  if (($card.name ?? {}).full ?? "")=="" and type($old.name)=="string" and $old.name!="" then $card.name=merge($card.name ?? {},{full:$old.name}) end
+  return $card
+end
 fn read_cards($entry,$session,$args,$transport=nil)
   $filter={}
   if $args.text!=nil then $filter.text=$args.text end
@@ -49,6 +71,7 @@ fn read_cards($entry,$session,$args,$transport=nil)
     $cards=concat($cards,$page.list)
     $at=$at+$batch
   end
+  $cards=older_addresses($entry,$session,$cards,$batch,$transport)
   return {cards:$cards,more:($query.total ?? 0)>$limit}
 end
 fn check_cards($entry,$session,$ids,$transport=nil)
