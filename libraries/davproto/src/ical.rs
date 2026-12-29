@@ -16,7 +16,7 @@ pub use model::{
     item_model_in, patch_item, patch_item_in, read_kind,
 };
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
-pub use zones::{Zones, utc_time, weekday, zone_data_version};
+pub use zones::{Zones, known_zone, utc_time, weekday, zone_data_version};
 
 pub const MAX_ITEM_BYTES: usize = 1024 * 1024;
 pub const MAX_COMPONENTS: usize = 256;

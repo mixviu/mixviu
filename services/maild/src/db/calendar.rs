@@ -336,7 +336,7 @@ pub async fn update_calendar(
     })
     .await??;
     if reindex {
-        index::refresh(conn.clone(), account_id).await?;
+        index::refresh(conn.clone(), account_id);
     }
     Ok(changed)
 }

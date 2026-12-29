@@ -88,9 +88,15 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
     let mut created_map = std::collections::HashMap::new();
     let mut updated_map = std::collections::HashMap::new();
     let mut destroyed_list = Vec::new();
+    let mut not_created = std::collections::HashMap::new();
+    let mut not_updated = std::collections::HashMap::new();
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
+            if let Err(error) = validate_calendar_zone(obj) {
+                not_created.insert(client_id.clone(), error);
+                continue;
+            }
             let name = obj
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -137,6 +143,10 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
 
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
+            if let Err(error) = validate_calendar_zone(patch) {
+                not_updated.insert(id_str.clone(), error);
+                continue;
+            }
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
@@ -181,11 +191,23 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         } else {
             Some(destroyed_list)
         },
-        not_created: None,
-        not_updated: None,
+        not_created: (!not_created.is_empty()).then_some(not_created),
+        not_updated: (!not_updated.is_empty()).then_some(not_updated),
         not_destroyed: None,
     };
     Ok(serde_json::to_value(resp)?)
+}
+
+fn validate_calendar_zone(object: &serde_json::Value) -> std::result::Result<(), SetError> {
+    if let Some(zone) = object.get("timezone")
+        && !zone.is_null() && !zone.as_str().is_some_and(ical::known_zone)
+    {
+        return Err(SetError {
+            error_type: "invalidProperties".into(),
+            description: Some("timezone must be a known calendar zone or null".into()),
+        });
+    }
+    Ok(())
 }
 
 /// Calendar/changes

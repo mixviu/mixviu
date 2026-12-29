@@ -2,6 +2,18 @@
 use super::*;
 use serde_json::json;
 
+async fn query_ready(db: &Db, query: serde_json::Value) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let page = event_query(db, 1, query.clone()).await.unwrap();
+            if page["indexPending"] == false {
+                break page;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }).await.unwrap()
+}
+
 async fn setup() -> (tempfile::TempDir, Db, Uuid) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::connect(
@@ -243,7 +255,7 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
     .unwrap();
     let id = result["created"]["item"]["id"].as_str().unwrap();
     let query = json!({"filter":{"person":"GUEST@EXAMPLE.ORG","after":"2027-01-05T22:00:00Z","before":"2027-01-06T01:00:00Z"}});
-    let page = event_query(&db, 1, query.clone()).await.unwrap();
+    let page = query_ready(&db, query.clone()).await;
     assert_eq!(page["ids"], json!([id]));
     assert_eq!(
         page["occurrences"][0]["originalLocalStart"],
@@ -276,7 +288,7 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
         conn.execute("DELETE FROM calendar_item_occurrence", [])
             .unwrap();
     }
-    let page = event_query(&db, 1, query).await.unwrap();
+    let page = query_ready(&db, query).await;
     assert_eq!(page["ids"], json!([id]));
     let stale = event_query(&db, 1, paged).await.unwrap_err();
     let stale = stale.downcast_ref::<JmapMethodError>().unwrap();
@@ -333,6 +345,12 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
         }
     };
     check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
+    let bad = set(
+        &db,
+        1,
+        json!({"update":{calendar.to_string():{"timezone":"Unknown/Zone"}}}),
+    ).await.unwrap();
+    assert_eq!(bad["notUpdated"][calendar.to_string()]["type"], "invalidProperties");
     set(
         &db,
         1,
@@ -340,14 +358,11 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
     )
     .await
     .unwrap();
-    check("2027-01-01T01:00:00Z", "2027-01-01T02:30:00Z").await;
-    let page = event_query(
+    let page = query_ready(
         &db,
-        1,
         json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}}),
-    )
-    .await
-    .unwrap();
+    ).await;
+    check("2027-01-01T01:00:00Z", "2027-01-01T02:30:00Z").await;
     assert_eq!(page["ids"], json!([id]));
     set(
         &db,
@@ -356,14 +371,11 @@ async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
     )
     .await
     .unwrap();
-    check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
-    let page = event_query(
+    let page = query_ready(
         &db,
-        1,
         json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}}),
-    )
-    .await
-    .unwrap();
+    ).await;
+    check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
     assert_eq!(page["total"], 0);
 }
 
@@ -386,23 +398,40 @@ async fn calendar_expansion_limit_is_read_from_the_index() {
         1,
         json!({"create":{"c":{
             "calendarId":calendar,"item":{
-                "start":{"date":"2027-01-01"},"rule":"FREQ=DAILY;COUNT=1000000"
+                "start":{"date":"1000-01-01"},"rule":"FREQ=DAILY;COUNT=1000000"
             }
         }}}),
     )
     .await
     .unwrap();
     let id = response["created"]["c"]["id"].as_str().unwrap();
-    let page = event_query(
+    let page = query_ready(
         &db,
-        1,
         json!({"filter":{
-            "after":"6000-01-01T00:00:00Z","before":"6000-02-01T00:00:00Z"
+            "after":"2027-01-01T00:00:00Z","before":"2027-02-01T00:00:00Z"
         }}),
-    )
-    .await
-    .unwrap();
+    ).await;
     assert_eq!(page["recurrenceLimited"], true);
     let result = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(result["list"][0]["item"]["recurrenceStatus"], "limit");
+}
+
+#[tokio::test]
+async fn calendar_distant_queries_leave_the_account_index_intact() {
+    let (_dir, db, calendar) = setup().await;
+    let created = event_set(&db, 1, json!({"create":{
+        "near":{"calendarId":calendar,"item":{"start":{"date":"2027-01-01"}}},
+        "far":{"calendarId":calendar,"item":{"start":{"date":"2030-01-01"}}}
+    }})).await.unwrap();
+    let near = json!({"filter":{"after":"2027-01-01T00:00:00Z","before":"2027-01-02T00:00:00Z"}});
+    let far = json!({"filter":{"after":"2030-01-01T00:00:00Z","before":"2030-01-02T00:00:00Z"}});
+    let initial = query_ready(&db, near.clone()).await;
+    assert_eq!(initial["ids"], json!([created["created"]["near"]["id"]]));
+    for _ in 0..2 {
+        let distant = query_ready(&db, far.clone()).await;
+        assert_eq!(distant["ids"], json!([created["created"]["far"]["id"]]));
+        assert_eq!(distant["queryState"], initial["queryState"]);
+        let current = event_query(&db, 1, near.clone()).await.unwrap();
+        assert_eq!(current, initial);
+    }
 }
