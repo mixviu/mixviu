@@ -62,7 +62,7 @@ fn config_load()
         if ($cache.mail ?? {})[$field]!=nil then $mail_settings[$field]=$cache.mail[$field] end
       end
       for $field in ["reader","composer"] if $cache[$field]!=nil then $mail_settings[$field]=$cache[$field] end end
-      if ($mail_settings.composer.font ?? {}).family!=nil and $mail_settings.composer.font.family!="JetBrains Mono" then $mail_settings.composer.font.family=nil end
+      if (($mail_settings.composer ?? {}).font ?? {}).family!=nil and $mail_settings.composer.font.family!="JetBrains Mono" then $mail_settings.composer.font.family=nil end
       if not any($entries,fn($e)=$e.id==$active) then $active=($entries[0] ?? {}).id ?? "" end
     end
   catch $invalid
