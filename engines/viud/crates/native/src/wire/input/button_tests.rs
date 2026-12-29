@@ -200,3 +200,32 @@ fn separator_drag_does_not_swallow_the_clients_release() {
         assert!(lp.inner.output_views().separator_drag.is_none());
     });
 }
+
+/// The release of a shortcut goes to the other VT. The shortcut must not wait for
+/// it: a later release of that key belongs to the client that saw its press.
+#[test]
+fn pause_forgets_a_shortcut_whose_key_is_down() {
+    use smithay::input::keyboard::{ModifiersState, keysyms::KEY_Escape};
+    fn escape(lp: &mut Loop, pressed: bool, modifiers: ModifiersState) -> bool {
+        world::comp::bindings::key(lp, 9, pressed, Some(KEY_Escape), &modifiers)
+    }
+    let mut h = Harness::new();
+    let _window = h.mapped_toplevel(320, 240);
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    lp.inner.comp.bindings.ensure("kms-live");
+    let chord = ModifiersState {
+        ctrl: true,
+        logo: true,
+        ..ModifiersState::default()
+    };
+    assert!(escape(&mut lp, true, chord), "the stop-agent chord");
+    pause(&mut lp);
+    resume(&mut lp);
+    let plain = ModifiersState::default();
+    assert!(!escape(&mut lp, true, plain), "the client gets the press");
+    assert!(!escape(&mut lp, false, plain), "and the release");
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+}

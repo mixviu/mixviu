@@ -12,6 +12,9 @@
 
 ### Fixed
 
+- A web call that waits for long looks for an interrupt ten times a second
+  instead of a hundred. An idle event stream used 0.7% of a core for it.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
@@ -32,6 +35,10 @@
   needed. A fake `send` returns `{rc, result, reply}`, and `address` lines,
   `publish`, `clip_get` and `clip_set` go to it as well.
 
+- `http_stream` takes `on_open` in opts: a function called once when the
+  response headers are in, before any line, with `{status, headers,
+  final_url}`. A listener can catch up at that moment without a gap.
+
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
   `"${$name ?? 1}"`. The run-time error now says what to drop, too.
@@ -39,6 +46,14 @@
 - `on bus.gap` takes every marker a broker sends for topic records it had to
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.
+
+- `$event.generation` on every event: a number naming the connection it came
+  over, the same count `bus.connected` reports in `$event.args.generation`.
+  A delivery queued before a drop and drained after the reconnect names the
+  connection that is gone, so a handler can read again instead of believing
+  it; one of the live connection names that. Native events and local notices
+  come over no connection and carry `0`; an unsupervised connection counts
+  as `0` too. Mix drops nothing: an old delivery still reaches its handler.
 
 - Generation-owned monotonic `timer_once`, `interval` and `cancel_timer`, with
   coalesced `timer.tick` delivery, absolute deadlines and timer lint checks.

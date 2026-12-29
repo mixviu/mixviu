@@ -329,6 +329,7 @@ async fn accepted_mesh_strips_client_identity_headers() {
             commands: Default::default(),
             tx: target,
             info: Default::default(),
+            attachment: None,
             traffic_class: Default::default(),
             protected_responses: Default::default(),
         },
@@ -635,6 +636,7 @@ async fn dialled_mesh_ingress_strips_forged_identity_from_events_and_keeps_frame
                     commands: Default::default(),
                     tx: target,
                     info: Default::default(),
+                    attachment: None,
                     traffic_class: Default::default(),
                     protected_responses: Default::default(),
                 },
@@ -732,6 +734,7 @@ async fn dialled_request_goes_through_remote_policy_before_delivery() {
             commands: Default::default(),
             tx: target,
             info: Default::default(),
+            attachment: None,
             traffic_class: Default::default(),
             protected_responses: Default::default(),
         });

@@ -13,7 +13,7 @@ at the tested source below; `last.md` carries the handoff receipt.
 | Live prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
 | Processes | Native striped, resizable virtual table; Name, PID, User, CPU, Memory, Disk and Command line; gold widths, alignment and selected-row text colours |
 | Query and selection | Six sort columns, reverse, name/command-line filter, tree ordering, selection and command-line copy; queries use monitord's unlimited-list contract rather than the former 2,000-row port cap |
-| Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock, refresh while paused, gold paused navigation and independent history/connection requests |
+| Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock that rests while the window is hidden, refresh while paused, gold paused navigation and independent history/connection requests |
 | Performance | CPU overview and logical-processor grids, Memory/swap, disks/filesystems, Network and TCP; Mix composes the gold regions and formats their readings |
 | Charts | Reusable native time-series widget; 60 aligned samples, missing-data gaps, server seeding, legends, hover, pan/zoom/reset and native capacity/rate scales |
 | TCP connections | Top 20 throughput order, known/unknown rates, listener backfill, IPv6 formatting, RTT/retransmits, native table proportions and tooltips |
@@ -43,7 +43,10 @@ activates the existing instance. Framing, native input, capture, macro and
 diagnostic commands are generic opt-in host facilities.
 
 `monitor.info` reports the compact gold state; `monitor.rows` reports gold's
-row schema, without adding command lines to that wire response. The full
+row schema, without adding command lines to that wire response. A hidden
+window asks for nothing on its own clock, and `status` in `monitor.info` says so. Send
+`monitor.refresh` when you need current ones: it only starts them, so ask again
+until `snapshot.ts` in `monitor.info` has changed. The full
 command catalogue is app-authored data in `contract.json`; native facilities
 append the original gold descriptors. Accepted command execution publishes
 `monitor.action.executed`; macros publish `monitor.macros.finished`; hosted

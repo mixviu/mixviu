@@ -29,13 +29,16 @@ fn refresh_monitor($s)
     send $target "monitord.processes" body=$core.query($s)
     if $rc!=0 then raise("PROCESSES",to_string($result)) end
     if type($reply.rows)!="list" then raise("PROCESSES","Invalid process list") end
-    $s.processes_loaded=true;$s.snapshot=$snapshot;$s.processes=$reply.rows;$s.total=$reply.total ?? len($reply.rows)
+    -- An answer still on its way is older than these.
+    for $kind in ["snapshot","processes","connections"] $s=$fetch.cancel($s,$kind) end
+    $s=$fetch.host_of($s,$snapshot);$s.processes_loaded=true;$s.snapshot=$snapshot;$s.processes=$reply.rows;$s.total=$reply.total ?? len($reply.rows)
     $s.start_times=if $s.node=="" then viu_process("snapshot",{pids:map($s.processes,fn($p)=$p.pid)}) else {} end
-        $s.rings=$history.record($s.rings,$snapshot)
+    $s=$fetch.owed($s);$s.rings=$history.record($s.rings,$snapshot)
     if not $s.history_seeded then
       $s.history_seeded=true
       send $target "monitord.history" body={series:["cpu.busy","cpu.core.*","mem.used","disk.*","net.*","tcp.*"],since:60,max_points:60}
-      if $rc==0 then $s.rings=$history.seed($s.rings,$reply) end
+      if $rc==0 then $s.rings=$history.seed($s.rings,$reply)
+      else $s.history_seeded=false end
     end
     if $s.tab=="Performance" and $s.section=="tcp" then
       send $target "monitord.connections" body={limit:20,sort:"throughput"}
@@ -44,9 +47,9 @@ fn refresh_monitor($s)
     else $s.connections=nil;$s.connections_error=nil end
     $s.history=push($s.history,$snapshot.cpu.busy)
     if len($s.history)>60 then $s.history=slice($s.history,len($s.history)-60) end
-    $s.error=nil;$s.status=if $s.paused then "Paused" else "Live" end;$s.serial=$s.serial+1
+    $s.error=nil;$s.status=$fetch.reading($s);$s.serial=$s.serial+1
   catch $message
-    $s.error=$message
+    $s.error=$message;$s.status="monitord is not answering"
   end
   return $s
 end
@@ -55,12 +58,14 @@ fn requery_monitor($s) return $fetch.requery($s) end
 fn watch_monitor($s,$node)
   if $s.node==$node then return $s end
   for $kind in ["snapshot","processes","history","connections"] $s=$fetch.cancel($s,$kind) end
-  $s.node=$node;$s.node_draft=$node;$s.snapshot=nil;$s.processes=[];$s.processes_loaded=false;$s.total=0;$s.history=[];$s.rings={};$s.history_seeded=false;$s.connections=nil;$s.connections_error=nil;$s.selected=nil;$s.error=nil;$s.status="Connecting to monitord…"
+  $s.node=$node;$s.node_draft=$node;$s.snapshot=nil;$s.processes=[];$s.processes_loaded=false;$s.total=0;$s.history=[];$s.rings={};$s.fresh=nil;$s.history_seeded=false;$s.connections=nil;$s.connections_error=nil;$s.selected=nil;$s.error=nil;$s.status="Connecting to monitord…"
   return $fetch.poll($s)
 end
 publish_monitor($state)
 on viu.tick
-  if not $state.paused then $state=$fetch.poll($state);publish_monitor($state) end
+  $before=$state.hidden
+  $state=$fetch.tick($state,$event.args.hidden==true)
+  if $state.hidden!=$before or not ($state.paused or $state.hidden) then publish_monitor($state) end
 end
 on monitor.ping
   reply(0,json_encode({schema:"monitor.v1",version:$ctx.version}))
@@ -111,7 +116,7 @@ on monitor.tree
 end
 on monitor.pause
   if type($event.args.on)!="bool" then raise("PAUSE","Boolean required") end
-  $state.paused=$event.args.on;$state.status=if $state.paused then "Paused" else "Live" end;publish_monitor($state);reply(0,"{}")
+  $state=$fetch.pause($state,$event.args.on);publish_monitor($state);reply(0,"{}")
 end
 on monitor.select
   if busy_monitor($state) then return end
@@ -131,7 +136,7 @@ on monitor.intent
   elif $a.id=="performance" and $a.action=="choose" then $state.section=$a.value;$state=navigate_monitor($state)
   elif $a.id=="tree" then $out=execute_monitor($state,"view.tree","ui");$state=$out.state
   elif $a.id=="refresh" then $state=refresh_monitor($state)
-  elif $a.id=="pause" then $state.paused=$a.value
+  elif $a.id=="pause" then $state=$fetch.pause($state,$a.value==true)
   elif $a.id=="filter" then $state.filter=$a.value;$state=$fetch.requery($state)
   elif $a.id=="node" then
     $state.node_draft=$a.value
@@ -147,10 +152,10 @@ on monitor.intent
   publish_monitor($state);reply(0,"{}")
 end
 
+-- Keep the request in the state: a hidden window closes on a later pass, and
+-- a tick or a reply publishes the model again before that.
 on viu.frame.close
-  $model=$core.framed($state)
-  $model.window_close=true
-  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
+  $state.quitting=true;$state.window_close=true;publish_monitor($state)
 end
 on viu.frame.intent
   $origin=$event.args.value.origin ?? (if $event.args.id=="gold-menu" then "menu" else "ui" end)
@@ -218,7 +223,7 @@ fn execute_monitor($s,$id,$origin)
     $s=$out.state
   elif $id=="file.refresh" then $s=$fetch.poll($s)
   elif $id=="file.quit" then $s.quitting=true;$s.window_close=true
-  elif $id=="view.pause" then $s.paused=not $s.paused;$s.status=if $s.paused then "Paused" else "Live" end;if not $s.paused then $s=$fetch.poll($s) end
+  elif $id=="view.pause" then $s=$fetch.pause($s,not $s.paused)
   elif $id=="view.processes" then $s.tab="Processes";$s=navigate_monitor($s)
   elif $id=="view.performance" then $s.tab="Performance";$s=navigate_monitor($s)
   elif $id=="view.tree" then $s.tree=not $s.tree;$s=$fetch.requery($s)
@@ -308,9 +313,8 @@ on viu.job.completed
 end
 on bus.connected
   subscribe("noded.props.changed")
-  $state.connected=true;$state.status="Connecting to monitord…"
-  $state=$fetch.start($state,"peers","noded.peers",{})
-  $state=$fetch.poll($state);publish_monitor($state)
+  $state=$fetch.joined($state)
+  $state=$fetch.start($state,"peers","noded.peers",{});publish_monitor($state)
 end
 on noded.props.changed
   if $event.args.path=="services.registered" then

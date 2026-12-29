@@ -214,7 +214,11 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 }
                                 let suggestions =
                                     r["suggestions"].as_array().filter(|s| !s.is_empty());
-                                if suggestions.is_some() && ui.memory(|m| m.has_focus(field_id)) {
+                                // The measuring pass must leave the keys for the real one.
+                                if suggestions.is_some()
+                                    && !ui.is_sizing_pass()
+                                    && ui.memory(|m| m.has_focus(field_id))
+                                {
                                     ui.input_mut(|i| {
                                         if i.consume_key(
                                             egui::Modifiers::NONE,

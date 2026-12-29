@@ -75,6 +75,7 @@ pub enum Request {
     Read {
         id: u64,
         primary: bool,
+        images: bool,
     },
     Exit,
 }
@@ -104,7 +105,7 @@ pub const WRITE_ANSWER: u64 = 0;
 #[derive(Debug)]
 pub struct Answer {
     pub id: u64,
-    pub result: Result<String, ReadError>,
+    pub result: Result<egui::Event, ReadError>,
 }
 
 /// Start the worker on the Wayland display `display`; requests go to the
@@ -171,7 +172,11 @@ fn run(
         calloop::channel::Event::Msg(Request::Write { text, primary }) => {
             state.write(text, primary);
         }
-        calloop::channel::Event::Msg(Request::Read { id, primary }) => state.read(id, primary),
+        calloop::channel::Event::Msg(Request::Read {
+            id,
+            primary,
+            images,
+        }) => state.read(id, primary, images),
         calloop::channel::Event::Msg(Request::Exit) | calloop::channel::Event::Closed => {
             state.exit = true;
         }
@@ -245,7 +250,7 @@ impl Reads {
         true
     }
 
-    pub fn answer(&self, id: u64, result: Result<String, ReadError>) {
+    pub fn answer(&self, id: u64, result: Result<egui::Event, ReadError>) {
         if let Err(error) = &result
             && !matches!(error, ReadError::Empty | ReadError::Busy)
             && self.allow_error_log()
@@ -271,6 +276,7 @@ impl Reads {
         id: u64,
         pipe: ReadPipe,
         timeout: Duration,
+        image: bool,
     ) {
         if state.reads().busy() {
             state.reads().answer(id, Err(ReadError::Busy));
@@ -290,8 +296,13 @@ impl Reads {
             match drain(file, &mut content, LIMIT) {
                 Drain::More => PostAction::Continue,
                 Drain::Done => {
-                    let text = text(std::mem::take(&mut content));
-                    state.reads().finish(id, Ok(text), true);
+                    let bytes = std::mem::take(&mut content);
+                    let result = if image {
+                        decode_image(&bytes)
+                    } else {
+                        Ok(egui::Event::Paste(text(bytes)))
+                    };
+                    state.reads().finish(id, result, true);
                     PostAction::Remove
                 }
                 Drain::TooLarge => {
@@ -343,7 +354,7 @@ impl Reads {
 
     /// End read `id` with `result`. `from_source`: the read's own source is
     /// removing itself, and its timer is cancelled.
-    fn finish(&mut self, id: u64, result: Result<String, ReadError>, from_source: bool) {
+    fn finish(&mut self, id: u64, result: Result<egui::Event, ReadError>, from_source: bool) {
         let Some(current) = self.current.take_if(|c| c.id == id) else {
             return;
         };
@@ -410,6 +421,32 @@ fn set_non_blocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Keep image validation, decode and colour conversion off the window thread.
+fn decode_image(bytes: &[u8]) -> Result<egui::Event, ReadError> {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    if !matches!(image::guess_format(bytes), Ok(Png | Jpeg | WebP | Gif)) {
+        return Err(ReadError::Failed("invalid clipboard image".into()));
+    }
+    let decoded = crate::raster_decode::decode_original_with_path(bytes, "clipboard", None)
+        .map_err(ReadError::Failed)?;
+    Ok(egui::Event::PasteImage(Arc::new(
+        egui::ColorImage::from_rgba_unmultiplied(
+            decoded.size.map(|n| n as usize),
+            decoded.rgba.as_raw(),
+        ),
+    )))
+}
+
+pub(crate) fn paste_type(offered: &[String], images: bool) -> Option<(&'static str, bool)> {
+    if let Some(mime) = text_type(offered) {
+        return Some((mime, false));
+    }
+    ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        .into_iter()
+        .find(|mime| images && offered.iter().any(|s| s == mime))
+        .map(|mime| (mime, true))
 }
 
 /// The first of our text types `offered` has.
@@ -520,7 +557,7 @@ impl Selection {
         }
     }
 
-    fn receive(&self, primary: bool) -> Result<ReadPipe, ReadError> {
+    fn receive(&self, primary: bool, images: bool) -> Result<(ReadPipe, bool), ReadError> {
         let Some(seat) = self.seat() else {
             self.log_no_focus("read Empty", primary);
             return Err(ReadError::Empty);
@@ -534,6 +571,7 @@ impl Selection {
             let mime = offer.with_mime_types(text_type).ok_or(ReadError::Empty)?;
             offer
                 .receive(mime.to_owned())
+                .map(|pipe| (pipe, false))
                 .map_err(|e| ReadError::Failed(e.to_string()))
         } else {
             let offer = seat
@@ -541,23 +579,28 @@ impl Selection {
                 .as_ref()
                 .and_then(|d| d.data().selection_offer())
                 .ok_or(ReadError::Empty)?;
-            let mime = offer.with_mime_types(text_type).ok_or(ReadError::Empty)?;
-            offer.receive(mime.to_owned()).map_err(|e| match e {
-                DataOfferError::InvalidReceive => ReadError::Empty,
-                DataOfferError::Io(e) => ReadError::Failed(e.to_string()),
-            })
+            let (mime, image) = offer
+                .with_mime_types(|types| paste_type(types, images))
+                .ok_or(ReadError::Empty)?;
+            offer
+                .receive(mime.to_owned())
+                .map(|pipe| (pipe, image))
+                .map_err(|e| match e {
+                    DataOfferError::InvalidReceive => ReadError::Empty,
+                    DataOfferError::Io(e) => ReadError::Failed(e.to_string()),
+                })
         }
     }
 
-    fn read(&mut self, id: u64, primary: bool) {
+    fn read(&mut self, id: u64, primary: bool, images: bool) {
         if self.reads.busy() {
             self.reads.answer(id, Err(ReadError::Busy));
             return;
         }
-        match self.receive(primary) {
-            Ok(pipe) => {
+        match self.receive(primary, images) {
+            Ok((pipe, image)) => {
                 let handle = self.handle.clone();
-                Reads::start(&handle, self, id, pipe, READ_TIMEOUT);
+                Reads::start(&handle, self, id, pipe, READ_TIMEOUT, image);
             }
             Err(error) => self.reads.answer(id, Err(error)),
         }
@@ -996,6 +1039,7 @@ mod tests {
             1,
             ReadPipe::from(read),
             Duration::from_millis(100),
+            false,
         );
         // A second read meanwhile is refused at once.
         let (other, _w) = pipe();
@@ -1005,6 +1049,7 @@ mod tests {
             2,
             ReadPipe::from(other),
             Duration::from_secs(5),
+            false,
         );
         let busy = run_until(&mut event_loop, &mut state, &answers);
         assert_eq!((busy.id, busy.result), (2, Err(ReadError::Busy)));
@@ -1023,6 +1068,7 @@ mod tests {
             3,
             ReadPipe::from(read),
             Duration::from_secs(5),
+            false,
         );
         let writer = std::thread::spawn(move || {
             let chunk = vec![b'x'; 64 * 1024];
@@ -1053,9 +1099,13 @@ mod tests {
             4,
             ReadPipe::from(read),
             Duration::from_secs(5),
+            false,
         );
         let done = run_until(&mut event_loop, &mut state, &answers);
-        assert_eq!((done.id, done.result), (4, Ok("pasted\n".into())));
+        assert_eq!(
+            (done.id, done.result),
+            (4, Ok(egui::Event::Paste("pasted\n".into())))
+        );
         assert!(!state.reads.busy());
     }
 }

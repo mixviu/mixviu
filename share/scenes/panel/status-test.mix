@@ -57,7 +57,15 @@ print("PASS panel initial loading, independent first state, offline and no devic
 '
   $probe = $probe .. "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") .. '
 fn fixture_icon($target, $command, $args)
-  push($requests, $command)
+  global $hook_name, $meanwhile
+  push($requests, $command .. " " .. to_string($args.id ?? $args.name ?? ""))
+  if $command == "apps.get" and $args.id == $hook_name and $meanwhile != nil then
+    -- The answer is fixed first; the cache is then emptied.
+    $run = $meanwhile
+    $meanwhile = nil
+    $run()
+  end
+  if $command == "apps.get" and lower($args.id) == "missing-app" then return {ok:false} end
   if $command == "apps.get" then return {ok:true,value:{id:$args.id,name:"Example",icon:"/icons/colour.png"}} end
   if $args.name == "battery-good-charging-symbolic" then
     return {ok:true,value:{path:"/icons/battery-good-charging-symbolic.svg"}}
@@ -65,6 +73,8 @@ fn fixture_icon($target, $command, $args)
   return {ok:false}
 end
 $requests = []
+$hook_name = ""
+$meanwhile = nil
 $r.call = fn($target,$command,$args) = fixture_icon($target,$command,$args)
 $expected = {
   network:"icon:wifi", bluetooth:"icon:bluetooth", battery:"icon:battery-medium", volume:"icon:volume",
@@ -103,6 +113,38 @@ $seen = len($requests)
 resolve_icons()
 if len($requests) != $seen then raise("TEST", "tray and task lookups should be cached") end
 print("PASS tray status glyphs, symbolic theme fallback, app task and tray outlines, and cached lookups")
+-- A lookup that apps answers only after the cache was emptied, by apps.changed
+-- meanwhile, must not fill the new cache: not a name, not a miss. The rebuild
+-- the reset queued asks again, once.
+fn schedule() end
+' .. "\nfn apps_changed()\n" .. before(after($source, "on apps.changed\n"), "\nend\n") .. "\nend\n" .. '
+fn asks($what) return len(filter($requests, fn($ask) = $ask == $what)) end
+$state.windows = [{id:1,app_id:"Late-App",title:"Late",band:"normal",workspace:1}]
+apps_changed()
+$requests = []
+$hook_name = "Late-App"
+$meanwhile = fn() = apps_changed()
+resolve_icons()
+check(len(keys($state.icons.windows)) == 0 and len(keys($state.icons.names)) == 0)
+$requests = []
+resolve_icons()
+check(asks("apps.get Late-App") == 1 and $state.icons.names["Late-App"] == "Example")
+$requests = []
+resolve_icons()
+check(asks("apps.get Late-App") == 0)
+$state.windows = [{id:2,app_id:"Missing-App",title:"Missing",band:"normal",workspace:1}]
+$hook_name = "Missing-App"
+$meanwhile = fn() = apps_changed()
+$requests = []
+resolve_icons()
+check(not has_key($state.icons.windows, "Missing-App"))
+$requests = []
+resolve_icons()
+check(asks("apps.get Missing-App") == 1 and asks("apps.get missing-app") == 1 and has_key($state.icons.windows, "Missing-App"))
+$requests = []
+resolve_icons()
+check(len($requests) == 0)
+print("PASS a lookup answered after a cache reset fills nothing, and the next rebuild asks once")
 '
   $probe = $probe .. "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn fetch_notes()") ..
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
@@ -177,6 +219,34 @@ print("PASS notification count folds deltas, recovers a gap once and ignores ros
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/fold.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   if not $out.ok then raise("TEST", "panel window probe failed: " .. json_encode($out)) end
+
+  -- The shipped registry handlers against a recorded noded, compositor, tray
+  -- and apps: a notice with `reregistered` reads only what arrived or is
+  -- listed and asks noded nothing; without the field or after a gap the
+  -- roster is read again and every present service with it. One from the
+  -- connection before a reconnect is ignored.
+  $registry = "\n$lib = " .. json_encode(realpath($dir .. "/../lib")) .. "\n" .. read_file($dir .. "/tests/lib/registry-fold.mix") ..
+    "\nfn empty_icons()" .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\nregistry_setup()" ..
+    "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
+    "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
+    "\nfn fetch_tray()" .. before(after($source, "fn fetch_tray()"), "\non tray.retry async") ..
+    "\nfn service_seen(" .. before(after($source, "fn service_seen("), "\nfn read_notifications()") ..
+    "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") ..
+    "\nfn registered()" .. replace_must(before(after($source, "fn registered()"), "\non registry.retry async"), "task_start(", "asked(") ..
+    "\nfn queue_registry()" .. replace(replace_must(before(after($source, "fn queue_registry()"), "\non \"settingsd.desktop.keys.default.time\""), "task_start(", "asked("), "on registry.resync async", "fn registry_resync(\$event)") ..
+    "\nfn services_changed(" .. before(after($source, "fn services_changed("), "\nfn notification_service_changed(") ..
+    "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
+    "\nfn gap(" .. before(after($source, "fn gap("), "\non props.changed") ..
+    "\nfn registry_props(\$event)\n" .. before(after($source, "on props.changed\n"), "\non workspace.changed") ..
+    "\nfn bus_connected(\$event)\n" .. replace_must(before(after($source, "on bus.connected\n"), "\n-- A closed batch"), "task_start(", "asked(") ..
+    "\nfn tray_added(\$event)\n" .. before(after($source, "\non tray.item.added\n"), "\nend\n") .. "\nend" ..
+    "\nfn scenes_changed(\$event)\n" .. before(after($source, "\non scenes.changed\n"), "\nend\n") .. "\nend" ..
+    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}, \$generation = 1) = registry_props(merge({headers: merge({topic: \$NODED .. \".props.changed\", broker_service: \$NODED, broker_origin: \"local\"}, \$headers), args: \$a}, \$generation == nil ? {} : {generation: \$generation})), fn(\$g) = bus_connected({command: \"bus.connected\", args: {generation: \$g}, headers: {}}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}}), read: fn() = refresh_registry(), tray: fn(\$g) = tray_added({headers: {}, args: {}, generation: \$g}), scenes: fn(\$g) = scenes_changed({headers: {}, args: {}, generation: \$g})})\n"
+  write_file($tmp .. "/registry.mix", $registry)
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/registry.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  if not $out.ok then raise("TEST", "panel registry probe failed: " .. json_encode($out)) end
+  print("PASS panel reads a service again only when it arrived or is listed, asks noded nothing without a gap, and ignores a notice from the connection before")
 finally
   remove_dir($tmp)
 end

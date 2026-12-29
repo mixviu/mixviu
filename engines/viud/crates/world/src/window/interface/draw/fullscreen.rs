@@ -71,7 +71,7 @@ pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
 /// Shared with testkit so off-world regressions assert the real restore path.
 /// A parked owner's geometry request must not take activation from the current world.
 pub fn fullscreen_set_in_space(
-    comp: &crate::comp::CompState,
+    comp: &mut crate::comp::CompState,
     space: &mut smithay::desktop::Space<Window>,
     window: &Window,
     fullscreen: bool,
@@ -84,6 +84,8 @@ pub fn fullscreen_set_in_space(
     let Some(current_loc) = space.element_location(window) else {
         return false;
     };
+    let id = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)
+        .and_then(|handle| comp.registry.id_for_handle(&handle));
     if fullscreen {
         if window.is_fullscreen() {
             comp.fullscreen.set_pending(window, false);
@@ -105,9 +107,18 @@ pub fn fullscreen_set_in_space(
         // Fullscreen covers an output's whole geometry, since world
         // coordinates are output-logical.
 
+        // The place was measured against the output's usable area, and takes
+        // over whatever a covered title bar still waits for.
+        let usable = id.and_then(|id| {
+            let (output, today) = crate::comp::geometry::target(comp, space, id, window)?;
+            Some(crate::comp::geometry::restore_bounds(
+                comp, id, &output, today,
+            ))
+        });
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: current_loc,
             restore_size: current_size,
+            usable,
         }));
 
         // Move into place and raise above peers (exclusive within its bounds).
@@ -130,8 +141,6 @@ pub fn fullscreen_set_in_space(
 
         // Recompute constrained placement. Floating uses this restore slot,
         // updated if it left a constrained placement while fullscreen.
-        let id = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)
-            .and_then(|handle| comp.registry.id_for_handle(&handle));
         let placement =
             id.and_then(|id| crate::comp::geometry::placement_area(comp, space, id, window));
         let area = placement.unwrap_or_else(|| {
@@ -140,6 +149,7 @@ pub fn fullscreen_set_in_space(
                 space,
                 window,
                 Rectangle::new(restore.restore_loc, restore.restore_size),
+                restore.usable,
             )
         });
 
