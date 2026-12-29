@@ -214,6 +214,9 @@ fn recover_from_columns(
             && data[map].is_null()
         {
             data[map] = json!({"default":{field:value}});
+            if !data[davproto::vcard::COLUMN_ORDER_KEY].is_object() {
+                data[davproto::vcard::COLUMN_ORDER_KEY] = json!({});
+            }
             data[davproto::vcard::COLUMN_ORDER_KEY][map] = true.into();
         }
     }
@@ -222,6 +225,16 @@ fn recover_from_columns(
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn column_recovery_replaces_non_object_metadata() {
+        for value in [json!(3), json!("old"), json!([]), json!(false), Value::Null] {
+            let mut data = json!({ "mix:davColumnOrder": value });
+            recover_from_columns(&mut data, None, Some("old@example.com"), Some("Example"));
+            assert_eq!(data["mix:davColumnOrder"], json!({"emails":true,"organizations":true}));
+            assert_eq!(data["emails"]["default"]["address"], "old@example.com");
+        }
+    }
 
     #[test]
     fn recovers_remaining_batches_after_interruption() -> Result<()> {
@@ -872,17 +885,18 @@ pub async fn conditional_upsert_contact_by_uid(
                 if prior.is_some() && incoming == previous_view {
                     return Ok(UpsertOutcome::Unchanged);
                 }
-                if let Some(mut pending) = data.as_object_mut().unwrap().remove(PENDING_MEMBERS) {
-                    pending.as_object_mut().unwrap().retain(|uri, local| {
-                        let local = local.as_str().unwrap();
-                        if stored["members"][local] == true {
-                            let members = data["members"].as_object_mut().unwrap();
+                if let Some(Value::Object(mut pending)) = data.as_object_mut().and_then(|card| card.remove(PENDING_MEMBERS)) {
+                    pending.retain(|uri, local| {
+                        if let Some(local) = local.as_str()
+                            && stored["members"][local] == true
+                            && let Some(members) = data.get_mut("members").and_then(Value::as_object_mut)
+                        {
                             if let Some(value) = members.remove(uri) { members.insert(local.into(), value); }
                             false
                         } else { true }
                     });
-                    if pending.as_object().is_some_and(|members| !members.is_empty()) {
-                        data[PENDING_MEMBERS] = pending;
+                    if !pending.is_empty() {
+                        data[PENDING_MEMBERS] = pending.into();
                     }
                 }
                 // A first blind replacement of a generated card, or a PUT of

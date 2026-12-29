@@ -575,11 +575,13 @@ pub fn primary_phone(data: &serde_json::Value) -> anyhow::Result<Option<String>>
 /// first entry's `number`, or creates a `default` entry if none exist.
 pub fn set_primary_phone(data: &mut serde_json::Value, number: &str) -> anyhow::Result<()> {
     crate::validate_raw_keys(data)?;
+    anyhow::ensure!(data.is_object(), "contact is not an object");
     if let Some(map) = data.get_mut("phones").and_then(|v| v.as_object_mut()) {
-        if let Some(k) = map.keys().next().cloned() {
-            if let Some(obj) = map.get_mut(&k) {
-                obj["number"] = serde_json::Value::String(number.to_string());
+        if let Some(obj) = map.values_mut().next() {
+            if !obj.is_object() {
+                *obj = serde_json::json!({});
             }
+            obj["number"] = serde_json::Value::String(number.to_string());
         } else {
             map.insert("default".into(), serde_json::json!({ "number": number }));
         }

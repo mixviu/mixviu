@@ -904,6 +904,25 @@ async fn inline_photo_fits_in_the_raw_card_alone() {
 }
 
 #[tokio::test]
+async fn legacy_edit_repairs_malformed_indexed_maps() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let id = uuid::Uuid::new_v4().to_string();
+    {
+        let c = f.built.app_state.db.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES(?1,1,?2,'damaged',?3)",
+            rusqlite::params![id, b, r#"{"emails":"old","phones":{"default":false},"mix:davColumnOrder":"old"}"#],
+        ).unwrap();
+    }
+    let edited = f.call("Contact/set", json!({"update":{(&id):{"email":"new@example.com","phone":"123"}}})).await;
+    assert!(edited["updated"].get(&id).is_some(), "{edited}");
+    let saved = get(&f, &url(&f, &b, "damaged")).await;
+    assert!(saved.contains("EMAIL:new@example.com\r\n"));
+    assert!(saved.contains("TEL:123\r\n"));
+}
+
+#[tokio::test]
 async fn put_repairs_invalid_json_and_ignores_malformed_pending_members() {
     let f = Fixture::new().await;
     let b = book(&f).await;

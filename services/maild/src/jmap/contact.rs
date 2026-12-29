@@ -416,6 +416,9 @@ pub async fn contact_set(
 
             let raw = vcard::raw_vcard(&cur.data)?;
             let mut prior = cur.data.clone();
+            if !prior.is_object() {
+                prior = serde_json::json!({});
+            }
             let slots = [
                 ("emails", "address", cur.email.as_deref(), patch_email),
                 (
@@ -463,6 +466,12 @@ pub async fn contact_set(
                             .map(|(key, _)| key.as_str())
                     })
                     .unwrap_or("default");
+                if !data[map].is_object() {
+                    data[map] = serde_json::json!({});
+                }
+                if !data[map][key].is_object() {
+                    data[map][key] = serde_json::json!({});
+                }
                 data[map][key][field] = edit.into();
             }
             // Patch only the changed lines of the verbatim vCard, keeping
