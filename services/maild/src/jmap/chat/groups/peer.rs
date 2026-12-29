@@ -708,7 +708,7 @@ impl Home {
         hold_once("filing");
         let received = (|| {
             let blob = self.store.put_blob(&raw)?;
-            let message = import(blob, &parse(&raw)?, wire.time.clamp(0, now.max(0)));
+            let message = import(blob, &parse(&raw)?, wire.time.clamp(0, now));
             self.store.file_line(
                 target.account,
                 target.quota,
