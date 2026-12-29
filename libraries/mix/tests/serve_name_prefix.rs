@@ -369,9 +369,9 @@ end
             .map(|(_, _, r)| *r)
             .unwrap_or_else(|| panic!("no {name} in HELP: {help:?}"))
     };
-    assert_eq!(read_only_of("photo.status"), true);
-    assert_eq!(read_only_of("photo.stop"), false);
-    assert_eq!(read_only_of("photo.plain"), false);
+    assert!(read_only_of("photo.status"), "a query is read_only");
+    assert!(!read_only_of("photo.stop"), "an intent is not read_only");
+    assert!(!read_only_of("photo.plain"), "no declaration is not read_only");
     assert!(
         !help.iter().any(|(c, _, _)| c.starts_with('@')),
         "the placeholder never reaches HELP: {help:?}"
