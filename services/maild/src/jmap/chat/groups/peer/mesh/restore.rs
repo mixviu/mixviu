@@ -15,7 +15,10 @@ struct Claim {
     at: At,
 }
 fn claims(answer: &Value) -> Result<impl Iterator<Item = Claim> + '_> {
-    anyhow::ensure!(answer["pages"].is_null() || answer["pages"].is_array(), "bounds");
+    anyhow::ensure!(
+        answer["pages"].is_null() || answer["pages"].is_array(),
+        "bounds"
+    );
     let pages = answer["pages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     anyhow::ensure!(pages.len() <= HELLO_PAGES_PER_ROUND, "bounds");
     let mut count = 0;

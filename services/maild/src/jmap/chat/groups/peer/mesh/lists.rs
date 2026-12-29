@@ -281,7 +281,7 @@ impl ListWork {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ListPass {
     retry: bool,
     progress: bool,
@@ -1160,10 +1160,11 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
     }
     assert!(after.is_none());
     assert_eq!(
-        peer.query_row("SELECT count(*),min(revision) FROM chat_mesh_log", [], |r| Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?
-        )))?,
+        peer.query_row(
+            "SELECT count(*),min(revision) FROM chat_mesh_log",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )?,
         (LIST_HISTORY as i64, 6)
     );
     Ok(())
