@@ -183,13 +183,22 @@ pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
     if path.starts_with("scouts.") {
         let mut batch = vec![
             ("scouts.disk-low.title".into(), json!("Disk nearly full")),
-            ("scouts.disk-low.subscriptions".into(), json!(["example.disk.changed"])),
-            ("scouts.disk-low.check".into(), sample(&Kind::ScoutCheck, None)),
+            (
+                "scouts.disk-low.subscriptions".into(),
+                json!(["example.disk.changed"]),
+            ),
+            (
+                "scouts.disk-low.check".into(),
+                sample(&Kind::ScoutCheck, None),
+            ),
         ];
         match path.as_str() {
             "scouts.disk-low.schedule.every_s" | "scouts.disk-low.subscriptions" => {
                 batch[2].1["read"] = json!({"verb":"example.disk"});
-                batch.push(("scouts.disk-low.actions.read".into(), json!(["example.disk"])));
+                batch.push((
+                    "scouts.disk-low.actions.read".into(),
+                    json!(["example.disk"]),
+                ));
                 batch.push(("scouts.disk-low.schedule.every_s".into(), json!(60)));
             }
             _ if !batch.iter().any(|(key, _)| key == &path) => {
@@ -273,7 +282,11 @@ fn a_value_equal_to_its_default_is_not_stored() {
             if path.starts_with("scouts.") {
                 let mut changes: Values = sample_batch(def).into_iter().collect();
                 changes.insert(path.clone(), default);
-                assert!(!apply(&Values::new(), &changes, &[]).unwrap().contains_key(&path));
+                assert!(
+                    !apply(&Values::new(), &changes, &[])
+                        .unwrap()
+                        .contains_key(&path)
+                );
                 continue;
             }
             assert_eq!(

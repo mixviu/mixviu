@@ -500,7 +500,10 @@ pub const CATEGORIES: &[&str] = &[
 
 /// The placeholders a path may use, each with what it accepts.
 pub const PLACEHOLDERS: &[(&str, &str)] = &[
-    ("<id>", "a Scout id matching [a-z][a-z0-9-]{0,31}, e.g. disk-low"),
+    (
+        "<id>",
+        "a Scout id matching [a-z][a-z0-9-]{0,31}, e.g. disk-low",
+    ),
     (
         "<connector>",
         "a DRM connector: 1-32 ASCII letters, digits or -",

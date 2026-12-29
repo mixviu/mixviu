@@ -316,7 +316,8 @@ mod tests {
             instance: "fixture".into(),
             profile: "default".into(),
         };
-        let (store, accepted) = Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
         let mut authority = Authority::new(store, accepted).unwrap();
         let apply = |a: &mut Authority, id: &str, changes: Value| {
             a.board.published("scouts");
@@ -328,7 +329,8 @@ mod tests {
                 changes: serde_json::from_value(changes).unwrap(),
                 reset: vec![],
                 request_digest: None,
-            }).unwrap();
+            })
+            .unwrap();
             a.board.pending().iter().any(|key| key == "scouts")
         };
         let create = json!({
@@ -342,9 +344,17 @@ mod tests {
         assert!(apply(&mut authority, "create", create.clone()));
         let stamp = authority.board.changed_at_of("scouts");
         assert!(!apply(&mut authority, "again", create));
-        assert!(!apply(&mut authority, "other", json!({"time.applet.show_seconds":true})));
+        assert!(!apply(
+            &mut authority,
+            "other",
+            json!({"time.applet.show_seconds":true})
+        ));
         assert_eq!(authority.board.changed_at_of("scouts"), stamp);
-        assert!(apply(&mut authority, "pause", json!({"scouts.b.enabled":false})));
+        assert!(apply(
+            &mut authority,
+            "pause",
+            json!({"scouts.b.enabled":false})
+        ));
         let (name, body) = authority.topic("scouts").unwrap();
         assert_eq!(name, "settingsd.desktop.keys.default.scouts");
         let body: Value = serde_json::from_str(&body).unwrap();

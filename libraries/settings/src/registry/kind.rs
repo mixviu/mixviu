@@ -138,8 +138,10 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
                     .map(|()| given.into())
                     .map_err(|why| error(path, why));
             }
-            string(grammar, given)
-                .ok_or_else(|| error(path, format!("Expected a {}", grammar.name())))
+            string(grammar, given).ok_or_else(|| match grammar {
+                Grammar::Topic => error(path, "Use an exact topic without wildcards or spaces"),
+                _ => error(path, format!("Expected a {}", grammar.name())),
+            })
         }
         Kind::Path { directory, images } => {
             let given = text(path, value)?;
