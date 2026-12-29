@@ -554,14 +554,12 @@ fn unfocused_insert_and_paste_leave_the_next_read_free() {
 fn menu_paste_targets_its_editor_after_the_menu_took_focus() {
     use serde_json::json;
     let mut w = Window::new();
-    let mut editor = crate::editor::Editors::default();
+    let mut widgets = crate::widgets::Widgets::default();
     let mut widget = crate::widgets::Widget::new("doc", "editor", "Document", json!(""));
-    widget.properties = json!({"command":{"name":"paste","serial":1}});
+    widget.properties = json!({"native_document":true,"command":{"name":"paste","serial":1}});
     w.ctx.memory_mut(|m| m.surrender_focus(Id::unique(0usize)));
-    let mut events = Vec::new();
-    let mut id = Id::NULL;
     let output = w.ctx.run_ui(RawInput::default(), |ui| {
-        id = editor.draw(ui, &widget, &json!(""), None, &mut events).id;
+        widgets.widget(ui, &widget, &json!({}));
     });
     assert!(
         output.viewport_output[&egui::ViewportId::ROOT]
@@ -570,7 +568,7 @@ fn menu_paste_targets_its_editor_after_the_menu_took_focus() {
             .any(|c| matches!(c, egui::ViewportCommand::RequestPaste))
     );
     output.drop_without_applying_deltas();
-    assert!(w.ctx.memory(|m| m.has_focus(id)));
+    assert!(w.ctx.memory(|m| m.focused()).is_some());
     // eframe turns the viewport command into this dedicated key.
     let mut raw = RawInput {
         events: vec![key(Key::Paste, Modifiers::NONE)],
@@ -579,9 +577,10 @@ fn menu_paste_targets_its_editor_after_the_menu_took_focus() {
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     w.answer(w.read(), Ok("menu"));
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
+    let mut events = Vec::new();
     w.ctx
         .run_ui(raw, |ui| {
-            editor.draw(ui, &widget, &json!(""), None, &mut events);
+            events = widgets.widget(ui, &widget, &json!({}));
         })
         .drop_without_applying_deltas();
     assert!(events.iter().any(|e| e.value == "menu"));
