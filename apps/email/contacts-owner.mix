@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals group_completions group_plan message_check wire_entry
+-- lint: globals config_save
 -- lint: globals mail_form form_open revision contacts_open_once people_enabled
 -- lint: globals composer_suggest_completed message_suggested chat_state
 -- lint: globals wire_data wire_entries entries active wire_entry wire_sessions wire_start wire_refuse mail_settings
@@ -7,12 +9,29 @@ $contact_cache=require("contact-cache.mix")
 $contact_suggest=require("suggest.mix")
  $contact_addresses=require("addresses.mix")
 $contact_args=require("arguments.mix")
-$contacts_index={rows:{},addresses:{},groups:{},cards:{}}
+$contacts_index={rows:{},addresses:{},groups:{},cards:{},uids:{}}
 $contacts_serial=0
 fn contacts_home()
   $id=$mail_settings.contacts_home ?? $mail_settings.default_account
   if $id!=nil and wire_entry($id)!=nil and wire_entry($id).enabled!=false then return $id end
   return (filter($entries,fn($entry)=$entry.enabled!=false)[0] ?? {}).id
+end
+fn contacts_home_set($args)
+  global $mail_settings
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply an account.") end
+  if not contains(keys($args),"account") then return {rc:0,body:{account:contacts_home()}} end
+  $id=$args.account
+  if $id!=nil and (type($id)!="string" or wire_entry($id)==nil or wire_entry($id).enabled==false) then return wire_refuse("INVALID_ARGUMENT","Choose an enabled account.") end
+  $before=$mail_settings.contacts_home
+  $mail_settings.contacts_home=$id
+  try
+    if not config_save() then raise("SETTINGS","Couldn’t save the contact home.") end
+  catch $bad
+    $mail_settings.contacts_home=$before
+    return wire_refuse("SETTINGS",$bad)
+  end
+  contacts_rebuild()
+  return {rc:0,body:{account:contacts_home()}}
 end
 fn contacts_rebuild()
   global $contacts_index
@@ -64,7 +83,9 @@ fn contacts_received($job,$answer,$current)
   $wire_data[$id].contact_cards=$answer.body.cards
   $wire_data[$id].contacts_more=$answer.body.more
   contacts_rebuild()
-  if len(keys($contacts_index.rows))>0 and not people_enabled($id) then contacts_open_once($id) end
+  $form=$chat_state.form
+  if ($form ?? {}).group!=nil and not $form.busy and $form.group_lookup!=group_plan($form.group,wire_entry($form.account)).stamp then message_check() end
+  if (len(keys($contacts_index.rows))>0 or len(keys($contacts_index.groups))>0) and not people_enabled($id) then contacts_open_once($id) end
   global $revision
   $revision=($revision ?? 0)+1
 end
@@ -127,7 +148,7 @@ fn contacts_recent()
   return sort_by($recent,fn($a)=-($a.writtenAt ?? 0))
 end
 fn contacts_matches($text,$present=[],$limit=8,$extra=[])
-  return $contact_suggest.joined($contacts_index,$extra,contacts_recent(),$text,$limit,$present)
+  return $contact_suggest.joined($contacts_index,$extra,contacts_recent(),$text,$limit,$present,group_completions())
 end
 fn contacts_bus_suggest($args)
   try
@@ -139,7 +160,7 @@ fn contacts_bus_suggest($args)
   end
 end
 fn contacts_can_suggest()
-  return len(keys($contacts_index.rows))>0 or len(contacts_recent())>0 or any($entries,fn($entry)=$contact_cache.supported($wire_sessions[$entry.id]))
+  return len(keys($contacts_index.rows))>0 or len(keys($contacts_index.groups))>0 or len(contacts_recent())>0 or any($entries,fn($entry)=$contact_cache.supported($wire_sessions[$entry.id]))
 end
 fn contacts_have_overflow()
   return any($entries,fn($entry)=$entry.enabled!=false and ($wire_data[$entry.id] ?? {}).contacts_more==true)

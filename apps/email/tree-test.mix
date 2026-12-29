@@ -10,6 +10,7 @@ end
 source dirname(script_path()).."/surface.mix"
 source dirname(script_path()).."/navigation.mix"
 source dirname(script_path()).."/persistence.mix"
+$group_modes={}
 $asked=[]
 fn equal($got,$want,$what)
   if not deep_eq($got,$want) then raise("TEST",$what..": expected "..json_encode($want)..", got "..json_encode($got)) end
@@ -33,7 +34,8 @@ fn keys_shown()
 end
 fn click($key,$action="select")
   global $asked
-  $asked=[]
+  $group_modes={}
+$asked=[]
   return surface_intent({id:"account-tree",action:$action,value:{key:$key}})
 end
 $entries=[{id:"a",name:"A",enabled:true},{id:"b",name:"B",enabled:true}]

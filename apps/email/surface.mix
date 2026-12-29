@@ -10,6 +10,7 @@ $chat_view=require("chat-view.mix")
 include "pim-surface.mix"
 include "people.mix"
 include "contact-surface.mix"
+include "group-surface.mix"
 fn surface_info()
   $accounts=[]
   for $a in wire_accounts()
@@ -143,6 +144,7 @@ fn navigation_selected()
   $d=$wire_data[$active] ?? {}
   if $mode=="calendar" and $d.calendar!=nil then return $active.."/calendar/"..$d.calendar end
   if $mode=="contacts" then return $active.."/all-contacts" end
+  if $mode=="group" then return $active.."/group/"..$group_shown end
   if $mode=="mail" and $d.person!=nil then return $active.."/person/"..$d.person end
   return if $mode=="mail" and $box!="" then $active.."/mailbox/"..$box else $active end
 end
@@ -337,9 +339,10 @@ fn surface_intent($a)
       if len($parts)==1 then surface_address($parts[0])
       elif $parts[1]=="person" then return person_show($parts[0],join(slice($parts,2),"/"))
       elif $parts[1]=="contacts" then people_toggle($key)
+      elif $parts[1]=="group" then return group_show($parts[0],join(slice($parts,2),"/"))
       elif $parts[1]=="all-contacts" then return contacts_show($parts[0])
       elif $parts[1]=="mailbox" then surface_mailbox($parts[0],$parts[2])
-      elif $parts[1]=="calendar" then surface_parent($parts[0],$parts[2],true)
+      elif $parts[1]=="calendar" then surface_calendar($parts[0],$parts[2])
       elif $parts[1]=="calendars" then surface_account($parts[0]);surface_mode("calendar")
       end
       $pane="tree"
@@ -394,6 +397,7 @@ fn surface_intent($a)
   elif contains(["person-edit","person-ways"],$a.id) then return contact_reader_intent($a)
   elif $a.id=="pim-list" then
     if $mode=="contacts" and $a.value.key!=nil then return contact_select($a.value.key) end
+    if $mode=="group" then return group_select_member($a.value.key) end
     $wire_data[$active].open_event=$a.value.key;$pane="list"
   elif $a.id=="contact-filter" then
     if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
@@ -422,7 +426,7 @@ fn email_scene_model()
   $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
-  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
+  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then merge($chat_state,{form:group_display_form($chat_state.form)}) else $owned_chat.new() end)
   if $m.chat.form and $chat_state.form.focus!=nil and not ($m.chat.has_address_headers and $chat_state.form.focus=="chat-address") then
     $m.native_focus={id:$chat_state.form.focus,serial:$chat_state.form.instance}
   end
@@ -442,6 +446,6 @@ fn email_scene_model()
     push($choices,{id:"cancel",label:"Cancel",enabled:true,cancel:true})
     $m.native_overlays=push($m.native_overlays,{command:"email.search.intent",definition:{id:"email-search",kind:"dialog-form",label:"",initial:{open:true,instance:$chrome.search_serial,title:"Search menus",body:"",choices:$choices},properties:{style:"command-search"}}})
   end
-  if not $fixture then $m=composer_restore_model(form_model(composer_models($m))) end
+  if not $fixture then $m=group_scene(composer_restore_model(form_model(composer_models($m)))) end
   return $m
 end

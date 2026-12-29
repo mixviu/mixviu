@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
--- lint: globals people_read contacts_refresh push_contact_cache
+-- lint: globals people_read contacts_refresh push_contact_cache wire_start
 -- lint: globals push_chat_event push_chat_reconnected
 $email_protocol_transport={tokens:{},ambiguous:true}
 $push_contact_cache=require("contact-cache.mix")
@@ -169,7 +169,10 @@ fn push_event($event,$now)
         $state=($change.changed ?? {})[(push_session() ?? {}).account]
         if type($state)=="map" then
           if $state.ContactCard!=nil or $state.AddressBook!=nil then
-            if $push_contact_cache.supported(push_session()) then contacts_refresh($push.account) end
+            if $push_contact_cache.supported(push_session()) then
+              contacts_refresh($push.account)
+              if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
+            end
           end
           if len(keys($state))==0 or any(keys($state),fn($kind)=contains(["Email","Mailbox","EmailDelivery"],$kind)) then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end

@@ -7,7 +7,7 @@ fn priority($name,$email,$query)
   if contains(lower($name),$query) or contains(lower($email),$query) then return 2 end
   return nil
 end
-fn joined($index,$extra,$recent,$query,$limit=8,$present=[])
+fn joined($index,$extra,$recent,$query,$limit=8,$present=[],$groups=[])
   $query=lower(trim($query))
   if $query=="" then return [] end
   $seen={};$rank={};$out=[]
@@ -40,7 +40,14 @@ fn joined($index,$extra,$recent,$query,$limit=8,$present=[])
     $seen[$key]=true
     push($out,{name:$name,email:$email,source:"recent",score:[$score,$rank[$key] ?? 1000000,lower($name),$key]})
   end
+  for $group in $groups
+    $score=priority($group.match_name,"",$query)
+    if $score!=nil then push($out,merge(delete($group,"match_name"),{score:[$score,1000000,lower($group.name),$group.group]})) end
+  end
   return map(slice(sort_by($out,fn($item)=$item.score),0,$limit),fn($item)=delete($item,"score"))
+end
+fn display_items($items)
+  return map($items,fn($item)=if $item.group!=nil then merge($item,{email:$item.detail}) else $item end)
 end
 fn token($text)
   $start=0;$quoted=false;$angle=false;$escaped=false;$at=0

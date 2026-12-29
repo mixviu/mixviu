@@ -11,6 +11,7 @@ $owned_chat_live=require("chat-live.mix")
 $owned_chat_files=require("chat-files.mix")
 -- lint: ignore MIX-W2401
 include "contacts-owner.mix"
+include "contact-groups.mix"
 include "message.mix"
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true
@@ -19,7 +20,7 @@ $chat_shown=false
 $chat_moves={waiting:[],running:{}}
 
 fn chat_owner_visible()
-  if ($chat_state.form ?? {}).key!=nil then return $chat_state.form.account==$active and $mode=="mail" end
+  if ($chat_state.form ?? {}).key!=nil then return $chat_state.form.account==$active and contains(["mail","group"],$mode) end
   $slot=$chat_state.active ?? ""
   $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
   if $chat_state.form==nil and ($chat_state.panes[$slot] ?? {}).group and not $owned_chat_view.availability($wire_sessions[$active]).groups then return false end
@@ -343,6 +344,11 @@ fn chat_owner_answer($request,$result)
     if ($chat_state.form ?? {}).ticket==$request.ticket then message_route($result) end
     return
   end
+  if $request.purpose=="send" and ($result ?? {}).rc==0 and $request.args.add==nil and $request.args.remove==nil then
+    $slot=$chat_state.redirects[$request.slot] ?? $request.slot
+    $draft=$chat_state.panes[$slot] ?? {}
+    contacts_written($request.account,{to:$request.args.to ?? $draft.to})
+  end
   chat_owner_update({kind:"answer",slot:$request.slot,ticket:$request.ticket,result:$result})
 end
 fn chat_owner_close()
@@ -388,10 +394,18 @@ fn chat_owner_open($id,$match=nil)
   return {rc:0,body:{chatId:$id}}
 end
 fn chat_owner_intent($input)
+  global $chat_state
   if not chat_owner_visible() then return wire_refuse("DISABLED","Chat is unavailable.") end
   -- $event belongs to the host inside a handler, and is read-only there.
-  $act=$owned_chat_scene.intent($chat_state,$input)
-  if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  $form=group_display_form($chat_state.form)
+  $act=$owned_chat_scene.intent(merge($chat_state,{form:$form}),$input)
+  if $act==nil then
+    if ($form ?? {}).group!=nil and $input.id=="chat-start" and not $form.busy then
+      $chat_state.form.note="The group or send choice changed. Check before sending."
+      return wire_refuse("STALE",$chat_state.form.note)
+    end
+    return wire_refuse("INVALID_ARGUMENT","Unknown chat action.")
+  end
   if ($chat_state.form ?? {}).key!=nil then return message_intent($act) end
   if $act.kind=="mail_icon" then
     $p=chat_owner_pane()

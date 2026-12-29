@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$suggest=require("suggest.mix")
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
@@ -154,7 +155,7 @@ fn form_context($form)
 end
 fn send_context($f)
   if $f.key==nil then return form_context($f) end
-  return hash_blake3(json_encode([$f.instance,$f.way,$f.to,$f.topic,$f.text,$f.busy]))
+  return hash_blake3(json_encode([$f.instance,$f.way,$f.to,$f.topic,$f.text,$f.busy,$f.group_stamp,$f.private]))
 end
 fn editor_text($text)
   if byte_length($text)<=65536 then return $text end
@@ -196,11 +197,14 @@ fn people_rows($p)
   end
   return $rows
 end
+fn recipient_context($f)
+  return hash_blake3(json_encode([form_context($f),($f.suggest ?? {}).ticket,($f.suggest ?? {}).items]))
+end
 fn recipient_header($f)
   $s=$f.suggest ?? {}
   return {enabled:not $f.busy,identity:form_context($f),native_spacing:true,
     focus_instance:$f.instance,fields:[{id:"to",label:"To",value:$f.to ?? "",visible:true,actions:[],
-    focus:$f.focus=="chat-address",suggestions:$s.items ?? [],query:$s.query ?? "",cursor:$s.cursor ?? 0}],
+    focus:$f.focus=="chat-address",suggestions:$suggest.display_items($s.items ?? []),query:$s.query ?? "",cursor:$s.cursor ?? 0}],
     attachments:[],attachment_label:"",attach_label:"Clear To",remove_label:"Remove",
     chooser:{open:false,title:"",directory:"/"}}
 end
@@ -275,6 +279,14 @@ fn model($state)
   $hint=if $state.groups then "Addresses, separated by commas" else "Address" end
   $message=$f.key!=nil
   $chat=$f.way=="chat"
+  $group=$f.group!=nil
+  $recipient_count=$f.group_count ?? 0
+  $private=$group and $f.private!=false
+  $send_label=if $group then
+    if $chat then "Send chat to "..to_string($recipient_count)
+    elif $private then "Send email privately to "..to_string($recipient_count)
+    else "Send email to "..to_string($recipient_count) end
+  elif $chat then "Send chat" else "Send email" end
   $subject=if $message and not $chat then "Subject" else "Topic (optional)" end
   $ready=not $f.busy and not $f.unknown and trim($f.to ?? "")!=""
   $suggestions=[]
@@ -293,7 +305,7 @@ fn model($state)
     writing:not $people,
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
     route:heading("chat-route",$route),topic:heading("chat-topic",$topic),has_topic:$topic!="",
-    lines:control("chat-lines","block-list",if $people then "People" else "Chat lines" end,$rows,$scroll),
+    lines:control("chat-lines","block-list",if $people then "Members" else "Chat lines" end,$rows,$scroll),
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
@@ -318,20 +330,23 @@ fn model($state)
     has_way:$message and ($f.chat==true or $chat),has_text:$message,
     new_topic:control("chat-new-topic","field",$subject,$f.topic ?? "",{placeholder:$subject,enabled:not $f.busy}),
     new_text:control("chat-new-text","editor","Message",$f.text ?? "",{enabled:not $f.busy,plain:true,rows:4,max_rows:10,placeholder:"Message"}),
-    start:if $message then button("chat-start",if $chat then "Send chat" else "Send email" end,
-      $ready and (if $chat then $f.route!=nil and trim($f.text)!="" else trim($f.topic)!="" end))
+    group_line:heading("chat-group-line",grapheme_substr($f.group_line ?? "",0,1000)),has_group_line:$group,
+    privacy:control("chat-group-privacy","tabs","Email recipients",if $private then "private" else "open" end,{choices:["private","open"],labels:{private:"Private (Bcc)",open:"Open (To)"},enabled:not $f.busy}),has_privacy:$group and not $chat,
+    start:if $message then button("chat-start",$send_label,
+      $ready and (not $group or $f.group_ready==true) and (if $chat then $f.route!=nil and trim($f.text)!="" else trim($f.topic)!="" end))
       else button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!="") end,
-    new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
-    new_email:if $message then icon_button("chat-new-email","Full editor","external-link",not $f.busy and not $f.unknown) else button("chat-new-email","Write an email",not $f.busy and not $f.unknown) end,show_new_email:($message and $f.chat==true) or $unreachable or contains(lower($f.note ?? ""),"write an email")
+    new_note:heading("chat-new-note",$f.group_error ?? $f.note ?? ""),show_new_note:($f.group_error ?? $f.note ?? "")!="",
+    new_email:if $message then icon_button("chat-new-email","Full editor","external-link",not $f.busy and not $f.unknown) else button("chat-new-email","Write an email",not $f.busy and not $f.unknown) end,show_new_email:($message and ($f.chat==true or $group)) or $unreachable or contains(lower($f.note ?? ""),"write an email")
   }
   for $item in ["parent","mail_icon","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
-  for $item in ["address","address_headers","suggestions","way","new_topic","new_text","start","new_note","new_email"]
+  for $item in ["address","address_headers","suggestions","group_line","privacy","way","new_topic","new_text","start","new_note","new_email"]
     $model[$item].properties.context=$context
   end
   $model.start.properties.context=send_context($f)
+  $model.address_headers.properties.context=recipient_context($f)
   return $model
 end
 
@@ -348,10 +363,14 @@ fn intent($state,$input,$line_id=nil)
       if $action=="activate" and $input.context==send_context($state.form) then return {kind:"new_submit"} end
       return nil
     end
+    if $id=="chat-address-headers" then
+      if $input.context!=recipient_context($state.form) then return nil end
+      return recipient_intent($state.form,$action,$value)
+    end
     if $input.context!=form_context($state.form) then return nil end
-    if $id=="chat-address-headers" then return recipient_intent($state.form,$action,$value) end
     if $id=="chat-suggestions" and $action=="choose" and $value.choice=="complete" then return {kind:"complete",value:$value.value} end
     if $action=="set" and type($value)=="string" then
+      if $id=="chat-group-privacy" and contains(["private","open"],$value) then return {kind:"privacy",private:$value=="private"} end
       if $id=="chat-way" and contains(["chat","email"],$value) then return {kind:"way",way:$value} end
       if $id=="chat-new-text" then return {kind:"new_input",text:$value} end
       if $id=="chat-address" then return {kind:"new_input",to:$value} end
@@ -424,7 +443,7 @@ fn nodes()
     "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-people","chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
-      children:["chat-address","chat-address-headers","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
+      children:["chat-address","chat-address-headers","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
     "chat-new-actions":{widget:"row",gap:"design.panel_inline_gap",children:["chat-start","chat-new-email"]},
     "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
     "chat-parent":node("parent",true,"has_parent"),
@@ -436,6 +455,7 @@ fn nodes()
     "chat-member-add":node("member_add",true,"show_add_person"),
     "chat-send":node("send",true,"writing"),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
+    "chat-group-line":node("group_line",false,"has_group_line"),"chat-group-privacy":node("privacy",true,"has_privacy"),
     "chat-suggestions":node("suggestions",true,"has_suggestions"),"chat-way":node("way",true,"has_way"),"chat-new-text":node("new_text",true,"has_text"),
     "chat-address":merge(node("address",true),{hidden:"= $model.chat.has_address_headers"}),"chat-address-headers":node("address_headers",true,"has_address_headers"),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")

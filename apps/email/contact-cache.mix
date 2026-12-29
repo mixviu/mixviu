@@ -51,11 +51,25 @@ fn read_cards($entry,$session,$args,$transport=nil)
   end
   return {cards:$cards,more:($query.total ?? 0)>$limit}
 end
+fn check_cards($entry,$session,$ids,$transport=nil)
+  $limit=min(250,$protocol.object_limit($session,"maxObjectsInGet"))
+  $rows=[];$state=nil;$at=0
+  while $at<len($ids)
+    $keys=slice($ids,$at,$at+$limit)
+    $part=$protocol.call($entry,$session,"ContactCard/get",{ids:$keys,properties:["id","uid","addressBookIds","name","emails","kind","members"]},$transport)
+    if ($part.accountId!=$session.account or type($part.list)!="list" or len($part.list)!=len($keys) or
+        not deep_eq(sort(map($part.list,fn($card)=$card.id)),sort($keys)) or ($state!=nil and $state!=$part.state)) then
+      raise("STALE","The group changed.")
+    end
+    $rows=concat($rows,$part.list);$state=$part.state;$at=$at+$limit
+  end
+  return {cards:$rows}
+end
 fn card_key($account,$id)
   return json_encode([$account,$id])
 end
 fn join_cards($entries,$data,$home)
-  $joined={};$by_address={};$groups={};$cards={}
+  $joined={};$by_address={};$groups={};$cards={};$uids={}
   for $e in sort_by(filter($entries,fn($entry)=$entry.enabled!=false),fn($entry)=[$entry.id!=$home,$entry.id])
     for $raw in ($data[$e.id] ?? {}).contact_cards ?? []
       $key=card_key($e.id,$raw.id)
@@ -63,6 +77,7 @@ fn join_cards($entries,$data,$home)
         name:display_name(($raw.name ?? {}).full ?? ""),emails:address_list($raw),data:$raw}
       $cards[$key]=$row
       if $raw.kind=="group" then $groups[$key]=$row;continue end
+      if type($row.uid)=="string" and $row.uid!="" then $uids[$row.uid]=concat($uids[$row.uid] ?? [],[$row]) end
       $matches=unique(filter(map($row.emails,fn($email)=$by_address[lower($email)]),fn($key)=$key!=nil))
       if len($matches)==0 then
         $joined[$key]=$row
@@ -82,5 +97,5 @@ fn join_cards($entries,$data,$home)
       for $email in $joined[$key].emails $by_address[lower($email)]=$key end
     end
   end
-  return {rows:$joined,addresses:$by_address,groups:$groups,cards:$cards}
+  return {rows:$joined,addresses:$by_address,groups:$groups,cards:$cards,uids:$uids}
 end

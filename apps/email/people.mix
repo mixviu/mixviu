@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals group_name
 -- lint: globals wire_chat_owner contact_display contact_tree_name
 -- lint: globals contacts_available contacts_find contacts_filter contacts_home contacts_index contact_cache form_open
 -- lint: globals active wire_data wire_sessions wire_entry wire_start wire_refuse wire_open_targets wire_list_targets
@@ -53,6 +54,9 @@ fn people_rows($id,$data)
     $merged[$key].count=$merged[$key].count+$p.unread
   end
   for $key in slice($order,0,20) push($out,$merged[$key]) end
+  for $group in sort_by(values($contacts_index.groups),fn($g)=lower($g.name))
+    push($out,outline_row($id.."/group/"..$group.key,2,group_name($group),"users"))
+  end
   push($out,outline_row($id.."/all-contacts",2,"All contacts","contact"))
   return $out
 end
@@ -142,7 +146,8 @@ fn person_show($id,$address)
   $addresses=($card ?? {}).emails ?? [$person.email]
   $primary=$addresses[0]
   $last=filter(reverse($d.written ?? []),fn($row)=any($addresses,fn($email)=lower($email)==lower($row.email)))[0]
-  $to=($last ?? {}).email ?? $primary
+  $touched=filter($d.people ?? [],fn($row)=any($addresses,fn($email)=lower($email)==lower($row.email)))[0]
+  $to=($last ?? {}).email ?? ($touched ?? {}).email ?? $primary
   $name=if $card==nil then people_label($person) else contact_display($card) end
   $selected=surface_account($id,false)
   if $selected.rc!=0 then return $selected end
