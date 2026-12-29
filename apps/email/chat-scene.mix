@@ -304,7 +304,7 @@ fn model($state)
       $ready and (if $chat then $f.route!=nil and trim($f.text)!="" else trim($f.topic)!="" end))
       else button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!="") end,
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
-    new_email:button("chat-new-email",if $message then "Full editor" else "Write an email" end,not $f.busy and not $f.unknown),show_new_email:($message and $f.chat==true) or $unreachable or contains(lower($f.note ?? ""),"write an email")
+    new_email:if $message then icon_button("chat-new-email","Full editor","external-link",not $f.busy and not $f.unknown) else button("chat-new-email","Write an email",not $f.busy and not $f.unknown) end,show_new_email:($message and $f.chat==true) or $unreachable or contains(lower($f.note ?? ""),"write an email")
   }
   for $item in ["parent","mail_icon","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
@@ -405,7 +405,8 @@ fn nodes()
     "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-people","chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
-      children:["chat-address","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-start","chat-new-email"]},
+      children:["chat-address","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
+    "chat-new-actions":{widget:"row",gap:"design.panel_inline_gap",children:["chat-start","chat-new-email"]},
     "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
     "chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
