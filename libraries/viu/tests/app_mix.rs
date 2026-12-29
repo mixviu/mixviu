@@ -92,9 +92,10 @@ fn run_script(path: &std::path::Path) {
             test_cpu_probe: std::env::var_os("MIX_TEST_SECTION_TIMING").is_some(),
             // Exercise the actual 8 MiB queue cap, rather than lowering it.
             // Other app scripts retain their ordinary 1 MiB string limit.
-            max_string_bytes: path
-                .ends_with("workshop/redaction-budget-test.mix")
-                .then_some(16 * 1024 * 1024),
+            // The chat test sends a page over 1 MiB, which its own check must refuse.
+            max_string_bytes: (path.ends_with("workshop/redaction-budget-test.mix")
+                || path.ends_with("email/chat-wire-test.mix"))
+            .then_some(16 * 1024 * 1024),
             ..Default::default()
         },
     );

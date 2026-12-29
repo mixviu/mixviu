@@ -232,14 +232,17 @@ async fn commit_release(
                 tx.execute("UPDATE scheduled_submissions SET phase='held' WHERE id=?1", [&id])?;
                 return Ok(((Outcome::Skipped, None), false));
             };
+            let still_owner: bool = tx.query_row(
+                "SELECT email=?2 FROM accounts WHERE id=?1",
+                params![account, owner], |r| r.get(0),
+            )?;
+            if !still_owner {
+                // Renamed since the routes were checked. Check them afresh for
+                // the new address, and don't send a notice to the old one.
+                tx.execute("UPDATE scheduled_submissions SET phase='held' WHERE id=?1", [&id])?;
+                return Ok(((Outcome::Skipped, None), false));
+            }
             let checked = routes.and_then(|routes| {
-                let still_owner: bool = tx.query_row(
-                    "SELECT email=?2 FROM accounts WHERE id=?1",
-                    params![account, owner], |r| r.get(0),
-                )?;
-                if !still_owner {
-                    return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
-                }
                 submission_guard::reserve_on(tx, account, &pending.recipients, now / 1000, 1)?;
                 Ok(routes)
             });
@@ -430,6 +433,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     let result = crate::jmap::email::set(
         &state.db,
         &state.mailstore,
+        &state.domains_runtime,
         account,
         args,
         &state.classifier,
@@ -617,6 +621,53 @@ async fn account_locked_after_routing_stays_held() {
             .get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn account_renamed_after_routing_is_checked_again_for_the_new_address() {
+    use super::tests::{draft, fixture, hold, request};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let (_, due) = hold(state, request(draft(state), "300", &["bob@example.com"])).await;
+    let pending = due_submission(&state.db, due, None).await.unwrap().unwrap();
+    let routed = routes(state, &pending, "alice@example.com").await.unwrap();
+    let rename = |email: &str| {
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE accounts SET email=?1 WHERE id=1", [email])
+            .unwrap();
+    };
+    rename("new@example.com");
+    let outcome = commit_release(
+        state,
+        pending,
+        "alice@example.com".into(),
+        Some(Ok(routed)),
+        move || due,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, Outcome::Skipped);
+    assert_eq!(phases(state)[0].1, "held");
+    let notices: i64 = state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM smtp_ndr_intent", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(notices, 0);
+    rename("alice@example.com");
+    let pending = due_submission(&state.db, due, None).await.unwrap().unwrap();
+    assert_eq!(
+        release(state, pending, move || due).await.unwrap(),
+        Outcome::Released
     );
 }
 

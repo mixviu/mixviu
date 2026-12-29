@@ -219,7 +219,13 @@ fn extract_plain_body(raw_body: &[u8]) -> String {
     let mut out = String::new();
     let mut remaining = OUTPUT_BODY_LIMIT;
     for part in msg.parts.iter() {
-        if let PartType::Text(text) = &part.body {
+        // A chat line is also found by the names of its files.
+        let names = super::files::recorded_names(part).join("\n");
+        let text = match &part.body {
+            PartType::Text(text) => text.as_ref(),
+            _ => names.as_str(),
+        };
+        if !text.is_empty() {
             if remaining == 0 {
                 break;
             }
@@ -228,7 +234,7 @@ fn extract_plain_body(raw_body: &[u8]) -> String {
                 remaining = remaining.saturating_sub(1);
             }
             // Append the part, possibly truncated on a char boundary.
-            let s = text.as_ref();
+            let s = text;
             if s.len() <= remaining {
                 out.push_str(s);
                 remaining -= s.len();

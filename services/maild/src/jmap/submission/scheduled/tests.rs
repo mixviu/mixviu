@@ -196,6 +196,64 @@ async fn held_mail_has_no_recipient_effects_and_strips_blind_headers_on_release(
 }
 
 #[tokio::test]
+async fn a_chat_line_and_a_crowd_of_authors_are_not_scheduled() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let sent = crate::jmap::email::set(
+        &state.db,
+        &state.mailstore,
+        &state.domains_runtime,
+        1,
+        json!({"create":{"line":{(crate::jmap::chat::PROPERTY):{
+            "to":"bob@example.com","topic":"","text":"hello","lineId":Uuid::new_v4()
+        }}}}),
+        &state.classifier,
+    )
+    .await
+    .unwrap();
+    assert!(sent["created"]["line"].is_object(), "{sent}");
+    let line = state
+        .mailstore
+        .email_changes(1, 0)
+        .unwrap()
+        .created
+        .into_iter()
+        .find(|item| state.mailstore.is_chat_item(1, *item).unwrap())
+        .unwrap();
+    let refused = apply(state, request(line, "300", &["bob@example.com"])).await;
+    let error = &refused["notCreated"]["a"];
+    assert_eq!(error["type"], "forbiddenToSend", "{refused}");
+    assert!(error["description"].as_str().unwrap().contains("chat line"));
+
+    let authors = |count: usize| {
+        let list: Vec<_> = (0..count).map(|n| format!("a{n}@example.com")).collect();
+        format!("From: {}\r\nSubject: x\r\n\r\nbody\r\n", list.join(", "))
+    };
+    for (count, description) in [
+        (
+            MAX_AUTHORS,
+            "From header is no longer authorised for this account",
+        ),
+        (MAX_AUTHORS + 1, "Message has too many From addresses"),
+    ] {
+        let error = authorize(
+            &state.aliases_runtime,
+            "alice@example.com",
+            authors(count).as_bytes(),
+            "alice@example.com",
+        )
+        .await
+        .unwrap_err();
+        let rejected = error.downcast_ref::<Rejected>().unwrap();
+        assert_eq!(rejected.0["description"], description);
+    }
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_submissions"),
+        0
+    );
+}
+
+#[tokio::test]
 async fn failed_release_rolls_back_and_stop_races_for_one_result() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;

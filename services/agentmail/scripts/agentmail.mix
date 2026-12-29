@@ -1,0 +1,665 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- version: 0.1.0
+-- agentmail: mailboxes for agents. An agent sleeps in agentd with no process and
+-- is woken by a chat line. Run: mix --serve agentmail.mix --name agentmail
+--
+-- Each session waits in agentd for the operation "ADDRESS#N" of this service. It
+-- is done when the mailbox has lines that wake the agent, and the outcome carries
+-- them. agentd keeps it on disk, starts the session with it, and gives it again
+-- when a turn fails. README.md has the rules and what happens when a part stops.
+--
+-- For each address, on disk: given[chat], agentd has the lines up to here;
+-- sent[await], what one wait carried, until agentd says how its turn went.
+$here = dirname(realpath(script_path()))
+$R = require("lib/rules.mix")
+$M = require("lib/mailbox.mix")
+$CONF_FILE = env("MIX_AGENTMAIL_CONF", mix_path("etc", "agentmail.conf.mix"))
+$CONF = $R.check_conf(load_data($CONF_FILE))
+$DIR = env("MIX_AGENTMAIL_STATE", mix_path("var", "agentmail"))
+$KEPT = $DIR .. "/state.json"
+$KEEP_DAYS = 30
+-- lint: globals S
+$S = {a: {}, box: {}, session: {}, arming: {}, checking: {}, timers: {}, starting: {}, wait: {}, out: {}, listening: {}, synced: {}, sure: {}, again: {}}
+
+if not is_dir($DIR) then mkdir($DIR, {parents: true}) end
+chmod($DIR, 0o700)
+$DB = sqlopen($DIR .. "/history.db", "rwc")
+sqlexec($DB, "CREATE TABLE IF NOT EXISTS history (seq INTEGER PRIMARY KEY, at REAL NOT NULL, address TEXT NOT NULL, what TEXT NOT NULL, detail TEXT)")
+
+-- Never a line's text.
+fn note($what, $address, $detail = {})
+  if $S.purged != floor(time() / 86400) then
+    $S.purged = floor(time() / 86400)
+    sqlexec($DB, "DELETE FROM history WHERE at < ?", [time() - $KEEP_DAYS * 86400])
+  end
+  sqlexec($DB, "INSERT INTO history (at, address, what, detail) VALUES (?, ?, ?, ?)", [time(), $address, $what, json_encode($detail)])
+end
+fn save()
+  $new = $KEPT .. ".new"
+  if exists($new) then remove($new) end
+  write_new($new, json_encode($S.a), 0o600)
+  rename($new, $KEPT)
+end
+fn body()
+  if type($event.args) == "map" then return $event.args end
+  if type($event.args) == "string" and starts_with($event.args, "{") then return json_parse($event.args) end
+  return {}
+end
+fn refuse($code, $message, $more = {})
+  reply(10, json_encode(merge({error_code: $code, message: $message}, $more)))
+end
+fn today() = floor(time() / 86400)
+fn is_local() = ($event.headers ?? {}).broker_origin == "local"
+
+-- {address, who} of the session that calls, by the name the broker stamps. who
+-- differs for each process, so for each try of a turn.
+fn caller()
+  $h = $event.headers ?? {}
+  if not is_local() then return nil end
+  $m = re_find($h.from ?? "", "^mcp-s-([a-z0-9]{4,12})-")
+  if len($m) == 0 or $S.session[$m[0].groups[0]] == nil then return nil end
+  return {address: $S.session[$m[0].groups[0]], who: $h.from}
+end
+fn is_operator() = is_local() and not starts_with(($event.headers ?? {}).from ?? "", "mcp-s-")
+-- Agents may use their two tools, and nothing that changes who has a mailbox.
+fn for_operator()
+  if is_operator() then return true end
+  refuse("NOT_ALLOWED", "only a local caller that is not an agent's session may do this")
+  return false
+end
+-- A task of this service, not a command from the Bus: only a task has no headers.
+fn is_task() = len(keys($event.headers ?? {})) == 0
+fn text($v) = if type($v) == "string" then $v else json_encode($v) end
+fn bound()
+  $address = body().address ?? ""
+  if $S.a[$address] != nil then return $address end
+  refuse("NO_MAILBOX", "no agent has the mailbox " .. to_string($address), {hint: "agentmail.start {address}, or agentmail.bind {address, session}"})
+  return nil
+end
+
+-- The wait's outcome -----------------------------------------------------------
+
+fn day_left($a) = $CONF.day - (if $a.day == today() then $a.today else 0 end)
+
+fn outcome($address, $op)
+  $a = $S.a[$address]
+  if $a == nil then return {op: $op, state: "unknown"} end
+  if $a.op != $op or $a.paused != nil or $S.box[$address] == nil then return {op: $op, state: "running"} end
+  $w = nil
+  try
+    $w = $R.next_wake($CONF.persons, $address, $M.unread($S.box[$address], $a.given), {wakes: $a.wakes, today: day_left($a)})
+  catch $m
+    eprint("agentmail: " .. $address .. ": " .. $m)
+    $S.wait[$address] = min(($S.wait[$address] ?? 5) * 2, 300)
+    later($S.wait[$address], "retry", $address)
+    return {op: $op, state: "running"}
+  end
+  $S.wait = delete($S.wait, $address)
+  if $w == nil then return {op: $op, state: "running"} end
+  if $w.hold == "wakes" then
+    tell($address, "wakes", "has had " .. to_string($CONF.wakes) .. " wakes without a line from a person; new lines wait")
+    return {op: $op, state: "running"}
+  elif $w.hold == "day" then
+    tell($address, "day", "has had " .. to_string($CONF.day) .. " wakes today; new lines wait")
+    later((today() + 1) * 86400 - time() + 1, "day", $address)
+    return {op: $op, state: "running"}
+  end
+  return {op: $op, state: "done", address: $address, lines: $w.lines, left: $w.left, person: $w.person}
+end
+
+-- One timer at most for each address and reason.
+fn later($seconds, $why, $address)
+  if any(values($S.timers), fn($t) = $t.why == $why and $t.address == $address) then return nil end
+  $S.timers[timer_once($seconds, "agentmail")] = {why: $why, address: $address}
+end
+fn look($address)
+  if $S.a[$address] == nil or $S.arming[$address] == true then return nil end
+  $out = outcome($address, $S.a[$address].op)
+  if $out.state == "done" then publish("agentmail.op.done", json_encode($out), {command: "agentmail.op.done"}) end
+end
+
+-- The operator is told once for each reason, until it is over.
+fn tell($address, $why, $text)
+  if $S.a[$address].told[$why] == true then return nil end
+  $S.a[$address].told[$why] = true
+  save()
+  note("told", $address, {why: $why})
+  task_start("agentmail.tell", json_encode({summary: $address .. " " .. $text}))
+end
+-- For each task the async half waits, and the plain half after it changes the state.
+on agentmail.tell async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $b = json_encode({summary: slice(body().summary, 0, 120), app: "agentmail"})
+  send notify notify.send body=$b timeout=5
+  if $rc != 0 then eprint("agentmail: not shown, no notify: " .. body().summary) end
+end
+on agentmail.tell
+end
+
+-- agentd's side of a wait --------------------------------------------------------
+
+fn arm($address)
+  $S.a[$address].op = $address .. "#" .. slice(uuid(), 0, 8)
+  save()
+  $S.arming[$address] = true
+  task_start("agentmail.arm", json_encode({address: $address, session: $S.a[$address].session, op: $S.a[$address].op}))
+end
+-- From a task: agentd asks agentmail.op.get before it answers. The ID makes a
+-- repeat after a lost answer the same wait, not a second one.
+on agentmail.arm async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $b = body()
+  $j = json_encode({session: $b.session, service: "agentmail", op: $b.op, suspend: true, note: "Your mailbox " .. $b.address, id: "agentmail-" .. split($b.op, "#")[1]})
+  $wait = 0.3
+  loop
+    send agent agent.session.await body=$j timeout=20
+    $got = {ok: $rc == 0, why: text($result)}
+    if $S.a[$b.address] == nil or $S.a[$b.address].op != $b.op then break end
+    if $got.ok or contains($got.why, "UNKNOWN_SESSION") or contains($got.why, "COMMAND_INTERRUPTED") or contains($got.why, "USAGE") then break end
+    sleep($wait)
+    $wait = min($wait * 2, 30)
+  end
+  $S.out[$b.op] = $got
+end
+on agentmail.arm
+  if not is_task() then return end
+  $b = body()
+  $got = $S.out[$b.op]
+  $S.out = delete($S.out, $b.op)
+  if $S.a[$b.address] == nil or $S.a[$b.address].op != $b.op then return end
+  $S.arming[$b.address] = false
+  if $got.ok then
+    look($b.address)
+  elif contains($got.why, "COMMAND_INTERRUPTED") then
+    check($b.address)
+  else
+    stop($b.address, "session", "has no session: its agent has ended. New lines wait")
+  end
+end
+
+fn stop($address, $why, $text)
+  -- Asked for stays asked for: only that also keeps the agent from sending.
+  if $S.a[$address].paused != "asked" then $S.a[$address].paused = $why end
+  save()
+  note("paused", $address, {why: $why})
+  tell($address, $why, $text)
+end
+
+-- agentd has the lines on its disk: don't offer them again, and place the next
+-- wait before this turn ends, so the session sleeps again by itself.
+fn taken($address, $await, $out)
+  $marks = $R.marks($out.lines)
+  for each $chat in keys($marks)
+    $S.a[$address].given[$chat] = max($S.a[$address].given[$chat] ?? 0, $marks[$chat])
+  end
+  $S.a[$address].sent[$await] = {marks: $marks, by: {}, at: time()}
+  if $S.a[$address].day != today() then
+    $S.a[$address].day = today()
+    $S.a[$address].today = 0
+    $S.a[$address].told = delete(delete($S.a[$address].told, "day"), "half")
+  end
+  if $out.person == true then
+    $S.a[$address].wakes = $CONF.wakes
+    $S.a[$address].told = delete($S.a[$address].told, "wakes")
+  else
+    $S.a[$address].wakes = $S.a[$address].wakes - 1
+    $S.a[$address].today = $S.a[$address].today + 1
+    if $S.a[$address].today * 2 >= $CONF.day then tell($address, "half", "has had " .. to_string($S.a[$address].today) .. " wakes today, half of what it may have") end
+  end
+  note("woken", $address, {person: $out.person == true, lines: len($out.lines ?? []), left: $out.left, chats: len(keys($marks))})
+  arm($address)
+end
+fn went_well($address, $await)
+  $s = $S.a[$address].sent[$await]
+  if $s == nil then return nil end
+  try $M.mark_read($S.box[$address], $R.read_after($s, $S.a[$address])) catch $m
+    -- They stay unread in the mailbox, and given here, so nobody gets them twice.
+    eprint("agentmail: " .. $address .. ": not marked read: " .. $m)
+  end
+  $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  save()
+  note("done", $address, {answered: len(keys($s.by)), s: floor((time() - $s.at) * 10) / 10})
+end
+fn went_wrong($address, $await, $reason)
+  $s = $S.a[$address].sent[$await]
+  if $s == nil then return nil end
+  for each $chat in keys($s.marks)
+    $S.a[$address].failed[$chat] = true
+  end
+  $S.a[$address].sent = delete($S.a[$address].sent, $await)
+  $why = if re_match(to_string($reason), "^[A-Za-z_]{1,40}$") then " (" .. $reason .. ")" else "" end
+  stop($address, "failed", "is paused: its agent could not take its lines" .. $why .. ". They stay unread")
+end
+fn owner_of($await)
+  for each $address in keys($S.a)
+    if $S.a[$address].sent[$await] != nil then return $address end
+  end
+  return nil
+end
+
+subscribe("agent.await.fired")
+subscribe("agent.await.delivered")
+subscribe("agent.await.failed")
+subscribe("noded.props.changed")
+on agent.await.fired
+  if not is_local() then return end
+  $out = body().outcome ?? {}
+  $address = split(to_string($out.op ?? ""), "#")[0]
+  if $S.a[$address] != nil and $S.a[$address].op == $out.op then taken($address, body().await, $out) end
+end
+on agent.await.delivered
+  if not is_local() then return end
+  $address = owner_of(body().await)
+  if $address != nil and body().deadline != true then went_well($address, body().await) end
+end
+on agent.await.failed
+  if not is_local() then return end
+  $address = owner_of(body().await)
+  if $address != nil then
+    went_wrong($address, body().await, body().reason)
+    check_anew($address)
+  end
+end
+
+-- What agentd made of each wait, when an event may have been missed --------------
+
+fn check($address)
+  if $S.checking[$address] == true then return nil end
+  $S.checking[$address] = true
+  task_start("agentmail.check", json_encode({address: $address, session: $S.a[$address].session}))
+end
+-- Events may have been missed, also since a check that is still going on.
+fn check_anew($address)
+  $S.synced[$address] = false
+  $S.again[$address] = $S.checking[$address] == true
+  check($address)
+end
+fn check_all()
+  for each $address in keys($S.a) check_anew($address) end
+end
+on agentmail.check async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $b = body()
+  $ask = json_encode({session: $b.session})
+  $wait = 0.3
+  loop
+    send agent agent.await.list body=$ask timeout=5
+    $got = {rc: $rc, body: $result}
+    if $got.rc == 0 or contains(text($got.body), "error_code") then break end
+    sleep($wait)
+    $wait = min($wait * 2, 10)
+  end
+  -- A session agentd doesn't know has no waits.
+  $list = if $got.rc != 0 then {awaits: []} elif type($got.body) == "string" then json_parse($got.body) else $got.body end
+  $S.out["check " .. $b.address] = filter($list.awaits, fn($w) = $w.service == "agentmail" and starts_with($w.op, $b.address .. "#"))
+end
+on agentmail.check
+  if not is_task() then return end
+  $address = body().address
+  $rows = $S.out["check " .. $address]
+  $S.out = delete($S.out, "check " .. $address)
+  $S.checking[$address] = false
+  if $S.a[$address] == nil then return end
+  if $S.again[$address] == true or $S.a[$address].session != body().session then
+    $S.again[$address] = false
+    check($address)
+    return
+  end
+  $op = $S.a[$address].op
+  $now = filter($rows, fn($w) = $w.op == $op)
+  if len($now) > 0 and contains(["fired", "delivered", "failed"], $now[0].state) and $now[0].outcome != nil then
+    note("caught up", $address)
+    taken($address, $now[0].id, json_parse($now[0].outcome))
+  elif len($now) > 0 and $now[0].state == "pending" then
+    $S.arming[$address] = false
+    look($address)
+  elif len($now) > 0 then
+    stop($address, "session", "has no session: its agent has ended. New lines wait")
+  elif $S.arming[$address] != true and $S.a[$address].paused != "session" then
+    arm($address)
+  end
+  -- Both do nothing for a wait that isn't open here.
+  for each $w in $rows
+    if $w.state == "delivered" then went_well($address, $w.id) end
+    if $w.state == "failed" then went_wrong($address, $w.id, $w.reason) end
+  end
+  $S.synced[$address] = true
+end
+on bus.connected
+  check_all()
+end
+on bus.gap
+  check_all()
+end
+on noded.props.changed
+  if $event.args.path == "services.registered" and contains($event.args.new ?? [], "agent") and not contains($event.args.old ?? [], "agent") then check_all() end
+end
+
+-- Owners and mailboxes -----------------------------------------------------------
+
+fn listen($address)
+  if $S.listening[$address] == true then return nil end
+  $S.listening[$address] = true
+  process_watch([mix_path("prefix", "bin/mix"), $here .. "/listen.mix", $address], {tag: $address, stderr: "inherit", env: {MIX_AGENTMAIL_CONF: $CONF_FILE}})
+end
+-- maild may be down when this starts: the listener is only started once it answers.
+fn open($address)
+  try
+    $S.box[$address] = $M.open($address, $CONF.mailboxes[$address])
+    listen($address)
+  catch $m
+    eprint("agentmail: " .. $m)
+    later(10, "listen", $address)
+  end
+end
+on proc.line
+  if $event.args.line == "look" then look($event.args.tag) end
+end
+on proc.watch_exited
+  $S.listening[$event.args.tag] = false
+  later(1, "listen", $event.args.tag)
+end
+on timer.tick
+  $t = $S.timers[$event.args.id]
+  if $t == nil then return end
+  $S.timers = delete($S.timers, $event.args.id)
+  if $S.a[$t.address] == nil then return end
+  if $t.why != "listen" then
+    look($t.address)
+  elif $S.box[$t.address] == nil then
+    open($t.address)
+  else
+    listen($t.address)
+  end
+end
+if is_file($KEPT) then
+  $was = json_parse(read_file($KEPT))
+  for each $address in keys($was)
+    if $CONF.mailboxes[$address] == nil then
+      eprint("agentmail: " .. $address .. " is no longer in the settings; its state is dropped")
+      continue
+    end
+    $S.a[$address] = $was[$address]
+    $S.session[$was[$address].session] = $address
+    open($address)
+  end
+end
+
+fn take_over($address, $session)
+  $new = $S.a[$address] == nil
+  if not $new then $S.session = delete($S.session, $S.a[$address].session) end
+  -- What an earlier session did not finish is unread, and offered to this one. A
+  -- pause that was asked for stays until resume.
+  $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
+  $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes, day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused, told: {}}
+  -- Nothing is open yet, so there is nothing to compare with agentd.
+  $S.synced[$address] = true
+  $S.session[$session] = $address
+  if $new then open($address) end
+  note("bound", $address)
+  arm($address)
+end
+
+on agentmail.bind desc "{address, session}: this session of agentd reads and writes as address"
+  if not for_operator() then return end
+  $b = body()
+  if $CONF.mailboxes[$b.address ?? ""] == nil then
+    refuse("NO_MAILBOX", "no such mailbox in the settings", {hint: "add it to " .. $CONF_FILE .. " and restart agentmail"})
+  elif type($b.session) != "string" or not re_match($b.session, "^[a-z0-9]{4,12}$") then
+    refuse("USAGE", "need address and session")
+  elif $S.session[$b.session] != nil and $S.session[$b.session] != $b.address then
+    refuse("USAGE", "this session has the mailbox " .. $S.session[$b.session])
+  elif $S.session[$b.session] == $b.address then
+    -- It has it already.
+    reply(0, json_encode({ok: true}))
+    check($b.address)
+  else
+    take_over($b.address, $b.session)
+    reply(0, json_encode({ok: true}))
+  end
+end
+
+on agentmail.start desc "{address}: start the agent named in the settings in a new session, and give it the mailbox"
+  if not for_operator() then return end
+  $address = body().address ?? ""
+  $c = $CONF.mailboxes[$address]
+  if $c == nil or $c.agent == nil then
+    refuse("NO_AGENT", "the settings name no agent for this mailbox", {hint: "agentmail.bind {address, session} gives it to a session you started"})
+  elif $S.starting[$address] == true then
+    refuse("BUSY", "it is being started")
+  else
+    $S.starting[$address] = true
+    reply(0, json_encode({ok: true}))
+    task_start("agentmail.starting", json_encode({address: $address, agent: $c.agent, cwd: $c.cwd, old: ($S.a[$address] ?? {}).session}))
+  end
+end
+on agentmail.starting async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $b = body()
+  $new = json_encode({agent: $b.agent, cwd: $b.cwd})
+  $got = {}
+  send agent agent.session.new body=$new timeout=20
+  $ok = $rc == 0
+  $why = text($result)
+  if $ok then
+    $session = json_parse($why).session
+    $first = json_encode({session: $session, content: read_file($here .. "/agent.md") .. "\nYour address is " .. $b.address .. ". For now, answer only: ready."})
+    send agent agent.session.prompt body=$first timeout=20
+    if $rc == 0 then
+      $got.session = $session
+    else
+      $why = text($result)
+      $got.drop = $session
+    end
+  end
+  $got.why = slice($why, 0, 300)
+  $S.out["start " .. $b.address] = $got
+end
+on agentmail.starting
+  if not is_task() then return end
+  $address = body().address
+  $got = $S.out["start " .. $address]
+  $S.out = delete($S.out, "start " .. $address)
+  $S.starting[$address] = false
+  if $got.session != nil then
+    -- Closed only after that: the end of its waits is no news about the new one.
+    take_over($address, $got.session)
+    $got.drop = body().old
+  else
+    eprint("agentmail: " .. $address .. ": no session: " .. $got.why)
+    note("not started", $address)
+  end
+  if $got.drop != nil then task_start("agentmail.close", json_encode({session: $got.drop})) end
+end
+on agentmail.close async
+  if not is_task() then
+    refuse("NOT_ALLOWED", "agentmail does this itself")
+    return
+  end
+  $close = json_encode({session: body().session})
+  send agent agent.session.close body=$close timeout=20
+  if $rc != 0 then eprint("agentmail: session " .. body().session .. " was not closed; it may have ended") end
+end
+on agentmail.close
+end
+
+on agentmail.pause desc "{address?}: its lines wait; without an address, all"
+  if not for_operator() then return end
+  if body().address != nil and bound() == nil then return end
+  for each $address in (if body().address != nil then [body().address] else keys($S.a) end)
+    $S.a[$address].paused = "asked"
+    note("paused", $address, {why: "asked"})
+    -- No turn begins from here on, so one answer from agentd tells resume which are open.
+    check_anew($address)
+  end
+  save()
+  reply(0, json_encode({ok: true}))
+end
+on agentmail.resume desc "{address}: offer what is unread again"
+  if not for_operator() then return end
+  $address = bound()
+  if $address == nil then return end
+  if $S.a[$address].paused != nil and $S.synced[$address] != true then
+    -- A turn that this service hasn't heard of yet would mark its lines read when it ends.
+    refuse("BUSY", "agentd has not said yet which turns are open", {hint: "agentmail.resume {address} again in a moment; it needs agentd to answer"})
+    return
+  end
+  if not $R.may_resume($S.a[$address]) then
+    -- The end of that turn may have been missed.
+    check_anew($address)
+    refuse("BUSY", "a turn that its agent was given is not over yet", {hint: "agentmail.resume {address} again when agentmail.status says open: 0. If that does not come, agentmail.start or agentmail.bind gives it a new session; then agentmail.resume"})
+    return
+  end
+  $S.a[$address].paused = nil
+  $S.a[$address].failed = {}
+  $S.a[$address].told = {}
+  $S.a[$address].wakes = $CONF.wakes
+  -- Lines in a turn that is still going stay given.
+  $given = {}
+  for each $s in values($S.a[$address].sent)
+    for each $chat in keys($s.marks) $given[$chat] = max($given[$chat] ?? 0, $s.marks[$chat]) end
+  end
+  $S.a[$address].given = $given
+  save()
+  note("resumed", $address)
+  reply(0, json_encode({ok: true}))
+  check($address)
+end
+
+on agentmail.status desc "each mailbox: whether it is paused, the wakes it has left, and its session for a local operator"
+  $out = {}
+  $all = is_operator()
+  for each $address in keys($CONF.mailboxes)
+    $a = $S.a[$address]
+    $out[$address] = if $a == nil then {bound: false} else {bound: true, connected: $S.box[$address] != nil, session: if $all then $a.session else nil end, paused: $a.paused, wakes_left: $a.wakes, today: $CONF.day - day_left($a), open: len(keys($a.sent)), told: keys($a.told)} end
+  end
+  reply(0, json_encode({mailboxes: $out}))
+end
+on agentmail.history desc "{address?, limit?}: what happened, newest first, without text"
+  $limit = min(max(1, body().limit ?? 50), 500)
+  $rows = sqlexec($DB, "SELECT seq, at, address, what, detail FROM history WHERE at >= ? AND (? IS NULL OR address = ?) ORDER BY seq DESC LIMIT ?", [time() - $KEEP_DAYS * 86400, body().address, body().address, $limit])
+  reply(0, json_encode({rows: map($rows, fn($r) = {seq: $r.seq, at: $r.at, address: $r.address, what: $r.what, detail: json_parse($r.detail ?? "{}")})}))
+end
+
+on agentmail.op.get desc "{op}: agentd's question about a wait"
+  if not for_operator() then return end
+  $op = to_string(body().op ?? "")
+  reply(0, json_encode(outcome(split($op, "#")[0], $op)))
+end
+
+-- The agent's two tools ------------------------------------------------------------
+
+fn mailbox_of($me)
+  if $me == nil then refuse("NO_MAILBOX", "this session has no mailbox") end
+  if $me != nil and $S.box[$me.address] == nil then refuse("NOT_CONNECTED", "the mail server can't be reached now; try again later") end
+  return if $me == nil then nil else $S.box[$me.address] end
+end
+
+on agentmail.send desc "for an agent's session: write a line as yourself {chat | to, topic?, text, line_id}"
+  $me = caller()
+  $box = mailbox_of($me)
+  if $box == nil then return end
+  $b = body()
+  if type($b.text) != "string" or trim($b.text) == "" or type($b.line_id) != "string" or ($b.chat == nil) == ($b.to == nil) then
+    refuse("USAGE", "need text, line_id, and chat or to")
+    return
+  end
+  $a = $S.a[$me.address]
+  if $a.paused == "asked" then
+    -- Its turn goes on, also if this service has not heard of it: resume waits for agentd again.
+    check_anew($me.address)
+    refuse("PAUSED", "this mailbox is paused by its operator now. End your turn: what you have not answered comes again with a later wake-up, and then you can send.")
+    return
+  end
+  -- Two waits can be open: the second fires while the turn of the first still goes
+  -- on. Turns run in order, so the oldest is the one that writes now.
+  $turn = nil
+  for each $k in keys($a.sent)
+    if $turn == nil or $a.sent[$k].at < $a.sent[$turn].at then $turn = $k end
+  end
+  $goal = if $b.chat != nil then $b.chat elif type($b.to) == "list" then "to " .. lower(join(sort($b.to), " ")) else "to " .. lower(to_string($b.to)) end
+  $was = if $turn != nil then $a.sent[$turn].by[$goal] else nil end
+  $other = $was != nil and $was.who != $me.who
+  -- The first line of this turn to them: the oldest wait must really be the open one,
+  -- or what is noted under it goes away with it.
+  $first = $was == nil or $other
+  if $first and len(keys($a.sent)) > 1 and $S.sure[$me.address] != $b.line_id then
+    $S.sure[$me.address] = $b.line_id
+    check_anew($me.address)
+  end
+  if $first and $S.synced[$me.address] != true then
+    -- Not an answer: the tool asks again, and by then agentd has said.
+    reply(10, json_encode({message: "one moment"}))
+    return
+  end
+  if $other and ($was.warned != $me.who or $was.warned_line == $b.line_id) then
+    -- An earlier try of this turn has answered, then failed. The same line again is
+    -- the tool asking twice because it had no reply: it gets the same one.
+    $S.a[$me.address].sent[$turn].by[$goal].warned = $me.who
+    $S.a[$me.address].sent[$turn].by[$goal].warned_line = $b.line_id
+    save()
+    note("held", $me.address)
+    refuse("ALREADY_ANSWERED", $R.already($was), {your_line: $was.text})
+    return
+  end
+  $line = {lineId: $b.line_id, text: $b.text}
+  if $b.chat != nil then
+    $line.id = $b.chat
+  else
+    $line.to = if type($b.to) == "list" and len($b.to) == 1 then $b.to[0] else $b.to end
+    $line.topic = $b.topic ?? ""
+  end
+  -- On disk before it is sent: this process may end between the two.
+  if $turn != nil then
+    $S.a[$me.address].sent[$turn].by[$goal] = {who: $me.who, text: slice($b.text, 0, 1000), sent: false}
+    save()
+  end
+  $r = nil
+  try $r = $M.say($box, $line) catch $m
+    -- Not an answer: the tool tries again with the same line_id.
+    eprint("agentmail: " .. $me.address .. ": not sent: " .. $m)
+    reply(10, json_encode({message: "the mail server did not answer"}))
+    return
+  end
+  if $r.refused != nil then
+    if $turn != nil and $was == nil then $S.a[$me.address].sent[$turn].by = delete($S.a[$me.address].sent[$turn].by, $goal) end
+    if $turn != nil and $was != nil then $S.a[$me.address].sent[$turn].by[$goal] = $was end
+    save()
+    note("refused", $me.address, {why: $r.refused})
+    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, "the line was not sent: " .. to_string($r.why ?? $r.refused))
+  else
+    if $turn != nil and $S.a[$me.address].sent[$turn] != nil then
+      $S.a[$me.address].sent[$turn].by[$goal].sent = true
+      save()
+    end
+    note("sent", $me.address, {new: $b.chat == nil})
+    reply(0, json_encode({chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state}))
+  end
+end
+
+on agentmail.read desc "for an agent's session: the last lines of a chat of yours {chat, limit?}"
+  $me = caller()
+  $box = mailbox_of($me)
+  if $box == nil then return end
+  $b = body()
+  if type($b.chat) != "string" or type($b.limit ?? 30) != "number" then
+    refuse("USAGE", "need chat")
+    return
+  end
+  try reply(0, json_encode($M.last_lines($box, $b.chat, min(max(1, $b.limit ?? 30), 100)))) catch $m
+    refuse("REFUSED", "not read: " .. $m)
+  end
+end

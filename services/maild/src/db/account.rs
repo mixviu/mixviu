@@ -8,6 +8,98 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
+pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='chat_key')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute("ALTER TABLE accounts ADD COLUMN chat_key TEXT", [])?;
+    }
+
+    // SQLite generates the key even if an older maild inserts the row after a rollback.
+    // The version nibble is 4 and the variant nibble is one of 8, 9, a, b.
+    let uuid = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+        substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (random() & 3) + 1, 1) ||
+        substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))";
+    tx.execute_batch(&format!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS accounts_chat_key ON accounts(chat_key);
+         UPDATE accounts SET chat_key = {uuid} WHERE chat_key IS NULL;
+         CREATE TRIGGER IF NOT EXISTS accounts_new_chat_key AFTER INSERT ON accounts
+         WHEN NEW.chat_key IS NULL BEGIN
+             UPDATE accounts SET chat_key = {uuid} WHERE id = NEW.id;
+         END;
+         -- What a removed account kept elsewhere is given back only on this
+         -- record. A key that is just not there may mean a wrong database.
+         CREATE TABLE IF NOT EXISTS chat_groups (
+             chat_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS chat_group_members (
+             chat_id TEXT NOT NULL REFERENCES chat_groups(chat_id),
+             member_key TEXT NOT NULL, address TEXT NOT NULL,
+             joined INTEGER NOT NULL, left_at INTEGER,
+             PRIMARY KEY(chat_id,member_key)
+         );
+         CREATE TABLE IF NOT EXISTS chat_group_changes (
+             chat_id TEXT NOT NULL, revision INTEGER NOT NULL,
+             actor TEXT NOT NULL, line_id TEXT NOT NULL,
+             -- A rejoin overwrites joined. Recovery needs the original audience.
+             recipients TEXT NOT NULL DEFAULT '[]',
+             PRIMARY KEY(chat_id,revision), UNIQUE(chat_id,actor,line_id)
+         );
+         CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS chat_people (
+             full_key TEXT PRIMARY KEY, domain TEXT NOT NULL, address TEXT NOT NULL,
+             name TEXT, last_answer TEXT, answered_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS chat_people_address ON chat_people(address);
+         CREATE INDEX IF NOT EXISTS chat_people_domain ON chat_people(domain);
+         CREATE TABLE IF NOT EXISTS chat_peer_rate (
+             sender TEXT NOT NULL, received INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS chat_peer_rate_time ON chat_peer_rate(received);
+         CREATE INDEX IF NOT EXISTS chat_peer_rate_sender ON chat_peer_rate(sender,received);
+         CREATE TABLE IF NOT EXISTS chat_peer_history (
+             at INTEGER NOT NULL, node TEXT, action TEXT NOT NULL, reason TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS chat_nodes (
+             node TEXT PRIMARY KEY, away_since INTEGER, last_answer INTEGER,
+             reason TEXT, incoming TEXT, outgoing INTEGER
+         );"
+    ))?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('removed_chat_keys') WHERE name='domain')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(
+            "ALTER TABLE removed_chat_keys ADD COLUMN domain TEXT;
+                          DROP TRIGGER IF EXISTS accounts_removed_chat_key;",
+        )?;
+    }
+    // The file worker also uses the key migration on an ID-only table.
+    let domain = if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        "lower(substr(OLD.email,instr(OLD.email,'@')+1))"
+    } else {
+        "NULL"
+    };
+    tx.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
+         WHEN OLD.chat_key IS NOT NULL BEGIN
+             INSERT OR IGNORE INTO removed_chat_keys(chat_key,domain)
+             VALUES (OLD.chat_key,{domain});
+         END;"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct Account {
     pub id: i32,

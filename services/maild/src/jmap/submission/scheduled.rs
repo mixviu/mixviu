@@ -26,6 +26,8 @@ pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
 const MAX_HELD: i64 = 200;
 const MAX_STOPPED: i64 = 200;
 const MAX_RECIPIENTS: usize = 1000;
+// Each author costs a look at the aliases, now and again at the release.
+const MAX_AUTHORS: usize = 32;
 const MAX_SCHEDULED_BYTES: i64 = 250 * 1024 * 1024;
 const MAX_FILTER_TERMS: usize = 64;
 const MAX_SORT_FIELDS: usize = 3;
@@ -239,7 +241,12 @@ async fn authorize(
     let message = mail_parser::MessageParser::default()
         .parse(snapshot)
         .ok_or_else(|| reject("invalidEmail", "Message could not be parsed"))?;
-    let authors = crate::jmap::email::collect_envelope_addresses(message.from());
+    let mut authors = crate::jmap::email::collect_envelope_addresses(message.from());
+    authors.sort_unstable();
+    authors.dedup();
+    if authors.len() > MAX_AUTHORS {
+        return Err(reject("forbiddenFrom", "Message has too many From addresses").into());
+    }
     if authors.is_empty() {
         return Err(reject("forbiddenFrom", "Message has no From address").into());
     }
@@ -309,6 +316,9 @@ async fn prepare(
     } else {
         let store = store.clone();
         let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
+            if store.is_chat_item(account, ItemId(email))? {
+                return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
+            }
             let record = store
                 .get_email(account, ItemId(email))
                 .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;

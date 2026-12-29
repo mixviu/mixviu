@@ -323,10 +323,11 @@ fn relay(mode: &str) {
         b.blocking_dispatch(&mut window).unwrap();
     }
     let deadline = Instant::now() + Duration::from_secs(3);
+    let ctx = egui::Context::default();
     loop {
         clipboard.read(1, false);
         let result = loop {
-            if let Some((_, result)) = clipboard.take().pop() {
+            if let Some((_, result)) = clipboard.take(&ctx).pop() {
                 break result;
             }
             assert!(Instant::now() < deadline);

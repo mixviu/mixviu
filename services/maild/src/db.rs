@@ -166,6 +166,7 @@ impl Db {
                 .lock()
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
             conn.execute_batch(SCHEMA)?;
+            account::migrate_chat_keys(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -473,6 +474,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     mfa_enabled     INTEGER DEFAULT 0,
     allowed_recipients TEXT,
     send_rate INTEGER,
+    chat_key TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
@@ -481,6 +483,18 @@ CREATE TABLE IF NOT EXISTS submission_rate (
     reserved_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_submission_rate ON submission_rate(account_id, reserved_at);
+
+CREATE TABLE IF NOT EXISTS mail_chat_rate (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    reserved_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_chat_rate ON mail_chat_rate(account_id, reserved_at);
+
+CREATE TABLE IF NOT EXISTS mail_chat_lookup_rate (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    looked_up_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_chat_lookup_rate ON mail_chat_lookup_rate(account_id, looked_up_at);
 
 -- mailboxes
 CREATE TABLE IF NOT EXISTS mailboxes (

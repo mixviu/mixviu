@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+$actions=require("actions.mix")
+chat_owner_open("unseen")
+$early=latest()
+chat_owner_close()
+$before=$chat_state
+chat_owner_answer($early,{rc:0,body:{list:[merge($group,{id:"unseen"})]}})
+equal($chat_state,$before)
+load_chat($group,[$mine])
+equal(show_chat().has_people,true)
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+chat_owner_session("local")
+equal(chat_owner_visible(),false)
+equal(chat_owner_command("email.chat.open",{id:"g"}).rc,10)
+$pair={kind:"pair",id:"p",topic:"",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
+load_chat($pair)
+equal(show_chat().has_people,false)
+$commands=$actions.registry({bindings:{},theme_choice:{},theme_effective:{},chat:chat_owner_actions()})
+for $name in ["email.chat.add","email.chat.remove","email.chat.leave"]
+  equal(any($commands,fn($a)=$a.id==$name),false)
+  equal(chat_owner_command($name,{account:"local",id:"p",confirm:true}).rc,10)
+end
+$page={ids:["e","mail","p"],chats:{e:$group,p:$pair},total:3}
+equal($owned_chat_view.visible_page($page,$wire_sessions.local).ids,["mail","p"])
+equal($owned_chat_view.visible_page($page,$session),$page)
+$to=[$ann.email,$bob.email]
+equal(contains(chat_owner_command("email.chat.new",{to:$to}).body.message,"Write an email"),true)
+equal(chat_owner_command("email.chat.new",{to:$ann.email,parentId:"p"}).rc,10)
+equal(chat_owner_command("email.chat.new",{}).rc,0)
+equal(show_chat().address.label,"Address")
+click_chat("address",join($to,", "),"set")
+$n=len($calls)
+click_chat("start")
+equal(len($calls),$n)
+equal(show_chat().show_new_email,true)
+equal($wire.execute({},$wire_sessions.local,"lookup",{to:$to},fn($packet)=nil).body.error_code,"REFUSED")
+equal(chat_owner_command("email.chat.new",{to:[$bob.email]}).rc,0)
+equal(latest().args.to,$bob.email)
+print("No group capability hides groups, refuses group actions and keeps pairs")

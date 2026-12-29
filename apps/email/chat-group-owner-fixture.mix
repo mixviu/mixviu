@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-fixture.mix"
+include "chat-owner.mix"
+$wire=require("chat-wire.mix")
+$active="local";$mode="mail";$wire_open_targets={};$mail_selection=[];$mail_focus=nil;$mail_everything=false
+$wire_data={local:{boxes:[{id:"inbox",role:"inbox"}]}};$box="inbox";$ctx={pid:1};$status="";$calls=[]
+$wire_sessions={local:$session}
+fn wire_entry($account)
+  return {email:$me.email}
+end
+fn wire_refuse($code,$message)
+  return {rc:10,body:{error_code:$code,message:$message}}
+end
+fn wire_start($command,$args,$event,$purpose)
+  global $calls
+  push($calls,$args.request)
+  return {rc:0,body:{}}
+end
+fn selection_cancel($account)
+end
+fn latest()
+  return $calls[len($calls)-1]
+end
+fn respond($body)
+  chat_owner_answer(latest(),{rc:0,body:$body})
+end
+fn show_chat()
+  return $owned_chat_scene.model($chat_state)
+end
+fn click_chat($item,$value=nil,$action="activate")
+  $widget=show_chat()[$item]
+  equal(chat_owner_intent({id:$widget.id,context:$widget.properties.context,action:$action,value:$value}).rc,0)
+end
+fn load_chat($row,$lines=[])
+  equal(chat_owner_command("email.chat.open",{id:$row.id}).rc,0)
+  respond({list:[$row]})
+  respond(merge(page_of($lines),{chatId:$row.id}))
+end
+fn repeat_send()
+  $q=latest()
+  chat_owner_answer($q,nil)
+  click_chat("retry")
+  equal(latest().args,$q.args)
+  $before=$chat_state
+  chat_owner_answer($q,{rc:0,body:{}})
+  equal($chat_state,$before)
+end
