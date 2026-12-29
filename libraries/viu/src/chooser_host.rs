@@ -519,6 +519,7 @@ enum Pending {
     Internal,
 }
 struct Shell {
+    selection: crate::terminal::clipboard::Clipboard,
     clear_context: egui::Context,
     app_dir: PathBuf,
     profile: PathBuf,
@@ -892,6 +893,7 @@ impl eframe::App for Shell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.selection.input(ctx, input);
         for (id, window) in &self.viewers {
             if viewport(id) == input.viewport_id {
                 window.lock().unwrap().raw_input(ctx, input);
@@ -1195,6 +1197,7 @@ pub fn run(
     eframe::run_native(
         "Viu file chooser",
         eframe::NativeOptions {
+            clipboard_shortcuts: false,
             viewport: egui::ViewportBuilder::default()
                 .with_transparent(true)
                 .with_visible(false)
@@ -1278,6 +1281,7 @@ pub fn run(
                 })
                 .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
             Ok(Box::new(Shell {
+                selection: crate::terminal::clipboard::Clipboard::window(cc),
                 clear_context: cc.egui_ctx.clone(),
                 app_dir,
                 profile,
@@ -1311,6 +1315,7 @@ mod tests {
         let wake: Wake = Arc::new(|| {});
         let bus = Endpoint::offline();
         Shell {
+            selection: crate::terminal::clipboard::Clipboard::none(),
             clear_context: ctx.clone(),
             app_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus"),
             profile: PathBuf::new(),

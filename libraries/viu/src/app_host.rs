@@ -69,8 +69,6 @@ struct Host {
     deliveries: Vec<Arc<std::sync::atomic::AtomicU8>>,
     platform: crate::platform::Platform,
     native_selection: bool,
-    paste_waits: std::collections::VecDeque<String>,
-    paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
     file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
@@ -851,6 +849,7 @@ impl eframe::App for Host {
         }
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.selection.input(ctx, raw);
         if self.windows.raw_input(raw) {
             return;
         }
@@ -873,20 +872,6 @@ impl eframe::App for Host {
                 BTreeMap::new(),
                 None,
             );
-        }
-        if self.paste_deadline.is_some() {
-            raw.events.retain(|event| {
-                if let egui::Event::Paste(text) = event
-                    && self.paste_deadline.is_some()
-                    && let Some(id) = self.paste_waits.pop_front()
-                {
-                    self.paste_deadline = None;
-                    self.platform_results
-                        .push_back(json!({"id":id,"text":text}));
-                    return false;
-                }
-                true
-            });
         }
         self.input_awaiting_ui |= self.input.inject(raw);
         let keys = raw
@@ -1003,13 +988,8 @@ impl Host {
         }
         self.facilities.prepare(ctx, &self.bus);
         for request in self.platform.take() {
-            if !self.native_selection {
-                if request["kind"] == "copy" {
-                    ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
-                } else {
-                    self.paste_waits
-                        .push_back(request["id"].as_str().unwrap_or("").into());
-                }
+            if !self.native_selection && request["kind"] == "copy" {
+                ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
                 continue;
             }
             if request["kind"] == "copy" {
@@ -1031,20 +1011,6 @@ impl Host {
                     .read(self.selection_sequence, request["body"]["primary"] == true);
             }
         }
-        if self.paste_deadline.is_some_and(|at| at <= Instant::now()) {
-            self.paste_deadline = None;
-            if let Some(id) = self.paste_waits.pop_front() {
-                self.platform_results
-                    .push_back(json!({"id":id,"text":"","reason":"timeout"}));
-            }
-        }
-        if self.paste_deadline.is_none() && !self.paste_waits.is_empty() {
-            self.paste_deadline = Some(Instant::now() + Duration::from_secs(2));
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        }
-        if let Some(at) = self.paste_deadline {
-            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-        }
         for request in self.terminals.take_clipboard_requests() {
             use crate::terminal::sessions::WindowClipboardRequest;
             match request {
@@ -1062,11 +1028,22 @@ impl Host {
                 }
             }
         }
-        for (sequence, result) in self.selection.take() {
+        // Only native selection owners can get unsolicited write errors.
+        let answers = if self.native_selection || !self.selection_waits.is_empty() {
+            self.selection.take(ctx)
+        } else {
+            Vec::new()
+        };
+        for (sequence, result) in answers {
+            use crate::terminal::selection_worker::ReadError;
             if let Some(owner) = self.selection_waits.remove(&sequence) {
                 match owner {
                     SelectionWait::Platform(id) => self.platform_results.push_back(match result {
                         Ok(text) => json!({"id":id,"text":text}),
+                        // Keep the original timeout spelling for non-Term apps.
+                        Err(ReadError::TimedOut) if !self.native_selection => {
+                            json!({"id":id,"text":"","reason":"timeout"})
+                        }
                         Err(reason) => json!({"id":id,"text":"","reason":format!("{reason:?}")}),
                     }),
                     SelectionWait::Osc52(reply) => match result {
@@ -2944,8 +2921,6 @@ fn create_with_theme(
         no_window: headless,
         deliveries: Vec::new(),
         native_selection: bundle.manifest.native_selection,
-        paste_waits: Default::default(),
-        paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
         file_drag: None,
@@ -3551,6 +3526,7 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
     eframe::run_native(
         &title,
         eframe::NativeOptions {
+            clipboard_shortcuts: false,
             viewport,
             ..Default::default()
         },
@@ -3580,17 +3556,7 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            use raw_window_handle::HasDisplayHandle;
-            // SAFETY: eframe keeps its display alive until after Host drops,
-            // matching the pinned gold window/selection-worker ownership.
-            if host.native_selection {
-                host.selection = unsafe {
-                    crate::terminal::clipboard::Clipboard::new(
-                        cc.display_handle().ok().map(|display| display.as_raw()),
-                        wake,
-                    )
-                };
-            }
+            host.selection = crate::terminal::clipboard::Clipboard::window(cc);
             register_window_stats(
                 &host,
                 &cc.egui_ctx,
@@ -4314,6 +4280,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 #[cfg(test)]
 mod tests {
     mod drag_test;
+    mod paste;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {
