@@ -406,7 +406,10 @@ mod recovery_tests {
         )?;
         c.execute(
             "INSERT INTO contacts(id,account_id,uid,data) VALUES(?1,1,'b',?2)",
-            params![Uuid::new_v4().to_string(), json!({"mix:davPendingMembers":"old"}).to_string()],
+            params![
+                Uuid::new_v4().to_string(),
+                json!({"mix:davPendingMembers":"old"}).to_string()
+            ],
         )?;
         let changes = || c.query_row("SELECT count(*) FROM changelog", [], |r| r.get::<_, i64>(0));
         repair_contact_metadata(&c)?;
@@ -420,7 +423,10 @@ mod recovery_tests {
             json!({"mixos:rawVCard":raw,"mix:davPendingMembers":{"urn:uuid:a":"a"}})
         );
         assert_eq!(changes()?, 1);
-        c.execute("UPDATE contacts SET data=?1 WHERE uid='a'", [broken.to_string()])?;
+        c.execute(
+            "UPDATE contacts SET data=?1 WHERE uid='a'",
+            [broken.to_string()],
+        )?;
         repair_contact_metadata(&c)?;
         assert_eq!(saved()?, broken.to_string());
         assert_eq!(changes()?, 1);
