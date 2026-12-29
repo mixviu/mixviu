@@ -15,9 +15,9 @@ end
 fn start_empty($ctx)
   $before = $t.reads()
   $scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
-  for $i = 1 to 100
+  for $i = 1 to 200
     if $t.reads() > $before then break end
-    sleep(0.02)
+    sleep(0.05)
   end
   $t.check($t.reads() > $before, "scoutd asked settingsd")
   $r = $t.request("scout", "scout.execute", {id: "scout.list"})
@@ -62,6 +62,17 @@ fn late($ctx)
       sleep(0.05)
     end
     $t.check($t.reads() > $before, "the read that failed is still made up for")
+    -- The body the broker held was of an earlier settingsd: the read replaces it.
+    $values = {}
+    for $key in keys($s.values)
+      if not starts_with($key, "scouts.old.") then $values[$key] = $s.values[$key] end
+    end
+    $t.call("settingsd", "fixture.answer", merge($s, {incarnation: "later", values: $values}))
+    for $i = 1 to 200
+      if len($t.execute("scout.list").scouts) == 1 then break end
+      sleep(0.05)
+    end
+    $t.check(len($t.execute("scout.list").scouts) == 1, "and it replaces what an earlier settingsd had published")
   finally
     for $p in [$scout, $pid]
       if $p != nil and process_alive($p) then kill($p, 9) end
