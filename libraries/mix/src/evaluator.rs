@@ -7092,6 +7092,124 @@ impl Evaluator {
         })
     }
 
+    /// Sleep while taking events outside handler admission.
+    ///
+    /// Box this loop once per sleep so its dispatch futures do not enlarge
+    /// the recursive expression evaluator's stack frame.
+    #[cfg(feature = "tokio-sleep")]
+    fn sleep_with_events(
+        &mut self,
+        duration: std::time::Duration,
+    ) -> Pin<Box<dyn Future<Output = MixResult<Value>> + '_>> {
+        Box::pin(async move {
+            // Handlers can use the remaining time without extending the sleep.
+            let deadline = tokio::time::Instant::now() + duration;
+            // An acknowledged lifecycle command is waiting
+            // for the pump. Leave subsequent Bus deliveries
+            // queued, even across consecutive sleeps.
+            let mut bus_paused = matches!(
+                self.globals.borrow().pending_pump_work.back(),
+                Some(PendingPumpWork::Stop(_))
+            );
+
+            // Move the selected event out before borrowing self for dispatch.
+            enum SleepOutcome {
+                Deadline,
+                Native(IncomingEvent),
+                Bus(Option<IncomingEvent>),
+            }
+
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    // Deadline reached (possibly already passed
+                    // if the previous iteration's handler ran
+                    // long). Log overshoot when it's meaningful.
+                    // TODO: the 10ms absolute threshold is a
+                    // first cut. Reconsider with a ratio-based
+                    // policy (e.g. overshoot > duration * 0.05,
+                    // or absolute > 100ms) after observing
+                    // sysmon in production — ratio-based catches
+                    // both "tiny sleep degraded a lot" and "big
+                    // sleep degraded noticeably" without a
+                    // single absolute number dominating both.
+                    let overshoot = now.saturating_duration_since(deadline);
+                    if overshoot > std::time::Duration::from_millis(10) {
+                        tracing::debug!(
+                            overshoot_ms = overshoot.as_millis() as u64,
+                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
+                        );
+                    }
+                    return Ok(Value::Nil);
+                }
+
+                // Clone out the queues so dispatch can borrow self after the
+                // wait. The timer and both receives are cancellation-safe.
+                // ReceiverGuard restores the Bus receiver when the select
+                // cancels next_incoming().
+                let handler = self.globals.borrow().bus_handler.clone();
+                let native = self.globals.borrow().native_events.queue.clone();
+                let families = {
+                    let g = self.globals.borrow();
+                    crate::native_events::Families {
+                        timers: g.handlers.contains_key("timer.tick"),
+                        processes: [
+                            "proc.line",
+                            "proc.overflow",
+                            "proc.watch_exited",
+                        ]
+                        .iter()
+                        .any(|name| g.handlers.contains_key(*name)),
+                        filesystem: g.handlers.contains_key("fs.changed"),
+                        children: g.handlers.contains_key("proc.exited"),
+                        net: g.handlers.contains_key("net.changed")
+                            || g.handlers.contains_key("uevent.received"),
+                        audio: g.handlers.contains_key("audio.changed"),
+                        // Socket commands are caller-chosen, so
+                        // the family gate is source presence
+                        // (a live reader or undelivered
+                        // records), not a handler-name lookup.
+                        sockets: {
+                            #[cfg(feature = "ws")]
+                            {
+                                !g.native_events.sockets.is_empty()
+                            }
+                            #[cfg(not(feature = "ws"))]
+                            {
+                                false
+                            }
+                        },
+                    }
+                };
+                let outcome: SleepOutcome = tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
+                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Native(event?),
+                    event = async {
+                        match &handler {
+                            Some(h) if !bus_paused => h.next_incoming().await,
+                            _ => std::future::pending().await,
+                        }
+                    } => SleepOutcome::Bus(event),
+                };
+
+                match outcome {
+                    SleepOutcome::Deadline => return Ok(Value::Nil),
+                    SleepOutcome::Native(ev) => self.dispatch_handlers(ev).await?,
+                    SleepOutcome::Bus(Some(ev)) => {
+                        bus_paused = self.dispatch_yield_event(ev).await?;
+                    }
+                    SleepOutcome::Bus(None) => {
+                        // Disable only the closed transport arm.
+                        // Native sources remain live until the
+                        // original deadline, without a closed-
+                        // receiver busy loop or an extended sleep.
+                        bus_paused = true;
+                    }
+                }
+            }
+        })
+    }
+
     fn finish_serve_action(&mut self, action: ServeAction) -> &'static str {
         match action {
             ServeAction::Quit => "quit",
@@ -14623,7 +14741,7 @@ impl Evaluator {
                             // SPEC 18 Phase 2 WS3-C.7d/C.7e — inside a
                             // held dispatch admission (writer OR any
                             // reader), sleep is a plain timer. The
-                            // select!→dispatch_event arm below would
+                            // event-taking sleep would
                             // deadlock on the writer permit a Class S
                             // body holds for its full duration, and
                             // would bypass the single-pump invariant
@@ -14655,152 +14773,7 @@ impl Evaluator {
                                 return Ok(Value::Nil);
                             }
 
-                            // Yield-point path: capture deadline ONCE so handlers
-                            // that fire during the sleep don't extend its
-                            // duration. Deadline-based (not duration-based) is
-                            // correct for producer loops — the cadence holds
-                            // even under handler load, and a handler that runs
-                            // longer than the remaining time causes the next
-                            // iteration to exit immediately (logged below).
-                            let deadline = tokio::time::Instant::now() + duration;
-                            // An acknowledged lifecycle command is waiting
-                            // for the pump. Leave subsequent Bus deliveries
-                            // queued, even across consecutive sleeps.
-                            let mut bus_paused = matches!(
-                                self.globals.borrow().pending_pump_work.back(),
-                                Some(PendingPumpWork::Stop(_))
-                            );
-
-                            // Local enum to carry the `select!` outcome OUT of
-                            // the arm so `dispatch_event` can take `&mut self`
-                            // afterward. Since WS3-C.3 the handler is held as
-                            // an owned `Rc` clone (no `self.globals` borrow
-                            // survives), but the `next_incoming()` future itself
-                            // pins `&handler` for its duration; an inline match
-                            // on `select!` output would keep that future's borrow
-                            // alive into the match arms and still conflict with
-                            // the `&mut self` needed for dispatch. The enum
-                            // carries an owned value out of the tight future
-                            // scope, breaking the chain cleanly.
-                            // Do NOT inline this — collapsing it into a direct
-                            // match reintroduces the borrow conflict.
-                            enum SleepOutcome {
-                                Deadline,
-                                Native(IncomingEvent),
-                                Bus(Option<IncomingEvent>),
-                            }
-
-                            loop {
-                                let now = tokio::time::Instant::now();
-                                if now >= deadline {
-                                    // Deadline reached (possibly already passed
-                                    // if the previous iteration's handler ran
-                                    // long). Log overshoot when it's meaningful.
-                                    // TODO: the 10ms absolute threshold is a
-                                    // first cut. Reconsider with a ratio-based
-                                    // policy (e.g. overshoot > duration * 0.05,
-                                    // or absolute > 100ms) after observing
-                                    // sysmon in production — ratio-based catches
-                                    // both "tiny sleep degraded a lot" and "big
-                                    // sleep degraded noticeably" without a
-                                    // single absolute number dominating both.
-                                    let overshoot = now.saturating_duration_since(deadline);
-                                    if overshoot > std::time::Duration::from_millis(10) {
-                                        tracing::debug!(
-                                            overshoot_ms = overshoot.as_millis() as u64,
-                                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
-                                        );
-                                    }
-                                    return Ok(Value::Nil);
-                                }
-
-                                // WS3-C.3 clone-out: hold an
-                                // `Rc<dyn BusHandler>` clone in a local
-                                // for the select!. Nothing on
-                                // `self.globals` is borrowed across the
-                                // await; after the block closes only an
-                                // owned `SleepOutcome` and the dropped
-                                // Rc remain, and `self` is free for
-                                // `&mut` methods on the dispatch path.
-                                //
-                                // Cancellation safety (load-bearing invariants):
-                                //   1. tokio::time::sleep_until is a pure timer
-                                //      future; dropping it removes the timer
-                                //      wheel entry with no side effects.
-                                //   2. next_incoming holds the ReceiverGuard
-                                //      (see mix-shell/src/bus.rs), whose drop
-                                //      impl restores the receiver to the slot
-                                //      whether the future completes normally
-                                //      or is cancelled mid-await.
-                                //   3. tokio::sync::mpsc::UnboundedReceiver::
-                                //      recv() is documented cancellation-safe
-                                //      — a dropped recv() future does not
-                                //      lose messages; the next recv() sees
-                                //      the same queue state.
-                                //
-                                // Any refactor that violates any of these three
-                                // properties silently breaks the select! — read
-                                // the comments, don't just rearrange the code.
-                                let handler = self.globals.borrow().bus_handler.clone();
-                                let native = self.globals.borrow().native_events.queue.clone();
-                                let families = {
-                                    let g = self.globals.borrow();
-                                    crate::native_events::Families {
-                                        timers: g.handlers.contains_key("timer.tick"),
-                                        processes: [
-                                            "proc.line",
-                                            "proc.overflow",
-                                            "proc.watch_exited",
-                                        ]
-                                        .iter()
-                                        .any(|name| g.handlers.contains_key(*name)),
-                                        filesystem: g.handlers.contains_key("fs.changed"),
-                                        children: g.handlers.contains_key("proc.exited"),
-                                        net: g.handlers.contains_key("net.changed")
-                                            || g.handlers.contains_key("uevent.received"),
-                                        audio: g.handlers.contains_key("audio.changed"),
-                                        // Socket commands are caller-chosen, so
-                                        // the family gate is source presence
-                                        // (a live reader or undelivered
-                                        // records), not a handler-name lookup.
-                                        sockets: {
-                                            #[cfg(feature = "ws")]
-                                            {
-                                                !g.native_events.sockets.is_empty()
-                                            }
-                                            #[cfg(not(feature = "ws"))]
-                                            {
-                                                false
-                                            }
-                                        },
-                                    }
-                                };
-                                let outcome: SleepOutcome = tokio::select! {
-                                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
-                                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Native(event?),
-                                    event = async {
-                                        match &handler {
-                                            Some(h) if !bus_paused => h.next_incoming().await,
-                                            _ => std::future::pending().await,
-                                        }
-                                    } => SleepOutcome::Bus(event),
-                                };
-
-                                match outcome {
-                                    SleepOutcome::Deadline => return Ok(Value::Nil),
-                                    SleepOutcome::Native(ev) => self.dispatch_handlers(ev).await?,
-                                    SleepOutcome::Bus(Some(ev)) => {
-                                        bus_paused = self.dispatch_yield_event(ev).await?;
-                                    }
-                                    SleepOutcome::Bus(None) => {
-                                        // Disable only the closed transport arm.
-                                        // Native sources remain live until the
-                                        // original deadline, without a closed-
-                                        // receiver busy loop or an extended sleep.
-                                        bus_paused = true;
-                                    }
-                                }
-                            }
+                            return self.sleep_with_events(duration).await;
                         }
                     }
                     if name == "readline" {
