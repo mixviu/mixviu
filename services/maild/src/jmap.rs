@@ -589,6 +589,7 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
 
+        "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
             chat::call(db, mailstore, domains_runtime, account_id, method, args).await
         }

@@ -5,6 +5,87 @@ use super::*;
 const ANN: &str = "ann@example.com";
 
 impl Fixture {
+    async fn people(&self,account:i32,limit:u64)->Value {
+        crate::jmap::dispatch(&self.db,&self.store,&self.domains,&self.aliases,account,
+            "Chat/people",json!({"limit":limit}),&self.classifier).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn people_eligibility_names_and_aliases() {
+    let f=Fixture::new().await;
+    let empty=json!({"accountId":f.alice.to_string(),"people":[],"more":false});
+    assert_eq!(f.people(f.alice,20).await,empty);
+    for n in [0,101] {
+        assert!(methods::people(&f.db,&f.store,&f.aliases,f.alice,json!({"limit":n})).await.is_err());
+    }
+    let inbox=f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let archive=f.mailbox(f.alice,"Archive",Some("\\Archive"));
+    let sent=f.mailbox(f.alice,"Sent",Some("\\Sent"));
+    let id=f.letter(f.alice,inbox,"From: Ann <ann@example.com>\r\nTo: alice@example.com",1000);
+    f.store.add_memberships(f.alice,item(&json!(id)),&[archive]).unwrap();
+    assert_eq!(f.people(f.alice,20).await,empty);
+    let alias="other@example.com";
+    f.aliases.set(RecordKey::collection(aliases::namespace_name(),alias.into()),
+        PropValue::Object(std::collections::BTreeMap::from([
+            ("address".into(),PropValue::String(alias.into())),
+            ("target".into(),PropValue::String(ALICE.into())),
+            ("enabled".into(),PropValue::Bool(true)),
+        ])),opts(Version::zero())).await.unwrap();
+    f.letter(f.alice,archive,"From: OTHER@example.com\r\nTo: ann@example.com, alice@example.com, other@example.com\r\nCc: bob@example.com",2000);
+    assert_eq!(f.people(f.alice,20).await,json!({"accountId":f.alice.to_string(),"more":false,
+        "people":[{"email":ANN,"name":"Ann","unread":1,"newestAt":"1970-01-01T00:00:02.000Z"}]}));
+    let name="A".repeat(205);
+    f.letter(f.alice,inbox,&format!("From: {name} <Ann@example.com>"),3000);
+    f.letter(f.alice,sent,"From: unknown@example.com\r\nTo: bob@example.com",3000);
+    let top=f.people(f.alice,1).await;
+    assert_eq!(top["more"],true);
+    assert_eq!(top["people"].as_array().unwrap().len(),1);
+    assert_eq!(top["people"][0]["email"],ANN);
+    assert_eq!(top["people"][0]["name"],"A".repeat(200));
+    assert_eq!(top["people"][0]["unread"],2);
+    assert_eq!(f.people(f.alice,100).await["people"][1]["email"],BOB);
+}
+
+#[tokio::test]
+async fn people_chat_order_and_mute() {
+    let f=Fixture::new().await;
+    let sent=f.mailbox(f.alice,"Sent",Some("\\Sent"));
+    f.letter(f.alice,sent,"From: alice@example.com\r\nTo: ann@example.com",1);
+    let line=f.send(f.bob,start(ALICE,"one")).await;
+    f.send(f.bob,start(ALICE,"two")).await;
+    let newest=f.people(f.alice,20).await;
+    assert_eq!(newest["people"][0]["email"],BOB);
+    assert_eq!(newest["people"][0]["unread"],1);
+    let id=line["chatId"].as_str().unwrap();
+    f.chat_call(f.alice,"Chat/set",json!({"update":{(id):{"muted":true}}})).await.unwrap();
+    f.letter(f.alice,sent,"From: alice@example.com\r\nTo: ann@example.com",4_000_000_000_000);
+    let newest=f.people(f.alice,20).await;
+    assert_eq!(newest["people"][0]["email"],ANN);
+    assert_eq!(newest["people"][1]["email"],BOB);
+    assert_eq!(newest["people"][1]["unread"],0);
+}
+
+#[tokio::test]
+async fn people_separate_accounts() {
+    let f=Fixture::new().await;
+    for account in [f.alice,f.bob] {
+        let sent=f.mailbox(account,"Sent",Some("\\Sent"));
+        let id=f.letter(account,sent,&format!("From: {}\r\nTo: Name{account} <ann@example.com>",f.account(account).address),account as i64);
+        assert_eq!(f.person(account,ANN).await["ids"],json!([id]));
+        if account==f.alice {
+            f.letter(account,sent,"From: alice@example.com\r\nTo: extra@example.com",1);
+            assert_eq!(f.people(f.bob,20).await["people"],json!([]));
+        }
+    }
+    assert_eq!(f.people(f.bob,20).await["people"].as_array().unwrap().len(),1);
+    for account in [f.alice,f.bob] {
+        assert_eq!(f.person(account,ANN).await["total"],1);
+        assert_eq!(f.people(account,20).await["people"][0]["name"],format!("Name{account}"));
+    }
+}
+
+impl Fixture {
     fn letter(&self, account: i32, folder: ContainerId, headers: &str, at: i64) -> String {
         let raw = format!("{headers}\r\nSubject: note {at}\r\n\r\nlunch\r\n");
         let blob = self.store.put_blob(raw.as_bytes()).unwrap();

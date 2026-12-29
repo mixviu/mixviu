@@ -29,7 +29,7 @@ mod groups;
 pub(super) use groups::LIMIT as GROUP_MEMBERS;
 pub(crate) use groups::{Queues, resume};
 mod methods;
-pub(super) use methods::{call, mixed_query};
+pub(super) use methods::{call, mixed_query, people};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;

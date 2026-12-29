@@ -7,6 +7,38 @@ use crate::mailstore::{
     chat::{ChatPatch, LineWindow, MixedMode, MixedQuery, PatchError, PeerSummary},
 };
 use serde_json::{Map, json};
+
+pub(in crate::jmap) async fn people(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    aliases: &Arc<::props::Runtime>,
+    account: i32,
+    args: Value,
+) -> Result<Value> {
+    let limit = args.get("limit").map_or(Some(20),Value::as_u64)
+        .filter(|n| (1..=100).contains(n))
+        .ok_or_else(|| arguments("limit must be between 1 and 100."))? as usize;
+    let primary = crate::db::account::get_by_id(&db.conn,account).await?.ok_or(Refusal::Recipient)?;
+    let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
+    use crate::props::aliases;
+    for record in aliases.store().list(&aliases::namespace_name()).await?.value {
+        let address = aliases::canon(&record.key.key);
+        if aliases::sender_authorized(aliases,&address,&primary.email).await {
+            own.insert(address);
+        }
+    }
+    let store = store.clone();
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut people = store.people(account,&own,|key| {
+            let conn = conn.lock().map_err(|_|anyhow!("account DB lock poisoned"))?;
+            Ok(member(&conn,"chat_key",key)?.map(|p|(p.address,p.name)))
+        })?;
+        let more = people.len()>limit;
+        people.truncate(limit);
+        Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
+    }).await?
+}
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
