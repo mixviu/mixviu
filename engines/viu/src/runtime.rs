@@ -4357,6 +4357,23 @@ mod idle_tests {
         .await;
     }
 
+    /// One `props.changed` delivery from `owner` on `topic`, as the broker
+    /// stamps it for connection `generation`.
+    fn delivery(topic: &str, owner: &str, generation: u64, body: Value) -> bus::IncomingCommand {
+        bus::IncomingCommand {
+            generation,
+            from: owner.into(),
+            command: "props.changed".into(),
+            id: None,
+            args: Value::Null,
+            body: body.to_string(),
+            headers: BTreeMap::from([
+                ("topic".into(), topic.into()),
+                ("broker_service".into(), owner.into()),
+                ("broker_origin".into(), "local".into()),
+            ]),
+        }
+    }
     /// A delivery of the connection before, drained after the reconnect's
     /// read, must not overwrite what that read brought: neither the outputs
     /// the shell just read, nor the roster it judges arrivals by. The same
@@ -4416,21 +4433,6 @@ mod idle_tests {
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
         assert!(state.lock().unwrap().window_previews);
-        let delivery = |topic: &str, owner: &str, generation: u64, body: Value| {
-            bus::IncomingCommand {
-                generation,
-                from: owner.into(),
-                command: "props.changed".into(),
-                id: None,
-                args: Value::Null,
-                body: body.to_string(),
-                headers: BTreeMap::from([
-                    ("topic".into(), topic.into()),
-                    ("broker_service".into(), owner.into()),
-                    ("broker_origin".into(), "local".into()),
-                ]),
-            };
-        };
         // A scale change queued on the connection before is delivered now.
         inject
             .send(delivery(
