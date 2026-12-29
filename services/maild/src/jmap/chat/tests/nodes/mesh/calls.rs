@@ -539,3 +539,38 @@ async fn fix_10_closed_list_hides_later_topic_name_and_text() -> Result<()> {
     assert!(!reply.to_string().contains("d@gamma"));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_11_home_bounds_ends_waiting_line() -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut v = packet(&a, &b, &id);
+    v["to"] = json!([who(&b, B)["key"]]);
+    v["line"]["from"] = who(&c, C);
+    v["at"]["revision"] = json!(1002);
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    v["for"] = greet(&peer, BETA).await?;
+    trace(&b)?;
+    assert_eq!(
+        peer.client().call(BETA, LINE, v.clone()).await?["reason"],
+        "list"
+    );
+    until(async || {
+        Ok(b.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE action=?1 AND reason='bounds')",
+            [LIST],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    for _ in 0..2 {
+        let reply = peer.client().call(BETA, LINE, v.clone()).await?;
+        assert_eq!(reply["state"], "dropped", "{reply}");
+        assert_eq!(reply["reason"], "bounds");
+    }
+    assert_eq!(calls(&b, LIST), 1);
+    count(&b, "b", &id, 1).await?;
+    Ok(())
+}

@@ -31,7 +31,7 @@ fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
         "actor" if command == "maild.peer.change" => "actor",
-        "bounds" if command == "maild.peer.change" => "bounds",
+        "bounds" if matches!(command, "maild.peer.change" | "maild.peer.list") => "bounds",
         "home" if command == "maild.peer.change" => "home",
         "differentRequest" if command == "maild.peer.change" => "differentRequest",
         "rate" => "rate",

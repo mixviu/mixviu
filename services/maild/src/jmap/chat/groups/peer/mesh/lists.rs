@@ -59,11 +59,12 @@ pub(super) fn install(
     local: &str,
     u: Update,
     seen: &At,
-    answer: bool,
+    requested: Option<&At>,
 ) -> Result<At> {
     let id = g.id();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut old = Snapshot::read(&tx, &id)?.unwrap_or_default();
+    let answer = requested.is_some();
     let closed = u.snapshot.as_ref().is_none_or(|s| !s.includes(local));
     if closed && answer && !old.covers.contains(seen) {
         if old.covers.len() >= 64 {
@@ -88,7 +89,7 @@ pub(super) fn install(
                 valid_topic(&s.topic)
                     && s.active().count() <= LIMIT
                     && s.seats.iter().any(|m| node(&m.who) == local)
-                    && s.at.valid(s.at.revision)
+                    && s.at.well_formed()
                     && !s.ended
             );
             anyhow::ensure!(u.since.revision == 0 || known(&tx, &id, &u.since)?);
@@ -103,7 +104,7 @@ pub(super) fn install(
             s
         }
         None => {
-            if !answer && old.at.revision > seen.revision {
+            if old.at.revision > seen.revision.max(requested.map_or(0, |a| a.revision)) {
                 return Ok(old.at);
             }
             Snapshot {
@@ -191,19 +192,35 @@ impl Home {
             self.want(g, &a, caller);
             return Ok(json!({"at":mine}));
         }
-        let at = install(&mut *self.conn()?, g, local, u, &a, false)?;
+        let at = install(&mut *self.conn()?, g, local, u, &a, None)?;
         checkpoint("mesh-installed");
         self.sync_work();
         Ok(json!({"at":at}))
     }
     pub(super) fn want(&self, g: &Group, seen: &At, caller: &str) {
+        self.request_list(g, seen, caller, None)
+    }
+    pub(super) fn request_list(
+        &self,
+        g: &Group,
+        seen: &At,
+        caller: &str,
+        waiting: Option<(i32, delivery::Note, Value)>,
+    ) {
         let name = format!("fetch:{}", g.id());
         if !self.process().busy.insert(name.clone()) {
             return;
         }
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
-            let ok = home.fetch(&g, &seen).is_ok();
+            let fetched = home.fetch(&g, &seen);
+            if let Some((account, key, sid)) = waiting
+                && matches!(fetched.as_ref().err().and_then(|e|e.downcast_ref::<Refusal>()),Some(Refusal::Peer(code,_)) if code=="bounds")
+            {
+                let _lane = home.store.groups.lane(account);
+                home.note_in_session(key, "bounds", Some(&sid));
+            }
+            let ok = fetched.is_ok();
             home.process().busy.remove(&name);
             if ok && caller != g.node() {
                 home.hello(&caller)
@@ -239,14 +256,24 @@ impl Home {
                 "maild.peer.list",
                 json!({"kind":"group","group":g,"at":at,"seen":seen}),
             )
-            .map_err(|_| Refusal::Peer("homeAway".into(), g.node().into()))?;
+            .map_err(|code| {
+                Refusal::Peer(
+                    if code == "bounds" {
+                        "bounds"
+                    } else {
+                        "homeAway"
+                    }
+                    .into(),
+                    g.node().into(),
+                )
+            })?;
         install(
             &mut *self.conn()?,
             g,
             &local,
             serde_json::from_value(reply)?,
             seen,
-            true,
+            Some(&at),
         )?;
         self.sync_work();
         Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
@@ -528,7 +555,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
                 log: vec![e.clone()],
             },
             &at,
-            true,
+            Some(&at),
         )?;
     }
     assert_eq!(

@@ -2,7 +2,7 @@
 use super::*;
 use crate::jmap::chat::groups::send::message;
 
-type Note = (String, String, String, String);
+pub(super) type Note = (String, String, String, String);
 pub(in crate::jmap::chat::groups::peer) fn budget(
     db: &Connection,
     wire: &WireLine,
@@ -95,7 +95,13 @@ impl Home {
         anyhow::bail!("later")
     }
     pub(in crate::jmap::chat::groups::peer) fn note(&self, key: Note, code: &str) {
+        self.note_in_session(key, code, None)
+    }
+    pub(super) fn note_in_session(&self, key: Note, code: &str, sid: Option<&Value>) {
         let mut p = self.process();
+        if sid.is_some_and(|s| s.as_str() != Some(p.id.as_str()) || p.notes.contains_key(&key)) {
+            return;
+        }
         if p.notes.len() >= 8192 {
             p.id = Uuid::new_v4().to_string();
             p.notes.clear();
@@ -154,10 +160,9 @@ impl Home {
         let (target, old) = {
             let db = self.conn()?;
             let s = Snapshot::read(&db, &id)?.unwrap_or_default();
-            if !at.valid(
-                s.at.revision
-                    .max(if local == g.node() { 0 } else { at.revision }),
-            ) || at.revision == 0
+            if !at.well_formed()
+                || at.revision == 0
+                || local == g.node() && !at.valid(s.at.revision)
             {
                 return Ok(json!({"error":"bounds"}));
             }
@@ -211,7 +216,7 @@ impl Home {
             && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
-            self.want(g, &at, caller);
+            self.request_list(g, &at, caller, Some((account, key, b["for"].clone())));
             return Ok(answer("later", "list", &s.at));
         }
         let record = if changed {

@@ -35,6 +35,7 @@ pub(super) fn failure(v: &Value) -> Option<&'static str> {
         "receiver",
         "record",
         "tooLarge",
+        "bounds",
         "withdrawn",
         "notAllowed",
         "mailboxFull",
@@ -49,8 +50,10 @@ struct At {
 }
 impl At {
     fn valid(&self, base: i64) -> bool {
+        self.well_formed() && self.revision <= base + 1000
+    }
+    fn well_formed(&self) -> bool {
         (0..(1_i64 << 53)).contains(&self.revision)
-            && self.revision <= base + 1000
             && if self.revision == 0 {
                 self.tag.is_empty()
             } else {
