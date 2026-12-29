@@ -37,6 +37,7 @@ async fn count(n:&Node,who:&str,id:&Value,len:usize)->Result<()>{
 #[ignore="three loopback brokers"]
 async fn group_lines_and_change()->Result<()>{
  let (a,b,c,_tmp)=trio().await?;
+ assert_eq!(a.api("a","Chat/lookup",json!({"to":[B,C]})).await?["available"],true);
  let sent=a.send("a",&first()).await?;
  println!("start {sent}");
  let id=&sent["chatId"];
@@ -53,5 +54,12 @@ async fn group_lines_and_change()->Result<()>{
  count(&b,"b",id,3).await?;
  count(&b,"d",id,2).await?;
  assert_eq!(b.lines("d",id).await?[1]["text"],"hello");
+ let get=b.api("d","Chat/get",json!({"ids":[id]})).await?;
+ let group=&get["list"][0];
+ assert_eq!(group["home"],"alpha","{get}");
+ assert_eq!(group["members"].as_array().unwrap().len(),4);
+ assert_eq!(group["revision"],2);
+ until(async ||Ok(b.lines("d",id).await?[0]["text"]=="add")).await?;
+ assert_eq!(a.lines("a",id).await?[1]["from"]["email"],B);
  Ok(())
 }

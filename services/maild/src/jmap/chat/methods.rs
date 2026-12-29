@@ -139,6 +139,9 @@ async fn get(
             for field in ["members", "peer", "left"] {
                 row.row[field] = lists[&id][field].clone();
             }
+            if !lists[&id]["home"].is_null(){
+              for field in ["home","ended","revision","tag"]{row.row[field]=lists[&id][field].clone()}
+            }
             list.push(row.row);
             continue;
         }

@@ -35,6 +35,36 @@ fn person(m:&Member)->Person {let mut p=Person::from(m);p.key=full_key(&m.key,&m
 struct SeatInfo { who:Person, joined:i64, left:Option<i64> }
 #[derive(Clone,Default,Serialize,Deserialize)]
 struct Snapshot { at:At, seats:Vec<SeatInfo>, topic:String, parent:Option<String>, ended:bool }
+pub(in crate::jmap::chat::groups) fn summary(db:&Connection,id:&str,viewer:&Member)->Result<Option<Value>>{
+ let Some(s)=Snapshot::read(db,id)? else{return Ok(None)};
+ let me=person(viewer);
+ let left=s.ended||!s.has(&me.key);
+ let mut members=vec![];
+ if !left{
+   for p in s.active(){
+     let available=if node(p)==node(&me){member(db,"chat_key",bare(&p.key))?.is_some_and(|m|!m.locked)}else{true};
+     members.push(json!({"id":public_id(id,&p.key),"name":p.name,"email":p.email,"me":p.key==me.key,"available":available}));
+   }
+ }
+ let home=author::lookup_group(db,id)?.unwrap().node().to_owned();
+ Ok(Some(json!({"members":members,"revision":s.at.revision,"tag":s.at.tag,"left":left,"ended":s.ended,"home":home,
+ "peer":{"email":null,"name":null,"available":members.len()>1}})))
+}
+pub(in crate::jmap::chat::groups) fn addresses(db:&Connection,id:&str)->Result<Option<HashMap<String,String>>>{
+ Ok(Snapshot::read(db,id)?.map(|s|s.seats.into_iter().map(|m|(m.who.key,m.who.email)).collect()))
+}
+impl Home{
+ pub(in crate::jmap::chat::groups) fn check_remote(&self,account:i32,to:&[String])->Result<bool>{
+   let rule=self.rule();
+   if !to.iter().any(|a|rule.node(domain(&a.to_ascii_lowercase())).is_some_and(|n|rule.neighbours.contains(n))){return Ok(false)}
+   let m=member(&*self.conn()?,"id",account)?.ok_or(Refusal::Recipient)?;
+   let actor=person(&m);
+   let b=Proposal{group:Group{home:domain(&m.address).into(),nonce:Uuid::new_v4()},actor,line:Uuid::new_v4().to_string(),seen:At::default(),event:Change::Start(self.candidates(&m,to)?),topic:String::new(),parent:None};
+   let ps=b.proposed(&Snapshot::default()).map_err(|_|Refusal::Recipient)?;
+   if let Some(n)=self.gather(&b,&ps)?{return Err(Refusal::Peer("consent".into(),n).into())}
+   Ok(true)
+ }
+}
 impl Snapshot {
  fn read(db:&Connection,id:&str)->Result<Option<Self>>{
    db.query_row("SELECT snapshot FROM chat_mesh WHERE chat_id=?1",[id],|r|r.get::<_,String>(0)).optional()?.map(|s|serde_json::from_str(&s).map_err(Into::into)).transpose()

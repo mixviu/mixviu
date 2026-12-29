@@ -10,7 +10,7 @@ use ::bus::{
 use std::sync::{RwLock, Weak};
 use tokio::sync::OnceCell;
 
-mod mesh;
+pub(super) mod mesh;
 mod retry;
 mod send;
 mod status;
