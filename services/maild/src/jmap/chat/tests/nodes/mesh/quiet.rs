@@ -276,3 +276,46 @@ async fn fix_05_ten_minutes_idle_only_node_clock() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_06_hello_cannot_raise_its_own_bound() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    for rev in [5, 9, 1006] {
+        b.db().execute("INSERT INTO chat_mesh SELECT ?1,home,nonce,?2,tag,json_set(snapshot,'$.at.revision',?2) FROM chat_mesh WHERE chat_id=?3",rusqlite::params![Uuid::new_v4().to_string(),rev,id.as_str()])?;
+    }
+    a.start("").await?;
+    until(async || Ok(snapshot(&a, &id)["at"]["revision"].as_i64().unwrap() > 1)).await?;
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 10);
+    assert_eq!(
+        a.db()
+            .query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
+                .get::<_, i64>(0))?,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_06_retry_hello_after_first_unanswered_group() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    for _ in 0..5 {
+        b.db().execute("INSERT INTO chat_mesh SELECT ?1,home,?2,revision,tag,snapshot FROM chat_mesh WHERE chat_id=?3",rusqlite::params![Uuid::new_v4().to_string(),Uuid::new_v4().to_string(),id.as_str()])?;
+    }
+    trace(&a)?;
+    fs::write(a.root.join("capture"), "")?;
+    let loss = a.root.join("lose-beta-maild.peer.group");
+    fs::write(&loss, "")?;
+    a.start("").await?;
+    until(async || Ok(a.root.join("beta-maild.peer.group").exists())).await?;
+    sleep(Duration::from_millis(200)).await;
+    fs::remove_file(loss)?;
+    until(async || Ok(calls(&a, HELLO) >= 3)).await?;
+    until(async || Ok(calls(&a, GROUP) == 5)).await?;
+    Ok(())
+}

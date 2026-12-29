@@ -98,6 +98,8 @@ impl Home {
             && let Err(e) = self.greeted(node, answer.as_ref().ok())
         {
             tracing::warn!(%e,"chat greeting failed");
+            self.retry_greeting(node);
+            return;
         }
         if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());

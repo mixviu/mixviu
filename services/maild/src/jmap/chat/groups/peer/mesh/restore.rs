@@ -114,26 +114,47 @@ impl Home {
             let state = p.peers.entry(n.into()).or_default();
             state.greeting = false;
             let Some(v) = v else { return Ok(()) };
+            state.retry_hello = false;
             state.known = v["session"].as_str().map(String::from);
             state.legacy = state.known.is_none();
             state.asked = state.known.clone();
             state.unsure = false;
         }
         let local = self.local_node()?;
-        let mut seen = HashMap::new();
+        let mut seen = HashMap::<String, (Group, At)>::new();
+        let mut invalid = false;
         if let Some(pages) = v.unwrap()["pages"].as_array() {
+            let rule = self.rule();
+            let mut db = self.conn()?;
+            let mut bases = HashMap::new();
             for page in pages {
                 for Claim { group: g, at } in serde_json::from_value::<Vec<Claim>>(page.clone())? {
-                    if !g.valid(&self.rule(), &local) {
+                    if !g.valid(&rule, &local) {
                         continue;
                     }
-                    if heard(&mut *self.conn()?, &g, &at, n).is_err() {
-                        self.history(n, "maild.peer.hello", "bounds");
+                    let id = g.id();
+                    let base = match bases.entry(id.clone()) {
+                        std::collections::hash_map::Entry::Occupied(v) => *v.get(),
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            *v.insert(Snapshot::read(&db, &id)?.unwrap_or_default().at.revision)
+                        }
+                    };
+                    if !at.valid(base) {
+                        invalid = true;
                         continue;
                     }
-                    seen.insert(g.id(), (g, at));
+                    if seen.get(&id).is_none_or(|(_, a)| a.revision < at.revision) {
+                        seen.insert(id, (g, at));
+                    }
                 }
             }
+            // No claim in this answer can raise the bound for another.
+            for (g, at) in seen.values() {
+                heard(&mut db, g, at, n)?;
+            }
+        }
+        if invalid {
+            self.history(n, "maild.peer.hello", "bounds");
         }
         let mut missing = vec![];
         {
@@ -168,15 +189,27 @@ impl Home {
                 }
             }
         }
-        self.sync_work();
         for (g, at) in missing.into_iter().chain(seen.into_values()) {
             let mine = self.sid();
             let body = json!({"kind":"group","group":g,"mine":mine,"at":at,"update":{"since":At::default(),"snapshot":null,"log":[]}});
-            if self.call_peer(n, "maild.peer.group", body).is_err() {
-                self.away(n)
-            }
+            self.call_peer(n, "maild.peer.group", body)
+                .map_err(|e| anyhow!(e))?;
         }
+        self.sync_work();
         Ok(())
+    }
+    pub(in crate::jmap::chat::groups::peer) fn greeting_pending(&self, n: &str) -> bool {
+        self.process().peers.get(n).is_some_and(|p| p.retry_hello)
+    }
+    pub(in crate::jmap::chat::groups::peer) fn retry_greeting(&self, n: &str) {
+        {
+            let mut p = self.process();
+            let peer = p.peers.entry(n.into()).or_default();
+            peer.retry_hello = true;
+            peer.asked = None;
+            peer.unsure = true;
+        }
+        self.away(n);
     }
     pub(super) fn remove_keys(&self, g: &Group, caller: &str, keys: &[String]) -> Result<()> {
         let mut db = self.conn()?;

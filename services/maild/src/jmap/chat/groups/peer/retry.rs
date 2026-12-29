@@ -122,6 +122,9 @@ impl Home {
         if let Some(timer) = clock.timer.take() {
             timer.notify_one();
         }
+        if self.greeting_pending(node) && self.rule().neighbours.contains(node) {
+            self.hello(node);
+        }
         if clock.lists {
             self.sync_work()
         }

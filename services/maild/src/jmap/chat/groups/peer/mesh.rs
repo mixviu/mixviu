@@ -554,6 +554,7 @@ struct Neighbour {
     asked: Option<String>,
     unsure: bool,
     greeting: bool,
+    retry_hello: bool,
 }
 pub(super) struct Process {
     id: String,
