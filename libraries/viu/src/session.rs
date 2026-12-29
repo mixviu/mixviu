@@ -228,7 +228,9 @@ impl Session {
         match topic {
             // The native bridge's first connection already unblocks the
             // bootstrap subscriptions. Only a later generation forces a read.
-            "bus.connected" if body["generation"].is_number() => self.causes.insert("reconnect"),
+            "bus.connected" if body["generation"].as_u64().is_some_and(|n| n > 1) => {
+                self.causes.insert("reconnect")
+            }
             "bus.connected" => self.causes.insert("initial_connection"),
             "theme.changed" => self.causes.insert("theme"),
             "noded.props.changed"
@@ -482,8 +484,9 @@ mod tests {
             };
             session.notice(&crate::native_bus::Notice {
                 command: "bus.connected".into(),
-                args: json!({"service":app}),
+                args: json!({"service":app,"generation":1}),
                 headers: BTreeMap::new(),
+                generation: 1,
             });
             settle(&mut session);
             let snapshot = &session.snapshot["state"]["values"];
@@ -533,6 +536,7 @@ mod tests {
                     args: json!({"schema":1,"binding":binding,"incarnation":"test",
                         "prev":"9007199254740993","revision":"9007199254740994",
                         "changed":{"ced.editor.light":false,"appearance.mode":"dark"}}),
+                    generation: 1,
                 });
                 settle(&mut session);
                 assert_eq!(session.snapshot["state"]["values"][key], false);

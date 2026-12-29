@@ -13,12 +13,16 @@ fn config_load()
     if not contains([1,2],$schema) then $config_save_allowed=false;return end
     $ui=$v.ui ?? {}
     if type($ui)!="map" then raise("CONFIG","Invalid UI config") end
-    if $ui.places!=nil and type($ui.places)!="number" then raise("CONFIG","Invalid places fraction") end
-    if $ui.reader!=nil and type($ui.reader)!="number" then raise("CONFIG","Invalid reader fraction") end
+    -- `places` and `reader` beside it are from when a resized window changed
+    -- them by itself, so they are not read any more.
+    $panes=$ui.panes ?? {}
+    if type($panes)!="map" then raise("CONFIG","Invalid pane fractions") end
+    if $panes.places!=nil and type($panes.places)!="number" then raise("CONFIG","Invalid places fraction") end
+    if $panes.reader!=nil and type($panes.reader)!="number" then raise("CONFIG","Invalid reader fraction") end
     if $ui.mode!=nil and not contains(["mail","calendar","contacts"],$ui.mode) then raise("CONFIG","Invalid mode") end
     if $ui.attachments_inline!=nil and type($ui.attachments_inline)!="bool" then raise("CONFIG","Invalid inline flag") end
     if $ui.attachments_expanded!=nil and type($ui.attachments_expanded)!="bool" then raise("CONFIG","Invalid attachment flag") end
-    $places_ratio=min(0.35,max(0.1,$ui.places ?? 0.18));$list_ratio=1-min(0.6,max(0.25,$ui.reader ?? 0.42));$mode=$ui.mode ?? "mail";$attachments_inline=$ui.attachments_inline ?? true
+    $places_ratio=min(0.35,max(0.1,$panes.places ?? 0.2));$list_ratio=1-min(0.8,max(0.25,$panes.reader ?? 0.625));$mode=$ui.mode ?? "mail";$attachments_inline=$ui.attachments_inline ?? true
     $attachments_expanded=$ui.attachments_expanded ?? false
     -- Rows start folded and only opened ones are saved. Files from when they
     -- started open list the folded ones as false, which adds nothing here.
@@ -58,7 +62,7 @@ fn config_load()
         if ($cache.mail ?? {})[$field]!=nil then $mail_settings[$field]=$cache.mail[$field] end
       end
       for $field in ["reader","composer"] if $cache[$field]!=nil then $mail_settings[$field]=$cache[$field] end end
-      if ($mail_settings.composer.font ?? {}).family!=nil and $mail_settings.composer.font.family!="JetBrains Mono" then $mail_settings.composer.font.family=nil end
+      if (($mail_settings.composer ?? {}).font ?? {}).family!=nil and $mail_settings.composer.font.family!="JetBrains Mono" then $mail_settings.composer.font.family=nil end
       if not any($entries,fn($e)=$e.id==$active) then $active=($entries[0] ?? {}).id ?? "" end
     end
   catch $invalid
@@ -70,7 +74,7 @@ fn config_load()
 end
 fn config_value()
   $expanded={};for $key in $tree_open $expanded[$key]=true end
-  $ui={places:$places_ratio,reader:1-$list_ratio,attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,mode:$mode,account:if $active=="" then nil else $active end,expanded:$expanded}
+  $ui={panes:{places:$places_ratio,reader:1-$list_ratio},attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,mode:$mode,account:if $active=="" then nil else $active end,expanded:$expanded}
   if $config_legacy!=nil then return {schema_version:1,account:$config_legacy,ui:$ui} end
   $accounts=map($entries,fn($e)={id:$e.id,name:$e.name,url:$e.url,email:$e.email,ca_path:$e.ca_path,enabled:$e.enabled,signature:$e.signature,identities:$e.identities})
   return {schema_version:2,ui:$ui,cache:{accounts:$accounts,default_account:$mail_settings.default_account,mail:{page_size:$mail_settings.page_size,mark_read_on_open:$mail_settings.mark_read_on_open,confirm_delete:$mail_settings.confirm_delete,quote_on_reply:$mail_settings.quote_on_reply,reply_position:$mail_settings.reply_position},reader:$mail_settings.reader ?? {},composer:$mail_settings.composer ?? {}}}

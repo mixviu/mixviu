@@ -471,6 +471,120 @@ fn a_sample_table_in_a_light_and_a_dark_theme() {
 }
 
 #[test]
+fn columns_fit_the_table_after_the_window_changes() {
+    let mut h = light(Sample::new(5));
+    let show = |h: &mut Harness<'static, Sample>, width: f32| {
+        h.set_size(vec2(width, 260.0));
+        h.run();
+        let [from, subject, date] = ["From", "Subject", "Date"]
+            .map(|label| h.get_by_role_and_label(Role::Button, label).rect());
+        assert!(
+            date.right() <= width + 1.0,
+            "at {width} the date ends at {}",
+            date.right()
+        );
+        assert!(from.right() <= subject.left() + 1.0 && subject.right() <= date.left() + 1.0);
+        assert!(from.width() >= 79.0 && subject.width() >= 119.0);
+        from.width()
+    };
+    for width in [720.0, 360.0, 1200.0, 400.0] {
+        show(&mut h, width);
+        // And in the frames after, when egui has the widths again.
+        show(&mut h, width);
+    }
+    let share = show(&mut h, 1200.0) / 1200.0;
+    assert!((share - 0.3).abs() < 0.03, "{share}");
+    assert!(h.state().seen.is_empty(), "{:?}", h.state().seen);
+    // A width somebody chose gives way too, and comes back with the room.
+    h.state_mut().state.widths.insert("from".into(), 300.0);
+    for (width, least, most) in [
+        (1200.0, 299.0, 301.0),
+        (400.0, 79.0, 200.0),
+        (1200.0, 299.0, 301.0),
+    ] {
+        let got = show(&mut h, width);
+        assert!((least..=most).contains(&got), "at {width}: {got}");
+    }
+    assert!(h.state().seen.is_empty(), "{:?}", h.state().seen);
+}
+
+/// The headers' rectangles.
+fn heads(h: &Harness<'static, Sample>) -> [egui::Rect; 3] {
+    ["From", "Subject", "Date"].map(|label| h.get_by_role_and_label(Role::Button, label).rect())
+}
+
+#[test]
+fn two_shared_columns_use_the_room_there_is() {
+    let mut sample = Sample::new(5);
+    sample.columns[1].width = Width::Share {
+        share: 0.55,
+        min: 120.0,
+    };
+    sample.state.widths.insert("from".into(), 80.0);
+    sample.state.widths.insert("subject".into(), 600.0);
+    let mut h = light(sample);
+    h.set_size(vec2(360.0, 260.0));
+    h.run();
+    let [from, subject, date] = heads(&h);
+    assert!(from.width() >= 79.0 && subject.width() >= 119.0);
+    assert!((340.0..=361.0).contains(&date.right()), "{date:?}");
+}
+
+#[test]
+fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
+    let mut h = light(Sample::new(5));
+    h.set_size(vec2(1200.0, 260.0));
+    h.run();
+    let before = heads(&h)[0].width();
+    // egui has the edge halfway between the columns.
+    let middle = |h: &Harness<'static, Sample>| {
+        let [from, subject, _] = heads(h);
+        f32::midpoint(from.right(), subject.left())
+    };
+    let edge = egui::pos2(middle(&h), 100.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(edge);
+    h.run();
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeColumn, "{:?}", heads(&h));
+    h.event(press(edge, true));
+    h.step();
+    let mut at = edge;
+    for step in 1..=250 {
+        at.x = edge.x + 0.4 * step as f32;
+        h.hover_at(at);
+        if step == 125 {
+            h.set_size(vec2(1150.0, 260.0));
+        }
+        h.step();
+        let moved = middle(&h) - edge.x;
+        // egui calls it a drag after six points.
+        assert!((moved - 0.4 * step as f32).abs() < 8.0, "{step}: {moved}");
+    }
+    // The window changes in the frame of the release, too.
+    h.set_size(vec2(1100.0, 260.0));
+    h.event(press(at, false));
+    h.run();
+    let sent: Vec<f32> = h
+        .state()
+        .seen
+        .iter()
+        .filter_map(|event| match event {
+            TableEvent::ColumnResized { column, width } if column == "from" => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "{:?}", h.state().seen);
+    assert!((sent[0] - before - 100.0).abs() < 8.0, "{before} {sent:?}");
+    assert!((heads(&h)[0].width() - sent[0]).abs() < 8.0);
+}
+
+#[test]
 fn an_empty_table_says_so() {
     let mut sample = Sample::new(5);
     sample.state.page = 9;

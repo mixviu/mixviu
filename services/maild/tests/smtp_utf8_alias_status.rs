@@ -806,7 +806,7 @@ async fn body_value_bcc_is_stripped_before_smtp_delivery() -> Result<()> {
     let alice = account(&built, "alice@example.com").await?;
     let ms = &built.app_state.mailstore;
     let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
-    let created = maild::jmap::email::set(&built.app_state.db, ms, alice,
+    let created = maild::jmap::email::set(&built.app_state.db, ms, &built.app_state.domains_runtime, alice,
         json!({"create":{"draft":{
             "mailboxIds":{drafts.0.to_string():true},"keywords":{"$draft":true},
             "from":[{"email":"alice@example.com"}],"bcc":[{"name":"Hidden","email":"hidden@remote.example.net"}],

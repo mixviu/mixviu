@@ -60,6 +60,11 @@ $configured = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mode: "p
 check("instance mode and close_on_done are preserved", $configured.agents.x.mode == "plan" and $configured.agents.x.close_on_done == true)
 check("instance settings default to no mode and no auto-close", $conf.agents.fake.mode == nil and $conf.agents.fake.close_on_done == false)
 refuses("instance mode must be string", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mode: 1}}}))
+$tools = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mcp: {argv: ["/srv/two-tools"]}}}})
+check("instance mcp is preserved, and absent by default", $tools.agents.x.mcp.argv[0] == "/srv/two-tools" and $conf.agents.fake.mcp == nil)
+for each $wrong in ["/srv/two-tools", {}, {argv: []}, {argv: ["two-tools"]}, {argv: ["/a", 1]}, {argv: ["/a"], env: {}}]
+  refuses("instance mcp " .. json_encode($wrong), "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mcp: $wrong}}}))
+end
 refuses("instance close_on_done must be bool", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], close_on_done: "true"}}}))
 
 -- Roots.
@@ -120,7 +125,7 @@ check("resume_via prefers resume, then load, else nil",
   $a.resume_via({sessionCapabilities: {resume: {}}, loadSession: true}) == "resume" and
   $a.resume_via({loadSession: true}) == "load" and
   $a.resume_via({loadSession: true, sessionCapabilities: {resume: false}}) == "load" and $a.resume_via({loadSession: false}) == nil and $a.resume_via(nil) == nil)
-$rf = json_parse(trim($a.reopen_frame(9, "load", "acp-1", "/w", ["/w2"], $a.mcp_entry("/bin/mcp", "abcd1234ef", {}))))
+$rf = json_parse(trim($a.reopen_frame(9, "load", "acp-1", "/w", ["/w2"], $a.mcp_entry(["/bin/mcp"], "abcd1234ef", {}))))
 check("reopen frame: method, sessionId, mcp entry, dirs",
   $rf.method == "session/load" and $rf.params.sessionId == "acp-1" and $rf.params.mcpServers[0].env[0].value == "abcd1234ef" and
   deep_eq($rf.params.additionalDirectories, ["/w2"]))
@@ -182,7 +187,10 @@ $init = json_parse(trim($a.initialize_frame(1)))
 check("initialize is protocol 1 with fs and terminal on",
   $init.method == "initialize" and $init.params.protocolVersion == 1 and $init.params.clientCapabilities.terminal == true and
   $init.params.clientCapabilities.fs.readTextFile == true and $init.params.clientCapabilities.fs.writeTextFile == true)
-$new = json_parse(trim($a.session_new_frame(2, "/w", [], $a.mcp_entry("/srv/fixture/bin/mix-mcp", "abcd1234ef", {MIX_NODED_URL: "ws://192.0.2.1:9000", PATH: "/x", MIX_RUN: ""}))))
+$init = json_parse(trim($a.initialize_frame(1, true)))
+check("an agent with its own tool server is offered no files and no terminal",
+  $init.params.clientCapabilities.terminal == false and $init.params.clientCapabilities.fs.readTextFile == false and $init.params.clientCapabilities.fs.writeTextFile == false)
+$new = json_parse(trim($a.session_new_frame(2, "/w", [], $a.mcp_entry(["/srv/fixture/bin/mix-mcp"], "abcd1234ef", {MIX_NODED_URL: "ws://192.0.2.1:9000", PATH: "/x", MIX_RUN: ""}))))
 check("session/new carries the mix-mcp entry and session env",
   $new.params.mcpServers[0].env[0].name == "MIX_AGENTD_SESSION" and $new.params.mcpServers[0].env[0].value == "abcd1234ef")
 check("the mcp entry passes set Bus discovery vars only (not PATH, not empty)",
@@ -193,6 +201,9 @@ $registry = load_data(dirname(realpath(script_path())) .. "/../../../etc/env.con
 $read = map(filter($registry.vars, fn($v) = $v.owner == "mix-mcp"), fn($v) = $v.name)
 check("mix-mcp reads the session name it is given",
   len(filter($new.params.mcpServers[0].env, fn($e) = contains($read, $e.name) and $e.value == "abcd1234ef")) == 1)
+$own = $a.mcp_entry(["/srv/two-tools", "--quiet"], "abcd1234ef", {})
+check("an agent's own tool server gets its arguments and the session name",
+  $own.command == "/srv/two-tools" and join($own.args, " ") == "--quiet" and len(filter($own.env, fn($e) = $e.value == "abcd1234ef")) == 2)
 check("session/new omits empty additionalDirectories", $new.params.additionalDirectories == nil)
 check("frames end in exactly one newline", ends_with($a.cancel_frame("s"), "}\n"))
 check("cancel is a notification (no id)", json_parse(trim($a.cancel_frame("s"))).id == nil)

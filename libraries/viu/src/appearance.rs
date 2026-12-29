@@ -78,6 +78,22 @@ mod clear_tests {
         }
     }
 
+    /// The names come from the palette itself, not from compiling a design. A
+    /// resolved design has more names; those the palette knows are its list.
+    #[test]
+    fn the_palette_lists_every_role_a_resolved_design_shares_with_it() {
+        let ctx = egui::Context::default();
+        install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+        let palette = toolkit::chrome::Chrome::of(&ctx).palette;
+        let shared = resolve(&serde_json::json!({}))
+            .unwrap()
+            .colours
+            .into_keys()
+            .filter_map(|role| palette.get(&role).map(|colour| (role, colour)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(palette_colours(&palette), shared);
+    }
+
     #[test]
     fn clear_matches_installed_page_surface_in_both_modes() {
         let ctx = egui::Context::default();
@@ -406,6 +422,16 @@ pub(crate) fn theme_installed(ctx: &egui::Context, theme: &toolkit::Theme) -> bo
     })
 }
 
+/// Every colour role of the installed palette, by name.
+fn palette_colours(
+    palette: &toolkit::chrome::Palette,
+) -> std::collections::BTreeMap<String, Color32> {
+    toolkit::chrome::Palette::ROLES
+        .iter()
+        .filter_map(|role| Some(((*role).to_owned(), palette.get(role)?)))
+        .collect()
+}
+
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
     crate::design_validation::observe(ctx, theme);
     toolkit::install(ctx, theme);
@@ -418,12 +444,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-session-theme"), theme.clone()));
     let chrome = toolkit::chrome::Chrome::of(ctx);
-    let mut colours = std::collections::BTreeMap::new();
-    for role in resolve(&serde_json::json!({}))?.colours.keys() {
-        if let Some(colour) = chrome.palette.get(role) {
-            colours.insert(role.clone(), colour);
-        }
-    }
+    let mut colours = palette_colours(&chrome.palette);
     accent_button_colours(&mut colours, theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     colours.insert("sidebar".into(), sidebar_colour(theme));
@@ -502,11 +523,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     toolkit::install(ctx, &theme);
     let palette = editor::Palette::from_theme(&theme);
     let chrome = toolkit::chrome::Chrome::of(ctx);
-    let mut colours = resolve(&serde_json::json!({}))?
-        .colours
-        .keys()
-        .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut colours = palette_colours(&chrome.palette);
     accent_button_colours(&mut colours, &theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     colours.insert("sidebar".into(), sidebar_colour(&theme));
