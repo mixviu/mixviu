@@ -17,8 +17,8 @@ mod shapes;
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
             CASE WHEN NOT json_valid(data) THEN '{}'
-                 WHEN ?2 THEN json_remove(data,?4,?5)
-                 ELSE json_remove(data,?4,?5,'$.media') END
+                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7)
+                 ELSE json_remove(data,?4,?5,?6,?7,'$.media') END
      FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
      ORDER BY id";
 
@@ -34,6 +34,8 @@ fn contact_rows_query<'stmt>(
         ids,
         format!("$.{}", davproto::vcard::RAW_VCARD_KEY),
         format!("$.{}", davproto::vcard::RETIRED_VCARD_KEY),
+        format!("$.{}", davproto::vcard::LEGACY_VCARD_KEY),
+        format!("$.{}", db::contact::PENDING_MEMBERS),
     ])
 }
 
@@ -986,6 +988,9 @@ fn set(
                 };
                 match result {
                     Ok(_) => {
+                        if !books && op == "create" {
+                            db::contact::resolve_arriving_member(c, a, v["uid"].as_str().unwrap())?;
+                        }
                         let change_id = record(
                             c,
                             a,

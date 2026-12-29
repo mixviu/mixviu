@@ -11,6 +11,62 @@ use serde::Serialize;
 use uuid::Uuid;
 
 pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
+
+fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Value) -> Result<()> {
+    let Some(members) = data["members"].as_object_mut() else { return Ok(()) };
+    let mut pending = serde_json::Map::new();
+    let mut query = c.prepare_cached("SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (?2,?3) ORDER BY uid=?2 DESC LIMIT 1")?;
+    for (uri, value) in std::mem::take(members) {
+        let Some(local) = davproto::vcard::local_member_uid(&uri) else {
+            members.insert(uri, value);
+            continue;
+        };
+        let mut rows = query.query(params![account, local, uri])?;
+        if let Some(found) = rows.next()? {
+            members.insert(found.get(0)?, value);
+        } else {
+            pending.insert(uri.clone(), local.into());
+            members.insert(uri, value);
+        }
+    }
+    if !pending.is_empty() { data[PENDING_MEMBERS] = pending.into(); }
+    Ok(())
+}
+
+/// Resolve references saved before their contacts. Keep the wire `MEMBER`
+/// intact and persist the resolved key so it survives subsequent deletions.
+pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -> Result<()> {
+    let path = format!("$.{PENDING_MEMBERS}");
+    let mut query = c.prepare_cached(
+        "SELECT id, data FROM contacts WHERE account_id=?1 AND json_valid(data)
+         AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3 OR key=?3)",
+    )?;
+    let mut rows = query.query(params![account, path, uid])?;
+    let mut updates = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let raw: String = row.get(1)?;
+        let mut data: serde_json::Value = serde_json::from_str(&raw)?;
+        let mut pending = data.as_object_mut().unwrap().remove(PENDING_MEMBERS).unwrap();
+        let pending = pending.as_object_mut().unwrap();
+        if let Some(members) = data["members"].as_object_mut() {
+            pending.retain(|uri, local| {
+                if uri == uid || *local == uid {
+                    if let Some(value) = members.remove(uri) { members.insert(uid.into(), value); }
+                    false
+                } else { true }
+            });
+        }
+        if !pending.is_empty() { data[PENDING_MEMBERS] = serde_json::json!(pending); }
+        updates.push((id, data.to_string()));
+    }
+    for (id, data) in updates {
+        c.execute("UPDATE contacts SET data=?2 WHERE id=?1", params![id, data])?;
+        crate::db::changelog::record_tx(c, account, "ContactCard", id.parse()?, "updated")?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Serialize)]
 pub struct AddressBook {
@@ -463,7 +519,7 @@ pub async fn conditional_upsert_contact_by_uid(
     let ab = addressbook_id.to_string();
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
-    let data = data.clone();
+    let mut data = data.clone();
     let full_name = full_name.map(|s| s.to_string());
     let email = email.map(|s| s.to_string());
     let company = company.map(|s| s.to_string());
@@ -500,6 +556,7 @@ pub async fn conditional_upsert_contact_by_uid(
         }
 
         let tx = conn.unchecked_transaction()?;
+        resolve_dav_members(&tx, account_id, &mut data)?;
         let outcome = match existing {
             Some((id_str, _)) => {
                 let id = id_str.parse::<Uuid>()?;
@@ -550,6 +607,7 @@ pub async fn conditional_upsert_contact_by_uid(
                     ],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "created")?;
+                resolve_arriving_member(&tx, account_id, &uid)?;
                 UpsertOutcome::Created(id)
             }
         };
@@ -590,6 +648,10 @@ fn merge_dav_contact(
         name.remove("components");
     }
     stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
+    for key in ["kind", "members", PENDING_MEMBERS] {
+        if let Some(value) = incoming.get(key) { stored[key] = value.clone(); }
+        else { stored.as_object_mut().unwrap().remove(key); }
+    }
     for (property, field, (previous, value)) in [
         ("emails", "address", email),
         ("organizations", "name", company),
@@ -812,11 +874,14 @@ pub async fn create_contact(
             params![account_id, uid], |r| r.get(0),
         )?;
         if duplicate { return Ok(None); }
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO contacts (id, account_id, addressbook_id, uid, data, full_name, email, company) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id_str, account_id, ab_id_str, uid, data_json, full_name, email, company],
         )?;
+        resolve_arriving_member(&tx, account_id, &uid)?;
+        tx.commit()?;
         Ok(Some(id))
     }).await?
 }

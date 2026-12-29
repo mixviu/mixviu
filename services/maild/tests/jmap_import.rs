@@ -13,6 +13,8 @@ const MIME_LIMITS_CAPABILITY: &str = "https://mixviu.ai/jmap/mime-limits";
 
 #[path = "support/contact_card_contract.rs"]
 mod contact_card_contract;
+#[path = "support/carddav_contacts.rs"]
+mod carddav_contacts;
 
 struct Fixture {
     _dir: tempfile::TempDir,

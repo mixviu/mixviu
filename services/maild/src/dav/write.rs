@@ -146,10 +146,7 @@ async fn put_contact(
     if body.len() > MAX_CARD_BYTES {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let Ok(body_str) = std::str::from_utf8(body) else {
-        return unprocessable();
-    };
-    let parsed = match davproto::vcard::parse_vcf(body_str) {
+    let parsed = match davproto::vcard::parse_vcf_bytes(body) {
         Ok(p) => p,
         Err(e) => {
             tracing::debug!(target: "maild::dav", error = %e, "PUT: invalid vCard");
