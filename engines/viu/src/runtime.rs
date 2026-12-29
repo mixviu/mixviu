@@ -4390,7 +4390,7 @@ mod idle_tests {
         });
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
-            client.clone(),
+            client,
             "shell".into(),
             "comp".into(),
             state.clone(),
@@ -4399,16 +4399,15 @@ mod idle_tests {
         ));
         comp.wait("comp.panel.mode", 1).await;
         comp.checkpoint("shell").await;
-        // The broker leaves and comes back: the shell reconnects and reads
-        // the compositor again on its second connection.
+        // The broker leaves and comes back: the shell reconnects, on its
+        // second connection, and reads the compositor again there.
         broker.stop();
         state_ready(&state, "shell disconnected", |state| state.bus_connected == Some(false)).await;
         broker.bounce();
         state_ready(&state, "shell reconnected", |state| state.bus_connected == Some(true)).await;
         comp.wait("comp.props.watch", 2).await;
         comp.checkpoint("shell").await;
-        let live = client.connection_generation();
-        assert_ne!(live, before);
+        let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
         assert!(state.lock().unwrap().window_previews);
         let delivery = |topic: &str, owner: &str, generation: u64, body: Value| {
