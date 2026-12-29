@@ -344,7 +344,7 @@ pub(crate) fn forget_pin(mds: &SqliteCasMds, set: &SetId, hash: &str) -> Result<
 }
 
 /// The files of one line, in the order they were sent.
-pub(super) fn of_line(db: &Connection, chat_id: &str, seq: i64) -> Result<Vec<ChatFile>> {
+pub(crate) fn of_line(db: &Connection, chat_id: &str, seq: i64) -> Result<Vec<ChatFile>> {
     if !has_tables(db)? {
         return Ok(Vec::new());
     }

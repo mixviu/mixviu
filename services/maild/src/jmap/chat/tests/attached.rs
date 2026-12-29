@@ -579,3 +579,156 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
     assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     assert_eq!(reached.len(), 7, "{reached:?}");
 }
+
+#[tokio::test]
+async fn small_groups_files_survive_removal() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let c = create_account(&f.db, CAROL);
+    let file = s.upload(f.alice, "brief.txt", b"one").await;
+    let hash = &file["blob"].as_str().unwrap()[3..];
+    let id = f
+        .send(
+            f.alice,
+            json!({"to":[BOB,CAROL],"lineId":Uuid::new_v4(),"text":"","files":[file]}),
+        )
+        .await["chatId"]
+        .clone();
+    let row = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[id]}))
+        .await
+        .unwrap();
+    let bob = row["list"][0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == BOB)
+        .unwrap();
+    f.send(
+        f.alice,
+        json!({"id":id,"lineId":Uuid::new_v4(),"remove":[bob["id"]],"text":""}),
+    )
+    .await;
+    for account in [f.alice, f.bob, c] {
+        s.assert_pins(account, &[&file]);
+        assert!(
+            s.files
+                .download(account_id_to_setid(account), hash)
+                .await
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_groups_handoff_and_removal() {
+    for point in ["prepared", "rejoin", "pin", "filing"] {
+        let s = Shared::new().await;
+        let f = &s.f;
+        let carol = create_account(&f.db, CAROL);
+        let id = f
+            .send(
+                f.alice,
+                json!({"to":[BOB,CAROL],"lineId":Uuid::new_v4(),"text":"start"}),
+            )
+            .await["chatId"]
+            .clone();
+        let row = f
+            .chat_call(f.alice, "Chat/get", json!({"ids":[id]}))
+            .await
+            .unwrap();
+        let bob = row["list"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["email"] == BOB)
+            .unwrap();
+        let file = s.upload(f.alice, "brief.txt", b"one").await;
+        let hash = &file["blob"].as_str().unwrap()[3..];
+        let args = json!({"id":id,"lineId":Uuid::new_v4(),"text":"secret","files":[file]});
+        let remove = json!({"id":id,"lineId":Uuid::new_v4(),"remove":[bob["id"]],"text":""});
+        let gate = s.stand.gate.lock().await;
+        let pause = if point == "pin" {
+            s.stand.state.lock().unwrap().block_pin = Some(s.owner(f.bob));
+            None
+        } else {
+            let where_at = if point == "filing" {
+                "filing"
+            } else {
+                "prepared"
+            };
+            Some(f.store.groups.pause_at(where_at, f.bob))
+        };
+        let race = async {
+            if let Some((wait, go)) = pause {
+                wait.await.unwrap();
+                assert_eq!(s.stand.pins(&s.owner(f.bob)), [hash]);
+                if point == "filing" {
+                    let removal = f.send(carol, remove);
+                    tokio::pin!(removal);
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(200), &mut removal)
+                            .await
+                            .is_err()
+                    );
+                    go.send(()).unwrap();
+                    removal.await;
+                } else {
+                    f.send(carol, remove).await;
+                    if point == "rejoin" {
+                        f.send(
+                            carol,
+                            json!({"id":id,"lineId":Uuid::new_v4(),"add":[BOB],"text":""}),
+                        )
+                        .await;
+                    }
+                    go.send(()).unwrap();
+                }
+            } else {
+                while s.stand.state.lock().unwrap().block_pin.is_some() {
+                    tokio::task::yield_now().await;
+                }
+                f.send(carol, remove).await;
+                drop(gate);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(f.send(f.alice, args.clone()), race);
+        })
+        .await
+        .unwrap();
+        let line = f.send(f.alice, args).await;
+        let filed = point == "filing";
+        if filed {
+            assert_eq!(line["copies"]["delivered"], 2);
+        } else {
+            assert_eq!(
+                line["copies"]["missing"],
+                json!([{"email":BOB,"state":"dropped"}])
+            );
+        }
+        let page = f
+            .chat_call(f.bob, "Chat/lines", json!({"chatId":id}))
+            .await
+            .unwrap();
+        assert_eq!(
+            page["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["text"] == "secret"),
+            filed
+        );
+        s.files.tidy().await;
+        assert_eq!(
+            s.files
+                .download(account_id_to_setid(f.bob), hash)
+                .await
+                .is_some(),
+            filed
+        );
+        if !filed {
+            s.assert_pins(f.bob, &[]);
+        }
+    }
+}

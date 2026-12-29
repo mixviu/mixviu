@@ -172,7 +172,7 @@ pub(super) fn chat_row(
            AND (l.state='failed' OR i.received_at<?2) AND {VISIBLE}
          ORDER BY l.seq DESC LIMIT 1"
     )).map_err(sql)?.query_row(
-        params![id,datetime::Utc::now().timestamp_millis()-WAITING_MS],
+        params![id,datetime::Utc::now().timestamp_millis()-if kind=="group"{600_000}else{WAITING_MS}],
         |r| Ok(json!({"lineId":r.get::<_, String>(0)?, "seq":r.get::<_, i64>(1)?, "state":r.get::<_, LineState>(2)?})),
     ).optional().map_err(sql)?;
     let mut row = json!({
@@ -184,6 +184,15 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
+    if kind == "group" {
+        row["parentId"] = json!(
+            db.prepare_cached("SELECT parent_id FROM mail_chat_links WHERE chat_id=?1")
+                .map_err(sql)?
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(sql)?
+        );
+    }
     if count && let Some((total, _)) = counts {
         row["lines"] = json!(total);
     }
@@ -248,7 +257,7 @@ impl SqliteMailStore {
                 }
             }
             let peer_keys = db
-                .prepare_cached("SELECT DISTINCT peer_key FROM mail_chats ORDER BY peer_key")
+                .prepare_cached("SELECT DISTINCT CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END AS k FROM mail_chats ORDER BY k")
                 .map_err(sql)?
                 .query_map([], |r| r.get(0))
                 .map_err(sql)?
@@ -291,6 +300,7 @@ impl SqliteMailStore {
         id: &str,
         window: LineWindow,
         limit: usize,
+        decorate: impl Fn(&rusqlite::Connection, i64, &mut Value) -> mds::Result<()>,
     ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
             let Some(last) = last_seq(db, id)? else {
@@ -342,6 +352,7 @@ impl SqliteMailStore {
                 if !files.is_empty() {
                     line["files"] = files::entries(&files);
                 }
+                decorate(db, seq, &mut line)?;
                 bytes += serde_json::to_vec(&line)
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()
@@ -390,6 +401,7 @@ impl SqliteMailStore {
         id: &str,
         patch: &ChatPatch,
         receipt: Option<bool>,
+        group: Option<&[String]>,
     ) -> Result<std::result::Result<Option<&'static str>, PatchError>> {
         let result = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             let Some(last) = (if has_schema(tx.tx())? { last_seq(tx.tx(),id)? } else { None })
@@ -408,7 +420,33 @@ impl SqliteMailStore {
                             r.get::<_, Option<i64>>(2)?,r.get::<_, bool>(3)?)),
                 ).optional().map_err(sql)?;
                 let Some((item,state,at,visible)) = row else { return Ok(Err(PatchError::CannotDiscard)) };
-                match receipt {
+                if let Some(received)=group {
+                    let Some((seq,changed,ready,copies))=tx.tx().query_row(
+                        "SELECT seq,event IS NOT NULL AND revision IS NOT NULL,revision IS NOT NULL OR reason IS NOT NULL,copies
+                        FROM mail_chat_line_info WHERE chat_id=?1 AND sent_id=?2 AND request IS NOT NULL",
+                        params![id,line_id.to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<i64>>(3)?)))
+                        .optional().map_err(sql)? else { return Ok(Err(PatchError::CannotDiscard)) };
+                    if !ready{return Ok(Err(PatchError::CannotDiscard))}
+                    for key in received {
+                        tx.tx().execute("DELETE FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3",
+                            params![id,seq,key]).map_err(sql)?;
+                    }
+                    let missing=tx.tx().query_row("SELECT count(*) FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",
+                        params![id,seq],|r|r.get::<_,i64>(0)).map_err(sql)?;
+                    let delivered=copies.unwrap_or(0)>missing;
+                    tx.tx().execute("UPDATE mail_chat_copies SET state='dropped' WHERE chat_id=?1 AND seq=?2 AND state='waiting'",
+                        params![id,seq]).map_err(sql)?;
+                    tx.tx().execute("UPDATE mail_chat_lines SET state=?3 WHERE chat_id=?1 AND seq=?2",
+                        params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
+                    if delivered || changed {Some("delivered")}else{
+                        if let Some(item)=item {
+                            let item=item_id(&item)?;
+                            for (mailbox,_,_) in tx.item_memberships(&item)?{tx.remove_membership(&item,&mailbox)?;}
+                            reap_mail_search_if_item_gone(tx.tx(),&item)?;
+                        }
+                        Some("discarded")
+                    }
+                }else{match receipt {
                     Some(true) => {
                         tx.tx().execute(
                             "UPDATE mail_chat_lines SET state='delivered' WHERE chat_id=?1 AND mine=1 AND line_id=?2",
@@ -426,7 +464,7 @@ impl SqliteMailStore {
                         Some("discarded")
                     }
                     _ => return Ok(Err(PatchError::CannotDiscard)),
-                }
+                }}
             } else { None };
             if let Some(upper) = patch.read_to {
                 for item in marked_items(tx.tx(), id, upper, true)? {

@@ -13,6 +13,24 @@ pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
+const GROUP_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail_chat_links (
+    chat_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_chat_line_info (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, sender TEXT NOT NULL,
+    sent_id TEXT NOT NULL, revision INTEGER, event TEXT, request TEXT,
+    reason TEXT, copies INTEGER, PRIMARY KEY(chat_id,seq)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_group_request
+    ON mail_chat_line_info(sent_id) WHERE request IS NOT NULL;
+CREATE TABLE IF NOT EXISTS mail_chat_copies (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
+    state TEXT NOT NULL, PRIMARY KEY(chat_id,member_key,seq)
+);
+CREATE INDEX IF NOT EXISTS mail_group_waiting
+    ON mail_chat_copies(chat_id,member_key,seq) WHERE state='waiting';";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
     chat_id TEXT PRIMARY KEY,
@@ -51,7 +69,8 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
 );";
 
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
-    db.execute_batch(SCHEMA).map_err(sql)
+    db.execute_batch(SCHEMA).map_err(sql)?;
+    db.execute_batch(GROUP_SCHEMA).map_err(sql)
 }
 
 #[cfg(test)]
@@ -288,6 +307,11 @@ pub(crate) enum Refusal {
     OverQuota,
     Rate,
     AmbiguousLine,
+    Left,
+    Full,
+    DifferentRequest,
+    InvalidGroup,
+    DeletedChange,
 }
 
 impl std::fmt::Display for Refusal {
@@ -305,6 +329,13 @@ impl std::fmt::Display for Refusal {
             Self::TooLarge => "Chat line is too large. Write an email instead.",
             Self::OverQuota => "Account mail quota exceeded.",
             Self::Rate => "Chat is limited to 60 lines a minute.",
+            Self::Left => "You have left this group. Start a linked chat instead.",
+            Self::Full => "Six people at most. Start a new group or a linked chat with parentId.",
+            Self::DifferentRequest => "This lineId was used for a different request.",
+            Self::DeletedChange => "The line was deleted before the change was made.",
+            Self::InvalidGroup => {
+                "Supply a group or one change. Use parentId to add and remove together."
+            }
             Self::AmbiguousLine => "Use the chat id to retry this lineId.",
         })
     }
@@ -458,17 +489,63 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 }
 
 impl SqliteMailStore {
+    pub(crate) fn group_changed(&self, account: i32, id: &str) {
+        self.push_states(
+            account,
+            (0, String::new()),
+            (0, String::new()),
+            false,
+            ChatChanges {
+                events: vec![ChatEvent {
+                    account_id: account.to_string(),
+                    chat_id: id.into(),
+                    seq: 0,
+                    what: "chat",
+                    notify: false,
+                }],
+                only_chat: true,
+                released: false,
+            },
+        );
+    }
+
     /// Run once before serving. A store filed by a maild without
     /// `started_at` gets the column, and each chat without a date gets that
     /// of its first line. A store that fails is left for its own account to
     /// meet; everyone else's mail goes on.
-    pub(crate) fn upgrade_chats(&self) -> Result<()> {
+    pub(crate) fn upgrade_chats(&self) -> Result<Vec<(i32, String)>> {
+        let mut pending = Vec::new();
         for set in self.mds.list_sets()? {
-            if let Err(err) = self.upgrade_chats_of(&set) {
+            if let Err(err) = self.upgrade_chats_of(&set).and_then(|()| {
+                self.mds.with_set_read(&set, |db| {
+                    if !has_schema(db)? {
+                        return Ok(());
+                    }
+                    let mut stmt = db
+                        .prepare(
+                            "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
+                    FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
+                    WHERE l.mine=1 AND l.state='waiting'",
+                        )
+                        .map_err(sql)?;
+                    for row in stmt
+                        .query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?)))
+                        .map_err(sql)?
+                    {
+                        let pair = row.map_err(sql)?;
+                        if account_id_to_setid(pair.0) == set {
+                            pending.push(pair)
+                        } else {
+                            tracing::warn!("skipping group chat with a mismatched account");
+                        }
+                    }
+                    Ok(())
+                })
+            }) {
                 tracing::error!(%err, set = %set.0, "the chats of a mail store were not upgraded");
             }
         }
-        Ok(())
+        Ok(pending)
     }
 
     fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
@@ -476,7 +553,16 @@ impl SqliteMailStore {
             if !has_schema(db)? {
                 return Ok(Some(true));
             }
-            if !has_start_date(db)? {
+            if !has_start_date(db)?
+                || !db
+                    .query_row(
+                        "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies')",
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(sql)?
+            {
                 return Ok(None);
             }
             db.query_row(
@@ -491,6 +577,7 @@ impl SqliteMailStore {
             return Ok(());
         }
         self.mds.with_set_tx(set, |tx| {
+            tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
             if !has_start_date(tx.tx())? {
                 tx.tx()
                     .execute(
@@ -521,7 +608,7 @@ impl SqliteMailStore {
             })
     }
 
-    fn read_chat<T: Default>(
+    pub(crate) fn read_chat<T: Default>(
         &self,
         account: AccountId,
         read: impl FnOnce(&rusqlite::Connection) -> mds::Result<T>,
@@ -695,6 +782,32 @@ impl SqliteMailStore {
         files: &[ChatFile],
         mine: bool,
     ) -> Result<Option<Line>> {
+        self.file_line(
+            account,
+            quota,
+            chat,
+            line_id,
+            message,
+            files,
+            mine,
+            |_, _| Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn file_line(
+        &self,
+        account: AccountId,
+        quota: u64,
+        chat: &Chat,
+        line_id: &str,
+        message: &EmailImport,
+        files: &[ChatFile],
+        mine: bool,
+        annotate: impl FnOnce(&rusqlite::Connection, i64) -> mds::Result<()>,
+    ) -> Result<Option<Line>> {
+        let group = chat.peer_key.is_empty();
+        let kind = if group { "group" } else { "pair" };
         let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
@@ -702,8 +815,8 @@ impl SqliteMailStore {
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(
-                "SELECT peer_key=?2 AND kind='pair' AND topic=?3 FROM mail_chats WHERE chat_id=?1",
-                params![chat.id, chat.peer_key, chat.topic],
+                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, chat.peer_key, chat.topic,kind],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
             if owner == Some(false) {
@@ -716,7 +829,7 @@ impl SqliteMailStore {
             ).map_err(sql)? {
                 return Ok(Ok(None));
             }
-            if mine && blocked(tx.tx(), &chat.id)? {
+            if mine && !group && blocked(tx.tx(), &chat.id)? {
                 return Ok(Err(Refusal::Blocked));
             }
             let size = self.mds.blob_size(&message.blob)?;
@@ -728,8 +841,8 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at) VALUES (?1,?2,?3,?4)",
-                    params![chat.id, chat.peer_key, chat.topic, message.received_at],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind) VALUES (?1,?2,?3,?4,?5)",
+                    params![chat.id, chat.peer_key, chat.topic, message.received_at,kind],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
@@ -746,6 +859,7 @@ impl SqliteMailStore {
                 params![chat.id, seq, line_id, id, mine, state.as_str()],
             ).map_err(sql)?;
             files::add_line_files(tx.tx(), &chat.id, seq, files)?;
+            annotate(tx.tx(),seq)?;
             Ok(Ok(Some(Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state })))
         })?;
         Ok(result?)

@@ -12,7 +12,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-fn error(kind: &str, description: &str) -> anyhow::Error {
+pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
     JmapMethodError {
         error_type: kind.into(),
         description: Some(description.into()),
@@ -34,7 +34,7 @@ pub(in crate::jmap) async fn call(
 ) -> Result<Value> {
     match method {
         "Chat/get" => get(db, store, domains, account, args).await,
-        "Chat/lines" => lines(store, account, args).await,
+        "Chat/lines" => lines(db, store, account, args).await,
         "Chat/set" => set(db, store, domains, account, args).await,
         "Chat/lookup" => lookup(db, store, domains, account, args).await,
         _ => Err(error("unknownMethod", "Unknown Chat method.")),
@@ -58,7 +58,7 @@ async fn get(
     }
     let store = store.clone();
     let db = db.conn.clone();
-    let (view, viewer, peers) = tokio::task::spawn_blocking(move || {
+    let (view, viewer, peers, lists) = tokio::task::spawn_blocking(move || {
         let view = store.chat_rows(account, ids)?;
         let keys = serde_json::to_string(&view.peer_keys)?;
         let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -72,7 +72,13 @@ async fn get(
             .query_map([keys], member_row)?
             .map(|row| row.map(|peer| (peer.key.clone(), peer)))
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        Ok::<_, anyhow::Error>((view, viewer, peers))
+        let mut lists = HashMap::new();
+        for key in &view.peer_keys {
+            if let Some(id) = key.strip_prefix(':') {
+                lists.insert(id.to_string(), groups::summary(&conn, account, id)?);
+            }
+        }
+        Ok::<_, anyhow::Error>((view, viewer, peers, lists))
     })
     .await??;
 
@@ -94,6 +100,10 @@ async fn get(
     let mut available = HashMap::new();
     for key in &view.peer_keys {
         key.hash(&mut digest);
+        if let Some(id) = key.strip_prefix(':') {
+            lists[id].hash(&mut digest);
+            continue;
+        }
         let peer = peers.get(key);
         let can_chat = if let Some(peer) = peer {
             let peer_domain = domain(&peer.address).to_ascii_lowercase();
@@ -115,6 +125,14 @@ async fn get(
 
     let mut list = Vec::new();
     for mut row in view.rows {
+        if row.row["kind"] == "group" {
+            let id = row.row["id"].as_str().unwrap().to_owned();
+            for field in ["members", "peer", "left"] {
+                row.row[field] = lists[&id][field].clone();
+            }
+            list.push(row.row);
+            continue;
+        }
         let peer = peers.get(&row.peer_key);
         row.row["peer"] = json!({
             "email":peer.map(|peer| &peer.address).or(row.previous_address.as_ref()),
@@ -128,7 +146,7 @@ async fn get(
     )
 }
 
-async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Result<Value> {
+async fn lines(db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Result<Value> {
     let id = args["chatId"]
         .as_str()
         .ok_or_else(|| arguments("Supply chatId."))?
@@ -158,8 +176,21 @@ async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Resul
             as usize,
     };
     let store = store.clone();
+    let conn = db.conn.clone();
     let mut response = tokio::task::spawn_blocking(move || {
-        store.chat_lines(account, &id, window.unwrap_or(LineWindow::Newest), limit)
+        let addresses = groups::addresses(&conn, account, &id)?;
+        store.chat_lines(
+            account,
+            &id,
+            window.unwrap_or(LineWindow::Newest),
+            limit,
+            |db, seq, row| {
+                if let Some(map) = &addresses {
+                    groups::decorate(db, &id, seq, row, map)?
+                }
+                Ok(())
+            },
+        )
     })
     .await??
     .ok_or_else(|| error("notFound", "Chat not found."))?;
@@ -295,7 +326,12 @@ pub(super) fn apply_patch_locked(
     let mut receipt = None;
     if let Some(line_id) = patch.discard {
         let Some(chat) = store.chat(account, id)? else {
-            return Ok(Err(PatchError::NotFound));
+            let _delivery = store
+                .groups
+                .handover(account)
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            return groups::discard(db, store, account, id, patch, &line_id.to_string());
         };
         let (sender, peer) = {
             let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -312,7 +348,7 @@ pub(super) fn apply_patch_locked(
             }
         }
     }
-    store.patch_chat(account, id, patch, receipt)
+    store.patch_chat(account, id, patch, receipt, None)
 }
 
 async fn lookup(
@@ -322,6 +358,9 @@ async fn lookup(
     account: i32,
     args: Value,
 ) -> Result<Value> {
+    if args["to"].is_array() {
+        return groups::lookup(db, store, domains, account, args).await;
+    }
     let address = args["to"]
         .as_str()
         .ok_or_else(|| arguments("Supply the recipient in to."))?
@@ -444,6 +483,32 @@ pub(in crate::jmap) async fn mixed_query(
                     .map_err(|_| mds::Error::Other("account DB lock poisoned".into()))?;
                 let mut peers = std::collections::HashMap::new();
                 for key in keys {
+                    if let Some(id) = key.strip_prefix(':') {
+                        let group = groups::summary(&conn, account, id)
+                            .map_err(|e| mds::Error::Other(e.to_string()))?;
+                        let names = group["members"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|p| {
+                                p["name"]
+                                    .as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .or(p["email"].as_str())
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        peers.insert(
+                            key.clone(),
+                            PeerSummary {
+                                email: names,
+                                name: None,
+                                group: Some(group),
+                            },
+                        );
+                        continue;
+                    }
                     if let Some(peer) = member(&conn, "chat_key", key)
                         .map_err(|err| mds::Error::Other(err.to_string()))?
                     {
@@ -452,6 +517,7 @@ pub(in crate::jmap) async fn mixed_query(
                             PeerSummary {
                                 email: peer.address,
                                 name: peer.name,
+                                group: None,
                             },
                         );
                     }

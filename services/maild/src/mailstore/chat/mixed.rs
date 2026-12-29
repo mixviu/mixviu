@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) struct PeerSummary {
     pub email: String,
     pub name: Option<String>,
+    pub group: Option<Value>,
 }
 
 /// Most peer lookups for one page. A lookup is only repeated when a chat with a
@@ -139,13 +140,13 @@ impl SqliteMailStore {
             let mut candidates = Vec::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
             if marked {
-                let matches = if query.mode == MixedMode::Mail {
+                let mut matches = if query.mode == MixedMode::Mail {
                     None
                 } else {
                     term.as_deref().map(|term| chat_hits(&db,term)).transpose()?
                 };
                 let mut stmt = db.prepare_cached(
-                    "SELECT chat_id,peer_key,topic,newest_seq FROM mail_chats
+                    "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,topic,newest_seq FROM mail_chats
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
                 ).map_err(sql)?;
                 let headers = stmt.query_map([], |r| Ok((
@@ -159,6 +160,15 @@ impl SqliteMailStore {
                     // A folder-wide action compares the state across views.
                     peer_key.hash(&mut peer_state);
                     peer.map(|p| &p.email).hash(&mut peer_state);
+                    if let Some(group)=peer.and_then(|p|p.group.as_ref()){
+                        group.hash(&mut peer_state);
+                        if let (Some(text),Some(hits))=(&query.text,&mut matches) {
+                            let term=text.trim().to_lowercase();
+                            if !term.is_empty() && group["members"].as_array().is_some_and(|members|members.iter().any(|p|
+                                ["name","email"].iter().any(|k|p[k].as_str().is_some_and(|s|s.to_lowercase().contains(&term)))
+                            )) {hits.insert(chat_id.clone(),newest);}
+                        }
+                    }
                     if query.mode == MixedMode::Mail { continue; }
                     let match_seq = matches.as_ref().and_then(|hits| hits.get(&chat_id)).copied();
                     if matches.is_some() && match_seq.is_none() { continue; }
@@ -226,6 +236,9 @@ impl SqliteMailStore {
                             "email":peer.map(|p| &p.email).or(c.previous_address.as_ref()),
                             "name":peer.and_then(|p| p.name.as_ref())
                         });
+                        if let Some(group)=peer.and_then(|p|p.group.as_ref()){
+                            for field in ["peer","members","left"]{row.row[field]=group[field].clone();}
+                        }
                         chats.insert(id.clone(),row.row);
                     }
                 }

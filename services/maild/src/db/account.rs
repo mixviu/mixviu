@@ -33,6 +33,22 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
          END;
          -- What a removed account kept elsewhere is given back only on this
          -- record. A key that is just not there may mean a wrong database.
+         CREATE TABLE IF NOT EXISTS chat_groups (
+             chat_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS chat_group_members (
+             chat_id TEXT NOT NULL REFERENCES chat_groups(chat_id),
+             member_key TEXT NOT NULL, address TEXT NOT NULL,
+             joined INTEGER NOT NULL, left_at INTEGER,
+             PRIMARY KEY(chat_id,member_key)
+         );
+         CREATE TABLE IF NOT EXISTS chat_group_changes (
+             chat_id TEXT NOT NULL, revision INTEGER NOT NULL,
+             actor TEXT NOT NULL, line_id TEXT NOT NULL,
+             -- A rejoin overwrites joined. Recovery needs the original audience.
+             recipients TEXT NOT NULL DEFAULT '[]',
+             PRIMARY KEY(chat_id,revision), UNIQUE(chat_id,actor,line_id)
+         );
          CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
          CREATE TRIGGER IF NOT EXISTS accounts_removed_chat_key AFTER DELETE ON accounts
          WHEN OLD.chat_key IS NOT NULL BEGIN

@@ -25,6 +25,9 @@ use crate::{
     props::domains,
 };
 
+mod groups;
+pub(super) use groups::LIMIT as GROUP_MEMBERS;
+pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query};
 
@@ -66,6 +69,7 @@ struct Start {
     files: Value,
 }
 
+#[derive(Clone, PartialEq)]
 struct Member {
     account: i32,
     address: String,
@@ -239,6 +243,9 @@ pub(super) async fn create(
 ) -> std::result::Result<Value, Refused> {
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
         return Err(invalid("Chat create accepts only the chat property.").into());
+    }
+    if let Some(answer) = groups::create(db, store, domains, account, &entry[PROPERTY]).await {
+        return answer;
     }
     let request: Request = serde_json::from_value(entry[PROPERTY].clone()).map_err(|_| {
         invalid("Supply a chat id or a recipient and optional topic, a UUID lineId, and text.")

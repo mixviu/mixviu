@@ -83,6 +83,21 @@ impl Files {
         Ok(taken)
     }
 
+    /// Only a definite absence makes a group copy undeliverable.
+    pub(crate) async fn missing(&self, files: &[ChatFile]) -> bool {
+        for file in files {
+            if self
+                .blobd
+                .call("blob.stat", json!({"blob":blob_id(&file.hash)}), CALL_WAIT)
+                .await
+                .is_ok_and(|stat| stat["present"] == false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// One side's line is filed. Tests stop here.
     pub(crate) fn filed(&self, side: &str) {
         self.point(side);

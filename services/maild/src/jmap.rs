@@ -4,7 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 pub mod calendar;
-mod chat;
+pub(crate) mod chat;
 pub mod contact;
 pub mod contact_card;
 pub mod email;
@@ -337,13 +337,14 @@ fn session_document(
     // Sending policy is live advice on the session resource. API replies
     // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
-    if may_send_chat {
-        accounts
-            .get_mut(&acct)
-            .expect("the session account was inserted above")
-            .account_capabilities
-            .insert(chat::PROPERTY.into(), serde_json::json!({"maySend":true}));
-    }
+    accounts
+        .get_mut(&acct)
+        .expect("the session account was inserted above")
+        .account_capabilities
+        .insert(
+            chat::PROPERTY.into(),
+            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
+        );
 
     Session {
         capabilities,
@@ -1572,7 +1573,7 @@ mod push_tests {
         );
         assert_eq!(
             document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":true})
+            json!({"maySend":true,"groupMembers":6})
         );
 
         chat::create(
@@ -1623,7 +1624,7 @@ mod push_tests {
         );
         assert_eq!(
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":false})
+            json!({"maySend":false,"groupMembers":6})
         );
         for using_chat in [false, true] {
             let using = if using_chat {
