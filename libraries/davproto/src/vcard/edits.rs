@@ -27,7 +27,7 @@ fn match_items(
         };
         let mut previous: HashMap<_, VecDeque<_>> = HashMap::new();
         for (i, value) in old.iter().enumerate() {
-            if !used[i]
+            if used.get(i) == Some(&false)
                 && let Some(key) = key(value)
             {
                 previous.entry(key).or_default().push_back(i);
@@ -36,8 +36,9 @@ fn match_items(
         for (value, matched) in new.iter().zip(&mut matched) {
             if matched.is_none()
                 && let Some(slot) = key(value).and_then(|key| previous.get_mut(&key)?.pop_front())
+                && let Some(used) = used.get_mut(slot)
             {
-                used[slot] = true;
+                *used = true;
                 *matched = Some(slot);
             }
         }
@@ -69,8 +70,8 @@ pub fn recover_legacy_properties(stored: &mut Value, parsed: &Value) {
     if let Some(name) = parsed.get("name") {
         if stored["name"].is_null() {
             stored["name"] = name.clone();
-        } else if let Some(target) = stored["name"].as_object_mut() {
-            for (key, value) in name.as_object().unwrap() {
+        } else if let (Some(target), Some(name)) = (stored["name"].as_object_mut(), name.as_object()) {
+            for (key, value) in name {
                 target.entry(key).or_insert_with(|| value.clone());
             }
         }
@@ -105,7 +106,7 @@ pub fn recover_legacy_properties(stored: &mut Value, parsed: &Value) {
         for ((raw_id, item), matched) in raw.iter().zip(matches) {
             if let Some(index) = matched {
                 if let (Some(existing), Some(fields)) = (
-                    target.get_mut(&keys[index]).and_then(Value::as_object_mut),
+                    keys.get(index).and_then(|key| target.get_mut(key)).and_then(Value::as_object_mut),
                     item.as_object(),
                 ) {
                     for (field, value) in fields {
@@ -287,24 +288,28 @@ pub fn merge_dav_edit(
         let mut items = original.clone();
         if complete {
             for i in old_keys.iter().flatten() {
-                items.remove(originals[*i].0);
+                if let Some((key, _)) = originals.get(*i) {
+                    items.remove(*key);
+                }
             }
         }
         let mut serial = 0;
         for (item, slot) in new_items.into_iter().zip(matched) {
-            if let Some((prior, i)) = slot.and_then(|slot| Some((old_items[slot], old_keys[slot]?)))
+            if let Some((prior, (key, _))) = slot.and_then(|slot| {
+                Some((*old_items.get(slot)?, originals.get(old_keys.get(slot).copied().flatten()?)?))
+            })
             {
-                let key = originals[i].0;
-                let mut value = original[key].clone();
+                let Some(stored) = original.get(key.as_str()) else { continue };
+                let mut value = stored.clone();
                 apply_delta(prior, item, &mut value, complete);
                 if prop == "ADR"
                     && legacy_view
-                    && replaced_numbered_street(prior, item, &original[key])
+                    && replaced_numbered_street(prior, item, stored)
                     && let Some(parts) = value["components"].as_array_mut()
                 {
                     parts.retain(|part| part["kind"] != "number");
                 }
-                items.insert(key.clone(), value);
+                items.insert((*key).clone(), value);
             } else {
                 let key = loop {
                     let key = if serial == 0 {
@@ -429,8 +434,11 @@ fn replace_unmapped(stored: &str, incoming: &str) -> String {
     for raw in source.lines() {
         if let Some(line) = ContentLine::parse(raw) {
             if let Some(queue) = by_name.get_mut(&line.name) {
-                if let Some(index) = queue.pop_front() {
-                    out.push_str(replacements[index].take().expect("unused replacement"));
+                if let Some(replacement) = queue.pop_front()
+                    .and_then(|index| replacements.get_mut(index))
+                    .and_then(Option::take)
+                {
+                    out.push_str(replacement);
                     out.push_str("\r\n");
                 }
                 continue;
@@ -490,10 +498,8 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
             }
             let value = if projected {
                 let projected = project_property(&line, view_version);
-                parse_item(
-                    &ContentLine::parse(&projected).expect("projected content line"),
-                    field,
-                )
+                let Some(projected) = ContentLine::parse(&projected) else { continue };
+                parse_item(&projected, field)
             } else {
                 parse_item(&line, field)
             };
@@ -501,7 +507,8 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
                 line_types(&line)
             } else {
                 let converted = project_property(&line, version);
-                line_types(&ContentLine::parse(&converted).expect("projected content line"))
+                let Some(converted) = ContentLine::parse(&converted) else { continue };
+                line_types(&converted)
             };
             properties
                 .entry((key, field))
@@ -520,8 +527,7 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
         let next: Vec<_> = sent.iter().map(|(_, value, _)| value).collect();
         let matched = match_items(&prior, &next, field, false);
         for ((_, _, types), index) in sent.into_iter().zip(matched) {
-            if let Some(index) = index {
-                let (slot, _, previous) = &saved[index];
+            if let Some((slot, _, previous)) = index.and_then(|i| saved.get(i)) {
                 if previous != &types {
                     changes.insert(*slot, types);
                 }
@@ -618,7 +624,7 @@ fn replace_view_lines(
         };
         let mut candidates: HashMap<_, VecDeque<_>> = HashMap::new();
         for (i, (_, line)) in prior.iter().enumerate() {
-            if !claimed[i]
+            if claimed.get(i) == Some(&false)
                 && let Some(key) = key(line)
             {
                 candidates.entry(key).or_default().push_back(i);
@@ -627,8 +633,9 @@ fn replace_view_lines(
         for (line, slot) in next.iter().zip(&mut matches) {
             if slot.is_none()
                 && let Some(i) = key(line).and_then(|key| candidates.get_mut(&key)?.pop_front())
+                && let Some(claimed) = claimed.get_mut(i)
             {
-                claimed[i] = true;
+                *claimed = true;
                 *slot = Some(i);
             }
         }
@@ -638,8 +645,7 @@ fn replace_view_lines(
     let mut append = Vec::new();
     for (line, slot) in next.into_iter().zip(matches) {
         let projected = render(&line, version);
-        if let Some(slot) = slot {
-            let (i, previous) = &prior[slot];
+        if let Some((i, previous)) = slot.and_then(|slot| prior.get(slot)) {
             if render(&line, view_version) == render(previous, view_version) {
                 continue;
             }
@@ -800,8 +806,8 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             .iter()
             .zip(match_items(&before, &on_wire, field, true))
         {
-            let Some(slot) = matched else { continue };
-            let id = old_items[slot].0;
+            let Some((id, _)) = matched.and_then(|slot| old_items.get(slot)) else { continue };
+            let id = *id;
             added.remove(id);
             if old[key][id] != new[key][id] {
                 changes.insert(
@@ -866,10 +872,8 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     let mut slots: HashMap<_, VecDeque<_>> = HashMap::new();
     for (i, (name, rendered)) in scalar.iter().enumerate() {
         let value = if name == "MEMBER" {
-            ContentLine::parse(rendered.as_deref().expect("generated property"))
-                .expect("generated member")
-                .value
-                .to_owned()
+            let Some(line) = rendered.as_deref().and_then(ContentLine::parse) else { continue };
+            line.value.to_owned()
         } else {
             String::new()
         };
@@ -892,7 +896,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         let replacement = slots
             .get_mut(&(name.to_owned(), value.to_owned()))
             .and_then(VecDeque::pop_front)
-            .and_then(|slot| scalar[slot].1.take());
+            .and_then(|slot| scalar.get_mut(slot)?.1.take());
         changes.insert(
             index.to_string(),
             replacement
@@ -900,8 +904,10 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
                     if name == "MEMBER" {
                         raw_line.to_owned()
                     } else if name_property {
-                        let edited = ContentLine::parse(&value).expect("generated name property");
-                        format!("{}:{}", line.header, edited.value)
+                        ContentLine::parse(&value).map_or_else(
+                            || raw_line.to_owned(),
+                            |edited| format!("{}:{}", line.header, edited.value),
+                        )
                     } else {
                         merge_header(&line, &value)
                     }
@@ -943,6 +949,52 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn oddly_written_cards_round_trip_without_panicking() {
+        use crate::vcard::convert_version;
+
+        let mut seed = 0xab73_54f1_90de_22c1_u64;
+        let mut choose = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((seed >> 32) as usize) % n
+        };
+        let props = ["EMAIL", "tel", "item1.X-ABLabel", "item2.url", "PHOTO", "N", "x-test"];
+        let params = ["TYPE=\"a\"b", "type=\"a:b;z,w\",home", "TyPe=\"a", "PREF=1",
+            "type=work,voice", "X-P=\"hi;there\"", "TYPE=\"a\"\"b\"", "x-p=a,b"];
+        let values = ["x@example.com", "a:b;c,d", "é,Zoë", "Family;Given;;;;Other;", "https://example.com/"];
+        for i in 0..256 {
+            let eol = ["\r\n", "\n"][choose(2)];
+            let version = ["3.0", "4.0"][i % 2];
+            let mut raw = format!("BEGIN:VCARD{eol}VERSION:{version}{eol}UID:test{eol}FN:Example{eol}");
+            raw.push_str(&format!("EMAIL;TYPE=\"a\"b:x@example.com{eol}"));
+            raw.push_str(&format!("X-ODD;TYPE=\"unclosed:retained{eol}"));
+            for _ in 0..8 {
+                let (prop, param, value) = (props[choose(props.len())], params[choose(params.len())], values[choose(values.len())]);
+                let fold = if choose(2) == 0 { format!("{eol} ") } else { String::new() };
+                raw.push_str(&format!("{prop};{param}:{fold}{value}{eol}"));
+            }
+            if choose(3) != 0 {
+                raw.push_str(&format!("END:VCARD{eol}"));
+            }
+            let old = parse_vcf(&raw).unwrap().data;
+            for version in [Version::V3, Version::V4] {
+                let view = convert_version(&raw, version);
+                assert!(parse_vcf(&view).unwrap().data["emails"].as_object().unwrap()
+                    .values().any(|item| item["address"] == "x@example.com"));
+                let edit = view.replace("FN:Example", "FN:Edited");
+                let incoming = parse_vcf(&edit).unwrap();
+                for complete in [false, true] {
+                    let mut new = old.clone();
+                    merge_dav_edit(&mut new, &view, &incoming.data, complete).unwrap();
+                    new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
+                    let patched = patch_dav_card(&raw, &old, &new, &edit, complete).unwrap();
+                    assert_eq!(parse_vcf(&patched).unwrap().full_name.as_deref(), Some("Edited"));
+                }
+                assert!(view.contains("X-ODD;TYPE=\"unclosed:retained"));
+            }
+        }
+    }
 
     #[test]
     fn large_group_and_component_edits_scale_with_input() {

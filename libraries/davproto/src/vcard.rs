@@ -419,7 +419,9 @@ pub fn inspect_vcf(vcf: &str) -> ParsedContact {
                     if data[map].is_null() {
                         data[map] = json!({});
                     }
-                    let items = data[map].as_object_mut().unwrap();
+                    let Some(items) = data[map].as_object_mut() else {
+                        continue;
+                    };
                     let key = if items.is_empty() {
                         "default".into()
                     } else {

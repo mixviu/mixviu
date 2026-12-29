@@ -155,6 +155,20 @@ pub(super) fn outside_quotes(value: &str, delimiter: char) -> impl Iterator<Item
     })
 }
 
+pub(super) fn unquote_parameter(value: &str) -> &str {
+    value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| !inner.contains('"')).unwrap_or(value)
+}
+
+// The input is already in vCard parameter syntax, so keep existing caret escapes.
+pub(super) fn wire_parameter(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.contains([':', ';', ',', '"']) || value.contains("^'") {
+        format!("\"{}\"", value.replace('"', "^'")).into()
+    } else {
+        value.into()
+    }
+}
+
 pub(super) fn parameter(value: &str) -> String {
     format!(
         "\"{}\"",
@@ -509,10 +523,10 @@ pub(super) fn parse_item(line: &ContentLine<'_>, field: &str) -> Value {
     let mut item = match line.name.as_str() {
         "ORG" => {
             let fields = split_escaped(value, ';');
-            let mut item = json!({"name":unesc(fields[0])});
-            if fields.len() > 1 {
+            let mut item = json!({"name":unesc(fields.first().copied().unwrap_or_default())});
+            if let Some(units) = fields.get(1..).filter(|units| !units.is_empty()) {
                 item["units"] = Value::Array(
-                    fields[1..]
+                    units
                         .iter()
                         .map(|part| json!({"name":unesc(part)}))
                         .collect(),
@@ -649,11 +663,11 @@ pub(super) fn parse_item(line: &ContentLine<'_>, field: &str) -> Value {
             "SORT-AS" if line.name == "ORG" => {
                 let sort = decode_parameter(value);
                 let fields = split_escaped(&sort, ',');
-                if !fields[0].is_empty() {
-                    item["sortAs"] = json!(unesc(fields[0]));
+                if let Some(first) = fields.first().filter(|field| !field.is_empty()) {
+                    item["sortAs"] = json!(unesc(first));
                 }
                 if let Some(units) = item["units"].as_array_mut() {
-                    for (unit, value) in units.iter_mut().zip(&fields[1..]) {
+                    for (unit, value) in units.iter_mut().zip(fields.iter().skip(1)) {
                         if !value.is_empty() {
                             unit["sortAs"] = json!(unesc(value));
                         }

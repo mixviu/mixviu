@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::properties::outside_quotes;
+use super::properties::{outside_quotes, unquote_parameter, wire_parameter};
 use super::{ContentLine, split_escaped, unfold};
 use std::borrow::Cow;
 
@@ -56,6 +56,8 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
     let mut n = false;
     for raw_line in unfolded.lines() {
         let Some(line) = ContentLine::parse(raw_line) else {
+            out.push_str(raw_line);
+            out.push_str("\r\n");
             continue;
         };
         match line.name.as_str() {
@@ -86,7 +88,7 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
     let mut header = match (line.name.as_str(), version) {
         ("KIND" | "MEMBER", Version::V3) => format!("X-ADDRESSBOOKSERVER-{}", line.name),
         ("X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER", Version::V4) => {
-            line.name["X-ADDRESSBOOKSERVER-".len()..].into()
+            line.name.strip_prefix("X-ADDRESSBOOKSERVER-").unwrap_or(original).into()
         }
         _ => original.to_owned(),
     };
@@ -100,22 +102,18 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
         if key.eq_ignore_ascii_case("TYPE") {
             let mut types = Vec::new();
             for part in outside_quotes(param, ',') {
-                let value = part.trim_matches('"');
+                let value = unquote_parameter(part);
                 if version == Version::V4 && value.eq_ignore_ascii_case("pref") {
                     preference = true;
                 } else {
-                    types.push(if value.contains([':', ';', ',']) {
-                        part
-                    } else {
-                        value
-                    });
+                    types.push(wire_parameter(value));
                 }
             }
             if !types.is_empty() {
                 header.push_str(&format!(";TYPE={}", types.join(",")));
             }
         } else if version == Version::V3 && key.eq_ignore_ascii_case("PREF") {
-            preference = param.trim_matches('"') == "1";
+            preference = unquote_parameter(param) == "1";
         } else {
             header.push_str(&format!(";{key}={param}"));
         }
@@ -126,7 +124,7 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
             Version::V4 => header.push_str(";PREF=1"),
         }
     }
-    match (line.name.as_str(), version) {
+    let projected = match (line.name.as_str(), version) {
         ("ADR", Version::V3) => {
             let parts = split_escaped(value, ';');
             let mut fields: Vec<_> = parts
@@ -155,5 +153,10 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
                 .join(";")
         ),
         _ => format!("{header}:{value}"),
+    };
+    if ContentLine::parse(&projected).is_some_and(|candidate| candidate.header == header) {
+        projected
+    } else {
+        format!("{}:{}", line.header, line.value)
     }
 }
