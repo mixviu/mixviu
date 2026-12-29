@@ -13,6 +13,11 @@ use datetime::{DateTime, Utc};
 use icalendar::{Calendar, Component, Event, EventLike};
 
 mod document;
+mod model;
+mod time;
+
+pub use model::{create_item, item_model, patch_item};
+pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
 /// in the stored JSCalendar `data`. GET/REPORT return it unchanged for a
@@ -122,7 +127,7 @@ pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
     let title = master.value("SUMMARY").map(unescape_text);
     let start = master.value("DTSTART").and_then(legacy_instant);
     let end = master.value("DTEND").and_then(legacy_instant);
-    let mut data = serde_json::json!({ "@type": "Event", RAW_ICAL_KEY: ics });
+    let mut data = serde_json::json!({ RAW_ICAL_KEY: ics });
     if let Some(u) = &uid {
         data["uid"] = serde_json::json!(u);
     }
@@ -186,6 +191,20 @@ pub fn patch_ics(
         edits.push(("DURATION", Vec::new()));
     }
     Ok(doc.patch(master, &edits))
+}
+
+pub fn legacy_text_patch(data: &serde_json::Value) -> serde_json::Value {
+    let mut patch = serde_json::json!({});
+    for (legacy, field) in [("title", "title"), ("description", "text"), ("locations", "place")] {
+        if let Some(value) = data.get(legacy) {
+            patch[field] = if legacy == "locations" {
+                serde_json::json!(first_location(data))
+            } else {
+                value.clone()
+            };
+        }
+    }
+    patch
 }
 
 /// Escape iCalendar TEXT values (RFC 5545 §3.3.11): backslash, semicolon,

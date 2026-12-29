@@ -144,3 +144,31 @@ async fn calendar_jmap_title_edit_preserves_dav_document() {
         .await.unwrap().unwrap();
     assert_eq!(event.document().unwrap(), raw.replace("SUMMARY:Old", "SUMMARY:New"));
 }
+
+#[tokio::test]
+async fn calendar_jmap_item_model_round_trips() {
+    let (_dir, db, calendar) = setup().await;
+    let start = json!({"local":"2026-12-30T09:00:00","zone":"Australia/Brisbane"});
+    let create = json!({
+        "calendarId": calendar,
+        "item": {
+            "kind": "event", "uid":"model", "sequence":2, "title":"Title",
+            "text":"Notes", "place":"Room", "status":"CONFIRMED", "start":start,
+            "duration":"PT1H", "rule":"FREQ=WEEKLY;COUNT=3",
+            "excluded":[{"local":"2027-01-06T09:00:00","zone":"Australia/Brisbane"}],
+            "added":[{"local":"2027-01-07T09:00:00","zone":"Australia/Brisbane"}],
+            "changes":{"2027-01-13T09:00:00":{"cancelled":true}},
+            "organiser":{"address":"mailto:organiser@example.org"},
+            "guests":[{"address":"mailto:guest@example.org","role":"REQ-PARTICIPANT","answer":"TENTATIVE"}],
+            "alarms":[{"action":"DISPLAY","trigger":"-PT10M","description":"Reminder"}]
+        }
+    });
+    let result = event_set(&db, 1, json!({"create":{"item":create}})).await.unwrap();
+    let id = &result["created"]["item"]["id"];
+    let result = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+    let item = &result["list"][0]["item"];
+    for (key, expected) in create["item"].as_object().unwrap() {
+        assert_eq!(&item[key], expected, "{key}");
+    }
+    assert!(result["list"][0]["data"].get("@type").is_none());
+}

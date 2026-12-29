@@ -14,11 +14,35 @@ pub(super) struct Property {
     span: Range<usize>,
 }
 
+impl Property {
+    pub fn parameter(&self, name: &str) -> Option<&str> {
+        let mut quoted = false;
+        let mut start = 0;
+        for (i, ch) in self.head.char_indices().chain([(self.head.len(), ';')]) {
+            if ch == '"' {
+                quoted = !quoted;
+            }
+            if ch == ';' && !quoted {
+                let text = &self.head[start..i];
+                if let Some((key, value)) = text.split_once('=')
+                    && key.eq_ignore_ascii_case(name)
+                {
+                    return Some(value.trim_matches('"'));
+                }
+                start = i + 1;
+            }
+        }
+        None
+    }
+}
+
 pub(super) struct Component {
     pub kind: String,
     pub parent: Option<usize>,
     pub properties: Vec<Property>,
+    start: usize,
     end: usize,
+    after_end: usize,
 }
 
 impl Component {
@@ -75,7 +99,9 @@ impl<'a> Document<'a> {
                         kind: value.to_ascii_uppercase(),
                         parent: stack.last().copied(),
                         properties: Vec::new(),
+                        start: span.start,
                         end: 0,
+                        after_end: 0,
                     });
                     stack.push(index);
                 }
@@ -83,6 +109,7 @@ impl<'a> Document<'a> {
                     let index = stack.pop().context("unexpected END")?;
                     ensure!(components[index].kind.eq_ignore_ascii_case(value), "unbalanced calendar component");
                     components[index].end = span.start;
+                    components[index].after_end = span.end;
                 }
                 _ => {
                     let index = *stack.last().context("property outside VCALENDAR")?;
@@ -129,6 +156,27 @@ impl<'a> Document<'a> {
                 spans.push((component.end..component.end, lines.as_slice()));
             }
         }
+        self.splice(spans)
+    }
+
+    pub fn append(&self, component: &Component, lines: &[String]) -> String {
+        self.splice(vec![(component.end..component.end, lines)])
+    }
+
+    pub fn remove(&self, component: &Component) -> String {
+        self.splice(vec![(component.start..component.after_end, &[])])
+    }
+
+    pub fn replace_children(&self, parent: &Component, kind: &str, lines: &[String]) -> String {
+        let index = self.components.iter().position(|c| std::ptr::eq(c, parent));
+        let mut children = self.components.iter().filter(|c| c.parent == index && c.kind == kind);
+        let Some(first) = children.next() else { return self.append(parent, lines) };
+        let mut spans = vec![(first.start..first.after_end, lines)];
+        spans.extend(children.map(|c| (c.start..c.after_end, &[][..])));
+        self.splice(spans)
+    }
+
+    fn splice(&self, mut spans: Vec<(Range<usize>, &[String])>) -> String {
         spans.sort_by_key(|(span, _)| span.start);
         let mut out = String::with_capacity(self.raw.len());
         let mut cursor = 0;

@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
@@ -691,13 +691,21 @@ pub async fn create_event(
     let calendar_id_str = calendar_id.to_string();
     let uid = uid.to_string();
     let now = datetime::Utc::now();
-    let raw = davproto::ical::event_to_ics(&uid, title, start_dt, end_dt, Some(now), data)?;
+    let raw = if let Some(item) = data.get("item") {
+        davproto::ical::create_item(&uid, item, now)?
+    } else {
+        davproto::ical::event_to_ics(&uid, title, start_dt, end_dt, Some(now), data)?
+    };
+    let parsed = davproto::ical::parse_ics(&raw)?;
     let mut data = data.clone();
-    data[davproto::ical::RAW_ICAL_KEY] = serde_json::json!(raw);
+    let object = data.as_object_mut().context("expected calendar object")?;
+    object.remove("item");
+    object.remove("@type");
+    object.insert(davproto::ical::RAW_ICAL_KEY.to_owned(), serde_json::json!(raw));
     let data_json = serde_json::to_string(&data)?;
-    let title = title.map(|s| s.to_string());
-    let start_str = start_dt.map(|d| d.to_rfc3339());
-    let end_str = end_dt.map(|d| d.to_rfc3339());
+    let title = parsed.title;
+    let start_str = parsed.start.map(|d| d.to_rfc3339());
+    let end_str = parsed.end.map(|d| d.to_rfc3339());
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         // The FK only checks the calendar id exists globally, not that it

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! JMAP Calendar + CalendarEvent methods (JSCalendar, RFC 8984).
+//! Calendar and CalendarEvent methods of the MixViu PIM capability.
 
 use anyhow::Result;
 use davproto::ical;
@@ -225,6 +225,7 @@ pub async fn event_get(
     };
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
+    let events = events.iter().map(event_response).collect::<Result<Vec<_>>>()?;
     let resp = GetResponse {
         account_id: acct,
         state,
@@ -232,6 +233,21 @@ pub async fn event_get(
         not_found: vec![],
     };
     Ok(serde_json::to_value(resp)?)
+}
+
+fn event_response(event: &db::calendar::CalendarEvent) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(event)?;
+    if let Some(data) = value["data"].as_object_mut() {
+        data.remove("@type");
+    }
+    let mut item = ical::item_model(&event.document()?)
+        .unwrap_or_else(|_| serde_json::json!({"kind": "event", "more": true}));
+    if item["uid"].is_null() {
+        item["uid"] = serde_json::json!(event.uid);
+    }
+    value["kind"] = item["kind"].clone();
+    value["item"] = item;
+    Ok(value)
 }
 
 /// CalendarEvent/query
@@ -299,6 +315,7 @@ pub async fn event_set(
 
             let uid = obj
                 .get("uid")
+                .or_else(|| obj.get("item").and_then(|item| item.get("uid")))
                 .and_then(|v| v.as_str())
                 .unwrap_or(&Uuid::new_v4().to_string())
                 .to_string();
@@ -340,13 +357,20 @@ pub async fn event_set(
             };
             let patch = patch.clone();
             if db::calendar::update_event(&db.conn, account_id, id, move |event| {
-                let patch_title = patch.get("title").and_then(|v| v.as_str());
                 let start = event_date(patch.get("start"));
                 let end = event_date(patch.get("end"));
-                let patched = ical::patch_ics(&event.document()?, patch_title, start, end)?;
+                let raw = event.document()?;
+                let patched = if let Some(item) = patch.get("item") {
+                    ical::patch_item(&raw, item)?
+                } else {
+                    let raw = ical::patch_ics(&raw, None, start, end)?;
+                    ical::patch_item(&raw, &ical::legacy_text_patch(&patch))?
+                };
                 let parsed = ical::parse_ics(&patched)?;
-                if let Some(title) = patch_title {
-                    event.data["title"] = serde_json::json!(title);
+                for key in ["title", "description", "locations", "showWithoutTime", "timeZone", "duration"] {
+                    if let Some(value) = patch.get(key) {
+                        event.data[key] = value.clone();
+                    }
                 }
                 event.title = parsed.title;
                 event.start_dt = parsed.start.map(|date| date.to_rfc3339());
