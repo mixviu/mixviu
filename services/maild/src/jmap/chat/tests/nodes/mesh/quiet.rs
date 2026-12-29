@@ -114,6 +114,43 @@ async fn rule_05_quiet_start_with_one_or_three_hundred_groups() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_hello_finishes_excess_group_calls_in_the_next_round() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    for _ in 0..33 {
+        let nonce = Uuid::new_v4().to_string();
+        let chat = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("alpha.example.com:{nonce}").as_bytes(),
+        )
+        .to_string();
+        b.db().execute(
+            "INSERT INTO chat_mesh SELECT ?1,home,?2,revision,tag,snapshot
+             FROM chat_mesh WHERE chat_id=?3",
+            rusqlite::params![chat, nonce, id.as_str()],
+        )?;
+    }
+    trace(&a)?;
+    fs::write(a.root.join("hello-calls-round"), "")?;
+    a.start("").await?;
+    let held = a.root.join("hello-calls-round.held");
+    until(async || Ok(held.exists())).await?;
+    assert_eq!(calls(&a, GROUP), 32);
+    fs::remove_file(held)?;
+    until(async || {
+        Ok(b.db().query_row(
+            "SELECT count(*)=33 FROM chat_mesh WHERE snapshot->>'$.ended'",
+            [],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    assert_eq!(calls(&a, GROUP), 33);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn test_14_while_away_and_rule_13_only_exact_ack_stops_notice() -> Result<()> {
     let (mut a, b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+const HELLO_PAGE_SIZE: usize = 200;
+const HELLO_PAGES_PER_ROUND: usize = 2;
+const HELLO_CLAIMS_PER_ROUND: usize = HELLO_PAGE_SIZE * HELLO_PAGES_PER_ROUND;
+const HELLO_PAUSE: Duration = Duration::from_millis(100);
+
 #[derive(Serialize, Deserialize)]
 struct Claim {
     group: Group,
@@ -107,7 +112,7 @@ impl Home {
             .filter(|(g, s)| g.node() == n && !s.ended)
             .map(|(group, s)| Claim { group, at: s.at })
             .collect::<Vec<_>>();
-        let pages = claims.chunks(200).collect::<Vec<_>>();
+        let pages = claims.chunks(HELLO_PAGE_SIZE).collect::<Vec<_>>();
         Ok(json!({"allowed":true,"session":self.sid(),"pages":pages}))
     }
     pub(in crate::jmap::chat::groups::peer) fn greeted(
@@ -139,8 +144,24 @@ impl Home {
             let rule = self.rule();
             let mut db = self.conn()?;
             let mut bases = HashMap::new();
+            let mut page_count = 0;
+            let mut claim_count = 0;
             for page in pages {
-                for Claim { group: g, at } in serde_json::from_value::<Vec<Claim>>(page.clone())? {
+                if page_count == HELLO_PAGES_PER_ROUND {
+                    std::thread::sleep(HELLO_PAUSE);
+                    page_count = 0;
+                    claim_count = 0;
+                }
+                page_count += 1;
+                let claims = page.as_array().ok_or_else(|| anyhow!("invalid hello page"))?;
+                for claim in claims {
+                    if claim_count == HELLO_CLAIMS_PER_ROUND {
+                        std::thread::sleep(HELLO_PAUSE);
+                        page_count = 1;
+                        claim_count = 0;
+                    }
+                    claim_count += 1;
+                    let Claim { group: g, at } = Claim::deserialize(claim)?;
                     if !g.valid(&rule, &local) {
                         continue;
                     }
@@ -161,7 +182,10 @@ impl Home {
                 }
             }
             // No claim in this answer can raise the bound for another.
-            for (g, at) in seen.values() {
+            for (index, (g, at)) in seen.values().enumerate() {
+                if index > 0 && index % HELLO_CLAIMS_PER_ROUND == 0 {
+                    std::thread::sleep(HELLO_PAUSE);
+                }
                 heard(&mut db, g, at, n)?;
             }
         }
@@ -201,13 +225,29 @@ impl Home {
                 }
             }
         }
-        for (g, at) in missing.into_iter().chain(seen.into_values()) {
+        let mut failed = None;
+        for (index, (g, at)) in missing.into_iter().chain(seen.into_values()).enumerate() {
+            if index > 0 && index % LIST_CALLS_PER_ROUND == 0 {
+                #[cfg(test)]
+                hold_once("hello-calls-round");
+                std::thread::sleep(HELLO_PAUSE);
+            }
+            if !self.rule().neighbours.contains(n) || self.legacy(n) {
+                break;
+            }
             let mine = self.sid();
             let body = json!({"kind":"group","group":g,"mine":mine,"at":at,"update":{"since":At::default(),"snapshot":null,"log":[]}});
-            self.call_peer(n, "maild.peer.group", body)
-                .map_err(|e| anyhow!(e))?;
+            if let Err(code) = self.call_peer(n, "maild.peer.group", body) {
+                failed = Some(code);
+                if self.park_lists(n) {
+                    break;
+                }
+            }
         }
         self.sync_work();
+        if let Some(code) = failed {
+            anyhow::bail!(code);
+        }
         Ok(())
     }
     pub(in crate::jmap::chat::groups::peer) fn greeting_pending(&self, n: &str) -> bool {

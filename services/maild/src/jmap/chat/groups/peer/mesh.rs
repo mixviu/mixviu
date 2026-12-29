@@ -11,6 +11,8 @@ use lists::*;
 use restore::heard;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+const LIST_CALLS_PER_ROUND: usize = 32;
+
 pub(super) fn failure(v: &Value) -> Option<&'static str> {
     if v["error"] == "session" {
         return Some("session");

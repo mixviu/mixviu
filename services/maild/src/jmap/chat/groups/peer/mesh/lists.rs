@@ -397,6 +397,7 @@ impl Home {
     }
     fn sync_node(&self, n: String, rows: Vec<ListWork>) -> Result<bool> {
         let mut retry = false;
+        let mut calls = 0;
         for row in rows {
             let (g, at) = match row {
                 ListWork::Removal(g, key) => {
@@ -409,6 +410,10 @@ impl Home {
                         if self.park_lists(&n) {
                             break;
                         }
+                        if calls == LIST_CALLS_PER_ROUND {
+                            return Ok(true);
+                        }
+                        calls += 1;
                     }
                     if !self.report_removal(&g, key, &local)? {
                         retry |= !self.park_lists(&n);
@@ -451,6 +456,10 @@ impl Home {
             let mine = self.sid();
             let u = update(&*self.conn()?, &g, &n, since.clone(), &since)?;
             let sent = u.snapshot.as_ref().map(|s| &s.at).unwrap_or(&at);
+            if calls == LIST_CALLS_PER_ROUND {
+                return Ok(true);
+            }
+            calls += 1;
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
