@@ -295,7 +295,7 @@ $ids=map($rows,fn($row)=$row.id)
 check(len(unique($ids))==len($ids),"row IDs are unique")
 print("chat scene: times and days pass")
 $tips=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside_tip)
-check(contains($tips[0],date_format($old,"%A %-d %B 2024, %H:%M:%S")) and contains($tips[0],date_format($old,"(UTC%:z)")),"the time tells the full date, time and zone: "..to_string($tips[0]))
+check($tips[0]==date_format($old,"%A %-d %B 2024, %H:%M:%S"),"the time tells the full date and time: "..to_string($tips[0]))
 check($tips[5]==nil,"a time that can't be told has no tooltip")
 
 -- One file: Open and Save beside the time. More: each beside its own file.

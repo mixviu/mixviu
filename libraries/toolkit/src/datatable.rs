@@ -536,6 +536,16 @@ impl<'a> DataTable<'a> {
         } else {
             Sense::click()
         };
+        // egui keeps a resizable column's width in points. Place the shared
+        // columns again when the table's width or a dragged width changes.
+        let shares = share_widths(columns, self.state, available, 2.0 * half_gap);
+        let place = !ui.is_sizing_pass()
+            && ui.data_mut(|d| {
+                let key = focus_id(self.id).with("shares");
+                let last = d.get_temp::<Vec<f32>>(key);
+                d.insert_temp(key, shares.clone());
+                last.is_none_or(|last| last != shares)
+            });
         // The column set is part of the id: hiding one starts its widths over.
         let shape: Vec<&str> = columns.iter().map(|c| c.id).collect();
         let mut builder = TableBuilder::new(ui)
@@ -547,8 +557,8 @@ impl<'a> DataTable<'a> {
             .auto_shrink(false)
             .min_scrolled_height(body)
             .max_scroll_height(body);
-        for column in columns {
-            builder = builder.column(egui_column(column, self.state, available));
+        for (column, share) in columns.iter().zip(&shares) {
+            builder = builder.column(egui_column(column, self.state, *share, place));
         }
         if let Some(row) = scroll_to {
             builder = builder.scroll_to_row(row, None);
@@ -738,7 +748,7 @@ impl<'a> DataTable<'a> {
         {
             collection::empty(ui, output.inner_rect, text, metrics);
         }
-        self.resized(ui, columns, &widths, events);
+        self.resized(ui, columns, &widths, place, events);
     }
 
     /// The count badge by the pointer while this table's rows are dragged.
@@ -768,8 +778,16 @@ impl<'a> DataTable<'a> {
     }
 
     /// Report a resizable column whose width changed since the last frame,
-    /// once the drag that changed it ends.
-    fn resized(&self, ui: &Ui, columns: &[Column], widths: &[f32], events: &mut Vec<TableEvent>) {
+    /// once the drag that changed it ends. `placed`: the table set the widths
+    /// in this frame, so a change is nobody's choice.
+    fn resized(
+        &self,
+        ui: &Ui,
+        columns: &[Column],
+        widths: &[f32],
+        placed: bool,
+        events: &mut Vec<TableEvent>,
+    ) {
         let focus = focus_id(self.id);
         let (seen, waiting) = (focus.with("widths"), focus.with("resized"));
         // By column id, so showing or hiding a column moves nothing.
@@ -785,7 +803,7 @@ impl<'a> DataTable<'a> {
                 .iter()
                 .find(|(seen, _)| seen == id)
                 .is_some_and(|(_, before)| (width - before).abs() > 0.5);
-            if column.width.resizable() && moved && !pending.contains(id) {
+            if column.width.resizable() && moved && !placed && !pending.contains(id) {
                 pending.push(id);
             }
         }
@@ -935,9 +953,50 @@ impl<'a> DataTable<'a> {
     }
 }
 
-/// The egui column for `column`, starting at the width the person last
-/// dragged it to.
-fn egui_column(column: &Column, state: &TableState, available: f32) -> egui_extras::Column {
+/// The width of each [`Width::Share`] column (0 for the others) in a table
+/// `available` points wide: the width the person dragged it to, or its share.
+/// The shared columns give way, down to their minimum, before a column after
+/// them is pushed out of the table.
+fn share_widths(columns: &[Column], state: &TableState, available: f32, gap: f32) -> Vec<f32> {
+    let dragged = |column: &Column| state.widths.get(column.id).copied();
+    let mut taken = gap * columns.len().saturating_sub(1) as f32;
+    let mut wanted = 0.0;
+    let mut widths = Vec::with_capacity(columns.len());
+    for column in columns {
+        let mut width = 0.0;
+        match column.width {
+            Width::Fixed(fixed) => taken += fixed,
+            Width::Resizable { initial, min } => {
+                taken += dragged(column).unwrap_or(initial).max(min);
+            }
+            Width::Remainder { min } => taken += min,
+            Width::Share { share, min } => {
+                width = dragged(column).unwrap_or(available * share).max(min);
+                wanted += width;
+            }
+        }
+        widths.push(width);
+    }
+    let room = (available - taken).max(0.0);
+    if wanted > room {
+        for (column, width) in columns.iter().zip(&mut widths) {
+            if let Width::Share { min, .. } = column.width {
+                *width = (*width * room / wanted).max(min);
+            }
+        }
+    }
+    widths
+}
+
+/// The egui column for `column`. A shared one starts at `share` points, and is
+/// put back there when `place` is set: egui gives a column that can't be
+/// resized its first width again.
+fn egui_column(
+    column: &Column,
+    state: &TableState,
+    share: f32,
+    place: bool,
+) -> egui_extras::Column {
     let dragged = state.widths.get(column.id).copied();
     let out = match column.width {
         Width::Fixed(width) => egui_extras::Column::exact(width).resizable(false),
@@ -946,11 +1005,9 @@ fn egui_column(column: &Column, state: &TableState, available: f32) -> egui_extr
                 .at_least(min)
                 .resizable(true)
         }
-        Width::Share { share, min } => {
-            egui_extras::Column::initial(dragged.unwrap_or(available * share).max(min))
-                .at_least(min)
-                .resizable(true)
-        }
+        Width::Share { min, .. } => egui_extras::Column::initial(share)
+            .at_least(min)
+            .resizable(!place),
         Width::Remainder { min } => egui_extras::Column::remainder()
             .at_least(min)
             .resizable(false),

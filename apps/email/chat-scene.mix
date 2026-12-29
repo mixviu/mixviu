@@ -64,19 +64,8 @@ end
 fn tool($id,$label,$icon,$value)
   return merge(choice($id,$label,$value),{icon:$icon})
 end
--- The zone’s own name, such as Europe/Paris, when the system says it.
-fn zone_name()
-  if (env("TZ") ?? "")!="" then return "" end
-  try
-    $parts=split(realpath("/etc/localtime"),"zoneinfo/")
-    return if len($parts)==2 then ", "..$parts[1] else "" end
-  catch $odd
-    return ""
-  end
-end
-$zone=zone_name()
 fn full_time($at)
-  return date_format($at,"%A %-d %B %Y, %H:%M:%S")..$zone..date_format($at," (UTC%:z)")
+  return date_format($at,"%A %-d %B %Y, %H:%M:%S")
 end
 -- When a line was sent, in this desk’s time zone; nil when it can’t be told.
 fn sent_at($line)
