@@ -3509,7 +3509,7 @@ fn draw_ordered(
 ) {
     let key = text(row, "id");
     let items: Vec<_> = array(&row["items"]).collect();
-    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+    let list = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
                 let y = ui.cursor().top();
@@ -3587,6 +3587,7 @@ fn draw_ordered(
                 });
         }
     });
+    record(geometry, id, &format!("row.{key}"), &list.response);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4823,7 +4824,9 @@ mod search_input_tests {
                 {"id":"off","title":"Off","kind":"toggle","value":true,"blocked":"Not here"},
                 {"id":"no-link","title":"No link","kind":"link","blocked":"Not here"}]},
             {"title":"Two","rows":[
-                {"id":"radio","title":"","kind":"choice","presentation":"radio","value":"b","choices":choices,"blocked":null}]}]});
+                {"id":"radio","title":"","kind":"choice","presentation":"radio","value":"b","choices":choices,"blocked":null}]},
+            {"title":"Three","rows":[
+                {"id":"ordered","title":"","kind":"ordered","items":choices,"blocked":null}]}]});
         let frame = |value: &Value| {
             let mut geometry = BTreeMap::new();
             ctx.run_ui(
@@ -4852,7 +4855,7 @@ mod search_input_tests {
         };
         assert_eq!(frame(&value).1, None);
         let opened = [
-            "toggle", "slider", "number", "text", "list", "link", "radio",
+            "toggle", "slider", "number", "text", "list", "link", "radio", "ordered",
         ];
         for (epoch, row) in opened.into_iter().enumerate() {
             value["query_epoch"] = json!(epoch + 1);
