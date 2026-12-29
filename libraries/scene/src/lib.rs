@@ -1055,7 +1055,8 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
                     .map(|v| (p.name.into(), normalize_number(v)))
             })
             .collect();
-        for p in ps {
+        // Only a port the node has can carry a binding.
+        for p in ps.iter().filter(|p| r.ports.contains_key(p.name)) {
             if let Some(value) = prepared.values.get(&format!("{id}.{}", p.name)) {
                 bindings::set_port(&mut ports, p.name, value.clone());
             }
