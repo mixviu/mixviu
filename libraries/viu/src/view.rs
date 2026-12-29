@@ -2598,13 +2598,13 @@ impl SceneView {
             ["left", "right"]
         }
         .map(|side| egui::Id::unique((viewport, key, side)));
-        // Whether somebody moves one of these two dividers, by pointer or
+        // Whether somebody moves each of these dividers, by pointer or
         // through accessibility. The ID is the one egui gives a panel's edge.
-        let resized = panel_ids.iter().any(|panel| {
+        let resized = panel_ids.map(|panel| {
             use egui::accesskit::Action;
             let edge = ui
                 .scope_id()
-                .with_salt(egui::IdSalt::new(*panel))
+                .with_salt(egui::IdSalt::new(panel))
                 .with("__resize");
             ui.ctx()
                 .read_response(edge)
@@ -2621,7 +2621,7 @@ impl SceneView {
         let mut shares = match &last {
             // The scene says what it said before, or repeats a report.
             Some(last)
-                if resized
+                if resized != [false, false]
                     || last.ports == ports
                     || near(last.shares, ports)
                     || last.told.iter().any(|told| near(*told, ports)) =>
@@ -2692,8 +2692,14 @@ impl SceneView {
             });
         // Only a drag changes a share. A width that content or a small window
         // forced on a panel is nobody's choice.
-        if resized && !place {
-            shares = measured;
+        // The left divider also changes what the right share is a share of. In a
+        // narrow window the other panel may be held at its limit: leave it.
+        if !place {
+            for i in 0..2 {
+                if resized[i] || (resized[0] && !narrow) {
+                    shares[i] = measured[i];
+                }
+            }
         }
         // The scene answers a report some frames later, when a drag has gone on.
         let moved = !narrow && !near(shares, ports);
