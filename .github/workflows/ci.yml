@@ -41,8 +41,8 @@ env:
   RUST_BACKTRACE: "1"
   # The workspace test build fills a hosted disk: every integration test is a
   # program of its own, and even line tables repeat in each one (all five main
-  # runs of 27-29 Dec 2026 ran out of space). A panic still names its
-  # file:line, and a backtrace its functions; only its line numbers go.
+  # runs of 27-29 Dec 2026 ran out of space). This reaches every dev build
+  # here. A panic still names its file:line; a backtrace names functions only.
   CARGO_PROFILE_DEV_DEBUG: none
   CARGO_PROFILE_TEST_DEBUG: none
 
