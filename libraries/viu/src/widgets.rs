@@ -1300,6 +1300,9 @@ impl Intent {
 struct EditorSubmit {
     id: String,
     text: String,
+    // The owner has cleared its value since, so the same text coming back is
+    // the owner returning the line and not a late echo of the typing.
+    answered: bool,
     undoer: Option<egui::util::undoer::Undoer<(CCursorRange, String)>>,
 }
 
@@ -1340,7 +1343,10 @@ impl TextEdits {
         // newer, already submitted draft. Keep showing the local draft.
         if !owner.is_empty()
             && !self.pending.iter().any(|text| text == owner)
-            && self.submits.iter().any(|submit| submit.text == owner)
+            && self
+                .submits
+                .iter()
+                .any(|submit| !submit.answered && submit.text == owner)
             && self.text() != owner
         {
             if self.next_draft.is_none() {
@@ -1350,6 +1356,11 @@ impl TextEdits {
             return false;
         }
         self.owner = owner.into();
+        if owner.is_empty()
+            && let Some(submit) = self.submits.iter_mut().find(|submit| !submit.answered)
+        {
+            Arc::make_mut(submit).answered = true;
+        }
         if owner.is_empty()
             && let Some(draft) = self.next_draft.take()
         {
@@ -1417,8 +1428,13 @@ impl TextEdits {
         self.submits.push_back(Arc::new(EditorSubmit {
             id,
             text: text.into(),
+            answered: false,
             undoer: state.map(|state| state.undoer()),
         }));
+        // Accepted submits stay until the context changes, which can take all day.
+        if self.submits.len() > 256 {
+            self.submits.pop_front();
+        }
         value
     }
 

@@ -234,6 +234,25 @@ fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
 }
 
 #[test]
+fn editor_shows_a_line_the_owner_returns_after_accepting_it() {
+    let mut editor = Editor::new("sent", tracked_submit(), 4);
+    editor.submit("sent");
+    editor.owner.clear();
+    assert!(editor.tick(vec![]).is_empty());
+    editor.tick(vec![Event::Text("line".into())]);
+    editor.owner = "line".into();
+    editor.submit("line");
+    editor.owner.clear();
+    assert!(editor.tick(vec![]).is_empty());
+    // The server refused the send, so the owner puts the line back.
+    editor.owner = "line".into();
+    assert!(editor.expect_draft("line").is_empty());
+    let set = values(&editor.tick(vec![Event::Text("!".into())]), "set");
+    assert_eq!(set.len(), 1);
+    assert!(set[0].as_str().unwrap().contains("line"));
+}
+
+#[test]
 fn editor_drops_all_submits_when_context_changes_with_a_refusal() {
     let (mut editor, first, second) = two_submits();
     editor.owner = "other".into();
