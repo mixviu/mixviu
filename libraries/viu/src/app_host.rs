@@ -4284,6 +4284,7 @@ pub(crate) fn not_ready(error: &str) -> Value {
 #[cfg(test)]
 mod tests {
     mod drag_test;
+    mod paste;
     #[test]
     fn a_mix_app_window_has_the_shared_least_size() {
         let view = |size, fullscreen, saved: Option<[f32; 2]>| {
