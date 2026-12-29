@@ -48,6 +48,19 @@ pub struct CalendarEvent {
     pub updated_at: Option<String>,
 }
 
+impl CalendarEvent {
+    pub fn document(&self) -> Result<String> {
+        davproto::ical::event_to_ics(
+            &self.uid,
+            self.title.as_deref(),
+            self.start_dt.as_deref().and_then(|value| value.parse().ok()),
+            self.end_dt.as_deref().and_then(|value| value.parse().ok()),
+            self.updated_at.as_deref().and_then(|value| value.parse().ok()),
+            &self.data,
+        )
+    }
+}
+
 fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
     let alerts_json: Option<String> = row.get(6)?;
     let default_alerts: Option<serde_json::Value> =
@@ -677,8 +690,11 @@ pub async fn create_event(
     let conn = conn.clone();
     let calendar_id_str = calendar_id.to_string();
     let uid = uid.to_string();
-    davproto::validate_raw_keys(data)?;
-    let data_json = serde_json::to_string(data)?;
+    let now = datetime::Utc::now();
+    let raw = davproto::ical::event_to_ics(&uid, title, start_dt, end_dt, Some(now), data)?;
+    let mut data = data.clone();
+    data[davproto::ical::RAW_ICAL_KEY] = serde_json::json!(raw);
+    let data_json = serde_json::to_string(&data)?;
     let title = title.map(|s| s.to_string());
     let start_str = start_dt.map(|d| d.to_rfc3339());
     let end_str = end_dt.map(|d| d.to_rfc3339());
@@ -699,11 +715,14 @@ pub async fn create_event(
         }
         let id = Uuid::new_v4();
         let id_str = id.to_string();
-        conn.execute(
-            "INSERT INTO calendar_events (id, account_id, calendar_id, uid, data, title, start_dt, end_dt) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id_str, account_id, calendar_id_str, uid, data_json, title, start_str, end_str],
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO calendar_events (id, account_id, calendar_id, uid, data, title, start_dt, end_dt, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id_str, account_id, calendar_id_str, uid, data_json, title, start_str, end_str, now.to_rfc3339()],
         )?;
+        crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
+        tx.commit()?;
         Ok(id)
     }).await?
 }
@@ -712,31 +731,35 @@ pub async fn update_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     id: Uuid,
-    data: &serde_json::Value,
-    title: Option<&str>,
-    start_dt: Option<datetime::DateTime<datetime::Utc>>,
-    end_dt: Option<datetime::DateTime<datetime::Utc>>,
+    edit: impl FnOnce(&mut CalendarEvent) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
     let conn = conn.clone();
     let id_str = id.to_string();
-    davproto::validate_raw_keys(data)?;
-    let data_json = serde_json::to_string(data)?;
-    let title = title.map(|s| s.to_string());
-    let start_str = start_dt.map(|d| d.to_rfc3339());
-    let end_str = end_dt.map(|d| d.to_rfc3339());
     let now = datetime::Utc::now().to_rfc3339();
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let changes = conn.execute(
+        use rusqlite::OptionalExtension;
+        let tx = conn.unchecked_transaction()?;
+        let current = tx.query_row(
+            &format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 AND id = ?2"),
+            params![account_id, id_str],
+            row_to_event,
+        ).optional()?;
+        let Some(mut event) = current else { return Ok(false) };
+        edit(&mut event)?;
+        tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
              updated_at = ?7 WHERE account_id = ?1 AND id = ?2",
             params![
-                account_id, id_str, data_json, title, start_str, end_str, now
+                account_id, id_str, serde_json::to_string(&event.data)?, event.title,
+                event.start_dt, event.end_dt, now
             ],
         )?;
-        Ok(changes > 0)
+        crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
+        tx.commit()?;
+        Ok(true)
     })
     .await?
 }

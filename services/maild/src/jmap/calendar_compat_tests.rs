@@ -51,7 +51,10 @@ async fn calendar_create_keeps_optional_unparseable_dates() {
         let events = db::calendar::get_events_by_ids(&db.conn, 1, &[id])
             .await
             .unwrap();
-        assert_eq!(events[0].data, object);
+        let mut data = events[0].data.clone();
+        let raw = data.as_object_mut().unwrap().remove(ical::RAW_ICAL_KEY).unwrap();
+        assert!(ical::parse_ics(raw.as_str().unwrap()).is_ok());
+        assert_eq!(data, object);
         assert_eq!(events[0].start_dt.is_some(), key == "blank");
         assert!(events[0].end_dt.is_none());
     }
@@ -111,4 +114,33 @@ async fn calendar_query_ignores_unparseable_date_filters() {
             .unwrap();
         assert_eq!(response["total"], 1);
     }
+}
+
+#[tokio::test]
+async fn calendar_jmap_title_edit_preserves_dav_document() {
+    let (_dir, db, calendar) = setup().await;
+    let raw = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID;VALUE=DATE:20260608\r\n",
+        "SUMMARY:Exception\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:test\r\nDTSTART;VALUE=DATE:20260601\r\n",
+        "RRULE:FREQ=WEEKLY\r\nSUMMARY:Old\r\nX-MORE:some\r\n text\r\n",
+        "BEGIN:VALARM\r\nDESCRIPTION:Alarm\r\nEND:VALARM\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let parsed = ical::parse_ics(raw).unwrap();
+    let outcome = db::calendar::conditional_upsert_event_by_uid(
+        &db.conn, 1, calendar, "test", &parsed.data,
+        db::calendar::EventMetadata {
+            title: parsed.title.as_deref(), start_dt: parsed.start, end_dt: parsed.end,
+        },
+        &Default::default(),
+    ).await.unwrap();
+    let db::UpsertOutcome::Created(id) = outcome else { panic!("expected created event") };
+    let response = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}}))
+        .await.unwrap();
+    assert!(response["updated"].get(id.to_string()).is_some());
+    let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "test")
+        .await.unwrap().unwrap();
+    assert_eq!(event.document().unwrap(), raw.replace("SUMMARY:Old", "SUMMARY:New"));
 }

@@ -322,8 +322,6 @@ pub async fn event_set(
             .await
             {
                 Ok(id) => {
-                    db::changelog::record(&db.conn, account_id, "CalendarEvent", id, "created")
-                        .await?;
                     created_map.insert(
                         client_id.clone(),
                         serde_json::json!({ "id": id.to_string(), "uid": uid }),
@@ -340,47 +338,22 @@ pub async fn event_set(
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
-            // Values this patch actually names (None = "not changed").
-            let parse_rfc = |s: &str| {
-                datetime::DateTime::parse_from_rfc3339(s)
-                    .ok()
-                    .map(|d| d.with_timezone(&datetime::Utc))
-            };
-            let patch_title = patch.get("title").and_then(|v| v.as_str());
-            let patch_start = patch
-                .get("start")
-                .and_then(|v| v.as_str())
-                .and_then(parse_rfc);
-            let patch_end = patch
-                .get("end")
-                .and_then(|v| v.as_str())
-                .and_then(parse_rfc);
-
-            // MERGE, don't replace (see Contact/set update): keep unspecified
-            // indexed columns AND the verbatim iCal (RRULE/VALARM/X-props).
-            let existing = db::calendar::get_events_by_ids(&db.conn, account_id, &[id]).await?;
-            let Some(cur) = existing.first() else {
-                continue; // no such event → nothing to update
-            };
-            let title = patch_title.or(cur.title.as_deref());
-            let start_dt = patch_start.or_else(|| cur.start_dt.as_deref().and_then(parse_rfc));
-            let end_dt = patch_end.or_else(|| cur.end_dt.as_deref().and_then(parse_rfc));
-
-            let mut data = cur.data.clone();
-            if let Some(t) = patch_title {
-                data["title"] = serde_json::Value::String(t.to_string());
-            }
-            if let Some(raw) = ical::raw_ical(&data)? {
-                let patched = ical::patch_ics(raw, patch_title, patch_start, patch_end);
-                data[ical::RAW_ICAL_KEY] = serde_json::Value::String(patched);
-                if let Some(object) = data.as_object_mut() {
-                    object.remove(ical::LEGACY_ICAL_KEY);
+            let patch = patch.clone();
+            if db::calendar::update_event(&db.conn, account_id, id, move |event| {
+                let patch_title = patch.get("title").and_then(|v| v.as_str());
+                let start = event_date(patch.get("start"));
+                let end = event_date(patch.get("end"));
+                let patched = ical::patch_ics(&event.document()?, patch_title, start, end)?;
+                let parsed = ical::parse_ics(&patched)?;
+                if let Some(title) = patch_title {
+                    event.data["title"] = serde_json::json!(title);
                 }
-            }
-            if db::calendar::update_event(&db.conn, account_id, id, &data, title, start_dt, end_dt)
-                .await?
-            {
-                db::changelog::record(&db.conn, account_id, "CalendarEvent", id, "updated").await?;
+                event.title = parsed.title;
+                event.start_dt = parsed.start.map(|date| date.to_rfc3339());
+                event.end_dt = parsed.end.map(|date| date.to_rfc3339());
+                event.data[ical::RAW_ICAL_KEY] = serde_json::json!(patched);
+                Ok(())
+            }).await? {
                 updated_map.insert(id_str.clone(), serde_json::Value::Null);
             }
         }
