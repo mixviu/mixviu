@@ -183,6 +183,7 @@ async fn people_timings() {
     let mut people = Vec::new();
     let mut contact = Vec::new();
     let mut contact_search = Vec::new();
+    let mut contact_common_search = Vec::new();
     for i in 0..23 {
         let now = Instant::now();
         let page = f
@@ -211,6 +212,7 @@ async fn people_timings() {
                 20,
                 &mut contact_search,
             ),
+            (json!({"text":"message"}), 200, &mut contact_common_search),
         ] {
             let args = json!({"filter":filter,(PROPERTY):{"show":"all","person":addresses}});
             let now = Instant::now();
@@ -226,6 +228,7 @@ async fn people_timings() {
     report("Chat/people", people);
     report("person (10 addresses)", contact);
     report("person (10 addresses, search)", contact_search);
+    report("person (10 addresses, common search)", contact_common_search);
     let mut writes = Vec::new();
     for letter in incoming.into_iter().take(1001) {
         let now = Instant::now();
@@ -723,9 +726,18 @@ async fn person_addresses_page_distinct_mail() {
 #[tokio::test]
 async fn person_addresses_match_each_chat_once() {
     let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let mail = f.letter(
+        f.alice,
+        inbox,
+        "From: bob@example.com\r\nCc: ann@example.com",
+        1,
+    );
     create_account(&f.db, ANN);
     let dan = "dan@example.com";
+    let eve = "eve@example.com";
     create_account(&f.db, dan);
+    create_account(&f.db, eve);
     let bob = f.send(f.alice, start(BOB, "lunch")).await;
     let ann = f.send(f.alice, start(ANN, "lunch")).await;
     let group = f
@@ -735,6 +747,11 @@ async fn person_addresses_match_each_chat_once() {
         )
         .await;
     f.send(f.alice, start(dan, "lunch")).await;
+    f.send(
+        f.alice,
+        json!({"to":[dan,eve],"lineId":Uuid::new_v4(),"text":"lunch"}),
+    )
+    .await;
 
     for text in [None, Some("lunch")] {
         let filter = text.map_or_else(|| json!({}), |text| json!({"text":text}));
@@ -746,13 +763,31 @@ async fn person_addresses_match_each_chat_once() {
         )
         .await
         .unwrap();
-        assert_eq!(page["total"], 3);
+        assert_eq!(page["total"], 4);
         let ids = page["ids"].as_array().unwrap();
         let rows = page[PROPERTY]["chats"].as_object().unwrap();
+        assert_eq!(
+            ids.iter().filter(|v| v.as_str() == Some(mail.as_str())).count(),
+            1
+        );
+        assert_eq!(rows.len(), 3);
         for line in [&ann, &bob, &group] {
             let id = line["id"].as_str().unwrap();
             assert_eq!(ids.iter().filter(|v| v.as_str() == Some(id)).count(), 1);
             assert_eq!(rows[id]["id"], line["chatId"]);
         }
     }
+
+    let page = email::query(
+        &f.db,
+        &f.store,
+        f.alice,
+        json!({(PROPERTY):{"show":"chats","person":["unused@example.com",ANN]}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["total"], 2);
+    let ids = page["ids"].as_array().unwrap();
+    assert!(ids.contains(&ann["id"]));
+    assert!(ids.contains(&group["id"]));
 }
