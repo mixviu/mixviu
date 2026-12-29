@@ -398,6 +398,20 @@ pub(crate) struct Chat {
     pub addresses: PairAddresses,
 }
 
+impl Chat {
+    pub(crate) fn for_peer(&self, sender_key: &str) -> Self {
+        Self {
+            id: self.id.clone(),
+            peer_key: sender_key.into(),
+            topic: self.topic.clone(),
+            addresses: PairAddresses {
+                mine: self.addresses.theirs.clone(),
+                theirs: self.addresses.mine.clone(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct PairAddresses {
     pub mine: Option<String>,
@@ -703,18 +717,20 @@ impl SqliteMailStore {
         peer_key: Option<&str>,
         topic: &str,
         line_id: &str,
-        sent_to: Option<&str>,
+        sent_to: &str,
+        sent_from: Option<&str>,
     ) -> Result<Option<String>> {
         let ids = self.read_chat(account, |db| {
             let mut stmt = db.prepare(
                 "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
                  WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
-                   AND (c.peer_key=?1 OR (?4 IS NOT NULL AND EXISTS(
+                   AND c.my_address IS ?5
+                   AND (c.peer_address=?4 OR (c.peer_address IS NULL AND (c.peer_key=?1 OR EXISTS(
                        SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
                          AND lower(json_extract(e.to_addrs,'$[0]'))=?4
-                   ))) LIMIT 2",
+                   )))) LIMIT 2",
             ).map_err(sql)?;
-            stmt.query_map(params![peer_key, topic, line_id, sent_to], |row| row.get::<_, String>(0))
+            stmt.query_map(params![peer_key, topic, line_id, sent_to, sent_from], |row| row.get::<_, String>(0))
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
         match ids.as_slice() {

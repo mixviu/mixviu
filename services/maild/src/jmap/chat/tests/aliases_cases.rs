@@ -34,6 +34,171 @@ async fn alias(f: &Fixture, address: &str, targets: &[&str], enabled: bool) {
     runtime.set(key, body, opts(version)).await.unwrap();
 }
 
+async fn both_aliases(f: &Fixture) {
+    f.set_group("example.com", "shared").await.unwrap();
+    f.set_group("example.net", "shared").await.unwrap();
+    alias(f, ALICE_ALIAS, &[ALICE], true).await;
+    alias(f, BOB_ALIAS, &[BOB], true).await;
+}
+
+#[tokio::test]
+async fn chat_alias_store_fault_is_retriable_and_files_nothing() {
+    let mut f = Fixture::new().await;
+    f.domains = Arc::new(Runtime::new(
+        "maild",
+        domains::spec(Hooks::noop()),
+        Arc::new(
+            ::props::sqlite::SqliteStore::new("maild", Connection::open_in_memory().unwrap())
+                .unwrap(),
+        ),
+    ));
+    for args in [
+        json!({"to":BOB_ALIAS}),
+        json!({"to":BOB_ALIAS,"topic":"Topic","lineId":Uuid::new_v4()}),
+    ] {
+        let err = f.chat_call(f.alice, "Chat/lookup", args).await.unwrap_err();
+        let method = err.downcast::<crate::jmap::types::JmapMethodError>().unwrap();
+        assert_eq!(method.error_type, "serverUnavailable");
+    }
+    assert_eq!(
+        f.refuse(f.alice, start(BOB_ALIAS, "hello")).await["type"],
+        "serverUnavailable"
+    );
+    assert!(f.copies(f.alice).is_empty());
+    assert!(f.copies(f.bob).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_aliases_can_both_start_the_same_standing_chat() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let mut from_alice = start(BOB_ALIAS, "hello from Alice");
+    from_alice["from"] = json!("ALICE@EXAMPLE.NET");
+    let mut from_bob = start(ALICE_ALIAS, "hello from Bob");
+    from_bob["from"] = json!(BOB_ALIAS);
+    let (alice, bob) = tokio::join!(
+        f.send(f.alice, from_alice.clone()),
+        f.send(f.bob, from_bob)
+    );
+    assert_eq!(alice["state"], "delivered");
+    assert_eq!(bob["state"], "delivered");
+    assert_eq!(alice["chatId"], bob["chatId"]);
+    let id = alice["chatId"].as_str().unwrap();
+    for (account, from, to) in [
+        (f.alice, ALICE_ALIAS, BOB_ALIAS),
+        (f.bob, BOB_ALIAS, ALICE_ALIAS),
+    ] {
+        assert_eq!(f.copies(account).len(), 2);
+        let chat = f.store.chat(account, id).unwrap().unwrap();
+        assert_eq!(chat.addresses.mine.as_deref(), Some(from));
+        assert_eq!(chat.addresses.theirs.as_deref(), Some(to));
+        let found = f
+            .chat_call(account, "Chat/lookup", json!({"to":to, "from":from}))
+            .await
+            .unwrap();
+        assert_eq!(found, json!({"available":true,"chatId":id}));
+    }
+    assert_eq!(f.send(f.alice, from_alice).await, alice);
+    let own = f.refuse(f.alice, start(ALICE_ALIAS, "self")).await;
+    assert_eq!(own["type"], "forbiddenToSend");
+    let mut borrowed = start(ALICE, "borrowed");
+    borrowed["from"] = json!(BOB_ALIAS);
+    assert_eq!(f.refuse(f.alice, borrowed).await, own);
+}
+
+#[tokio::test]
+async fn chat_alias_removal_and_retargeting_refuse_both_sides_and_the_same_failed_line() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let carol = create_account(&f.db, "carol@example.com");
+    let mut first = start(BOB_ALIAS, "please retry");
+    first["topic"] = json!("Topic");
+    first["from"] = json!(ALICE_ALIAS);
+    f.update_quota(f.bob, 1);
+    let failed = f.send(f.alice, first.clone()).await;
+    assert_eq!(failed["state"], "failed");
+    let id = failed["chatId"].as_str().unwrap();
+    let again = json!({"id":id,"lineId":first["lineId"],"text":first["text"]});
+    let lookup = json!({"to":BOB_ALIAS,"from":ALICE_ALIAS,"topic":first["topic"],"lineId":first["lineId"]});
+    let key = RecordKey::collection(aliases::namespace_name(), BOB_ALIAS);
+    let runtime = Runtime::new("maild", aliases::spec(Hooks::noop()), f.domains.store().clone());
+    let version = runtime.store().get(&key).await.unwrap().value.version;
+    runtime
+        .delete(
+            key,
+            ::props::DeleteOpts {
+                expected_version: Some(version),
+                actor: Actor::service("chat-tests").unwrap(),
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    f.update_quota(f.bob, 0);
+    let refused = f.refuse(f.alice, again.clone()).await;
+    assert_eq!(refused["type"], "forbiddenToSend");
+    assert_eq!(f.refuse(f.alice, first.clone()).await, refused);
+    alias(&f, BOB_ALIAS, &["carol@example.com"], true).await;
+    assert_eq!(f.refuse(f.alice, again.clone()).await, refused);
+    assert_eq!(f.refuse(f.alice, first.clone()).await, refused);
+    assert_eq!(
+        f.chat_call(f.alice, "Chat/lookup", lookup).await.unwrap(),
+        json!({"chatId":id})
+    );
+    assert!(f.copies(f.bob).is_empty());
+    assert!(f.copies(carol).is_empty());
+
+    alias(&f, BOB_ALIAS, &[BOB], true).await;
+    let delivered = f.send(f.alice, first).await;
+    assert_eq!(delivered["id"], failed["id"]);
+    assert_eq!(delivered["seq"], failed["seq"]);
+    assert_eq!(delivered["state"], "delivered");
+    assert_eq!(f.send(f.alice, again).await, delivered);
+    let alice_next = json!({"id":id,"lineId":Uuid::new_v4(),"text":"new line"});
+    let bob_next = json!({"id":id,"lineId":Uuid::new_v4(),"text":"reply"});
+    for (target, enabled) in [(BOB, false), ("carol@example.com", true)] {
+        alias(&f, BOB_ALIAS, &[target], enabled).await;
+        assert_eq!(f.refuse(f.alice, alice_next.clone()).await, refused);
+        assert_eq!(f.refuse(f.bob, bob_next.clone()).await, refused);
+        assert!(f.copies(carol).is_empty());
+    }
+    alias(&f, BOB_ALIAS, &[BOB], true).await;
+    assert_eq!(f.send(f.bob, bob_next).await["state"], "delivered");
+    assert_eq!(f.send(f.alice, alice_next).await["state"], "delivered");
+}
+
+#[tokio::test]
+async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let allows = |address: &str| {
+        f.db.conn.lock().unwrap().execute(
+            "UPDATE accounts SET allowed_recipients=?2 WHERE id=?1",
+            params![f.alice, json!([address]).to_string()],
+        ).unwrap();
+    };
+    allows(BOB);
+    let denied = f.refuse(f.alice, start(BOB_ALIAS, "not allowed")).await;
+    assert_eq!(denied["type"], "forbiddenToSend");
+    allows(BOB_ALIAS);
+    assert_eq!(f.refuse(f.alice, start(BOB, "not allowed")).await, denied);
+    let first = f.send(f.alice, start(BOB_ALIAS, "allowed")).await;
+    assert_eq!(first["state"], "delivered");
+    let other = create_account(&f.db, "other@example.org");
+    alias(&f, BOB_ALIAS, &["other@example.org"], true).await;
+    f.set_group("example.org", "").await.unwrap();
+    assert_eq!(
+        f.chat_call(f.alice, "Chat/lookup", json!({"to":BOB_ALIAS}))
+            .await
+            .unwrap(),
+        json!({"available":false,"chatId":null})
+    );
+    let mut fresh = start(BOB_ALIAS, "behind a closed domain");
+    fresh["topic"] = json!("Fresh topic");
+    assert_eq!(f.refuse(f.alice, fresh).await, denied);
+    assert!(f.copies(other).is_empty());
+}
 #[tokio::test]
 async fn chat_alias_standing_id_is_shared_and_keeps_the_legacy_id() {
     let f = Fixture::new().await;

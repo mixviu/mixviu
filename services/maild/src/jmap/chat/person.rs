@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{Db, Member, Result, anyhow, member};
+use super::{
+    Chat, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, admitted_for_groups, anyhow,
+    domain, group, member,
+};
 use crate::props::aliases;
 
 pub(super) struct Person {
@@ -52,4 +55,69 @@ async fn mailbox(db: &Db, address: String) -> Result<Option<Member>> {
         member(&conn, "email", address)
     })
     .await?
+}
+
+pub(super) async fn owns_address(
+    db: &Db,
+    domains: &::props::Runtime,
+    mailbox: &Member,
+    address: Option<&str>,
+) -> Result<bool> {
+    match address {
+        None => Ok(true),
+        Some(address) => Ok(person(db, domains, address)
+            .await?
+            .is_some_and(|person| person.mailbox.key == mailbox.key)),
+    }
+}
+
+pub(super) async fn admitted_addresses(
+    runtime: &::props::Runtime,
+    sender: &Member,
+    from: Option<&str>,
+    to: &str,
+    peer: Option<&Member>,
+) -> Result<bool> {
+    let own = domain(&sender.address);
+    let other = domain(to);
+    let (own_group, other_group) = tokio::join!(group(runtime, own), group(runtime, other));
+    let (own_group, other_group) = (own_group?, other_group?);
+    let admitted = admitted_for_groups(sender, to, peer, &own_group, &other_group)?;
+    let Some(peer) = peer.filter(|_| admitted) else {
+        return Ok(false);
+    };
+    for name in [from.map(domain).unwrap_or(own), domain(&peer.address)] {
+        if !name.eq_ignore_ascii_case(own)
+            && !name.eq_ignore_ascii_case(other)
+            && group(runtime, name).await? != own_group
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn check_binding(
+    store: &SqliteMailStore,
+    sender: &Member,
+    peer: &Member,
+    chat: &Chat,
+) -> Result<()> {
+    let addresses = &chat.addresses;
+    if store.chat(sender.account, &chat.id)?.is_some_and(|stored| {
+        stored.peer_key != peer.key || stored.addresses != *addresses || stored.topic != chat.topic
+    }) {
+        return Err(Refusal::Recipient.into());
+    }
+    if addresses != &PairAddresses::default()
+        && store.chat(peer.account, &chat.id)?.is_some_and(|stored| {
+            stored.peer_key != sender.key
+                || stored.addresses.mine != addresses.theirs
+                || stored.addresses.theirs != addresses.mine
+                || stored.topic != chat.topic
+        })
+    {
+        return Err(Refusal::Recipient.into());
+    }
+    Ok(())
 }

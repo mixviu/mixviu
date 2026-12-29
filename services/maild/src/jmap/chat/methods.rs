@@ -395,7 +395,7 @@ pub(super) fn apply_patch_locked(
         };
         if let (Some(sender), Some(peer)) = (sender, peer) {
             let delivered =
-                store.chat_receipt(peer.account, &chat, &sender.key, &line_id.to_string())?;
+                store.chat_receipt(peer.account, &chat.for_peer(&sender.key), &line_id.to_string())?;
             if delivered || peer_exists(db, &peer)? {
                 receipt = Some(delivered);
             }
@@ -419,6 +419,15 @@ async fn lookup(
             .as_str()
             .ok_or_else(|| arguments("Supply the recipient in to."))?,
     );
+    let from = match args.get("from") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(crate::props::aliases::canon(
+            value
+                .as_str()
+                .ok_or_else(|| arguments("from must be an email address."))?,
+        )),
+    };
+    let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     if args.get("topic").is_some() || args.get("lineId").is_some() {
         let topic = args["topic"]
             .as_str()
@@ -431,23 +440,40 @@ async fn lookup(
             .to_string();
         let store = store.clone();
         let peer = person(db, domains, &address).await?;
-        return tokio::task::spawn_blocking(move || {
+        let key = peer
+            .filter(|peer| peer.address == peer.mailbox.address)
+            .map(|peer| peer.mailbox.key);
+        let conn = db.conn.clone();
+        let id = tokio::task::spawn_blocking(move || {
             // An outstanding send can be between its two account commits.
             let _lane = send_lane(account);
-            let key = peer
-                .as_ref()
-                .filter(|peer| peer.address == peer.mailbox.address)
-                .map(|peer| peer.mailbox.key.as_str());
-            let id = match store.chat_for_first_line(account, key, &topic, &line_id, Some(&address))
-            {
-                Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => None,
-                result => result?,
+            let sender = if from.is_some() {
+                let conn = conn
+                    .lock()
+                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
+                member(&conn, "id", account)?
+            } else {
+                None
             };
-            Ok(json!({"chatId":id}))
+            let from = from.filter(|from| sender.is_none_or(|sender| sender.address != *from));
+            match store.chat_for_first_line(
+                account,
+                key.as_deref(),
+                &topic,
+                &line_id,
+                &address,
+                from.as_deref(),
+            ) {
+                Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => Ok(None),
+                result => result,
+            }
         })
-        .await?;
+        .await??;
+        if id.is_none() {
+            tokio::time::sleep_until(deadline).await;
+        }
+        return Ok(json!({"chatId":id}));
     }
-    let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
     let sender = tokio::task::spawn_blocking(move || {
         let mut conn = conn
@@ -481,18 +507,47 @@ async fn lookup(
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
     let peer = person(db, domains, &address).await?;
-    if !admitted(domains, &sender, &address, peer.as_ref().map(|p| &p.mailbox)).await? {
+    let from = from.filter(|from| from != &sender.address);
+    if !admitted_addresses(
+        domains,
+        &sender,
+        from.as_deref(),
+        &address,
+        peer.as_ref().map(|p| &p.mailbox),
+    )
+    .await?
+        || !owns_address(db, domains, &sender, from.as_deref()).await?
+    {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
     }
     let peer = peer.ok_or(Refusal::Recipient)?;
-    if peer.address != peer.mailbox.address {
-        return Ok(json!({"available":true,"chatId":null}));
-    }
-    let key = peer.mailbox.key;
     let store = store.clone();
-    let id = tokio::task::spawn_blocking(move || store.standing_chat(account, &key)).await??;
-    Ok(json!({"available":true,"chatId":id}))
+    let result = tokio::task::spawn_blocking(move || {
+        let addresses = PairAddresses {
+            mine: from,
+            theirs: (peer.address != peer.mailbox.address).then_some(peer.address),
+        };
+        if addresses == PairAddresses::default() {
+            return Ok((true, store.standing_chat(account, &peer.mailbox.key)?));
+        }
+        let chat = Chat {
+            id: standing_pair_id(&sender, &peer.mailbox, &addresses),
+            peer_key: peer.mailbox.key.clone(),
+            topic: String::new(),
+            addresses,
+        };
+        match check_binding(&store, &sender, &peer.mailbox, &chat) {
+            Ok(()) => Ok((true, store.chat(account, &chat.id)?.map(|chat| chat.id))),
+            Err(err) if err.is::<Refusal>() => Ok((false, None)),
+            Err(err) => Err(err),
+        }
+    })
+    .await??;
+    if !result.0 {
+        tokio::time::sleep_until(deadline).await;
+    }
+    Ok(json!({"available":result.0,"chatId":result.1}))
 }
 
 fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {

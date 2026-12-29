@@ -377,13 +377,14 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         chat: &Chat,
-        sender_key: &str,
         line_id: &str,
     ) -> Result<bool> {
         Ok(self.read_chat(account, |db| {
             let owner = db.query_row(
-                "SELECT peer_key=?2 AND topic=?3 AND kind='pair' FROM mail_chats WHERE chat_id=?1",
-                params![chat.id,sender_key,chat.topic], |row| row.get::<_, bool>(0),
+                "SELECT peer_key=?2 AND topic=?3 AND kind='pair' AND my_address IS ?4 AND peer_address IS ?5
+                 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id,chat.peer_key,chat.topic,chat.addresses.mine,chat.addresses.theirs],
+                |row| row.get::<_, bool>(0),
             ).optional().map_err(sql)?;
             match owner {
                 None => Ok(false),
