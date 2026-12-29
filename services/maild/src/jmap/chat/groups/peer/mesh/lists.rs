@@ -2,7 +2,7 @@
 use super::*;
 use crate::jmap::chat::groups::send::message;
 #[derive(Serialize,Deserialize)]
-struct Update{since:At,snapshot:Option<Snapshot>,log:Vec<Entry>}
+pub(super) struct Update{since:At,snapshot:Option<Snapshot>,log:Vec<Entry>}
 
 fn changes(db:&Connection,id:&str,after:i64)->Result<Vec<Entry>>{
  let mut q=db.prepare("SELECT record FROM chat_mesh_log WHERE chat_id=?1 AND revision>?2 ORDER BY position")?;
@@ -25,7 +25,7 @@ fn update(db:&Connection,g:&Group,n:&str,mut since:At)->Result<Update>{
  }
  Ok(Update{since,snapshot,log})
 }
-fn install(db:&mut Connection,g:&Group,local:&str,u:Update,seen:&At)->Result<At>{
+pub(super) fn install(db:&mut Connection,g:&Group,local:&str,u:Update,seen:&At)->Result<At>{
  let id=g.id();
  let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
  let old=Snapshot::read(&tx,&id)?.unwrap_or_default();
@@ -55,6 +55,10 @@ impl Home{
    let a:At=serde_json::from_value(b["at"].clone())?;
    if cmd=="maild.peer.list"{
      if !g.valid(&self.rule(),local){return Ok(json!({"error":"home"}))}
+     heard(&mut *self.conn()?,g,&a)?;
+     if let Some(v)=b.get("seen"){heard(&mut *self.conn()?,g,&serde_json::from_value(v.clone())?)?}
+     if let Some(v)=b.get("removed"){self.remove_keys(g,caller,&serde_json::from_value::<Vec<String>>(v.clone())?)?}
+     self.sync_work();
      return Ok(json!(update(&*self.conn()?,g,caller,a)?))
    }
    if !g.valid(&self.rule(),caller){return Ok(json!({"error":"home"}))}
@@ -124,7 +128,7 @@ impl Home{
      let owed=db.prepare("SELECT home,nonce,node,o.revision,o.tag FROM chat_mesh_owed o JOIN chat_mesh USING(chat_id)")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,At{revision:r.get(3)?,tag:r.get(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
      (tasks,owed)
    };
-   let mut retry=false;
+   let mut retry=self.ghosts()?;
    let mut blocked=HashSet::new();
    for (pos,k,id,data) in tasks{
       if blocked.contains(&k)||self.divider(&id,&k,&serde_json::from_str(&data)?).is_err(){blocked.insert(k); retry=true;continue}
@@ -132,9 +136,18 @@ impl Home{
    }
    for (home,nonce,n,at) in owed{
      let g=Group{home,nonce:nonce.parse()?};
-     let mine=self.process().id.clone();
-     let u=update(&*self.conn()?,&g,&n,At::default())?;
+     let since={
+       let proc=self.process();
+       if proc.peers.get(&n).is_none_or(|v|v.asked.is_none()||v.unsure){retry=true;continue}
+       proc.versions.get(&(g.id(),n.clone())).cloned().unwrap_or_default()
+     };
+     let mine=self.sid();
+     let u=update(&*self.conn()?,&g,&n,since)?;
      let reply=self.call_peer(&n,"maild.peer.group",json!({"kind":"group","group":g,"at":at,"mine":mine,"update":u}));
+     if let Ok(v)=&reply && let Ok(answer)=serde_json::from_value::<At>(v["at"].clone()){
+       if heard(&mut *self.conn()?,&g,&answer).is_err(){self.history(&n,"maild.peer.group","bounds");retry=true;continue}
+       self.process().versions.insert((g.id(),n.clone()),answer);
+     }
      if reply.is_ok_and(|v|v["at"]==json!(at)){
        self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
      }else{retry=true}

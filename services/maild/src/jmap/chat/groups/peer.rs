@@ -206,6 +206,7 @@ impl Session {
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
         let mut previous = Rule::default();
+        let mut tick=tokio::time::interval(Duration::from_secs(3));
         let mut unreadable = false;
         loop {
             let rule = settings.borrow_and_update().clone();
@@ -241,8 +242,16 @@ impl Session {
             }
             self.home.refresh_routes();
             previous = rule;
-            if settings.changed().await.is_err() {
-                break;
+            loop{
+             tokio::select!{
+              changed=settings.changed()=>{if changed.is_err(){return} break}
+              _=tick.tick(),if !previous.neighbours.is_empty()=>{
+                let home=self.home.clone();
+                let _=tokio::task::spawn_blocking(move||{
+                  if home.conn().ok().is_some_and(|db|db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys) AND EXISTS(SELECT 1 FROM chat_mesh)",[],|r|r.get::<_,bool>(0)).unwrap_or_default()){home.sync_work()}
+                }).await;
+              }
+             }
             }
         }
     }
@@ -407,7 +416,7 @@ impl Session {
                 return Err("update");
             }
             match command.as_str() {
-                "maild.peer.hello" => Ok(json!({"allowed":true})),
+                "maild.peer.hello" => home.greeting(&node,&body).map_err(|_|"later"),
                 "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
                 "maild.peer.line" => home.receive_pair(body, &node, &local).map_err(|e| {
                     tracing::warn!(%e,"peer filing failed");

@@ -86,6 +86,7 @@ impl Home {
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
+        if command=="maild.peer.hello" && let Err(e)=self.greeted(node,answer.as_ref().ok()){tracing::warn!(%e,"chat greeting failed");}
         if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());
             if let Err(code) = &answer {
@@ -131,6 +132,7 @@ impl Home {
             .unwrap()
             .upgrade()
             .ok_or("away")?;
+        if command=="maild.peer.hello"{body["mine"]=json!(self.sid());}
         body["v"] = json!(1);
         if body.get("kind").is_none(){body["kind"] = json!("pair");}
         tokio::time::timeout(Duration::from_secs(2), async {

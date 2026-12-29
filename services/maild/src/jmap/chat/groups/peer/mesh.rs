@@ -2,7 +2,9 @@
 //! A home owns the snapshot. Only committed records can make dividers.
 use super::*;
 mod lists;
+mod restore;
 use lists::*;
+use restore::heard;
 use std::collections::{BTreeSet,HashMap,HashSet};
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -158,6 +160,7 @@ impl Home {
  fn decide(&self,b:&Proposal,never:bool)->Result<Verdict>{
    let id=b.group.id();
    let digest=blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
+   if !never && decision(&*self.conn()?,b,&digest)?.is_none(){heard(&mut *self.conn()?,&b.group,&b.seen)?}
    loop{
     let mut s={
      let db=self.conn()?;
@@ -200,9 +203,10 @@ pub(super) struct Process {
  peers:HashMap<String,Neighbour>,
  notes:HashMap<(String,String,String,String),String>,
  busy:HashSet<String>,
+ versions:HashMap<(String,String),At>,
 }
 impl Default for Process{
- fn default()->Self{Self{id:Uuid::new_v4().to_string(),peers:HashMap::new(),notes:HashMap::new(),busy:HashSet::new()}}
+ fn default()->Self{Self{id:Uuid::new_v4().to_string(),peers:HashMap::new(),notes:HashMap::new(),busy:HashSet::new(),versions:HashMap::new()}}
 }
 impl Home{
  fn process(&self)->std::sync::MutexGuard<'_,Process>{self.store.groups.peers.process.lock().unwrap_or_else(PoisonError::into_inner)}
