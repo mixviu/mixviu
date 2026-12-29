@@ -8,8 +8,12 @@ CREATE INDEX IF NOT EXISTS mail_chat_first_line ON mail_chat_lines(line_id) WHER
 const FIRST_LINE: &str =
     "SELECT c.chat_id FROM mail_chat_lines l CROSS JOIN mail_chats c ON c.chat_id=l.chat_id
      WHERE l.mine=1 AND l.line_id=?3 AND c.kind='pair' AND c.topic=?2
-       AND (c.my_address IN (SELECT value FROM json_each(?5))
-            OR (c.my_address IS NULL AND ?5 IS NULL))
+       AND (c.my_address IN (SELECT value FROM json_each(?5)) OR (c.my_address IS NULL AND (
+           ?5 IS NULL OR EXISTS(
+               SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
+                 AND lower(e.from_addr) IN (SELECT value FROM json_each(?5))
+           )
+       )))
        AND (c.peer_address IN (SELECT value FROM json_each(?4)) OR (c.peer_address IS NULL AND (
            c.peer_key IN (?1,'alias:'||?1) OR EXISTS(
            SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
@@ -66,7 +70,7 @@ fn chat_first_line_query_starts_with_an_indexed_line_id() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE item(id TEXT PRIMARY KEY);
-         CREATE TABLE mail_envelopes(item_id TEXT PRIMARY KEY,to_addrs TEXT);",
+         CREATE TABLE mail_envelopes(item_id TEXT PRIMARY KEY,from_addr TEXT,to_addrs TEXT);",
     )
     .unwrap();
     create_schema(&db).unwrap();

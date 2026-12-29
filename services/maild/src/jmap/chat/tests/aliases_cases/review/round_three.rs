@@ -45,6 +45,15 @@ async fn chat_first_line_replays_after_alias_moves_or_disappears() {
     remove_alias(&f, ALICE_ALIAS).await;
     remove_alias(&f, BOB_ALIAS).await;
     assert_eq!(f.send(f.alice, request.clone()).await, original);
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET email=?2 WHERE id=?1",
+            params![f.alice, ALICE_ALIAS],
+        )
+        .unwrap();
+    assert_eq!(f.send(f.alice, request.clone()).await, original);
     assert_eq!(f.refuse(f.alice, pending).await["type"], "forbiddenToSend");
     request["text"] = json!("different");
     assert_eq!(

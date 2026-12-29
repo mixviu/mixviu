@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::props::aliases;
 
 pub(super) fn first_line(
     conn: &Mutex<Connection>,
@@ -10,17 +11,13 @@ pub(super) fn first_line(
     line_id: &str,
     named: &[files::Named],
 ) -> Result<Option<Line>> {
-    let from = request
-        .from
-        .as_deref()
-        .map(crate::props::aliases::canon)
-        .filter(|from| !address_spellings(from).contains(&sender.address));
+    let from = request.from.as_deref().map(aliases::canon);
     let Some(id) = store.chat_for_first_line(
         sender.account,
         None,
         &request.topic,
         line_id,
-        &crate::props::aliases::canon(&request.to),
+        &aliases::canon(&request.to),
         from.as_deref(),
     )?
     else {
