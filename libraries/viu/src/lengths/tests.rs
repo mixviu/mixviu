@@ -117,6 +117,8 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.radius_pill") => json!(f64::from(style.radius_pill)),
             Some("design.icon_button") => json!(style.icon_button),
             Some("design.spacing_none") => json!(0.0),
+            Some("design.spacing_xxxs") => json!(4.0),
+            Some("design.spacing_xs") => json!(12.0),
             Some("design.edge_gap") => json!(6.0),
             Some("design.interact") => json!(24.0),
             Some("design.panel_card_inset") => json!(16.0),

@@ -107,7 +107,7 @@ on viu.key
   if $a.key=="Enter" and not ($a.ctrl or $a.alt or $a.shift) then $out=execute_viewer("fullscreen",{});return end
   if $a.key=="Escape" and ($state.fullscreen ?? false) then $out=execute_viewer("fullscreen",{});return end
   if $a.typing or $a.ctrl or $a.alt or ($a.shift and not contains(["Plus","Equals"],$a.key)) then return end
-  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
+  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",F:"fit","1":"actual",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
   if $id!=nil then $out=execute_viewer($id,{factor:if $a.key=="Minus" then 0.8 else 1.25 end}) end
 end
 on viu.frame.close

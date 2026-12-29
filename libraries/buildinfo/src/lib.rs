@@ -19,6 +19,12 @@
 //! After trimming, the value must be at most 64 bytes of printable ASCII
 //! without spaces or quotes. Invalid values fail the build.
 //!
+//! Debug builds carry no commit or build time: every commit would otherwise
+//! rebuild every program and the two libraries that read the stamp, though no
+//! file changed. They answer git's null id (all zeros) and an "unknown" time. Set
+//! `MIX_BUILD_STAMP=1` in Cargo's environment to stamp a debug build. Release
+//! profiles are always stamped.
+//!
 //! # Usage
 //!
 //! In the consumer's `Cargo.toml`:
@@ -371,6 +377,8 @@ macro_rules! exit_on_version {
 ///   a clean checkout, where it is reliably `false`.
 /// - `build_time`: RFC3339 UTC. Honours `SOURCE_DATE_EPOCH` (so a
 ///   reproducible build can pin it); falls back to the wall clock.
+/// - A debug build gets git's null id, `false` and `"unknown"` for these, unless
+///   `MIX_BUILD_STAMP` is `1`, and does not watch git.
 /// - `release`: emits `MIX_RELEASE` when `MIX_RELEASE_VERSION` is non-blank.
 ///
 /// Re-run triggers are emitted so the sha tracks new commits and the
@@ -386,8 +394,23 @@ pub fn emit() {
         println!("cargo:rustc-env={}={version}", paths::env::RELEASE);
     }
 
-    let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
-    let sha_full = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+    let stamp_input = paths::env::BUILD_STAMP;
+    println!("cargo:rerun-if-env-changed={stamp_input}");
+    let stamped = stamped(
+        std::env::var("PROFILE").ok().as_deref(),
+        std::env::var(stamp_input).ok().as_deref(),
+    );
+    // The null id still has a commit's form, so env.mx can name it.
+    let git = |args: &[&str]| if stamped { git(args) } else { None };
+    let none = if stamped {
+        "unknown".to_string()
+    } else {
+        "0".repeat(40)
+    };
+
+    let sha = git(&["rev-parse", "--short=12", "HEAD"])
+        .unwrap_or_else(|| none.chars().take(12).collect());
+    let sha_full = git(&["rev-parse", "HEAD"]).unwrap_or(none);
     let dirty = git(&["status", "--porcelain"])
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
@@ -399,7 +422,11 @@ pub fn emit() {
         paths::env::GIT_DIRTY,
         if dirty { 1 } else { 0 }
     );
-    let built = build_time();
+    let built = if stamped {
+        build_time()
+    } else {
+        "unknown".to_string()
+    };
     println!("cargo:rustc-env={}={built}", paths::env::BUILD_TIME);
     // The embedded marker: the JSON `--version --json` prints, from the same
     // values, for byte-level readers that must not execute the binary.
@@ -436,7 +463,15 @@ pub fn emit() {
             println!("cargo:rerun-if-changed={c}/{}", reff.trim());
         }
     }
-    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    if stamped {
+        println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    }
+}
+
+/// Cargo's `PROFILE` is `debug` for the dev and test profiles and those that
+/// inherit them, `release` for the rest. Anything else is stamped.
+fn stamped(profile: Option<&str>, asked: Option<&str>) -> bool {
+    profile != Some("debug") || asked == Some("1")
 }
 
 fn validate_release(raw: &[u8]) -> Option<&str> {
@@ -665,6 +700,17 @@ mod tests {
         assert!(!info.version.is_empty());
         assert_eq!(info.git_sha, "unknown");
         assert_eq!(info.release, None);
+    }
+
+    #[test]
+    fn only_a_plain_debug_build_is_unstamped() {
+        assert!(!stamped(Some("debug"), None));
+        assert!(!stamped(Some("debug"), Some("0")));
+        assert!(!stamped(Some("debug"), Some("")));
+        assert!(stamped(Some("debug"), Some("1")));
+        assert!(stamped(Some("release"), None));
+        assert!(stamped(Some("release"), Some("0")));
+        assert!(stamped(None, None));
     }
 
     #[test]

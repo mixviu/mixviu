@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared checks for the job boundary and for line pages entering the pane.
+fn need($ok)
+  if not $ok then raise("CHAT_REPLY","The mail server sent an unreadable chat reply.") end
+end
+fn string_ok($value,$max)
+  return type($value)=="string" and byte_length($value)<=$max
+end
+fn id_ok($value)
+  return string_ok($value,255) and $value!=""
+end
+fn seq_ok($value)
+  return type($value)=="number" and $value>=0 and $value<=9007199254740991 and floor($value)==$value
+end
+fn state_ok($value)
+  return type($value)=="string" and contains(["waiting","failed","delivered"],$value)
+end
+-- A group gives words for a change that wasn’t made. Between two people on
+-- different machines it is why the line waits or failed: a code and a name.
+fn reason_ok($reason)
+  if type($reason)!="map" then return $reason==nil or string_ok($reason,4096) end
+  return string_ok($reason.code,64) and $reason.code!="" and ($reason.node==nil or string_ok($reason.node,255))
+end
+-- maild keeps trying such a line by itself.
+fn waits($line)
+  return type($line.reason)=="map" and $line.state=="waiting"
+end
+-- There is nothing to retry or discard, now or any more.
+fn kept($line)
+  return waits($line) or (type($line.reason)=="map" and $line.reason.code=="mayHaveArrived")
+end
+fn file_ok($file)
+  return (type($file)=="map" and string_ok($file.blob,67) and re_match($file.blob,"^b3:[0-9a-fA-F]{64}$") and
+    string_ok($file.name,4096) and string_ok($file.type,255) and seq_ok($file.size))
+end
+fn files_ok($files)
+  return type($files)=="list" and len($files)<=10 and all($files,fn($file)=file_ok($file))
+end
+fn file_fields($file)
+  return {blob:$file.blob,name:$file.name,type:$file.type,size:$file.size}
+end
+-- The other person chooses their own line IDs, and may choose one of mine.
+fn line_key($line)
+  return (if $line.mine then "mine:" else "theirs:" end)..$line.lineId
+end
+fn person_ok($who)
+  return type($who)=="map" and id_ok($who.email) and ($who.name==nil or string_ok($who.name,1024))
+end
+fn members_ok($r)
+  need(type($r.members)=="list" and len($r.members)<=6 and type($r.left)=="bool")
+  need($r.parentId==nil or (id_ok($r.parentId) and $r.parentId!=$r.id))
+  need($r.peer.email==nil and $r.peer.name==nil)
+  for $m in $r.members
+    need(person_ok($m) and id_ok($m.id) and type($m.me)=="bool" and type($m.available)=="bool")
+  end
+  need(len(unique(map($r.members,fn($m)=$m.id)))==len($r.members))
+  $mine=len(filter($r.members,fn($m)=$m.me))
+  need($mine==1 or ($r.left and $mine==0))
+end
+fn group_fields($line,$group=nil)
+  $present=$line.from!=nil or $line.event!=nil or $line.copies!=nil
+  if $group!=nil then need($group==$present) end
+  if not $present then return end
+  need(person_ok($line.from))
+  -- A change that wasn’t made is no change.
+  need($line.reason==nil or (string_ok($line.reason,4096) and $line.event==nil))
+  if $line.event!=nil then
+    $change=$line.event
+    need(type($change)=="map" and (($change.add!=nil)!=($change.remove!=nil)))
+    $people=$change.add ?? $change.remove
+    need(type($people)=="list" and len($people)>0 and len($people)<=6 and all($people,fn($m)=person_ok($m) and id_ok($m.id)))
+  end
+  $c=$line.copies
+  if not $line.mine then need($c==nil);return end
+  -- maild files a change first and makes it second. Until then it has no copies.
+  if $c==nil then need($line.event!=nil and $line.state=="waiting");return end
+  need(type($c)=="map" and seq_ok($c.of) and $c.of<=5 and seq_ok($c.delivered) and $c.delivered<=$c.of)
+  need(type($c.missing)=="list" and len($c.missing)==$c.of-$c.delivered)
+  for $m in $c.missing
+    need(type($m)=="map" and id_ok($m.email) and contains(["waiting","gone","dropped"],$m.state))
+  end
+end
+fn row($r,$detail)
+  need(type($r)=="map" and id_ok($r.id) and id_ok($r.kind) and string_ok($r.topic,65536))
+  need(seq_ok($r.lastSeq) and seq_ok($r.newestSeq) and $r.newestSeq<=$r.lastSeq and seq_ok($r.unread))
+  need($r.newestAt==nil or string_ok($r.newestAt,64))
+  need($r.startedAt==nil or string_ok($r.startedAt,64))
+  need($r.matchSeq==nil or (seq_ok($r.matchSeq) and $r.matchSeq>0 and $r.matchSeq<=$r.newestSeq))
+  need(type($r.muted)=="bool" and type($r.archived)=="bool" and type($r.starred)=="bool")
+  need(type($r.peer)=="map" and ($r.peer.email==nil or id_ok($r.peer.email)) and ($r.peer.name==nil or string_ok($r.peer.name,1024)))
+  need($r.preview==nil or (string_ok($r.preview,65536) and not contains($r.preview,"\n")))
+  if $r.kind=="group" then members_ok($r)
+  else need($r.kind=="pair" and $r.members==nil and $r.parentId==nil and $r.left==nil) end
+  if $detail then need(seq_ok($r.lines) and type($r.peer.available)=="bool") end
+  $stuck=$r.stuck
+  if $stuck!=nil then
+    need(type($stuck)=="map" and id_ok($stuck.lineId) and seq_ok($stuck.seq) and $stuck.seq>0 and $stuck.seq<=$r.newestSeq)
+    need(($stuck.state=="waiting" or $stuck.state=="failed") and reason_ok($stuck.reason))
+  end
+  return $r
+end
+fn page($r,$args,$group=nil)
+  need(type($r)=="map" and $r.chatId==$args.chatId and id_ok($r.chatId))
+  need(type($r.lines)=="list" and len($r.lines)<=$args.limit and seq_ok($r.lastSeq) and type($r.more)=="bool")
+  need(byte_length(json_encode($r))<=1048576)
+  $lower=$args.after ?? 0
+  $ids={}
+  for $line in $r.lines
+    need(type($line)=="map" and seq_ok($line.seq) and $line.seq>$lower and $line.seq<=$r.lastSeq)
+    need($args.before==nil or $line.seq<$args.before)
+    need(id_ok($line.lineId) and id_ok($line.id) and type($line.mine)=="bool" and state_ok($line.state))
+    need(string_ok($line.text,65536) and id_ok($line.at) and byte_length($line.at)<=64)
+    need(reason_ok($line.reason))
+    group_fields($line,$group)
+    need(files_ok($line.files ?? []))
+    need($ids[line_key($line)]==nil)
+    $ids[line_key($line)]=true
+    $lower=$line.seq
+  end
+  need(not $r.more or $args.limit==0 or len($r.lines)>0)
+  return $r
+end

@@ -338,6 +338,7 @@ fn docked_bar_spares_other_outputs_fullscreen_and_pointer_grabs() {
         full.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (100, 100).into(),
             restore_size: (340, 200).into(),
+            usable: None,
         }));
         let grabbed = desk.window((100, 4), (340, 200));
         let free = desk.window((600, 4), (340, 200));
@@ -410,6 +411,7 @@ fn fullscreen_while_minimised(returns_fullscreen: bool) {
     window.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (500, 4).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     desk.reserve("top", 44);
     if !returns_fullscreen {
@@ -424,6 +426,258 @@ fn fullscreen_while_minimised(returns_fullscreen: bool) {
         policy_host::control::refresh_usable(&mut desk.lp);
     }
     assert_eq!(desk.at(&window), (500, 44));
+}
+
+/// Full screen through the compositor's own path, on the output the window is
+/// on: the restore record is the one `fullscreen_set` writes, never a
+/// hand-made one.
+fn fullscreen(desk: &mut Desk, window: &Window, on: bool) -> bool {
+    use world::window::interface::draw::fullscreen::fullscreen_set_in_space;
+
+    let space = &desk.lp.inner.host_space().state;
+    let output = world::comp::geometry::window_output(space, window).unwrap();
+    let target = space.output_geometry(&output).unwrap();
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    fullscreen_set_in_space(
+        comp,
+        space,
+        window,
+        on,
+        on.then_some((target.loc, target.size)),
+        false,
+    )
+}
+
+fn rect(desk: &Desk, window: &Window) -> Option<Rectangle<i32, Logical>> {
+    use world::camera::transform::translate::slot;
+
+    slot::rect(&desk.lp.inner.host_space().state, window)
+}
+
+/// The place a window is expected at: content `at`, of `size`.
+fn place(at: (i32, i32), size: (i32, i32)) -> Option<Rectangle<i32, Logical>> {
+    Some(Rectangle::new(at.into(), size.into()))
+}
+
+fn set_minimized(desk: &mut Desk, window: &Window, minimized: bool) {
+    let registry = &mut desk.lp.inner.comp.registry;
+    let handle = SurfaceHandle::of_window(window).unwrap();
+    let id = registry.id_for_handle(&handle).unwrap();
+    registry.set_minimized(id, minimized).unwrap();
+}
+
+/// A float at y=4 goes full screen, the top bar docks, and the window floats
+/// again: its title bar is clear of the bar and its size is its own.
+fn leaves_full_screen_after_the_bar_docked(minimised: bool) {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    assert_eq!(desk.at(&window), (0, 0));
+    if minimised {
+        set_minimized(&mut desk, &window, true);
+    }
+    // The dock itself touches nothing: a full-screen window owns its slot.
+    assert!(!desk.reserve("top", 40));
+    assert_eq!(desk.at(&window), (0, 0));
+    if minimised {
+        set_minimized(&mut desk, &window, false);
+    }
+    assert!(fullscreen(&mut desk, &window, false));
+    assert_eq!(
+        rect(&desk, &window),
+        place((500, 40), (340, 200)),
+        "minimised = {minimised}"
+    );
+}
+
+#[test]
+fn a_window_that_leaves_full_screen_after_the_bar_docked_comes_back_clear() {
+    leaves_full_screen_after_the_bar_docked(false);
+}
+
+#[test]
+fn a_minimised_window_that_leaves_full_screen_after_the_bar_docked_comes_back_clear() {
+    leaves_full_screen_after_the_bar_docked(true);
+}
+
+#[test]
+fn a_maximised_or_tiled_window_that_floats_again_after_the_bar_docked_comes_back_clear() {
+    use world::comp::{Placement, TileSlot, geometry};
+
+    for tiled in [false, true] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        let window = desk.window((500, 4), (340, 200));
+        desk.pinned();
+        let (comp, space) = desk.lp.inner.comp_space_mut();
+        let handle = SurfaceHandle::of_window(&window).unwrap();
+        let id = comp.registry.id_for_handle(&handle).unwrap();
+        if tiled {
+            geometry::set_placement(
+                comp,
+                space,
+                id,
+                &window,
+                Placement::Tiled {
+                    output: "left".into(),
+                    slot: TileSlot::Left,
+                },
+            );
+        } else {
+            geometry::set_maximized(comp, space, id, &window, true);
+        }
+        assert!(desk.reserve("top", 40));
+        let (comp, space) = desk.lp.inner.comp_space_mut();
+        geometry::set_placement(comp, space, id, &window, Placement::Floating);
+        // A saved float follows the area as if the output had changed: its
+        // centre keeps its place in it and it is clamped whole inside. 104 of
+        // 2160 is 42 of 2120 under a 40 bar: clear of the bar, not at its
+        // edge as a float is when the bar docks under it.
+        assert_eq!(
+            rect(&desk, &window),
+            place((500, 42), (340, 200)),
+            "tiled = {tiled}"
+        );
+    }
+}
+
+/// Maximised while full screen: the float record takes its place from the full
+/// screen one, so it needs the area that place was measured in too.
+#[test]
+fn a_window_maximised_in_full_screen_after_the_bar_docked_floats_again_clear() {
+    use world::comp::{Placement, geometry};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    desk.reserve("top", 40);
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    let id = comp.registry.id_for_handle(&handle).unwrap();
+    geometry::set_maximized(comp, space, id, &window, true);
+    assert!(fullscreen(&mut desk, &window, false));
+    let (comp, space) = desk.lp.inner.comp_space_mut();
+    geometry::set_placement(comp, space, id, &window, Placement::Floating);
+    assert_eq!(rect(&desk, &window), place((500, 40), (340, 200)));
+}
+
+#[test]
+fn a_window_that_hung_over_the_left_edge_before_full_screen_still_does_afterwards() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((-80, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    desk.reserve("top", 40);
+    assert!(fullscreen(&mut desk, &window, false));
+    // Only the covered axis moves.
+    assert_eq!(rect(&desk, &window), place((-80, 40), (340, 200)));
+}
+
+#[test]
+fn a_window_that_leaves_full_screen_after_the_bar_docked_and_undocked_is_where_it_was() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    desk.reserve("top", 40);
+    desk.reserve("top", 0);
+    assert!(fullscreen(&mut desk, &window, false));
+    assert_eq!(rect(&desk, &window), place((500, 4), (340, 200)));
+}
+
+/// `scale` for a desk whose registry `pinned` already moved into the loop.
+fn scale_pinned(desk: &mut Desk, scales: &[(&str, u32)]) -> bool {
+    let scales: BTreeMap<_, _> = scales.iter().map(|(n, p)| (n.to_string(), *p)).collect();
+    output_scale::apply(&mut desk.lp, scales).0
+}
+
+/// A client window whose title bar viud draws, at `at`, with the height of
+/// that title bar. Make it before `pinned`: the client's own registry serves
+/// the round trips.
+fn titled(desk: &mut Desk, at: (i32, i32)) -> (Window, i32) {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let (surface, _, _) = desk.h.mapped_toplevel(340, 200);
+    let window = desk.harness_window(&desk.h.handle_of(&surface));
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(window.clone(), at, false);
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    toplevel.send_configure();
+    desk.h.roundtrip();
+    desk.h.client.commit(&surface);
+    desk.h.roundtrip();
+    let extents = decor::window::placement_extents(&window).unwrap();
+    (window, extents.top.ceil() as i32)
+}
+
+#[test]
+fn a_window_whose_title_bar_the_bar_hides_entirely_moves_until_it_shows_again() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    // The frame hangs 8 over the top edge: of the title bar, `top - 8` show.
+    let (over, top) = titled(&mut desk, (500, 100));
+    assert!(top > 8, "the title bar is {top}");
+    desk.put(&over, (500, top - 8));
+    // Over the left edge on purpose, its title bar below any bar here.
+    let (left, _) = titled(&mut desk, (-80, 300));
+    desk.pinned();
+    let (small, big) = (top - 10, top + 10);
+    // A bar that leaves 2 of the overhang's title bar showing: both stay.
+    assert!(!desk.reserve("top", small));
+    assert_eq!(desk.at(&over), (500, top - 8));
+    assert_eq!(desk.at(&left), (-80, 300));
+    // One that hides the last of it: the window moves until all of it shows.
+    assert!(desk.reserve("top", big));
+    assert_eq!(desk.at(&over), (500, big + top));
+    assert_eq!(desk.at(&left), (-80, 300));
+
+    // The same from full screen: the frame hung over the edge before it went.
+    let mut desk = Desk::new(100, Transform::Normal);
+    let (over, top) = titled(&mut desk, (500, 100));
+    desk.put(&over, (500, top - 8));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &over, true));
+    desk.reserve("top", top + 10);
+    assert!(fullscreen(&mut desk, &over, false));
+    assert_eq!(desk.at(&over), (500, 2 * top + 10));
+}
+
+#[test]
+fn a_window_leaving_full_screen_after_its_output_changed_or_went_away_lands_clear() {
+    // Zoomed meanwhile: as on `main`, the place is carried into the new size.
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    desk.reserve("top", 40);
+    assert!(scale_pinned(&mut desk, &[("left", 250)]));
+    let record = window.fullscreen().unwrap();
+    assert_eq!(record.restore_loc, (1536 - 340, 4).into());
+    assert!(fullscreen(&mut desk, &window, false));
+    assert_eq!(rect(&desk, &window), place((1536 - 340, 40), (340, 200)));
+
+    // Gone meanwhile: as on `main`, the place follows the window to the
+    // output that is left.
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((4040, 4), (340, 200));
+    desk.pinned();
+    assert!(fullscreen(&mut desk, &window, true));
+    assert_eq!(desk.at(&window), (3840, 0));
+    desk.reserve("top", 40);
+    desk.unplug(&right);
+    let record = window.fullscreen().unwrap();
+    assert_eq!(record.restore_loc, (200, 4).into());
+    assert!(fullscreen(&mut desk, &window, false));
+    assert_eq!(rect(&desk, &window), place((200, 40), (340, 200)));
 }
 
 #[test]
@@ -615,6 +869,7 @@ fn monitor_loss_smaller_mode_at_same_origin() {
     full.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (3400, 240).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     std::mem::swap(
         &mut desk.lp.inner.comp.registry,
@@ -814,6 +1069,7 @@ fn monitor_loss_makes_fullscreen_restore_reachable() {
     window.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (4040, 120).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
     std::mem::swap(
         &mut desk.lp.inner.comp.registry,
@@ -1053,6 +1309,7 @@ fn a_fullscreen_window_covers_the_new_size_and_leaves_to_a_reachable_place() {
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (3400, 100).into(),
             restore_size: (340, 200).into(),
+            usable: None,
         }));
         desk.scale(&[("left", percent)]);
         assert_eq!(desk.at(&window), (0, 0));
@@ -1446,6 +1703,7 @@ fn windows_placed_at_the_i32_limits_settle_within_reach() {
     full.set_fullscreen(Some(WindowFullscreen {
         restore_loc: (i32::MAX - 50, i32::MIN + 50).into(),
         restore_size: (340, 200).into(),
+        usable: None,
     }));
 
     assert!(desk.scale(&[("left", 175)]).0);
