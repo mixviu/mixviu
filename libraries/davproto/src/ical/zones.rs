@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
 use jiff::{SignedDuration, Timestamp};
-use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
+use jiff::tz::{Offset, TimeZoneDatabase};
 
 use super::document::{Component, Document};
 use super::{CivilDate, CivilDateTime, Weekday, WrittenTime};

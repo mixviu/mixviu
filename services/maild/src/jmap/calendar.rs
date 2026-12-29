@@ -245,8 +245,12 @@ fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>) -> Re
     if let Some(data) = value["data"].as_object_mut() {
         data.remove("@type");
     }
-    let mut item = ical::item_model_in(&event.document()?, zone)
+    let raw = event.document()?;
+    let mut item = ical::item_model_in(&raw, zone)
         .unwrap_or_else(|_| serde_json::json!({"kind": "event", "more": true}));
+    if let Ok(schedule) = ical::Schedule::read(&raw, zone) {
+        item["recurrenceStatus"] = serde_json::to_value(crate::calendar_occurrence::status(&schedule))?;
+    }
     if item["uid"].is_null() {
         item["uid"] = serde_json::json!(event.uid);
     }

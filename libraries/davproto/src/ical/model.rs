@@ -13,6 +13,83 @@ const TEXT: [(&str, &str); 4] = [
 const TIMES: [(&str, &str); 3] = [("start", "DTSTART"), ("due", "DUE"), ("done", "COMPLETED")];
 const ALARM_FIELDS: [&str; 6] = ["ACTION", "TRIGGER", "DESCRIPTION", "SUMMARY", "REPEAT", "DURATION"];
 
+pub struct Schedule {
+    pub zones: Zones,
+    pub start: Option<WrittenTime>,
+    pub duration: Option<String>,
+    pub rule: Option<String>,
+    pub excluded: Vec<WrittenTime>,
+    pub added: Vec<WrittenTime>,
+    pub changes: Vec<Change>,
+    pub cancelled: bool,
+    pub unsupported: bool,
+}
+
+pub struct Change {
+    pub original: WrittenTime,
+    pub start: Option<WrittenTime>,
+    pub duration: Option<String>,
+    pub cancelled: bool,
+}
+
+impl Schedule {
+    pub fn read(raw: &str, calendar_zone: Option<&str>) -> Result<Self> {
+        let doc = Document::parse(raw)?;
+        let master = doc.master()?;
+        let zones = Zones::from_document(&doc, calendar_zone);
+        let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
+        let rule = master.value("RRULE").map(str::to_owned);
+        let mut unsupported = master.properties.iter().filter(|p| p.name == "RRULE").count() > 1
+            || master.property("EXRULE").is_some();
+        let mut excluded = Vec::new();
+        let mut added = Vec::new();
+        for (name, dates) in [("EXDATE", &mut excluded), ("RDATE", &mut added)] {
+            for property in master.properties.iter().filter(|p| p.name == name) {
+                for value in property.value.split(',') {
+                    match WrittenTime::from_ical(value, property.parameter("TZID")) {
+                        Some(time) if dates.len() < 1024 => dates.push(time),
+                        _ => unsupported = true,
+                    }
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for component in doc.items() {
+            let Some(id) = component.property("RECURRENCE-ID") else { continue };
+            if id.parameter("RANGE").is_some() || component.property("RRULE").is_some() {
+                unsupported = true;
+                continue;
+            }
+            if let Some(original) = WrittenTime::property(id) {
+                changes.push(Change {
+                    original,
+                    start: time_property(component, "DTSTART"),
+                    duration: duration(component, &zones),
+                    cancelled: cancelled(component),
+                });
+            } else {
+                unsupported = true;
+            }
+        }
+        let duration = duration(master, &zones);
+        Ok(Self {
+            zones, start, duration, rule, excluded, added, changes, cancelled: cancelled(master), unsupported,
+        })
+    }
+}
+
+fn cancelled(component: &Component) -> bool {
+    component.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
+}
+
+fn time_property(component: &Component, name: &str) -> Option<WrittenTime> {
+    component.property(name).and_then(WrittenTime::property)
+}
+
+fn duration(component: &Component, zones: &Zones) -> Option<String> {
+    component.value("DURATION").map(str::to_owned).or_else(|| derived_duration(component, zones))
+}
+
 fn person(property: &Property) -> Value {
     let mut person = json!({"address": property.value});
     for (key, parameter) in [("name", "CN"), ("role", "ROLE"), ("answer", "PARTSTAT")] {
