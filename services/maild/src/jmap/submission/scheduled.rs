@@ -30,7 +30,7 @@ const MAX_FILTER_TERMS: usize = 64;
 const MAX_SORT_FIELDS: usize = 3;
 const MAX_FILING_PATCH_BYTES: usize = 64 * 1024;
 
-pub(crate) async fn operator_status(db: &Db, after: i64, limit: i64) -> Result<Value> {
+pub(crate) async fn operator_status(db: &Db, after: Option<i64>, limit: i64) -> Result<Value> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -40,10 +40,11 @@ pub(crate) async fn operator_status(db: &Db, after: i64, limit: i64) -> Result<V
              FROM scheduled_submissions WHERE phase='held'",
             [], |r| Ok((r.get(0)?,r.get(1)?)),
         )?;
-        let history = tx.prepare(
+        let order = if after.is_some() { "ASC" } else { "DESC" };
+        let history = tx.prepare(&format!(
             "SELECT seq,id,action,at_ms,due_ms,reason FROM scheduled_submission_history
-             WHERE seq>?1 ORDER BY seq DESC LIMIT ?2",
-        )?.query_map(params![after,limit], |r| {
+             WHERE seq>?1 ORDER BY seq {order} LIMIT ?2"
+        ))?.query_map(params![after.unwrap_or(0),limit], |r| {
             Ok(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,
                 "at":utc_date(r.get(3)?),"sendAt":utc_date(r.get(4)?),"reason":r.get::<_,Option<String>>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;

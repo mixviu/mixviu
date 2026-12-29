@@ -1000,8 +1000,7 @@ pub struct QueueCancelRequest {
 async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
     #[derive(Default, serde::Deserialize)]
     struct Request {
-        #[serde(default)]
-        after: i64,
+        after: Option<i64>,
         limit: Option<i64>,
     }
     let result = async {
@@ -1015,7 +1014,7 @@ async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, Stri
         } else {
             serde_json::from_value(args)?
         };
-        anyhow::ensure!(request.after >= 0, "after must be non-negative");
+        anyhow::ensure!(request.after.is_none_or(|seq| seq >= 0), "after must be non-negative");
         crate::jmap::submission::scheduled::operator_status(
             db,
             request.after,
@@ -1303,7 +1302,7 @@ mod tests {
         db.migrate().await?;
         db.conn.lock().unwrap().execute_batch(
             "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms)
-             VALUES ('first','held',0,1000),('second','stopped',1000,2000)",
+             VALUES ('first','held',0,1000),('second','stopped',1000,2000),('third','held',2000,3000)",
         )?;
         let mut cmd = IncomingCommand {
             generation: 0,
@@ -1321,6 +1320,16 @@ mod tests {
         assert_eq!(body["held"], 0);
         assert_eq!(body["history"].as_array().unwrap().len(), 1);
         assert_eq!(body["history"][0]["id"], "second");
+        cmd.args = serde_json::json!({"after":2,"limit":1});
+        let (rc, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "third");
+        cmd.args = serde_json::json!({"limit":1});
+        let (_, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "third");
+        cmd.args = serde_json::json!({"after":0,"limit":1});
+        let (_, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "first");
         cmd.from = "peer".into();
         assert_eq!(scheduled_queue(&cmd, &db).await.0, 10);
         Ok(())

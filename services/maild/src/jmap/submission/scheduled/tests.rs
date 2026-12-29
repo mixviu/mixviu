@@ -378,7 +378,7 @@ async fn reopened_holds_catch_up_at_24_hours_and_expire_after_it() {
             .contains("24 hours")
     );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 1);
-    let status = operator_status(&state.db, 0, 20).await.unwrap();
+    let status = operator_status(&state.db, None, 20).await.unwrap();
     assert_eq!(status["held"], 1);
     assert!(status["nextSendAt"].is_null());
 }
@@ -870,7 +870,7 @@ async fn operator_schedule_provides_counts_and_redacted_transition_history() {
     let (stopped, first) = hold(state, request(source, "300", &["bob@example.com"])).await;
     let (_, second) = hold(state, request(source, "600", &["bob@example.com"])).await;
     let (_, third) = hold(state, request(source, "900", &["bob@example.com"])).await;
-    let status = operator_status(&state.db, 0, 50).await.unwrap();
+    let status = operator_status(&state.db, None, 50).await.unwrap();
     assert_eq!(status["held"], 3);
     assert_eq!(status["nextSendAt"], utc_date(first));
     apply(state, json!({"update":{stopped:{"undoStatus":"canceled"}}})).await;
@@ -886,7 +886,7 @@ async fn operator_schedule_provides_counts_and_redacted_transition_history() {
         release_due(state, move || third).await.unwrap(),
         Outcome::Refused
     );
-    let status = operator_status(&state.db, 0, 50).await.unwrap();
+    let status = operator_status(&state.db, None, 50).await.unwrap();
     assert_eq!(status["held"], 0);
     assert!(status["nextSendAt"].is_null());
     let rows = status["history"].as_array().unwrap();
