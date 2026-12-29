@@ -87,6 +87,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
   model: nil, settings_watch: nil, clock: $r.PANEL_CLOCK,
   registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false, registry_noticed: 0,
+  bus_generation: nil,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25, tray_read_no: 0,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
@@ -800,6 +801,15 @@ fn from_noded($event)
   return $event.headers.broker_service == $NODED and $event.headers.broker_origin == "local"
 end
 
+-- Whether a delivery came over the connection that `bus.connected` last
+-- named. The supervised receiver survives a drop, so one queued before it is
+-- delivered after the reconnect's read and would put an old roster back.
+-- An event without the field is from an older engine: it counts as another
+-- connection's, and the roster is read.
+fn live_delivery($event)
+  return type($event.generation) == "number" and $event.generation == $state.bus_generation
+end
+
 fn services_noticed($a)
   $state.registry_noticed = $state.registry_noticed + 1
   $again = filter($a.new, fn($name) = contains($a.reregistered, $name) or not contains($state.services, $name))
@@ -1224,7 +1234,7 @@ on props.changed
     if gap($event) or from_noded($event) then notification_service_back($a, gap($event)) end
     if gap($event) then
       queue_registry()
-    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) then
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) and live_delivery($event) then
       services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()
@@ -1332,6 +1342,8 @@ end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
+  -- Every later delivery of this connection says so; one of another does not.
+  $state.bus_generation = $event.args.generation
   if $event.args.generation == 1 and $state.ready then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   start_clock()

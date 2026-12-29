@@ -180,8 +180,9 @@ print("PASS notification count folds deltas, recovers a gap once and ignores ros
 
   -- The shipped registry handlers against a recorded noded, compositor, tray
   -- and apps: a notice with `reregistered` reads only what arrived or is
-  -- listed and asks noded nothing; without the field, or after a gap, the
-  -- roster is read again and every present service with it.
+  -- listed and asks noded nothing; without the field, after a gap, or from
+  -- the connection before a reconnect, the roster is read again and every
+  -- present service with it.
   $registry = "\n$lib = " .. json_encode(realpath($dir .. "/../lib")) .. "\n" .. read_file($dir .. "/tests/lib/registry-fold.mix") ..
     "\nfn empty_icons()" .. before(after($source, "fn empty_icons()"), "\n$first = ") .. "\nregistry_setup()" ..
     "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
@@ -195,12 +196,13 @@ print("PASS notification count folds deltas, recovers a gap once and ignores ros
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
     "\nfn gap(" .. before(after($source, "fn gap("), "\non props.changed") ..
     "\nfn registry_props(\$event)\n" .. before(after($source, "on props.changed\n"), "\non workspace.changed") ..
-    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}) = registry_props({headers: merge({topic: \$NODED .. \".props.changed\", broker_service: \$NODED, broker_origin: \"local\"}, \$headers), args: \$a}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}})})\n"
+    "\nfn bus_connected(\$event)\n" .. replace_must(before(after($source, "on bus.connected\n"), "\n-- A closed batch"), "task_start(", "asked(") ..
+    "\nregistry_cases(fn(\$e) = registry_props(\$e), fn() = refresh_registry(), fn(\$a, \$headers = {}, \$generation = 1) = registry_props(merge({headers: merge({topic: \$NODED .. \".props.changed\", broker_service: \$NODED, broker_origin: \"local\"}, \$headers), args: \$a}, \$generation == nil ? {} : {generation: \$generation})), fn(\$g) = bus_connected({command: \"bus.connected\", args: {generation: \$g}, headers: {}}), {resolve: fn() = resolve_icons(), resync: fn() = registry_resync({headers: {}}), read: fn() = refresh_registry()})\n"
   write_file($tmp .. "/registry.mix", $registry)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/registry.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   if not $out.ok then raise("TEST", "panel registry probe failed: " .. json_encode($out)) end
-  print("PASS panel reads a service again only when it arrived or is listed, and asks noded nothing without a gap")
+  print("PASS panel reads a service again only when it arrived or is listed, asks noded nothing without a gap, and reads the roster behind a notice from the connection before")
 finally
   remove_dir($tmp)
 end

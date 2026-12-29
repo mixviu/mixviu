@@ -22,6 +22,14 @@
 
 ### Added
 
+- `$event.generation` on every event: a number naming the connection it came
+  over, the same count `bus.connected` reports in `$event.args.generation`.
+  A delivery queued before a drop and drained after the reconnect names the
+  connection that is gone, so a handler can read again instead of believing
+  it; one of the live connection names that. Native events and local notices
+  come over no connection and carry `0`; an unsupervised connection counts
+  as `0` too. Mix drops nothing: an old delivery still reaches its handler.
+
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
   `"${$name ?? 1}"`. The run-time error now says what to drop, too.
