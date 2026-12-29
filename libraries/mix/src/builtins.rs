@@ -44340,6 +44340,77 @@ mod run_argv_thread_start_tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn find_task_dir_by_comm(proc_pid: &str, target_comm: &str) -> Option<PathBuf> {
+        let task_root = Path::new("/proc").join(proc_pid).join("task");
+        let entries = std::fs::read_dir(&task_root).ok()?;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if let Ok(comm) = std::fs::read_to_string(dir.join("comm"))
+                && comm.trim() == target_comm
+            {
+                return Some(dir);
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn syscall_is_write_stdout(syscall_text: &str) -> bool {
+        let mut fields = syscall_text.split_whitespace();
+        let Some(nr_str) = fields.next() else {
+            return false;
+        };
+        let Some(fd_str) = fields.next() else {
+            return false;
+        };
+        let Ok(nr) = nr_str.parse::<libc::c_long>() else {
+            return false;
+        };
+        let Some(fd_hex) = fd_str.strip_prefix("0x") else {
+            return false;
+        };
+        let Ok(fd) = usize::from_str_radix(fd_hex, 16) else {
+            return false;
+        };
+        // `libc::SYS_write` selects the target architecture's write(2) number
+        // at compile time (e.g. 1 on x86_64, 64 on aarch64/riscv64), so this
+        // does not hardcode one CPU architecture.
+        nr == libc::SYS_write && fd == libc::STDOUT_FILENO as usize
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_self_task_blocked_writing_stdout(target_comm: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut last_seen = String::from("task not found");
+        while Instant::now() < deadline {
+            if let Some(dir) = find_task_dir_by_comm("self", target_comm) {
+                let state = std::fs::read(dir.join("stat"))
+                    .ok()
+                    .and_then(|bytes| super::parse_proc_stat_state_pgrp(&bytes))
+                    .map(|(state, _)| state);
+                let syscall = std::fs::read_to_string(dir.join("syscall"))
+                    .unwrap_or_else(|e| format!("<err: {e}>"));
+                let wchan = std::fs::read_to_string(dir.join("wchan"))
+                    .unwrap_or_else(|e| format!("<err: {e}>"));
+                if state == Some(b'S') && syscall_is_write_stdout(&syscall) {
+                    return;
+                }
+                last_seen = format!(
+                    "state={:?} syscall={:?} wchan={:?}",
+                    state.map(|b| b as char),
+                    syscall.trim(),
+                    wchan.trim(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "timed out after {:?} waiting for thread '{target_comm}' to block in SYS_write on fd 1 (last seen: {last_seen})",
+            timeout
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn run_argv_stuck_live_write_still_kills_and_reaps_child_first() {
         use std::io::Read;
@@ -44392,16 +44463,20 @@ mod run_argv_thread_start_tests {
         let inner_pid = wait_for_pid_file(&child_pid_file, Duration::from_secs(10));
         guard.inner_pid = Some(inner_pid);
 
-        // Without reading from `helper_stdout`, the inner child (`sleep 10`)
-        // must still be killed and reaped by the helper's abort path before
-        // `stop_live_tee()` tries to take the mutex held by the stuck write.
-        wait_until_pid_gone(inner_pid, Duration::from_secs(3));
+        // Without reading from `helper_stdout`, the inner child (`sleep 60`)
+        // must still be killed and reaped by the helper's abort path within
+        // 10 s (well short of its 60 s sleep, so only a kill can end it in
+        // time) before `stop_live_tee()` takes the mutex held by the stuck
+        // write.
+        wait_until_pid_gone(inner_pid, Duration::from_secs(10));
         guard.inner_pid = None;
 
-        // Confirm the helper's stdout pipe holds at least one full page of
-        // unread live output AND the helper itself is still blocked in
-        // `stop_live_tee()` past the 50 ms abandonment window — proving the
-        // live write truly was stuck while the child was killed and reaped.
+        // Confirm directly from `/proc` (no fixed sleep) that the helper's
+        // stdout pipe still holds unread live bytes, the helper has not exited,
+        // and its `mix-proc-drain` thread is still sleeping in the kernel
+        // pipe-write path (`pipe_write` on Linux <=6.x, `anon_pipe_write` on
+        // Linux 7.0+) — proving the live write remained stuck (holding
+        // `live_enabled`'s mutex) after the inner child was already gone.
         // SAFETY: scalar sysconf query for the OS page size.
         let page_sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::c_int;
         assert!(page_sz > 0, "sysconf(_SC_PAGESIZE) failed");
@@ -44415,16 +44490,29 @@ mod run_argv_thread_start_tests {
             unread >= page_sz,
             "expected helper stdout pipe to hold unread live bytes (>= {page_sz}), got {unread}"
         );
-        std::thread::sleep(Duration::from_millis(150));
+        let helper_ref = guard.helper.as_mut().expect("helper still owned");
         assert!(
-            guard
-                .helper
-                .as_mut()
-                .expect("helper still owned")
-                .try_wait()
-                .expect("try_wait helper")
-                .is_none(),
+            helper_ref.try_wait().expect("try_wait helper").is_none(),
             "helper exited while stdout pipe was still blocked — live write was not stuck"
+        );
+        let drain_task = find_task_dir_by_comm(&helper_ref.id().to_string(), "mix-proc-drain")
+            .expect("helper's mix-proc-drain thread should still be present while stdout is full");
+        let drain_state = std::fs::read(drain_task.join("stat"))
+            .ok()
+            .and_then(|bytes| super::parse_proc_stat_state_pgrp(&bytes))
+            .map(|(state, _)| state);
+        let drain_wchan =
+            std::fs::read_to_string(drain_task.join("wchan")).expect("read drain thread wchan");
+        assert_eq!(
+            drain_state,
+            Some(b'S'),
+            "expected mix-proc-drain to be sleeping while stdout is full (wchan={:?})",
+            drain_wchan.trim()
+        );
+        assert!(
+            drain_wchan.trim().contains("pipe_write"),
+            "expected mix-proc-drain wchan to contain pipe_write, got {:?}",
+            drain_wchan.trim()
         );
 
         // Now drain helper stdout to unblock the stuck live write so
@@ -44465,9 +44553,9 @@ mod run_argv_thread_start_tests {
         );
         // Shrink this dedicated subprocess's stdout pipe to two pages: the
         // test harness banner ("running 1 test\n") occupies slot 0, so a two-
-        // page pipe lets the drain thread fill slot 1 (pushing FIONREAD up by
-        // a full page) and then block in `write(1, ...)` on the remaining bytes
-        // while holding `live_enabled`'s mutex.
+        // page pipe lets the drain thread fill slot 1 and block inside
+        // `write(1, ...)` on the remaining bytes while holding
+        // `live_enabled`'s mutex.
         // SAFETY: scalar sysconf query for the OS page size.
         let page_sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::c_int;
         assert!(page_sz > 0, "sysconf(_SC_PAGESIZE) failed");
@@ -44480,39 +44568,21 @@ mod run_argv_thread_start_tests {
             "F_SETPIPE_SZ failed (got {pipe_sz}): {}",
             std::io::Error::last_os_error()
         );
-        let mut initial_queued: libc::c_int = 0;
-        // SAFETY: FIONREAD reads the pending byte count on fd 1.
-        assert_eq!(
-            unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::FIONREAD, &mut initial_queued) },
-            0
-        );
         // Exceed the full pipe capacity so `write_all` cannot finish unread.
         let payload_len = (pipe_sz as usize) + (page_sz as usize);
 
         let wait_path = pid_file.clone();
         // Start 1 is stdout drain (`stream: true`); start 2 is stderr drain,
-        // which fails only after the stdout drain thread has pushed at least
-        // one full page into fd 1 and blocked inside `write_chunk` while
-        // holding `live_enabled`'s mutex.
+        // which fails only after `/proc/self/task` shows `mix-proc-drain`
+        // sleeping in `SYS_write` on fd 1 (holding `live_enabled`'s mutex).
         let _fail = FailProcessThreadGuard::fail_nth_with_hook(
             2,
             Some(Box::new(move || {
                 let _ = wait_for_pid_file(&wait_path, Duration::from_secs(10));
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while Instant::now() < deadline {
-                    let mut queued: libc::c_int = 0;
-                    // SAFETY: FIONREAD reads the pending byte count on fd 1.
-                    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::FIONREAD, &mut queued) } == 0
-                        && queued >= initial_queued + page_sz
-                    {
-                        // Give the drain thread a moment to park in `write(1)`
-                        // on the remaining bytes past the pipe capacity.
-                        std::thread::sleep(Duration::from_millis(25));
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                panic!("timed out waiting for helper stdout pipe to fill");
+                wait_until_self_task_blocked_writing_stdout(
+                    "mix-proc-drain",
+                    Duration::from_secs(10),
+                );
             })),
         );
 
@@ -44523,7 +44593,7 @@ mod run_argv_thread_start_tests {
             str_list(&[
                 "sh",
                 "-c",
-                "printf '%d\\n' $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; head -c \"$2\" /dev/zero; exec sleep 10",
+                "printf '%d\\n' $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; head -c \"$2\" /dev/zero; exec sleep 60",
                 "_",
                 &pid_file.display().to_string(),
                 &payload_len.to_string(),
