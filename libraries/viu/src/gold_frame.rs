@@ -6,9 +6,10 @@ pub fn mount(source: &str, model: serde_json::Value) -> Result<crate::view::Scen
 }
 
 /// The room of the standard action tail in the embedded design: one icon button
-/// (28) and its spacing (6) each. Compiling that design to ask for two lengths
-/// would delay the first frame of every app; the test below keeps them equal.
-const STANDARD_ROOM: f32 = icons::TAIL.len() as f32 * 34.0;
+/// and its spacing each. Compiling that design to ask for two lengths would
+/// delay the first frame of every app that gives no `toolbar_minimum`; the test
+/// below keeps them equal.
+const STANDARD_ROOM: f32 = icons::TAIL.len() as f32 * (28.0 + 6.0);
 
 /// Budget the fixed groups before the band solver shrinks the title and
 /// actions. The standard action tail can give up more room once the captions
