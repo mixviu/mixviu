@@ -369,26 +369,7 @@ pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
         .lines()
         .filter(|line| {
             ContentLine::parse(line).is_some_and(|line| {
-                map_property(&line.name).is_none()
-                    && !names.contains(&line.name)
-                    && !matches!(
-                        line.name.as_str(),
-                        "BEGIN"
-                            | "END"
-                            | "VERSION"
-                            | "UID"
-                            | "FN"
-                            | "N"
-                            | "KIND"
-                            | "MEMBER"
-                            | "X-ADDRESSBOOKSERVER-KIND"
-                            | "X-ADDRESSBOOKSERVER-MEMBER"
-                            | "CATEGORIES"
-                            | "LANGUAGE"
-                            | "PRODID"
-                            | "CREATED"
-                            | "REV"
-                    )
+                unmapped(&line) && !names.contains(&line.name)
             })
         })
         .collect();
@@ -409,6 +390,50 @@ pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
     out
 }
 
+fn unmapped(line: &ContentLine<'_>) -> bool {
+    map_property(&line.name).is_none()
+        && !matches!(
+            line.name.as_str(),
+            "BEGIN" | "END" | "VERSION" | "UID" | "FN" | "N" | "KIND" | "MEMBER"
+                | "X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER" | "CATEGORIES"
+                | "LANGUAGE" | "PRODID" | "CREATED" | "REV"
+        )
+}
+
+fn replace_unmapped(stored: &str, incoming: &str) -> String {
+    let view = unfold(incoming);
+    let source = unfold(stored);
+    let mut by_name: HashMap<_, VecDeque<_>> = HashMap::new();
+    let mut replacements = Vec::new();
+    for raw in view.lines() {
+        if let Some(line) = ContentLine::parse(raw).filter(unmapped) {
+            by_name.entry(line.name).or_default().push_back(replacements.len());
+            replacements.push(Some(raw));
+        }
+    }
+    let mut out = String::with_capacity(stored.len());
+    for raw in source.lines() {
+        if let Some(line) = ContentLine::parse(raw) {
+            if let Some(queue) = by_name.get_mut(&line.name) {
+                if let Some(index) = queue.pop_front() {
+                    out.push_str(replacements[index].take().expect("unused replacement"));
+                    out.push_str("\r\n");
+                }
+                continue;
+            }
+            if line.name == "END" {
+                for extra in replacements.iter().flatten() {
+                    out.push_str(extra);
+                    out.push_str("\r\n");
+                }
+            }
+        }
+        out.push_str(raw);
+        out.push_str("\r\n");
+    }
+    if out == source { stored.into() } else { out }
+}
+
 /// Patch an edited DAV view into the stored version. Some properties only
 /// have a wire representation, so the JSContact delta cannot carry them.
 pub fn patch_dav_card(
@@ -419,7 +444,11 @@ pub fn patch_dav_card(
     complete: bool,
 ) -> anyhow::Result<String> {
     let patched = patch_card(raw, old, new)?;
-    let patched = preserve_unmapped(incoming, &patched);
+    let patched = if complete {
+        replace_unmapped(&patched, incoming)
+    } else {
+        preserve_unmapped(incoming, &patched)
+    };
     let inline_photo = |line: &ContentLine<'_>| line.name == "PHOTO" && !photo_has_link(line.value);
     let mut patched = replace_view_lines(&patched, incoming, complete, 0, inline_photo);
     for name in ["FN", "N"] {

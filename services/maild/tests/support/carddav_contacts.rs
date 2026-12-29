@@ -357,6 +357,23 @@ async fn carddav_type_edits_use_the_clients_values() {
 }
 
 #[tokio::test]
+async fn exact_etag_replaces_sent_unknown_properties_across_versions() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "extensions");
+    let start = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:extensions\r\nFN:Example\r\nN:;;;;\r\n";
+    let created = put(&f, &endpoint, format!("{start}X-FOO:old\r\nX-FOO:other\r\nX-KEEP:present\r\nEND:VCARD\r\n")).await;
+    assert_eq!(created.status(), 201);
+    let view = start.replace("3.0", "4.0");
+    let changed = put_matched(&f, &endpoint, &created.headers()["etag"], format!("{view}X-FOO:new\r\nEND:VCARD\r\n")).await;
+    assert_eq!(changed.status(), 204);
+    assert_ne!(changed.headers()["etag"], created.headers()["etag"]);
+    let saved = get(&f, &endpoint).await;
+    assert_eq!(saved.lines().filter(|line| line.starts_with("X-FOO")).collect::<Vec<_>>(), ["X-FOO:new"]);
+    assert!(saved.contains("X-KEEP:present\r\n"));
+}
+
+#[tokio::test]
 async fn exact_etag_edits_secondary_names_from_another_version() {
     let f = Fixture::new().await;
     let b = book(&f).await;
