@@ -8403,10 +8403,7 @@ mod instructional_error_tests {
 
     #[test]
     fn delete_with_one_argument_hints_at_remove() {
-        for src in [
-            "delete(\"/tmp/x\")\n",
-            "$p = \"/tmp/x\"\ndelete($p)\n",
-        ] {
+        for src in ["delete(\"/tmp/x\")\n", "$p = \"/tmp/x\"\ndelete($p)\n"] {
             let tokens = crate::lexer::Lexer::new(src).tokenize().unwrap();
             let stmts = crate::parser::Parser::new(tokens, src)
                 .parse_program()
