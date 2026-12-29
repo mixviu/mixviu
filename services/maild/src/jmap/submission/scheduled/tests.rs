@@ -577,6 +577,13 @@ async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_re
     let args = request(draft(state), "300", &["bob@example.com", "other@example.net"]);
     let now = Utc::now().timestamp_millis();
     let limit = 2 * MESSAGE.len() as i64;
+    execute(state, "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
+        VALUES('other-account-hold',2,'other-email','bob@example.com','pending')");
+    state.db.conn.lock().unwrap().execute(
+        "INSERT INTO scheduled_submissions(id,account_id,due_ms,snapshot,filing,parameters,thread_id)
+         VALUES('other-account-hold',2,4102444800000,zeroblob(?1),'\"None\"','{}','')",
+        [limit],
+    ).unwrap();
     let accept = || async {
         let prepared = prepare(
             &state.db, &state.mailstore, &state.aliases_runtime, 1, &args["create"]["a"],
@@ -591,15 +598,16 @@ async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_re
         release_due(state, move || now + 300_000).await.unwrap(),
         Outcome::Released
     );
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE snapshot IS NOT NULL"), 1);
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE account_id=1 AND snapshot IS NOT NULL"), 1);
     assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
     let entries = queue::list(&state.db.conn, 10).await.unwrap();
     assert_eq!(entries.len(), 2);
     queue::mark_delivered(&state.db.conn, entries[0].id).await.unwrap();
     assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
-    finish_filing(state).await.unwrap();
     assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 1);
     queue::mark_delivered(&state.db.conn, entries[1].id).await.unwrap();
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 1);
+    finish_filing(state).await.unwrap();
     assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 0);
     assert_eq!(accept().await.unwrap().unwrap()["undoStatus"], "pending");
 }
