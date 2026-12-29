@@ -20,6 +20,9 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Fixed
 
+- A web call that waits for long looks for an interrupt ten times a second
+  instead of a hundred. An idle event stream used 0.7% of a core for it.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
@@ -29,6 +32,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   commands keep their meaning.
 
 ### Added
+
+- `http_stream` takes `on_open` in opts: a function called once when the
+  response headers are in, before any line, with `{status, headers,
+  final_url}`. A listener can catch up at that moment without a gap.
 
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
