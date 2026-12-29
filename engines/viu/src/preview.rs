@@ -235,7 +235,10 @@ mod tests {
         std::fs::write(dir.join("template.conf.mix"), "{title: Preview}").unwrap();
         let model = temp.path().join("model.json");
         std::fs::write(&model, r#"{"text":"recorded"}"#).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut preview = Preview {
+            selection: viu::clipboard::NativeInput::new(&cc),
             theme: Arc::new(toolkit::Theme::embedded()),
             tools: Tools {
                 mix: crate::dev_loop::tests::test_mix(),
@@ -253,7 +256,6 @@ mod tests {
             view: None,
             error: None,
         };
-        let ctx = egui::Context::default();
         preview.refresh(&ctx);
         assert!(preview.error.is_none(), "{:?}", preview.error);
         assert_eq!(

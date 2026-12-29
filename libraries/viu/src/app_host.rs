@@ -1029,10 +1029,15 @@ impl Host {
             Vec::new()
         };
         for (sequence, result) in answers {
+            use crate::terminal::selection_worker::ReadError;
             if let Some(owner) = self.selection_waits.remove(&sequence) {
                 match owner {
                     SelectionWait::Platform(id) => self.platform_results.push_back(match result {
                         Ok(text) => json!({"id":id,"text":text}),
+                        // Keep the original timeout spelling for non-Term apps.
+                        Err(ReadError::TimedOut) if !self.native_selection => {
+                            json!({"id":id,"text":"","reason":"timeout"})
+                        }
                         Err(reason) => json!({"id":id,"text":"","reason":format!("{reason:?}")}),
                     }),
                     SelectionWait::Osc52(reply) => match result {
