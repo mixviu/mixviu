@@ -34,6 +34,10 @@ impl editor::palette::Theme for Theme<'_> {
 }
 
 impl Editors {
+    pub(crate) fn forget(&mut self, widget: &str) {
+        self.documents.retain(|(id, _), _| id != widget);
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -41,6 +45,7 @@ impl Editors {
         value: &Value,
         selection: Option<[usize; 2]>,
         events: &mut Vec<Intent>,
+        context_changed: bool,
     ) -> Response {
         let text = value.as_str().unwrap_or_default();
         let key = (
@@ -70,6 +75,14 @@ impl Editors {
             }
         }
         let doc = self.documents.get_mut(&key).unwrap();
+        if context_changed && !ui.is_sizing_pass() {
+            let model = doc.local.model_mut();
+            model.sel = editor::Selection {
+                anchor: text.len(),
+                head: text.len(),
+            };
+            model.scroll.first_line = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        }
         // A Mix echo acknowledges typing without reconstructing the model or
         // destroying undo, selection, scroll and composition. A different
         // authoritative value is an explicit reload, never a transport write.

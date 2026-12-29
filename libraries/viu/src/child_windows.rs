@@ -454,7 +454,7 @@ impl Child {
             for intent in self.overlays.widget(ui, &widget, &self.model) {
                 self.emit(
                     overlay["command"].as_str().unwrap().into(),
-                    intent.encode(),
+                    widget.encode_intent(&intent, &self.model),
                     &ctx,
                 );
             }
