@@ -240,13 +240,15 @@ impl Node {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             self.mail.check();
+            // A killed service can still be listed. Probe a read-only
+            // command that both the current and rollback fixtures answer.
             if self.root.join("ready").exists()
-                && self
-                    .client()
-                    .list_services()
-                    .await?
-                    .iter()
-                    .any(|s| s == "maild")
+                && tokio::time::timeout(
+                    Duration::from_millis(500),
+                    self.client().call("maild", "maild.retention.status", json!({})),
+                )
+                .await
+                .is_ok_and(|reply| reply.is_ok())
             {
                 break;
             }

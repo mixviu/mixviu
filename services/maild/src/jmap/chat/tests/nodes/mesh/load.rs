@@ -209,16 +209,7 @@ async fn random_three_nodes_and_restores() -> Result<()> {
             };
             source.mail.stop();
             let peer = source.connect("maild").await?;
-            // The target may have restarted just before and not be on the
-            // broker yet. maild asks again then, and so does this.
-            until(
-                async || match peer.client().call(target, cmd, body.clone()).await {
-                    Ok(_) => Ok(true),
-                    Err(e) if e.to_string().contains("Service 'maild' not found") => Ok(false),
-                    Err(e) => Err(e.into()),
-                },
-            )
-            .await?;
+            peer.client().call(target, cmd, body).await?;
             drop(peer);
             source.start("").await?;
         }

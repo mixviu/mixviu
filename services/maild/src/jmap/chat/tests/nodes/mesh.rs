@@ -116,9 +116,6 @@ async fn backup(n: &mut Node) -> Result<tempfile::TempDir> {
         }
     }
     n.start("").await?;
-    // The broker can briefly still list the service that was killed.
-    // A backup returns a live service ready for the next consent request.
-    until(async || Ok(n.nodes().await.is_ok())).await?;
     Ok(dir)
 }
 async fn restore(n: &mut Node, dir: &tempfile::TempDir) -> Result<()> {
