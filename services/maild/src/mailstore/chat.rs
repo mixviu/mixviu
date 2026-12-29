@@ -5,6 +5,13 @@
 use super::*;
 use serde::Serialize;
 
+mod mixed;
+mod view;
+pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
+#[cfg(test)]
+pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
+pub(crate) use view::{ChatPatch, LineWindow, PatchError};
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
     chat_id TEXT PRIMARY KEY,
@@ -13,7 +20,10 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     topic TEXT NOT NULL DEFAULT '',
     last_seq INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
-    archived_seq INTEGER NOT NULL DEFAULT 0
+    archived_seq INTEGER NOT NULL DEFAULT 0,
+    newest_seq INTEGER NOT NULL DEFAULT 0,
+    unread INTEGER NOT NULL DEFAULT 0,
+    starred INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
     ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
@@ -30,7 +40,232 @@ CREATE TABLE IF NOT EXISTS mail_chat_lines (
 CREATE TABLE IF NOT EXISTS mail_chat_box (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     container_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_chat_stuck ON mail_chat_lines(chat_id,seq DESC)
+    WHERE mine=1 AND state IN ('waiting','failed') AND item_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS mail_chat_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
 );";
+
+#[cfg(test)]
+pub(crate) fn create_benchmark_schema(db: &rusqlite::Connection) -> mds::Result<()> {
+    db.execute_batch(SCHEMA).map_err(sql)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static LAST_CHAT_COMMIT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) const VISIBLE: &str = "
+    EXISTS(SELECT 1 FROM membership WHERE item_id=l.item_id)
+    AND NOT EXISTS(
+        SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+        WHERE m.item_id=l.item_id AND json_extract(c.attrs,'$.special_use')='\\Trash'
+    )";
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEvent {
+    pub account_id: String,
+    pub chat_id: String,
+    pub seq: i64,
+    pub what: &'static str,
+    pub notify: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ChatChanges {
+    pub events: Vec<ChatEvent>,
+    pub only_chat: bool,
+}
+
+pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
+
+// Capture line identity before a last-membership removal clears item_id.
+// TEMP objects belong to the connection, and their writes roll back along
+// with the mail transaction. Old binaries never run these triggers.
+pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
+    if !has_schema(db)? {
+        return Ok(());
+    }
+    if db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='mail_chat_pending')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?
+    {
+        return Ok(());
+    }
+    db.execute_batch("
+        CREATE TEMP TABLE mail_chat_pending (
+            chat_id TEXT NOT NULL, seq INTEGER NOT NULL, item_id TEXT,
+            kind INTEGER NOT NULL, notify INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(chat_id,seq,kind)
+        );
+        CREATE INDEX mail_chat_pending_item ON mail_chat_pending(item_id);
+        CREATE TEMP TRIGGER chat_membership AFTER INSERT ON main.set_change BEGIN
+            INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,item_id,kind)
+            SELECT chat_id,seq,item_id,CASE NEW.kind WHEN 'METADATA_CHANGED' THEN 1 ELSE 2 END
+            FROM mail_chat_lines WHERE item_id=NEW.item_id;
+        END;
+        CREATE TEMP TRIGGER chat_new AFTER INSERT ON main.mail_chat_lines BEGIN
+            INSERT INTO mail_chat_pending VALUES(NEW.chat_id,NEW.seq,NEW.item_id,2,NOT NEW.mine);
+        END;
+        CREATE TEMP TRIGGER chat_state AFTER UPDATE OF state ON main.mail_chat_lines
+        WHEN OLD.state<>NEW.state BEGIN
+            INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,item_id,kind)
+            VALUES(NEW.chat_id,NEW.seq,NEW.item_id,3);
+        END;
+        CREATE TEMP TRIGGER chat_properties AFTER UPDATE OF muted,archived_seq,starred ON main.mail_chats
+        WHEN OLD.muted<>NEW.muted OR OLD.archived_seq<>NEW.archived_seq OR OLD.starred<>NEW.starred BEGIN
+            INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,kind) VALUES(NEW.chat_id,0,1);
+        END;
+        CREATE TEMP TRIGGER chat_trash_role AFTER UPDATE OF attrs ON main.container
+        WHEN COALESCE(json_extract(OLD.attrs,'$.special_use')='\\Trash',0)
+          <> COALESCE(json_extract(NEW.attrs,'$.special_use')='\\Trash',0) BEGIN
+            INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,item_id,kind)
+            SELECT l.chat_id,l.seq,l.item_id,2 FROM membership m
+            JOIN mail_chat_lines l ON l.item_id=m.item_id WHERE m.container_id=NEW.id;
+        END;
+    ").map_err(sql)?;
+    // An older maild has no triggers, so its changes left the counts as they
+    // were. Any chat that differs goes the way of an ordinary change.
+    db.execute(
+        &format!(
+            "WITH tally AS MATERIALIZED (
+                SELECT l.chat_id, MAX(l.seq) newest,
+                    SUM(NOT l.mine AND NOT EXISTS(
+                        SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?1 <> 0
+                    )) unread
+                FROM mail_chat_lines l WHERE {VISIBLE} GROUP BY l.chat_id
+             )
+             INSERT INTO mail_chat_pending(chat_id,seq,item_id,kind)
+             SELECT c.chat_id,0,'',1 FROM mail_chats c LEFT JOIN tally t USING(chat_id)
+             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)"
+        ),
+        [Flags::SEEN],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Recount affected chats and take the events out of the transaction.
+/// The caller publishes them after the commit succeeds.
+pub(super) fn finish_mutations(
+    db: &rusqlite::Connection,
+    account: AccountId,
+    before: Option<&(u64, String)>,
+    after: Option<&(u64, String)>,
+) -> mds::Result<ChatChanges> {
+    if !has_schema(db)? {
+        return Ok(ChatChanges::default());
+    }
+    let mut stmt = db
+        .prepare_cached(
+            "WITH bulk AS MATERIALIZED (
+                SELECT chat_id,MAX(notify) notify FROM mail_chat_pending
+                GROUP BY chat_id HAVING COUNT(*)>?1
+             ), events AS (
+                SELECT p.chat_id,p.seq,p.kind,p.notify
+                FROM mail_chat_pending p LEFT JOIN bulk USING(chat_id)
+                WHERE bulk.chat_id IS NULL AND (p.kind<>1 OR p.seq=0 OR NOT EXISTS(
+                    SELECT 1 FROM mail_chat_pending other
+                    WHERE other.chat_id=p.chat_id AND other.seq=p.seq AND other.kind=2
+                ))
+                UNION ALL SELECT chat_id,0,4,notify FROM bulk
+             )
+             SELECT e.chat_id,COALESCE(NULLIF(e.seq,0),c.last_seq),e.kind,e.notify AND NOT c.muted
+             FROM events e JOIN mail_chats c USING(chat_id)
+             ORDER BY e.chat_id,e.seq,e.kind",
+        )
+        .map_err(sql)?;
+    let events = stmt
+        .query_map([CHAT_EVENT_LIMIT], |row| {
+            Ok(ChatEvent {
+                account_id: account.to_string(),
+                chat_id: row.get(0)?,
+                seq: row.get(1)?,
+                what: match row.get::<_, i64>(2)? {
+                    2 => "line",
+                    3 => "state",
+                    // Too many to name each: read the open pane again.
+                    4 => "lines",
+                    _ => "chat",
+                },
+                notify: row.get(3)?,
+            })
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    if events.is_empty() {
+        return Ok(ChatChanges::default());
+    }
+
+    db.execute(&format!(
+        "WITH tally AS MATERIALIZED (
+            SELECT l.chat_id, MAX(l.seq) newest,
+                SUM(NOT l.mine AND NOT EXISTS(
+                    SELECT 1 FROM membership m WHERE m.item_id=l.item_id AND m.flags & ?1 <> 0
+                )) unread
+            FROM mail_chat_lines l
+            WHERE l.chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))
+              AND {VISIBLE}
+            GROUP BY l.chat_id
+         )
+         UPDATE mail_chats SET
+             newest_seq=COALESCE((SELECT newest FROM tally WHERE tally.chat_id=mail_chats.chat_id),0),
+             unread=COALESCE((SELECT unread FROM tally WHERE tally.chat_id=mail_chats.chat_id),0)
+         WHERE chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))"
+    ), [Flags::SEEN]).map_err(sql)?;
+    db.execute(
+        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
+        [],
+    )
+    .map_err(sql)?;
+
+    let only_chat =
+        if let (Some((email_before, mailbox_before)), Some((_, mailbox_after))) = (before, after) {
+            let lifecycle = |token: &str| {
+                token
+                    .split_once(':')
+                    .and_then(|(n, _)| n.parse::<i64>().ok())
+                    .unwrap_or(0)
+            };
+            db.query_row(
+                "SELECT NOT EXISTS(
+                SELECT 1 FROM set_change s WHERE s.set_change_seq>?1
+                  AND NOT EXISTS(SELECT 1 FROM mail_chat_pending p WHERE p.item_id=s.item_id)
+             ) AND NOT EXISTS(
+                SELECT 1 FROM container_change_set s WHERE s.container_change_set_seq>?2
+                  AND s.container_change_set_seq<=?3
+                  AND (s.kind<>'CONTAINER_CREATED' OR (
+                    NOT EXISTS(SELECT 1 FROM mail_chat_box b WHERE b.container_id=s.container_id)
+                    AND NOT EXISTS(
+                        SELECT 1 FROM container c WHERE c.id=s.container_id
+                          AND json_extract(c.attrs,'$.special_use')='\\Trash'
+                    )
+                  ))
+             )",
+                params![
+                    *email_before as i64,
+                    lifecycle(mailbox_before),
+                    lifecycle(mailbox_after)
+                ],
+                |row| row.get(0),
+            )
+            .map_err(sql)?
+        } else {
+            false
+        };
+    db.execute("DELETE FROM mail_chat_pending", [])
+        .map_err(sql)?;
+    Ok(ChatChanges { events, only_chat })
+}
 
 #[derive(Debug)]
 pub(crate) enum Refusal {
@@ -167,7 +402,7 @@ fn mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
     };
     tx.tx()
         .execute(
-            "INSERT INTO mail_chat_box VALUES (1,?1)
+            "INSERT INTO mail_chat_box(id,container_id) VALUES (1,?1)
          ON CONFLICT(id) DO UPDATE SET container_id=excluded.container_id",
             [id.0.to_string()],
         )
@@ -206,7 +441,10 @@ impl SqliteMailStore {
     ) -> mds::Result<T> {
         match self.mds.with_set_read(&account_id_to_setid(account), |db| {
             if has_schema(db)? {
-                read(db)
+                let snapshot = db.unchecked_transaction().map_err(sql)?;
+                let result = read(&snapshot)?;
+                snapshot.commit().map_err(sql)?;
+                Ok(result)
             } else {
                 Ok(T::default())
             }
@@ -240,16 +478,21 @@ impl SqliteMailStore {
     pub(crate) fn chat_for_first_line(
         &self,
         account: AccountId,
-        peer_key: &str,
+        peer_key: Option<&str>,
         topic: &str,
         line_id: &str,
+        sent_to: Option<&str>,
     ) -> Result<Option<String>> {
         let ids = self.read_chat(account, |db| {
             let mut stmt = db.prepare(
-                "SELECT c.chat_id FROM mail_chats c JOIN mail_chat_lines l ON l.chat_id=c.chat_id
-                 WHERE c.kind='pair' AND c.peer_key=?1 AND c.topic=?2 AND l.mine=1 AND l.line_id=?3 LIMIT 2",
+                "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
+                 WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
+                   AND (c.peer_key=?1 OR (?4 IS NOT NULL AND EXISTS(
+                       SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
+                         AND lower(json_extract(e.to_addrs,'$[0]'))=?4
+                   ))) LIMIT 2",
             ).map_err(sql)?;
-            stmt.query_map(params![peer_key, topic, line_id], |row| row.get::<_, String>(0))
+            stmt.query_map(params![peer_key, topic, line_id, sent_to], |row| row.get::<_, String>(0))
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
         match ids.as_slice() {
@@ -368,7 +611,10 @@ impl SqliteMailStore {
             },
         };
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
-            tx.tx().execute_batch(SCHEMA).map_err(sql)?;
+            if !has_schema(tx.tx())? {
+                tx.tx().execute_batch(SCHEMA).map_err(sql)?;
+                watch_mutations(tx.tx())?;
+            }
             let owner: Option<bool> = tx.tx().query_row(
                 "SELECT peer_key=?2 AND kind='pair' AND topic=?3 FROM mail_chats WHERE chat_id=?1",
                 params![chat.id, chat.peer_key, chat.topic],
@@ -424,7 +670,7 @@ impl SqliteMailStore {
         line: &mut Line,
         state: LineState,
     ) -> Result<()> {
-        line.state = self.mds.with_set_tx(&account_id_to_setid(account), |tx| {
+        line.state = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             tx.tx().query_row(
                 "UPDATE mail_chat_lines SET state=CASE WHEN state='delivered' THEN state ELSE ?3 END
                  WHERE chat_id=?1 AND seq=?2 AND mine=1 RETURNING state",

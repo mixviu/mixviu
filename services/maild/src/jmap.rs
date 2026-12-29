@@ -58,6 +58,8 @@ pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonE
 pub struct StateChange {
     pub account_id: i32,
     pub changed: HashMap<String, String>,
+    pub(crate) chat: Vec<crate::mailstore::chat::ChatEvent>,
+    pub(crate) only_chat: bool,
 }
 
 impl StateChange {
@@ -65,6 +67,8 @@ impl StateChange {
         Self {
             account_id,
             changed: HashMap::from([(object_type, new_state)]),
+            chat: Vec::new(),
+            only_chat: false,
         }
     }
 }
@@ -73,8 +77,23 @@ impl StateChange {
 /// Subscribing prunes entries whose last receiver has gone away.
 #[derive(Clone)]
 pub struct StateChannels {
-    senders: Arc<std::sync::Mutex<HashMap<i32, tokio::sync::broadcast::Sender<StateChange>>>>,
+    senders: Arc<std::sync::Mutex<HashMap<i32, AccountStreams>>>,
     capacity: usize,
+}
+
+type PushSender = tokio::sync::broadcast::Sender<StateChange>;
+
+#[derive(Default)]
+struct AccountStreams {
+    legacy: Option<PushSender>,
+    chat: Option<PushSender>,
+}
+
+impl AccountStreams {
+    fn receiver_count(&self) -> usize {
+        self.legacy.as_ref().map_or(0, PushSender::receiver_count)
+            + self.chat.as_ref().map_or(0, PushSender::receiver_count)
+    }
 }
 
 impl Default for StateChannels {
@@ -92,40 +111,70 @@ impl StateChannels {
     }
 
     pub fn subscribe(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
+        self.subscribe_types(account, false)
+    }
+
+    fn subscribe_types(
+        &self,
+        account: i32,
+        chat: bool,
+    ) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
         let mut senders = self.senders.lock().unwrap_or_else(|error| {
             self.senders.clear_poison();
             recover_push_lock("StateChannels::senders", error)
         });
         senders.retain(|_, sender| sender.receiver_count() != 0);
-        let sender = senders
-            .entry(account)
-            .or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0);
-        if sender.receiver_count() >= 8 {
+        let streams = senders.entry(account).or_default();
+        if streams.receiver_count() >= 8 {
             return None;
         }
-        Some(sender.subscribe())
+        let sender = if chat {
+            &mut streams.chat
+        } else {
+            &mut streams.legacy
+        };
+        Some(
+            sender
+                .get_or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0)
+                .subscribe(),
+        )
     }
 
     pub fn send(
         &self,
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
-        let sender = {
+        let (legacy, chat) = {
             let mut senders = self.senders.lock().unwrap_or_else(|error| {
                 self.senders.clear_poison();
                 recover_push_lock("StateChannels::senders", error)
             });
             let account = change.account_id;
-            let Some(sender) = senders.get(&account) else {
+            let Some(streams) = senders.get(&account) else {
                 return Ok(0);
             };
-            if sender.receiver_count() == 0 {
+            if streams.receiver_count() == 0 {
                 senders.remove(&account);
                 return Ok(0);
             }
-            sender.clone()
+            (streams.legacy.clone(), streams.chat.clone())
         };
-        sender.send(change)
+        let mut delivered = 0;
+        if !change.changed.is_empty()
+            && let Some(legacy) = legacy
+        {
+            let state = StateChange {
+                account_id: change.account_id,
+                changed: change.changed.clone(),
+                chat: Vec::new(),
+                only_chat: false,
+            };
+            delivered += legacy.send(state).unwrap_or(0);
+        }
+        if let Some(chat) = chat {
+            delivered += chat.send(change).unwrap_or(0);
+        }
+        Ok(delivered)
     }
 }
 
@@ -173,19 +222,38 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     state.jmap_activity.touch(account_id);
 
-    let username = match db::account::get_by_id(&state.db.conn, account_id).await {
-        Ok(Some(account)) => account.email,
+    let account = match db::account::get_by_id(&state.db.conn, account_id).await {
+        Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
+    let may_send_chat = session_chat_permission(&state, &account).await;
     Json(session_document(
         account_id,
-        username,
+        account.email,
         session_base_url(&state, &headers),
+        may_send_chat,
     ))
     .into_response()
 }
 
-fn session_document(account_id: i32, username: String, base_url: &str) -> Session {
+async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
+    if account.password.starts_with('!') {
+        return false;
+    }
+    chat::may_send(&state.domains_runtime, &account.email)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+            false
+        })
+}
+
+fn session_document(
+    account_id: i32,
+    username: String,
+    base_url: &str,
+    may_send_chat: bool,
+) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
     capabilities.insert(
@@ -206,7 +274,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    // Advertise version 1 of the chat capability here once Chat/get and Chat/set are available.
+    capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -242,6 +310,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -258,9 +327,18 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
     primary.insert(CAPABILITY_CONTACTS.into(), acct.clone());
-    primary.insert(CAPABILITY_PIM.into(), acct);
+    primary.insert(CAPABILITY_PIM.into(), acct.clone());
 
+    // Sending policy is live advice on the session resource. API replies
+    // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
+    if may_send_chat {
+        accounts
+            .get_mut(&acct)
+            .expect("the session account was inserted above")
+            .account_capabilities
+            .insert(chat::PROPERTY.into(), serde_json::json!({"maySend":true}));
+    }
 
     Session {
         capabilities,
@@ -330,13 +408,14 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let session_state = session_document(account_id, account.email, &state.base_url).state;
+    let session_state = session_document(account_id, account.email, &state.base_url, false).state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
         .using
         .iter()
         .any(|cap| cap == CAPABILITY_MIME_LIMITS);
+    let using_chat = request.using.iter().any(|cap| cap == chat::PROPERTY);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
@@ -358,8 +437,12 @@ pub async fn api(
             continue;
         }
 
-        let result =
-            mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await;
+        let result = match chat_capability(method, &resolved_args, using_chat) {
+            Ok(()) => {
+                mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
+            }
+            Err(err) => Err(err.into()),
+        };
 
         match result {
             Ok((mut value, extra)) => {
@@ -381,7 +464,7 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
+                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -455,6 +538,36 @@ pub async fn api(
     Json(resp).into_response()
 }
 
+fn chat_capability(
+    method: &str,
+    args: &serde_json::Value,
+    enabled: bool,
+) -> Result<(), JmapMethodError> {
+    if enabled {
+        return Ok(());
+    }
+    if method.starts_with("Chat/") {
+        return Err(JmapMethodError {
+            error_type: "unknownMethod".into(),
+            description: None,
+        });
+    }
+    let argument = args.get(chat::PROPERTY).is_some()
+        || (method == "Email/set"
+            && args["create"].as_object().is_some_and(|entries| {
+                entries
+                    .values()
+                    .any(|entry| entry.get(chat::PROPERTY).is_some())
+            }));
+    if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
+        return Err(JmapMethodError {
+            error_type: "invalidArguments".into(),
+            description: Some("Include the chat capability in using.".into()),
+        });
+    }
+    Ok(())
+}
+
 /// Dispatch a JMAP method call.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch(
@@ -470,6 +583,9 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
 
+        method if method.starts_with("Chat/") => {
+            chat::call(db, mailstore, domains_runtime, account_id, method, args).await
+        }
         "Mailbox/get" => mailbox::get(db, mailstore, account_id, args).await,
         "Mailbox/query" => mailbox::query(db, mailstore, account_id, args).await,
         "Mailbox/set" => mailbox::set(db, mailstore, account_id, args).await,
@@ -1020,27 +1136,91 @@ pub async fn eventsource(
     let Some(account_id) = auth::authenticate(&state.db, &headers).await else {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     };
-    state.jmap_activity.touch(account_id);
-
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
     let type_filter = push_filter(params.types.as_deref());
-    let Some(rx) = state.state_tx.subscribe(account_id) else {
+    let wants_chat = wants_chat(type_filter.as_deref());
+    let credential = if wants_chat {
+        let credential =
+            StreamCredential::new(auth::tokens::bearer(&headers).map(auth::tokens::hash_token));
+        if !credential.valid(&state.db, account_id).await {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        Some(credential)
+    } else {
+        None
+    };
+    state.jmap_activity.touch(account_id);
+    let Some(rx) = state.state_tx.subscribe_types(account_id, wants_chat) else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
             Json(serde_json::json!({"type":"urn:ietf:params:jmap:error:limit", "status":429, "limit":"streams"})),
         ).into_response();
     };
-    Sse::new(state_stream(
+    Sse::new(authenticated_state_stream(
         state,
         account_id,
         rx,
         type_filter,
         ping_secs,
         close_after_state,
+        credential,
     ))
     .into_response()
+}
+
+struct StreamCredential {
+    token: Option<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static STREAM_AUTH_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl StreamCredential {
+    fn new(token: Option<String>) -> Self {
+        Self { token }
+    }
+
+    async fn valid(&self, db: &Db, account: i32) -> bool {
+        #[cfg(test)]
+        STREAM_AUTH_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        let conn = db.conn.clone();
+        let token = self.token.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(db) = conn.lock() else { return false };
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts a WHERE a.id=?1 AND substr(a.password,1,1)<>'!'
+                   AND (?2 IS NULL OR EXISTS(
+                     SELECT 1 FROM account_tokens t WHERE t.token_hash=?2 AND t.account_id=a.id
+                       AND t.revoked_at IS NULL AND t.expires_at>datetime('now')
+                   )))",
+                rusqlite::params![account,token], |row| row.get::<_,bool>(0),
+            ).unwrap_or(false)
+        }).await.unwrap_or(false)
+    }
+}
+
+const STREAM_AUTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn refresh_stream_credential(
+    credential: Option<&StreamCredential>,
+    db: &Db,
+    account: i32,
+    next_check: &mut tokio::time::Instant,
+) -> bool {
+    if let Some(credential) = credential {
+        if tokio::time::Instant::now() >= *next_check {
+            let valid = credential.valid(db, account).await;
+            // Counted from the answer, or slow checks would leave no time to
+            // deliver anything between them.
+            *next_check = tokio::time::Instant::now() + STREAM_AUTH_INTERVAL;
+            return valid;
+        }
+    }
+    true
 }
 
 /// Drop logging covers normal EOF, a disconnected client and an unpolled body.
@@ -1079,13 +1259,17 @@ fn push_type(kind: &str) -> bool {
     PUSH_TYPES.contains(&kind)
 }
 
+fn wants_chat(types: Option<&[String]>) -> bool {
+    types.is_some_and(|types| types.iter().any(|kind| kind == "Chat"))
+}
+
 fn push_filter(requested: Option<&str>) -> Option<Vec<String>> {
     requested.filter(|types| *types != "*").map(|types| {
         let mut known = Vec::new();
         for kind in types.split(',').map(str::trim) {
-            if push_type(kind) && !known.iter().any(|s| s == kind) {
+            if (push_type(kind) || kind == "Chat") && !known.iter().any(|s| s == kind) {
                 known.push(kind.to_owned());
-                if known.len() == PUSH_TYPES.len() {
+                if known.len() == PUSH_TYPES.len() + 1 {
                     break;
                 }
             }
@@ -1102,13 +1286,34 @@ impl Drop for StreamHistory {
     }
 }
 
+#[cfg(test)]
 fn state_stream(
+    state: Arc<AppState>,
+    account_id: i32,
+    rx: tokio::sync::broadcast::Receiver<StateChange>,
+    type_filter: Option<Vec<String>>,
+    ping_secs: u64,
+    close_after_state: bool,
+) -> impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>> {
+    authenticated_state_stream(
+        state,
+        account_id,
+        rx,
+        type_filter,
+        ping_secs,
+        close_after_state,
+        None,
+    )
+}
+
+fn authenticated_state_stream(
     state: Arc<AppState>,
     account_id: i32,
     mut rx: tokio::sync::broadcast::Receiver<StateChange>,
     type_filter: Option<Vec<String>>,
     ping_secs: u64,
     close_after_state: bool,
+    credential: Option<StreamCredential>,
 ) -> impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>> {
     tracing::debug!(account_id, types = ?type_filter, ping = ping_secs, "JMAP EventSource opened");
     let mut history = StreamHistory {
@@ -1120,7 +1325,9 @@ fn state_stream(
         pings: 0,
         reason: "closed",
     };
+    let mut auth_at = tokio::time::Instant::now() + STREAM_AUTH_INTERVAL;
     async_stream::stream! {
+        let wants_chat = wants_chat(history.types.as_deref());
         let mut pending = HashMap::<String, String>::new();
         let mut delivery_refresh_requested = false;
         let mut deadline = None;
@@ -1132,6 +1339,12 @@ fn state_stream(
             tokio::select! {
                 // Flush cannot be starved by a busy producer.
                 biased;
+                _ = tokio::time::sleep_until(auth_at), if credential.is_some() => {
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
+                        history.reason = "auth_ended";
+                        break;
+                    }
+                }
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
                     let refresh_delivery = std::mem::take(&mut delivery_refresh_requested);
@@ -1181,6 +1394,10 @@ fn state_stream(
                         else { delivery_high_water = value; }
                     }
                     if pending.is_empty() { continue; }
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
+                        history.reason = "auth_ended";
+                        break;
+                    }
                     sequence += 1;
                     let data = serde_json::json!({
                         "@type": "StateChange", "changed": {account_id.to_string(): pending}
@@ -1193,6 +1410,10 @@ fn state_stream(
                     if close_after_state { break; }
                 }
                 _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
+                        history.reason = "auth_ended";
+                        break;
+                    }
                     history.pings += 1;
                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                     yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
@@ -1200,6 +1421,18 @@ fn state_stream(
                 result = rx.recv() => {
                     match result {
                         Ok(change) if change.account_id == account_id => {
+                            if wants_chat {
+                                for chat in change.chat {
+                                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
+                                        history.reason = "auth_ended";
+                                        break 'stream;
+                                    }
+                                    history.events += 1;
+                                    ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
+                                    yield Ok(Event::default().event("chat").data(serde_json::to_string(&chat).expect("serializable chat event")));
+                                }
+                                if change.only_chat { continue; }
+                            }
                             for (kind, new_state) in change.changed {
                             if !push_type(&kind) || history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
                             // EmailDelivery is a monotonic email-state token from
@@ -1237,6 +1470,776 @@ fn state_stream(
 mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
+
+    fn stream_account(state: &AppState, email: &str) -> i32 {
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "INSERT INTO accounts(email,password) VALUES(?1,?2) RETURNING id",
+                rusqlite::params![email, bcrypt::hash("stream-test", 4).unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    async fn wire_event(event: Event) -> String {
+        let one = tokio_stream::once(Ok::<_, std::convert::Infallible>(event));
+        let bytes = axum::body::to_bytes(Sse::new(one).into_response().into_body(), 8192)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    async fn next_wire<S>(stream: &mut std::pin::Pin<&mut S>) -> String
+    where
+        S: tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>,
+    {
+        wire_event(
+            tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .await
+    }
+
+    fn event_json(wire: &str) -> serde_json::Value {
+        serde_json::from_str(
+            wire.lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn chat_review_session_keeps_read_access_without_api_group_reads() {
+        use ::props::{
+            record::{Actor, RecordKey, Version},
+            runtime::SetOpts,
+            store::{MergeMode, StoreError},
+            value::PropValue,
+        };
+        use serde_json::json;
+
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "sender@example.com");
+        stream_account(&state, "recipient@example.com");
+        let token = "test-session-token";
+        db::token::insert(
+            &state.db.conn,
+            account,
+            &auth::tokens::hash_token(token),
+            None,
+            120,
+        )
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        async fn body(response: axum::response::Response) -> serde_json::Value {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+                .await
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        let document = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            document["capabilities"][chat::PROPERTY],
+            json!({"version":1})
+        );
+        assert_eq!(
+            document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":true})
+        );
+
+        chat::create(
+            &state.db,
+            &state.mailstore,
+            &state.domains_runtime,
+            account,
+            &json!({(chat::PROPERTY):{
+                "to":"recipient@example.com","lineId":uuid::Uuid::new_v4(),"text":"old line"
+            }}),
+        )
+        .await
+        .unwrap();
+        let domains = &state.domains_runtime;
+        let mut config = crate::props::domains::defaults_value("example.com");
+        if let PropValue::Object(values) = &mut config {
+            values.insert("chat_group".into(), PropValue::String(String::new()));
+        }
+        let key = RecordKey::collection(crate::props::domains::namespace_name(), "example.com");
+        let version = match domains.store().get(&key).await {
+            Ok(snapshot) => snapshot.value.version,
+            Err(StoreError::NotFound) => Version::zero(),
+            Err(error) => panic!("read test domain: {error}"),
+        };
+        domains
+            .set(
+                key,
+                config,
+                SetOpts {
+                    expected_version: Some(version),
+                    merge: MergeMode::Replace,
+                    actor: Actor::service("chat-tests").unwrap(),
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let disabled = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            disabled["capabilities"][chat::PROPERTY],
+            json!({"version":1})
+        );
+        assert_eq!(
+            disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":false})
+        );
+        for using_chat in [false, true] {
+            let using = if using_chat {
+                vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
+            } else {
+                vec![CAPABILITY_CORE.into()]
+            };
+            chat::GROUP_READS.with(|reads| reads.set(0));
+            let response = body(
+                api(
+                    State(state.clone()),
+                    headers.clone(),
+                    Json(JmapRequest {
+                        using,
+                        method_calls: vec![
+                            MethodCall("Chat/get".into(), json!({"ids":null}), "chat".into()),
+                            MethodCall(
+                                "Email/query".into(),
+                                json!({(chat::PROPERTY):{"show":"chats"}}),
+                                "mixed".into(),
+                            ),
+                            MethodCall("Email/query".into(), json!({}), "plain".into()),
+                        ],
+                        created_ids: None,
+                    }),
+                )
+                .await
+                .into_response(),
+            )
+            .await;
+            let calls = &response["methodResponses"];
+            assert_eq!(response["sessionState"], disabled["state"]);
+            if using_chat {
+                assert_eq!(calls[0][0], "Chat/get");
+                assert_eq!(calls[0][1]["list"].as_array().unwrap().len(), 1);
+                assert_eq!(calls[1][1]["total"], 1);
+            } else {
+                assert_eq!(calls[0][1]["type"], "unknownMethod");
+                assert_eq!(calls[1][1]["type"], "invalidArguments");
+                chat::GROUP_READS.with(|reads| assert_eq!(reads.get(), 0));
+            }
+            assert!(calls[2][1].get(chat::PROPERTY).is_none());
+        }
+        assert_eq!(disabled["state"], document["state"]);
+    }
+
+    #[tokio::test]
+    async fn chat_review_stream_checks_once_per_second_even_during_a_burst() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "burst@example.com");
+        let hash = auth::tokens::hash_token("test-burst-token");
+        db::token::insert(&state.db.conn, account, &hash, None, 120)
+            .await
+            .unwrap();
+        STREAM_AUTH_CHECKS.with(|checks| checks.set(0));
+        let credential = StreamCredential::new(Some(hash.clone()));
+        assert!(credential.valid(&state.db, account).await);
+        tokio::time::pause();
+        let feed = authenticated_state_stream(
+            state.clone(),
+            account,
+            state.state_tx.subscribe_types(account, true).unwrap(),
+            push_filter(Some("Chat")),
+            0,
+            false,
+            Some(credential),
+        );
+        tokio::pin!(feed);
+        let send = |seq| {
+            state
+                .state_tx
+                .send(StateChange {
+                    account_id: account,
+                    changed: HashMap::new(),
+                    only_chat: true,
+                    chat: vec![crate::mailstore::chat::ChatEvent {
+                        account_id: account.to_string(),
+                        chat_id: "test".into(),
+                        seq,
+                        what: "line",
+                        notify: false,
+                    }],
+                })
+                .unwrap();
+        };
+        for seq in 1..=20 {
+            send(seq);
+            assert_eq!(event_json(&next_wire(&mut feed).await)["seq"], seq);
+        }
+        STREAM_AUTH_CHECKS.with(|checks| assert_eq!(checks.get(), 1));
+        assert!(db::token::revoke(&state.db.conn, &hash).await.unwrap());
+        send(21);
+        send(22);
+        assert_eq!(event_json(&next_wire(&mut feed).await)["seq"], 21);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(feed.next().await.is_none());
+        STREAM_AUTH_CHECKS.with(|checks| assert_eq!(checks.get(), 2));
+    }
+
+    #[tokio::test]
+    async fn chat_review_a_slow_check_keeps_a_valid_stream() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "slow@example.com");
+        let hash = auth::tokens::hash_token("test-slow-token");
+        db::token::insert(&state.db.conn, account, &hash, None, 120)
+            .await
+            .unwrap();
+        let credential = StreamCredential::new(Some(hash));
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel::<()>();
+        let conn = state.db.conn.clone();
+        let busy = std::thread::spawn(move || {
+            let _conn = conn.lock().unwrap();
+            held.send(()).unwrap();
+            freed.recv().unwrap();
+        });
+        is_held.recv().unwrap();
+
+        tokio::time::pause();
+        let mut due = tokio::time::Instant::now();
+        {
+            let check = refresh_stream_credential(Some(&credential), &state.db, account, &mut due);
+            tokio::pin!(check);
+            tokio::select! {
+                biased;
+                _ = &mut check => panic!("the accounts database was held"),
+                _ = std::future::ready(()) => {}
+            }
+            tokio::time::advance(STREAM_AUTH_INTERVAL * 2).await;
+            free.send(()).unwrap();
+            assert!(check.await);
+        }
+        busy.join().unwrap();
+        assert!(due >= tokio::time::Instant::now() + STREAM_AUTH_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn chat_stream_fans_out_and_keeps_legacy_state_for_mixed_commits() {
+        use crate::mailstore::{EmailImport, ListOpts, MailboxRole};
+        use mds::{ContainerAttrs, Flags, ItemId, Tags};
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state.clone();
+        let sender = stream_account(&state, "sender@example.com");
+        let receiver = stream_account(&state, "receiver@example.com");
+        let open = |account, types| {
+            let types = push_filter(Some(types));
+            let rx = state
+                .state_tx
+                .subscribe_types(account, wants_chat(types.as_deref()))
+                .unwrap();
+            state_stream(state.clone(), account, rx, types, 0, false)
+        };
+        let own = open(sender, "Chat,Email,Mailbox,EmailDelivery");
+        let own_other = open(sender, "Chat");
+        let peer = open(receiver, "Chat,Email,Mailbox,EmailDelivery");
+        let peer_other = open(receiver, "Chat");
+        let legacy = open(receiver, "*");
+        tokio::pin!(own, own_other, peer, peer_other, legacy);
+
+        let line = chat::create(&state.db,&state.mailstore,&state.domains_runtime,sender,
+            &json!({(chat::PROPERTY):{"to":"receiver@example.com","lineId":uuid::Uuid::new_v4(),"text":"live"}}),
+        ).await.unwrap();
+        for (mut stream, account, notify) in [
+            (own.as_mut(), sender, false),
+            (own_other.as_mut(), sender, false),
+            (peer.as_mut(), receiver, true),
+            (peer_other.as_mut(), receiver, true),
+        ] {
+            let wire = next_wire(&mut stream).await;
+            assert!(wire.starts_with("event: chat\n"));
+            assert_eq!(
+                event_json(&wire),
+                json!({"accountId":account.to_string(),"chatId":line["chatId"],"seq":1,"what":"line","notify":notify})
+            );
+        }
+        assert_eq!(event_json(&next_wire(&mut own).await)["what"], "state");
+        assert_eq!(
+            event_json(&next_wire(&mut own_other).await)["what"],
+            "state"
+        );
+        let wire = next_wire(&mut legacy).await;
+        assert!(wire.starts_with("event: state\n"));
+        let changed = &event_json(&wire)["changed"][receiver.to_string()];
+        assert_eq!(changed.as_object().unwrap().len(), 3);
+        for kind in ["Email", "Mailbox", "EmailDelivery"] {
+            assert!(changed[kind].is_string());
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(325), peer.next())
+                .await
+                .is_err()
+        );
+
+        let store = &state.mailstore;
+        let chat_box = store
+            .list_mailboxes(receiver)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.name == "Chat")
+            .unwrap()
+            .id;
+        let trash = store
+            .create_mailbox(
+                receiver,
+                "Trash",
+                None,
+                ContainerAttrs {
+                    special_use: Some(MailboxRole::Trash.as_special_use().into()),
+                    subscribed: false,
+                    extra: json!({}),
+                },
+            )
+            .unwrap();
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let db = state.db.clone();
+        let imap_store: Arc<dyn MailStore> = store.clone();
+        let server = tokio::spawn(crate::imap::session::handle_connection(
+            server,
+            "127.0.0.1:0".parse().unwrap(),
+            None,
+            Arc::new(crate::imap::ImapConfig::default()),
+            db,
+            imap_store,
+            crate::imap::session::AccountSlots::new(),
+            "example.com".into(),
+        ));
+        let (read, mut write) = tokio::io::split(client);
+        let mut read = BufReader::new(read).lines();
+        assert!(read.next_line().await.unwrap().is_some());
+        for (tag, command) in [
+            ("a", "LOGIN receiver@example.com stream-test"),
+            ("b", "SELECT Chat"),
+            ("c", "MOVE 1 Trash"),
+        ] {
+            write
+                .write_all(format!("{tag} {command}\r\n").as_bytes())
+                .await
+                .unwrap();
+            loop {
+                let response = read.next_line().await.unwrap().unwrap();
+                if response.starts_with(&format!("{tag} ")) {
+                    assert!(response.starts_with(&format!("{tag} OK")), "{response}");
+                    break;
+                }
+            }
+        }
+        drop(write);
+        drop(read);
+        server.await.unwrap().unwrap();
+        let moved = event_json(&next_wire(&mut peer_other).await);
+        assert_eq!(moved["what"], "line");
+        assert_eq!(moved["notify"], false);
+        let marked = store
+            .list_emails_in_mailbox(receiver, trash, ListOpts::default())
+            .unwrap()[0]
+            .id;
+        assert_eq!(event_json(&next_wire(&mut peer).await)["what"], "line");
+
+        let raw = b"From: sender@example.com\r\nTo: receiver@example.com\r\nSubject: ordinary\r\n\r\nmail";
+        let message = mail_parser::MessageParser::default().parse(raw).unwrap();
+        let blob = store.put_blob(raw).unwrap();
+        let ordinary = store
+            .append_emails(
+                receiver,
+                trash,
+                vec![EmailImport {
+                    blob,
+                    envelope: email::build_envelope(&message),
+                    in_reply_to: Vec::new(),
+                    flags: Flags(0),
+                    tags: Tags::new(),
+                    received_at: 0,
+                }],
+            )
+            .unwrap()[0]
+            .0;
+        let mixed = open(receiver, "Chat,Email,Mailbox,EmailDelivery");
+        tokio::pin!(mixed);
+        assert_eq!(
+            store
+                .expunge_memberships(receiver, trash, &[marked, ordinary])
+                .unwrap(),
+            2
+        );
+        assert_eq!(event_json(&next_wire(&mut mixed).await)["what"], "line");
+        let state_only = next_wire(&mut mixed).await;
+        assert!(state_only.starts_with("event: state\n"));
+        let state_only = event_json(&state_only);
+        assert!(state_only["changed"][receiver.to_string()]["Email"].is_string());
+        assert!(state_only["changed"][receiver.to_string()]["Mailbox"].is_string());
+        assert!(!store.is_chat_item(receiver, ItemId(marked.0)).unwrap());
+        assert!(
+            store
+                .list_emails_in_mailbox(receiver, chat_box, ListOpts::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_stream_closes_when_reader_falls_behind() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let account = stream_account(&state, "slow@example.com");
+        let channels = StateChannels::with_capacity(2);
+        let rx = channels.subscribe_types(account, true).unwrap();
+        let reader = state_stream(state, account, rx, push_filter(Some("Chat")), 0, false);
+        tokio::pin!(reader);
+        for seq in 1..=4 {
+            channels
+                .send(StateChange {
+                    account_id: account,
+                    changed: HashMap::new(),
+                    only_chat: true,
+                    chat: vec![crate::mailstore::chat::ChatEvent {
+                        account_id: account.to_string(),
+                        chat_id: "test".into(),
+                        seq,
+                        what: "line",
+                        notify: true,
+                    }],
+                })
+                .unwrap();
+        }
+        assert!(reader.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn eventsource_closes_revoked_expired_locked_and_removed_sessions() {
+        use std::time::Duration;
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state.clone();
+        let mut streams = Vec::new();
+        for name in ["revoked", "expired", "locked", "removed"] {
+            let id = stream_account(&state, &format!("{name}@example.com"));
+            let token = format!("test-token-{name}");
+            let hash = auth::tokens::hash_token(&token);
+            db::token::insert(&state.db.conn, id, &hash, None, 120)
+                .await
+                .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+            let response = eventsource(
+                State(state.clone()),
+                headers.clone(),
+                Query(EventSourceParams {
+                    types: Some("Chat".into()),
+                    close_after: None,
+                    ping: Some(30),
+                }),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            match name {
+                "revoked" => {
+                    assert_eq!(
+                        auth::tokens::revoke(State(state.clone()), headers)
+                            .await
+                            .into_response()
+                            .status(),
+                        StatusCode::NO_CONTENT
+                    );
+                }
+                "expired" => {
+                    state.db.conn.lock().unwrap().execute(
+                    "UPDATE account_tokens SET expires_at=datetime('now','-1 seconds') WHERE token_hash=?1",[hash]).unwrap();
+                }
+                "locked" => {
+                    state
+                        .db
+                        .conn
+                        .lock()
+                        .unwrap()
+                        .execute(
+                            "UPDATE accounts SET password='!'||password WHERE id=?1",
+                            [id],
+                        )
+                        .unwrap();
+                }
+                "removed" => {
+                    state
+                        .db
+                        .conn
+                        .lock()
+                        .unwrap()
+                        .execute("DELETE FROM accounts WHERE id=?1", [id])
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            streams.push((name, response.into_body().into_data_stream()));
+        }
+        let readers: Vec<_> = streams
+            .into_iter()
+            .map(|(name, mut stream)| {
+                tokio::spawn(async move {
+                    assert!(
+                        tokio::time::timeout(Duration::from_secs(3), stream.next())
+                            .await
+                            .unwrap()
+                            .is_none(),
+                        "{name}"
+                    );
+                })
+            })
+            .collect();
+        for reader in readers {
+            reader.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "optimised mixed-list and live delivery timing fixture"]
+    async fn chat_list_lines_search_and_commit_event_timings() {
+        use crate::mailstore::chat::{Chat, LAST_CHAT_COMMIT, create_benchmark_schema};
+        use crate::mailstore::{EmailImport, account_id_to_setid};
+        use mds::{ContainerAttrs, Flags, Tags};
+        use serde_json::json;
+        use std::time::Instant;
+
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state;
+        let store = &state.mailstore;
+        let account = stream_account(&state, "reader@example.com");
+        let empty = |special_use: Option<&str>| ContainerAttrs {
+            special_use: special_use.map(str::to_owned),
+            subscribed: false,
+            extra: json!({}),
+        };
+        let inbox = store
+            .create_mailbox(account, "Inbox", None, empty(Some("\\Inbox")))
+            .unwrap();
+        let box_id = store
+            .create_mailbox(account, "Chat", None, empty(None))
+            .unwrap();
+        let raw = b"From: sender@example.com\r\nTo: reader@example.com\r\nSubject: fixture\r\n\r\ncommon word";
+        let message = mail_parser::MessageParser::default().parse(raw).unwrap();
+        let blob = store.put_blob(raw).unwrap();
+        for start in (0..20_000).step_by(500) {
+            let imports = (start..start + 500)
+                .map(|at| EmailImport {
+                    blob,
+                    envelope: email::build_envelope(&message),
+                    in_reply_to: Vec::new(),
+                    flags: Flags(0),
+                    tags: Tags::new(),
+                    received_at: at,
+                })
+                .collect();
+            store.append_emails(account, inbox, imports).unwrap();
+        }
+        let keys: Vec<_> = {
+            let conn = state.db.conn.lock().unwrap();
+            (1..=200)
+                .map(|n| {
+                    let key = uuid::Uuid::new_v4().to_string();
+                    conn.execute(
+                        "INSERT INTO accounts(email,password,chat_key) VALUES(?1,'unused',?2)",
+                        rusqlite::params![format!("peer{n}@example.com"), key],
+                    )
+                    .unwrap();
+                    key
+                })
+                .collect()
+        };
+        let set = account_id_to_setid(account);
+        store.mds().with_set_tx(&set, |tx| {
+            let db = tx.tx();
+            create_benchmark_schema(db)?;
+            db.execute("INSERT INTO mail_chat_box VALUES (1,?1)",[box_id.0.to_string()]).unwrap();
+            for (n,key) in keys.iter().enumerate() {
+                db.execute("INSERT INTO mail_chats(chat_id,peer_key,last_seq,newest_seq,unread) VALUES(?1,?2,500,500,500)",
+                    rusqlite::params![format!("20000000-0000-4000-8000-{n:012x}"),key]).unwrap();
+            }
+            db.execute_batch("
+                CREATE TEMP TABLE chat_bench_line AS
+                WITH RECURSIVE nums(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM nums WHERE n<99999)
+                SELECT n,printf('10000000-0000-4000-8000-%012x',n) item_id,
+                         printf('20000000-0000-4000-8000-%012x',n/500) chat_id FROM nums;
+            ").unwrap();
+            db.execute(
+                "INSERT INTO item(id,blob_hash,size_bytes,received_at)
+                 SELECT item_id,?1,?2,n+20000 FROM chat_bench_line",
+                rusqlite::params![mds::blob::hex(&blob),raw.len() as i64],
+            ).unwrap();
+            db.execute(
+                "INSERT INTO membership(item_id,container_id,seq,change_seq,flags,added_at)
+                 SELECT item_id,?1,n+1,n+1,0,n+20000 FROM chat_bench_line",
+                [box_id.0.to_string()],
+            ).unwrap();
+            db.execute_batch("
+                INSERT INTO mail_chat_lines(chat_id,seq,line_id,item_id,mine,state)
+                SELECT chat_id,n%500+1,item_id,item_id,0,'delivered' FROM chat_bench_line;
+                UPDATE container SET next_seq=100001,change_seq=100001,exists_count=100000,unread_count=100000
+                  WHERE id=(SELECT container_id FROM mail_chat_box);
+            ").unwrap();
+            db.execute(
+                "INSERT INTO mail_search(item_id,account_id,body_text)
+                 SELECT item_id,?1,'common word' FROM chat_bench_line",
+                [account],
+            ).unwrap();
+            db.execute_batch("DROP TABLE chat_bench_line").unwrap();
+            Ok(())
+        }).unwrap();
+
+        fn sample(values: &mut Vec<f64>, started: Instant, n: usize) {
+            if n >= 10 {
+                values.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        fn report(kind: &str, mut values: Vec<f64>) {
+            values.sort_by(f64::total_cmp);
+            assert_eq!(values.len(), 200);
+            println!(
+                "{kind} n=200 median_ms={:.3} p95_ms={:.3}",
+                (values[99] + values[100]) / 2.0,
+                values[189]
+            );
+        }
+        let mut mixed = Vec::new();
+        let mut mail = Vec::new();
+        let mut search = Vec::new();
+        let mut lines = Vec::new();
+        let mut get = Vec::new();
+        let mut event = Vec::new();
+        let args = json!({"filter":{"inMailbox":inbox.0.to_string()},"limit":100,"calculateTotal":true,(chat::PROPERTY):{"show":"all"}});
+        let mut mail_args = args.clone();
+        mail_args[chat::PROPERTY]["show"] = json!("mail");
+        let mut search_args = args.clone();
+        search_args["filter"]["text"] = json!("common");
+        for n in 0..210 {
+            let start = Instant::now();
+            let value = email::query(&state.db, store, account, args.clone())
+                .await
+                .unwrap();
+            sample(&mut mixed, start, n);
+            assert_eq!(value["total"], 20_200);
+            let start = Instant::now();
+            let value = email::query(&state.db, store, account, mail_args.clone())
+                .await
+                .unwrap();
+            sample(&mut mail, start, n);
+            assert_eq!(value["total"], 20_000);
+            let start = Instant::now();
+            let value = email::query(&state.db, store, account, search_args.clone())
+                .await
+                .unwrap();
+            sample(&mut search, start, n);
+            assert_eq!(value["total"], 20_200);
+            let chat_id = format!("20000000-0000-4000-8000-{:012x}", n % 200);
+            let start = Instant::now();
+            let value = chat::call(
+                &state.db,
+                store,
+                &state.domains_runtime,
+                account,
+                "Chat/lines",
+                json!({"chatId":chat_id,"after":499,"limit":1}),
+            )
+            .await
+            .unwrap();
+            sample(&mut lines, start, n);
+            assert_eq!(value["lines"][0]["seq"], 500);
+            let start = Instant::now();
+            let value = chat::call(
+                &state.db,
+                store,
+                &state.domains_runtime,
+                account,
+                "Chat/get",
+                json!({"ids":null}),
+            )
+            .await
+            .unwrap();
+            sample(&mut get, start, n);
+            assert_eq!(value["list"].as_array().unwrap().len(), 200);
+        }
+        let feed = authenticated_state_stream(
+            state.clone(),
+            account,
+            state.state_tx.subscribe_types(account, true).unwrap(),
+            push_filter(Some("Chat")),
+            0,
+            false,
+            Some(StreamCredential::new(None)),
+        );
+        tokio::pin!(feed);
+        for n in 0..210 {
+            let chat = Chat {
+                id: format!("20000000-0000-4000-8000-{:012x}", n % 200),
+                peer_key: keys[n % 200].clone(),
+                topic: String::new(),
+            };
+            store
+                .file_chat_copy(
+                    account,
+                    0,
+                    &chat,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &EmailImport {
+                        blob,
+                        envelope: email::build_envelope(&message),
+                        in_reply_to: Vec::new(),
+                        flags: Flags(0),
+                        tags: Tags::new(),
+                        received_at: 130_000 + n as i64,
+                    },
+                    false,
+                )
+                .unwrap();
+            let committed = LAST_CHAT_COMMIT.take().unwrap();
+            let wire = next_wire(&mut feed).await;
+            sample(&mut event, committed, n);
+            assert_eq!(event_json(&wire)["chatId"], chat.id);
+        }
+        report("mixed Inbox", mixed);
+        report("mail-only Inbox", mail);
+        report("common-word search", search);
+        report("Chat/lines single line", lines);
+        report("Chat/get 200 chats", get);
+        report("commit to chat SSE", event);
+    }
 
     #[test]
     fn poisoned_channel_lock_still_subscribes_and_sends() {

@@ -486,6 +486,12 @@ CREATE TABLE IF NOT EXISTS mail_chat_rate (
 );
 CREATE INDEX IF NOT EXISTS idx_mail_chat_rate ON mail_chat_rate(account_id, reserved_at);
 
+CREATE TABLE IF NOT EXISTS mail_chat_lookup_rate (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    looked_up_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_chat_lookup_rate ON mail_chat_lookup_rate(account_id, looked_up_at);
+
 -- mailboxes
 CREATE TABLE IF NOT EXISTS mailboxes (
     id              TEXT PRIMARY KEY,
