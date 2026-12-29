@@ -1,0 +1,289 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline Scout rules. No broker, model, settings store or clock.
+$s = require("../scripts/lib/scout.mix")
+$results = []
+
+fn check($name, $ok)
+  push($results, {name: $name, ok: $ok})
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+end
+
+fn same($name, $got, $want)
+  check($name, json_encode($got) == json_encode($want))
+end
+
+fn refused($name, $record, $reason, $id = "example")
+  $r = $s.definition($id, $record)
+  check("reject " .. $name, $r.definition == nil and contains(join($r.errors, " "), $reason))
+end
+
+$disk_check = {kind: "match", read: {verb: "example.disk", params: {path: "/"}},
+  when: [{path: "used_pct", op: "gt", value: 90}]}
+$mail_check = {kind: "match", when: [{path: "folder", op: "eq", value: "inbox"},
+  {path: "counts.unread", op: "changed"}]}
+$body = {incarnation: "one", revision: "9", values: {
+  "scouts.disk-low.title": "Disk nearly full", "scouts.disk-low.schedule.every_s": 300,
+  "scouts.disk-low.actions.read": ["example.disk"], "scouts.disk-low.check": $disk_check,
+  "scouts.new-mail.title": "New mail", "scouts.new-mail.subscriptions": ["example.mail.arrived"],
+  "scouts.new-mail.check": $mail_check}}
+$records = $s.records($body)
+$disk = $records["disk-low"]
+$mail = $records["new-mail"]
+$loaded = $s.definitions($body)
+$d = $loaded["disk-low"].definition
+$m = $loaded["new-mail"].definition
+same("disk-low runtime", $d, {scout: "disk-low", title: "Disk nearly full", enabled: true,
+  schedule: {every_s: 300}, cooldown_s: 300, subscriptions: [], check: $disk_check, goal: "",
+  actions: {read: ["example.disk"], approve: []}, model: "local"})
+same("new-mail runtime", $m, {scout: "new-mail", title: "New mail", enabled: true,
+  schedule: {every_s: 0}, cooldown_s: 300, subscriptions: ["example.mail.arrived"], check: $mail_check,
+  goal: "", actions: {read: [], approve: []}, model: "local"})
+
+refused("missing title", {subscriptions: ["x"], check: $mail_check}, "title")
+refused("missing check", {subscriptions: ["x"], title: "T"}, "check")
+refused("no wake", {title: "T", check: $mail_check}, "timer or subscriptions")
+refused("timer without read", merge($mail, {"schedule.every_s": 60}), "timer needs a read")
+for $id in ["", "1a", "A", "a_b", "a.b", repeat("a", 33)]
+  refused("id " .. $id, $mail, "id", $id)
+end
+for $case in [
+  ["empty title", {title: ""}, "title"], ["long title", {title: repeat("é", 41)}, "title"],
+  ["wrong title type", {title: false}, "title"], ["enabled", {enabled: 1}, "enabled"],
+  ["null default", {enabled: nil}, "enabled"], ["goal", {goal: repeat("é", 1001)}, "goal"],
+  ["profile", {model: "Local"}, "model"], ["unknown leaf", {action: []}, "unknown"],
+  ["no topic", {subscriptions: [""]}, "subscriptions"], ["wildcard", {subscriptions: ["a.*"]}, "subscriptions"],
+  ["question mark", {subscriptions: ["a.?"]}, "subscriptions"], ["space", {subscriptions: ["a b"]}, "subscriptions"],
+  ["duplicate topic", {subscriptions: ["a","a"]}, "repeated"], ["self", {subscriptions: ["scout.error"]}, "scout."],
+  ["nine topics", {subscriptions: ["a","b","c","d","e","f","g","h","i"]}, "subscriptions"],
+  ["mutual exclusion", {"actions.read": ["a.b"], "actions.approve": ["a.b"]}, "both"],
+  ["execute as read", {"actions.read": ["any.app.execute"]}, "execute"],
+  ["wrong list type", {"actions.read": "a.b"}, "actions.read"],
+  ["missing read grant", {check: $disk_check}, "read.verb"],
+  ["unknown kind", {check: merge($mail_check, {kind: "script"})}, "kind"],
+  ["extra check field", {check: merge($mail_check, {source: "x"})}, "only"],
+  ["empty when", {check: {kind: "match", when: []}}, "when"],
+  ["missing when", {check: {kind: "match"}}, "when"]
+]
+  refused($case[0], merge($mail, $case[1]), $case[2])
+end
+for $n in [-1, 1, 59, 60.1, 604801, "60", nil]
+  refused("period " .. json_encode($n), merge($disk, {"schedule.every_s": $n}), "every_s")
+end
+for $n in [-1, 0.1, 86401, "1", nil]
+  refused("cooldown " .. json_encode($n), merge($mail, {cooldown_s: $n}), "cooldown_s")
+end
+for $verb in ["one", "a..b", "x.A", "a.1", "x.*", "a." .. repeat("a", 95)]
+  refused("command " .. $verb, merge($mail, {"actions.read": [$verb]}), "owner.verb")
+end
+for $verb in ["scout.list", "agent.a", "settings.get", "notify.action", "comp.input.key", "comp.confirm.open"]
+  for $leaf in ["actions.read", "actions.approve"]
+    $bad = $mail
+    $bad[$leaf] = [$verb]
+    refused($leaf .. " " .. $verb, $bad, "never")
+  end
+  same("never " .. $verb, $s.classify($verb, [{name: $verb, read_only: true}]), "never")
+end
+$rows = []
+$names = []
+for $i = 1 to 17
+  if $i <= 9 then push($rows, $mail_check.when[0]) end
+  push($names, "example.a" .. $i)
+end
+refused("nine rows", merge($mail, {check: {kind: "match", when: $rows}}), "when")
+refused("17 reads", merge($mail, {"actions.read": $names}), "actions.read")
+refused("9 approvals", merge($mail, {"actions.approve": slice($names, 0, 9)}), "actions.approve")
+for $r in [
+  {path: "", op: "changed"}, {path: "a..b", op: "changed"}, {path: "x", op: "changed", value: nil},
+  {path: "a", op: "eq"}, {path: "a", op: "ne", value: []}, {path: "a", op: "gt", value: "1"},
+  {path: "a", op: "lt", value: true}, {path: "a", op: "contains", value: 3},
+  {path: "a", op: "eval", value: 1}, {path: "a", op: "changed", extra: 1},
+  {path: "a", op: "eq", value: 9007199254740994}
+]
+  refused(json_encode($r), merge($mail, {check: {kind: "match", when: [$r]}}), "when[0]")
+end
+for $r in [{verb: "example.disk", params: {}, extra: 1}, {verb: "example.disk", params: []},
+           {verb: "example.disk", params: {nested: [{n: -9007199254740994}]}}, nil]
+  refused("read " .. json_encode($r), merge($disk, {check: merge($disk_check, {read: $r})}), "read")
+end
+$edge = merge($disk, {title: repeat("é", 40), goal: repeat("é", 1000), "schedule.every_s": 604800,
+  cooldown_s: 86400, "actions.approve": ["a.execute", "a." .. repeat("a", 94), "x.y_z.a-b"],
+  check: {kind: "match", read: {verb: "example.disk"}, when: [{path: "a", op: "eq", value: 9007199254740992}]}})
+same("upper bounds and optional params", $s.definition(repeat("a", 32), $edge).errors, [])
+same("minimum timer and zero cooldown", $s.definition("x", merge($disk, {"schedule.every_s": 60, cooldown_s: 0})).errors, [])
+$big = $disk
+$big.check.read.params.padding = ""
+$size = byte_length(json_encode($s.definition("a", $big).definition)) - byte_length('"scout":"a",')
+$big.check.read.params.padding = repeat("x", 6144 - $size)
+same("6144 bytes filled", $s.definition("a", $big).errors, [])
+$big.check.read.params.padding = $big.check.read.params.padding .. "x"
+refused("6145 bytes filled", $big, "6144")
+$many = {values: {}}
+for $i = 1 to 33
+  for $key in keys($mail)
+    $many.values["scouts.a" .. $i .. "." .. $key] = $mail[$key]
+  end
+  if $i == 32 then same("32 Scouts", $s.definitions($many).a32.errors, []) end
+end
+check("reject 33 Scouts", contains(join($s.definitions($many).a33.errors), "32"))
+
+-- True, false, missing and wrong type for every op. All paths are nested.
+for $case in [
+  ["eq", 3, 3, 2, "3"], ["eq", false, false, true, "false"], ["ne", 3, 2, 3, "2"],
+  ["lt", 4, 3.5, 4, "3"], ["gt", 4, 4.5, 4, "5"],
+  ["contains", ".*", "a.*b", "axb", 5], ["changed", nil, 8, 7, "8"]
+]
+  $op = $case[0]
+  $r = {path: "a.b", op: $op}
+  if $op != "changed" then $r.value = $case[1] end
+  $c = {kind: "match", when: [$r]}
+  $stored = {read: {"a.b": 7}}
+  same($op .. " true", $s.evaluate($c, {a: {b: $case[2]}}, nil, $stored).matched, true)
+  same($op .. " false", $s.evaluate($c, {a: {b: $case[3]}}, nil, $stored).matched, false)
+  same($op .. " missing", $s.evaluate($c, {a: {}}, nil, $stored), {matched: false, stored: $stored, dirty: false})
+  same($op .. " wrong type", $s.evaluate($c, {a: {b: $case[4]}}, nil, $stored).matched, false)
+  same($op .. " object", $s.evaluate($c, {a: {b: {}}}, nil, $stored).matched, false)
+end
+$event = {folder: "inbox", counts: {unread: 1}}
+$first = $s.evaluate($mail_check, $event, "one", {})
+same("first sight stores the changed row only", $first, {matched: false, dirty: true, stored: {"topic:one": {"counts.unread": 1}}})
+same("unchanged avoids a write", $s.evaluate($mail_check, $event, "one", $first.stored).dirty, false)
+$event.counts.unread = "1"
+$typed = $s.evaluate($mail_check, $event, "one", $first.stored)
+check("type change stored, false", not $typed.matched and $typed.dirty and type($typed.stored["topic:one"]["counts.unread"]) == "string")
+$event.counts.unread = "2"
+$event.folder = "sent"
+$miss = $s.evaluate($mail_check, $event, "one", $typed.stored)
+check("false sibling still stores", not $miss.matched and $miss.dirty and $miss.stored["topic:one"]["counts.unread"] == "2")
+$event.folder = "inbox"
+$other = $s.evaluate($mail_check, $event, "two", $typed.stored)
+check("second topic is first sight", not $other.matched and $other.dirty)
+same("first topic independent", $s.evaluate($mail_check, $event, "one", $other.stored).matched, true)
+$event.counts.unread = "3"
+same("read independent of topics", $s.evaluate($mail_check, $event, nil, $other.stored).matched, false)
+$event.counts.unread = "2"
+same("read reply stores nothing without changed", $s.evaluate($disk_check, {used_pct: 91}, nil, {}), {matched: true, stored: {}, dirty: false})
+$object = $s.evaluate($mail_check, {folder: "inbox", counts: {unread: {deep: 1}}}, "one", $first.stored)
+same("an object is not kept", $object, {matched: false, dirty: true, stored: {"topic:one": {}}})
+same("a plain value after an object is first sight", $s.evaluate($mail_check, {folder: "inbox", counts: {unread: 2}}, "one", $object.stored), {matched: false, dirty: true, stored: {"topic:one": {"counts.unread": 2}}})
+$list = {kind: "match", when: [{path: "items", op: "changed"}]}
+$seen = $s.evaluate($list, {items: [1]}, "one", {})
+same("a list is no scalar: never changed, never kept", [$seen, $s.evaluate($list, {items: [2]}, "one", $seen.stored)],
+  [{matched: false, stored: {}, dirty: false}, {matched: false, stored: {}, dirty: false}])
+$twice = {when: [$mail_check.when[1], $mail_check.when[1]]}
+same("same snapshot for duplicate paths", $s.evaluate($twice, $event, "one", $typed.stored).matched, true)
+same("no list index", $s.evaluate({when: [{path: "a.0", op: "eq", value: 1}]}, {a: [1]}, nil, {}).matched, false)
+same("object key 0", $s.evaluate({when: [{path: "a.0", op: "eq", value: 1}]}, {a: {"0": 1}}, nil, {}).matched, true)
+
+-- hostd's manifest in services/hostd/src/service.rs and streamd's
+-- stream.list handler as described by mix-shell's help_body.
+$query = {name: "hostd.status", args: [], description: "Frozen or not, and the caller's origin", read_only: true}
+$write = {name: "hostd.freeze", args: [], description: "Refuse every write until a granted caller thaws hostd", read_only: false}
+$mix_help = {name: "stream.list", args: [], description: "streams, newest first {repo?}: id, repo, title, branch, path, state, session, last build"}
+$host = [$query, $write]
+$valid = $s.definition("mail", merge($mail, {"actions.read": [$query.name]})).definition
+same("real Rust query", $s.classify($query.name, $host), "query")
+same("query permits read", $s.read_errors($valid, {"hostd.status": $host}), [])
+for $case in [
+  ["mutating", $write.name, $host, "mutating"],
+  ["unknown", "hostd.other", $host, "unknown"],
+  ["Mix HELP lacks flag", $mix_help.name, [$mix_help], "unknown"],
+  ["non-boolean", $query.name, [merge($query, {read_only: "true"})], "unknown"],
+  ["duplicate", $query.name, [$query, $query], "unknown"],
+  ["person", $query.name, [merge($query, {person: true})], "mutating"],
+  ["row without a name", $query.name, [$query, $query.name], "unknown"]
+]
+  $name = $case[1]
+  $help = {}
+  $help[$name] = $case[2]
+  $def = $s.definition("mail", merge($mail, {"actions.read": [$name]})).definition
+  same("class " .. $case[0], $s.classify($name, $case[2]), $case[3])
+  $errors = $s.read_errors($def, $help)
+  check("invalid read " .. $case[0], len($errors) == 1 and contains($errors[0], $name) and contains($errors[0], $case[3]))
+end
+
+$endpoint = "https://example.org"
+$model_id = "model-1"
+$hash = $s.definition_hash($d, $endpoint, $model_id)
+same("exact v1 hash", $hash, hash_sha256(json_encode({v: 1, scout: "disk-low", schedule: {every_s: 300},
+  cooldown_s: 300, goal: "", check: $disk_check, subscriptions: [], actions: {read: ["example.disk"], approve: []},
+  model: "local", endpoint: $endpoint, model_id: $model_id})))
+for $case in [
+  ["scout", {scout: "disk"}], ["period", {schedule: {every_s: 60}}], ["cooldown", {cooldown_s: 0}],
+  ["goal", {goal: "Help"}], ["check", {check: merge($disk_check, {when: [{path: "used_pct", op: "gt", value: 80}]})}],
+  ["subscriptions", {subscriptions: ["a"]}], ["read", {actions: {read: ["example.disk", "a.b"], approve: []}}],
+  ["approve", {actions: {read: ["example.disk"], approve: ["x.y"]}}], ["model", {model: "other"}]
+]
+  $moved = $s.definition_hash(merge($d, $case[1]), $endpoint, $model_id)
+  check("hash moves with " .. $case[0], $moved != nil and $moved != $hash)
+end
+check("hash moves with endpoint", $hash != $s.definition_hash($d, "https://example.net", $model_id))
+check("hash moves with model id", $hash != $s.definition_hash($d, $endpoint, "other"))
+for $empty in [nil, ""]
+  same("no endpoint", $s.definition_hash($d, $empty, $model_id), nil)
+  same("no model id", $s.definition_hash($d, $endpoint, $empty), nil)
+end
+same("title excluded", $s.definition_hash(merge($d, {title: "New"}), $endpoint, $model_id), $hash)
+same("enabled excluded", $s.definition_hash(merge($d, {enabled: false}), $endpoint, $model_id), $hash)
+$a = $d
+$b = $d
+$a.check.read.params = {filter: {a: 1, b: 2}, path: "/"}
+$b.check.read.params = {path: "/", filter: {b: 2, a: 1}}
+same("nested map order", $s.definition_hash($a, $endpoint, $model_id), $s.definition_hash($b, $endpoint, $model_id))
+$a.subscriptions = ["a", "b"]
+$b.subscriptions = ["b", "a"]
+check("list order matters", $s.definition_hash($a, $endpoint, $model_id) != $s.definition_hash($b, $endpoint, $model_id))
+check("plain local has no grant", not $s.has_grant($d))
+check("remote grants", $s.has_grant(merge($m, {model: "other"})))
+check("approval grants", $s.has_grant(merge($m, {actions: {read: [], approve: ["a.b"]}})))
+
+for $case in [["9", "10", "newer"], ["10", "9", "ignore"], ["9", "9", "ignore"],
+              ["9007199254740992", "9007199254740993", "newer"], ["12", "11", "ignore"]]
+  same("revision " .. $case[0] .. " to " .. $case[1], $s.freshness(merge($body, {revision: $case[0]}),
+    merge($body, {revision: $case[1]})), $case[2])
+end
+same("new incarnation", $s.freshness($body, merge($body, {incarnation: "two"})), "read again")
+$reordered = {revision: "10", incarnation: "one", values: merge({"scouts.new-mail.title": "New mail"}, $body.values)}
+$reordered.values["scouts.new-mail.check"] = {when: $mail_check.when, kind: "match"}
+same("reordered body", $s.difference($body, $reordered), {added: [], changed: [], removed: []})
+$spelled = $body
+$spelled.values["scouts.disk-low.enabled"] = true
+$spelled.values["scouts.disk-low.goal"] = ""
+same("a default written out is no change", $s.difference($body, $spelled), {added: [], changed: [], removed: []})
+$reordered.values["scouts.disk-low.schedule.every_s"] = "300"
+same("one leaf changes one Scout", $s.difference($body, $reordered), {added: [], changed: ["disk-low"], removed: []})
+same("added and removed", $s.difference($body, {values: {"scouts.other.title": "Other"}}),
+  {added: ["other"], changed: [], removed: ["disk-low", "new-mail"]})
+
+same("no last trigger", $s.cooling(nil, 300, 0), false)
+same("one second before", $s.cooling(10, 300, 309), true)
+same("cooldown edge", $s.cooling(10, 300, 310), false)
+same("one second after", $s.cooling(10, 300, 311), false)
+same("clock rollback holds cooldown", $s.cooling(10, 300, 5), true)
+same("zero cooldown", $s.cooling(10, 0, 5), false)
+same("no timer", $s.next_timer(nil, 0, 10), nil)
+same("first period", $s.next_timer(nil, 60, 10), 70)
+same("not due", $s.next_timer(70, 60, 69), 70)
+same("due", $s.next_timer(70, 60, 70), 130)
+same("skip missed ticks", $s.next_timer(70, 60, 201), 250)
+same("rearm after rollback", $s.next_timer(70, 60, 1), 61)
+
+$ts = "2026-12-29T00:00:00Z"
+same("history metadata only", $s.history_row($ts, "example", 3, "triggered", "event", "r1",
+  {scout: "disk-low", run: "r1", cause: "timer", params: {path: "/"}, reply: {used_pct: 95}, text: "private"}),
+  {ts_utc: $ts, node: "example", source: "scout", seq: 3, kind: "triggered", class: "event", ref: "r1",
+    data: {scout: "disk-low", run: "r1", cause: "timer"}})
+same("model history excludes content", $s.history_row($ts, "example", 4, "model_call", "event", "r1",
+  {profile: "local", model: "m", bytes: 12, sources: ["example.disk", {reply: "private"}],
+    result: {text: "private"}, prompt: "private"}).data,
+  {profile: "local", model: "m", bytes: 12, sources: ["example.disk"]})
+same("history takes no written text", $s.history_row($ts, "example", 5, "finding", "event", "r1",
+  {scout: "disk-low", finding: "The disk is nearly full", result: "line\nline", verb: repeat("a", 129),
+    error_code: "", sources: ["example.disk", "a private reply"]}).data,
+  {scout: "disk-low", sources: ["example.disk"]})
+same("history takes ids, times and model names", $s.history_row($ts, "example", 6, "proposed", "event", "r1",
+  {finding: "f-12", expires_at: $ts, model: "vendor/model-1.5:latest", verb: "example.disk"}).data,
+  {finding: "f-12", expires_at: $ts, model: "vendor/model-1.5:latest", verb: "example.disk"})
+
+$failed = filter($results, fn($r) = not $r.ok)
+print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
+exit(if len($failed) == 0 then 0 else 1 end)
