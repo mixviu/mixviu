@@ -55,7 +55,9 @@ starting with ELF or `#!` bytes, even when the name identifies another
 type. Use `source: "user"` when a person selects a file. In this mode
 text scripts, executable text and desktop launchers use the
 `text/plain` default, and an execute bit alone doesn't stop a picture or
-a PDF. Binary programs are refused in both modes, including a Windows
+a PDF. A file counts as a launcher by its name, its type or its content; by
+content only if nothing but comments, blank lines and a byte order mark
+stands before `[Desktop Entry]`. Binary programs are refused in both modes, including a Windows
 program under another name (`MZ` at the start and a NUL). An executable
 text file with a NUL in its first 64 KiB is refused as well, unless it is
 marked as UTF-16. JSON is
@@ -67,7 +69,8 @@ CSV or SVG file, uses the default for `text/plain`. The handler's Exec must cont
 `%f`, `%F`, `%u` or `%U` and pass the expanded argv checks below.
 `Terminal=true` entries are excluded. Success returns the START reply plus
 `mime`. A refusal includes `error_code`, `message` and `hint`. The
-`no_default` refusal also returns `mime`, `candidates` (installed desktop
+`no_default` refusal names in `message` an installed application that can
+open the file, if there is one. It also returns `mime`, `candidates` (installed desktop
 ids declaring it) and `mimeapps_line` for the default setting. The open
 history records the MIME type, handler id and handle. The pathname stays
 out of history and the service journal.
