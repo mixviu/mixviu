@@ -430,6 +430,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     let result = crate::jmap::email::set(
         &state.db,
         &state.mailstore,
+        &state.domains_runtime,
         account,
         args,
         &state.classifier,
