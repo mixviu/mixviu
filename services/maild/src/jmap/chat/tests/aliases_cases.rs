@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod review;
+
 const BOB_ALIAS: &str = "hello@example.net";
 const ALICE_ALIAS: &str = "alice@example.net";
 

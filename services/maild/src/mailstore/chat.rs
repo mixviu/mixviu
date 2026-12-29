@@ -400,13 +400,7 @@ pub(crate) struct Chat {
 
 impl Chat {
     fn stored_peer_key(&self) -> std::borrow::Cow<'_, str> {
-        if self.addresses == PairAddresses::default() {
-            self.peer_key.as_str().into()
-        } else {
-            // Older daemons can read history via the envelope. They cannot
-            // mistake an alias pair for a mailbox pair and send as its mailbox.
-            format!("alias:{}", self.peer_key).into()
-        }
+        stored_peer_key(&self.peer_key, &self.addresses)
     }
 
     pub(crate) fn for_peer(&self, sender_key: &str) -> Self {
@@ -419,6 +413,14 @@ impl Chat {
                 theirs: self.addresses.mine.clone(),
             },
         }
+    }
+}
+
+fn stored_peer_key<'a>(key: &'a str, addresses: &PairAddresses) -> std::borrow::Cow<'a, str> {
+    if addresses == &PairAddresses::default() {
+        key.into()
+    } else {
+        format!("alias:{key}").into()
     }
 }
 

@@ -571,31 +571,15 @@ async fn lookup(
     }
     let peer = peer.ok_or(Refusal::Recipient)?;
     let store = store.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let id = tokio::task::spawn_blocking(move || {
         let addresses = PairAddresses {
             mine: from,
             theirs: (peer.address != peer.mailbox.address).then_some(peer.address),
         };
-        if addresses == PairAddresses::default() {
-            return Ok((true, store.standing_chat(account, &peer.mailbox.key)?));
-        }
-        let chat = Chat {
-            id: standing_pair_id(&sender, &peer.mailbox, &addresses),
-            peer_key: peer.mailbox.key.clone(),
-            topic: String::new(),
-            addresses,
-        };
-        match check_binding(&store, &sender, &peer.mailbox, &chat) {
-            Ok(()) => Ok((true, store.chat(account, &chat.id)?.map(|chat| chat.id))),
-            Err(err) if err.is::<Refusal>() => Ok((false, None)),
-            Err(err) => Err(err),
-        }
+        store.standing_chat(account, &peer.mailbox.key, &addresses)
     })
     .await??;
-    if !result.0 {
-        tokio::time::sleep_until(deadline).await;
-    }
-    Ok(json!({"available":result.0,"chatId":result.1}))
+    Ok(json!({"available":true,"chatId":id}))
 }
 
 fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {

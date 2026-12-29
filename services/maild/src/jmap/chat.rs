@@ -562,23 +562,19 @@ impl Outgoing {
                 let (account, key) = (self.sender.account, &self.peer.key);
                 let addresses = &self.addresses;
                 let to = addresses.theirs.as_deref().unwrap_or(&self.peer.address);
-                let id = self
-                    .store
-                    .chat_for_first_line(
-                        account,
-                        Some(key),
-                        &args.topic,
-                        &self.line_id,
-                        to,
-                        addresses.mine.as_deref(),
-                    )?
-                    .unwrap_or_else(|| {
-                        if args.topic.is_empty() {
-                            standing_pair_id(&self.sender, &self.peer, addresses)
-                        } else {
-                            Uuid::new_v4().to_string()
-                        }
-                    });
+                let retry = self.store.chat_for_first_line(
+                    account,
+                    Some(key),
+                    &args.topic,
+                    &self.line_id,
+                    to,
+                    addresses.mine.as_deref(),
+                )?;
+                let id = match retry {
+                    Some(id) => id,
+                    None if args.topic.is_empty() => self.standing_chat()?,
+                    None => Uuid::new_v4().to_string(),
+                };
                 let chat = Chat {
                     id,
                     peer_key: key.clone(),
@@ -589,6 +585,30 @@ impl Outgoing {
                 Ok(chat)
             }
         }
+    }
+
+    fn standing_chat(&self) -> Result<String> {
+        let addresses = &self.addresses;
+        if addresses != &PairAddresses::default() {
+            // A copy filed before the ID format changed may live on either side.
+            let reverse = PairAddresses {
+                mine: addresses.theirs.clone(),
+                theirs: addresses.mine.clone(),
+            };
+            if let Some(id) =
+                self.store
+                    .standing_chat(self.sender.account, &self.peer.key, addresses)?
+            {
+                return Ok(id);
+            }
+            if let Some(id) =
+                self.store
+                    .standing_chat(self.peer.account, &self.sender.key, &reverse)?
+            {
+                return Ok(id);
+            }
+        }
+        Ok(standing_pair_id(&self.sender, &self.peer, addresses))
     }
 
     fn file(&self) -> Result<Line> {
@@ -623,12 +643,12 @@ fn standing_pair_id(sender: &Member, peer: &Member, addresses: &PairAddresses) -
     if addresses == &PairAddresses::default() {
         return standing_id(&sender.key, &peer.key);
     }
-    let mut pair = [
-        addresses.mine.as_deref().unwrap_or(&sender.address),
-        addresses.theirs.as_deref().unwrap_or(&peer.address),
-    ];
+    let mine = addresses.mine.as_deref().unwrap_or(&sender.address);
+    let theirs = addresses.theirs.as_deref().unwrap_or(&peer.address);
+    let mut pair = [(mine, &sender.key), (theirs, &peer.key)];
     pair.sort_unstable();
-    let name = format!("chat-addresses\0{}\0{}", pair[0], pair[1]);
+    let [(mine, sender), (theirs, peer)] = pair;
+    let name = format!("chat-addresses\0{mine}\0{sender}\0{theirs}\0{peer}");
     Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes()).to_string()
 }
 

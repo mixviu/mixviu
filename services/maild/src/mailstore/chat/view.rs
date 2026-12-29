@@ -320,14 +320,22 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         peer_key: &str,
+        addresses: &PairAddresses,
     ) -> Result<Option<String>> {
         Ok(self.read_chat(account, |db| {
             db.prepare_cached(
                 "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1
-                 AND my_address IS NULL AND peer_address IS NULL",
+                 AND COALESCE(my_address,'')=?2 AND COALESCE(peer_address,'')=?3",
             )
             .map_err(sql)?
-            .query_row([peer_key], |r| r.get(0))
+            .query_row(
+                params![
+                    stored_peer_key(peer_key, addresses).as_ref(),
+                    addresses.mine.as_deref().unwrap_or_default(),
+                    addresses.theirs.as_deref().unwrap_or_default()
+                ],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(sql)
         })?)
