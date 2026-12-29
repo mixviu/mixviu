@@ -152,6 +152,11 @@ impl Home {
             #[cfg(test)]
             if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
                 let root = std::path::Path::new(&root);
+                if root.join("capture").exists(){
+                   let name=format!("{node}-{command}");
+                   let _=std::fs::write(root.join(&name),body.to_string());
+                   if root.join(format!("lose-{name}")).exists(){return Err("later")}
+                }
                 if root.join("trace-calls").exists() {
                     use std::io::Write;
                     if let Ok(mut log) = std::fs::OpenOptions::new()

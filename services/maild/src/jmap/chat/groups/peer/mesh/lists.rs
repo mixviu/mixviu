@@ -105,6 +105,7 @@ impl Home{
    };
    anyhow::ensure!(person(&m).key==key);
    let account=m.account;
+   if self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_dividers WHERE chat_id=?1 AND tag=?2)",params![id,e.at.tag],|r|r.get::<_,bool>(0)).map_err(sql))?{self.store.group_changed(account,id);return Ok(())}
    if e.actor.key==key && self.prior(account,&e.line)?.is_some(){self.store.group_changed(account,id);return Ok(())}
    let chat=Chat{id:id.into(),peer_key:String::new(),topic:s.topic};
    let stamp=Stamp{sender:&e.actor,sent_id:&e.line,parent:s.parent.as_deref(),change:e.event.as_ref(),request:None,revision:Some(e.at.revision)};
@@ -113,6 +114,10 @@ impl Home{
    let msg=import(self.store.put_blob(&raw)?,&parse(&raw)?,now_ms());
    self.store.file_line(account,m.quota,&chat,&public_id(id,&e.at.tag),&msg,&[],false,|db,seq|{
      stamp.write(db,id,seq,account)?;
+     if e.event.is_none(){
+       let members=e.who.iter().map(|p|json!({"id":public_id(id,&p.key),"name":p.name,"email":p.email})).collect::<Vec<_>>();
+       db.execute("UPDATE mail_chat_line_info SET sender=json_set(sender,'$.restored',json(?3)) WHERE chat_id=?1 AND seq=?2",params![id,seq,json!(members).to_string()]).map_err(sql)?;
+     }
      db.execute("INSERT INTO mail_chat_dividers VALUES(?1,?2,?3)",params![id,e.at.tag,seq]).map_err(sql)?;
      Ok(())
    })?;

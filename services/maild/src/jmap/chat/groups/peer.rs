@@ -697,8 +697,11 @@ impl Home {
         let _lane = self.store.groups.lane(target.account);
         let binding=body.get("for").is_some();
         let note=(chat.id.clone(),chat.peer_key.clone(),line.clone(),to.to_string());
-        if let Some(reply)=self.stale("maild.peer.line",&body){return Ok(reply)}
-        if binding && let Some(code)=self.noted(&note){return Ok(result("dropped",&code))}
+        if binding {match self.noted(&note,&body){
+          Err(reply)=>return Ok(reply),
+          Ok(Some(code))=>return Ok(result("dropped",&code)),
+          Ok(None)=>{}
+        }}
         if self
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?

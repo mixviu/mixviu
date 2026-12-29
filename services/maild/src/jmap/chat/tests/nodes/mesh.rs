@@ -1,5 +1,102 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+
+mod changes;
+mod calls;
+mod orders;
+mod quiet;
+mod load;
+const LINE:&str="maild.peer.line";
+const CHANGE:&str="maild.peer.change";
+const HELLO:&str="maild.peer.hello";
+const LIST:&str="maild.peer.list";
+const GROUP:&str="maild.peer.group";
+const WITHDRAW:&str="maild.peer.withdraw";
+const ALPHA:&str="maild.alpha";
+const BETA:&str="maild.beta";
+fn who(n:&Node,email:&str)->Value{
+ let key=n.db().query_row("SELECT chat_key FROM accounts WHERE email=?1",[email],|r|r.get::<_,String>(0)).unwrap();
+ json!({"key":full_key(&key,email),"email":email,"name":null})
+}
+fn snapshot(n:&Node,id:&Value)->Value{
+ let data=n.db().query_row("SELECT snapshot FROM chat_mesh WHERE chat_id=?1",[id.as_str().unwrap()],|r|r.get::<_,String>(0));
+ data.ok().map(|d|serde_json::from_str(&d).unwrap()).unwrap_or_default()
+}
+fn group(n:&Node,id:&Value)->Value{
+ n.db().query_row("SELECT home,nonce FROM chat_mesh WHERE chat_id=?1",[id.as_str().unwrap()],|r|Ok(json!({"home":r.get::<_,String>(0)?,"nonce":r.get::<_,String>(1)?}))).unwrap()
+}
+async fn greet(peer:&VerifiedConnection,target:&str)->Result<Value>{
+ Ok(peer.client().call(target,HELLO,json!({"v":1,"kind":"pair"})).await?["session"].clone())
+}
+async fn open(a:&Node,b:&Node,c:&Node)->Result<Value>{
+ let id=a.send("a",&first()).await?["chatId"].clone();
+ for (n,w) in [(b,"b"),(c,"c")]{
+   until(async||Ok(n.lines(w,&id).await.ok().is_some_and(|v|v[0]["text"]=="start"))).await?;
+ }
+ until(async||Ok(a.lines("a",&id).await?[0]["state"]=="delivered")).await?;
+ Ok(id)
+}
+fn add(id:&Value)->Value{
+ let mut v=line(id,"added");
+ v["add"]=json!([D]);v
+}
+async fn remove(n:&Node,actor:&str,id:&Value,email:&str)->Result<Value>{
+ let list=n.api(actor,"Chat/get",json!({"ids":[id]})).await?;
+ let person=list["list"][0]["members"].as_array().unwrap().iter().find(|p|p["email"]==email).unwrap();
+ let mut v=line(id,"left");
+ v["remove"]=json!([person["id"]]);
+ n.send(actor,&v).await
+}
+fn trace(n:&Node)->Result<()>{
+ fs::write(n.root.join("trace-calls"),"")?;
+ fs::write(n.root.join("calls"),"")?;Ok(())
+}
+fn calls(n:&Node,cmd:&str)->usize{
+ fs::read_to_string(n.root.join("calls")).unwrap_or_default().lines().filter(|s|cmd.is_empty()||*s==cmd).count()
+}
+async fn pause(n:&Node,point:&str)->Result<()>{
+ until(async||Ok(fs::read_to_string(n.root.join("paused")).ok().as_deref()==Some(point))).await.map_err(|_|anyhow!("missed {point}"))
+}
+async fn backup(n:&mut Node)->Result<tempfile::TempDir>{
+ n.mail.stop();
+ let dir=tempfile::tempdir()?;
+ for name in ["mail.db","mail.db-wal","mds","blobs"]{
+   let path=n.root.join(name);
+   if path.exists(){anyhow::ensure!(Command::new("cp").arg("-a").arg(path).arg(dir.path()).status()?.success())}
+ }
+ n.start("").await?;
+ Ok(dir)
+}
+async fn restore(n:&mut Node,dir:&tempfile::TempDir)->Result<()>{
+ n.mail.stop();
+ for name in ["mail.db","mail.db-wal","mail.db-shm","mds","blobs"]{
+   let path=n.root.join(name);
+   if path.is_dir(){fs::remove_dir_all(path)?}else if path.exists(){fs::remove_file(path)?}
+   let path=dir.path().join(name);
+   if path.exists(){anyhow::ensure!(Command::new("cp").arg("-a").arg(path).arg(&n.root).status()?.success())}
+ }
+ n.start("").await
+}
+
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="two brokers and the pair-only server"]
+async fn older_pair_lines_both_ways()->Result<()>{
+
+ let (mut a,mut b,_tmp)=pair().await?;
+ let old=PathBuf::from(std::env::var("MIX_TEST_NATIVE_MAIL_FIXTURE_DIR")?).join("old");
+ for which in 0..2{
+   if which==0{b.start_with(&old,"").await?}else{b.start("").await?;a.start_with(&old,"").await?}
+   let id=a.send("a",&start(B,"out")).await?["chatId"].clone();
+   count(&b,"b",&id,2*which+1).await?;
+   b.send("b",&line(&id,"back")).await?;
+   count(&a,"a",&id,2*which+2).await?;
+   assert_eq!(a.lines("a",&id).await?[which*2+1]["text"],"back");
+   assert_eq!(b.lines("b",&id).await?[which*2]["text"],"out");
+ }
+ Ok(())
+}
+
 const C:&str="c@gamma.example.com";
 const D:&str="d@beta.example.com";
 async fn trio()->Result<(Node,Node,Node,tempfile::TempDir)>{

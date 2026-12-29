@@ -7,6 +7,9 @@ pub(super) fn lookup_group(db:&Connection,id:&str)->Result<Option<Group>>{
 }
 fn route(db:&Connection,id:&str,seq:i64,to:&Audience)->mds::Result<()>{
  enqueue(db,id,seq,to)?;
+ // Keep the decision's addresses with the line. A later list can omit them.
+ let destinations=to.people.iter().map(|p|(&p.key,&p.email)).collect::<std::collections::BTreeMap<_,_>>();
+ db.execute("UPDATE mail_chat_line_info SET sender=json_set(sender,'$.destinations',json(?3)) WHERE chat_id=?1 AND seq=?2",params![id,seq,json!(destinations).to_string()]).map_err(sql)?;
  db.execute("INSERT OR IGNORE INTO mail_chat_attempts(chat_id,seq,member_key,reason)
  SELECT chat_id,seq,member_key,CASE state WHEN 'waiting' THEN 'queued' ELSE 'queueFull' END FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2",params![id,seq]).map_err(sql)?;
  Ok(())
@@ -77,7 +80,8 @@ impl Home{
    }else{s.active().cloned().collect()};
    people.retain(|p|p.key!=actor.key);
    if people.is_empty()&&event.is_none(){return Err(Refusal::Recipient.into())}
-   if !rule.unreadable && (rule.chat_group.is_empty() || tokio::runtime::Handle::current().block_on(group(&self.domains,domain(&actor.email)))?!=rule.chat_group){return Err(Refusal::Recipient.into())}
+   if rule.unreadable || (rule.chat_group.is_empty() || tokio::runtime::Handle::current().block_on(group(&self.domains,domain(&actor.email)))?!=rule.chat_group){return Err(Refusal::Recipient.into())}
+   if !crate::submission_guard::recipients_allowed(sender.allowed.as_deref(),&people.iter().map(|p|p.email.clone()).collect::<Vec<_>>())?{return Err(Refusal::Recipient.into())}
    let chat=Chat{id:id.clone(),peer_key:String::new(),topic:s.topic};
    let stamp=Stamp{sender:&actor,sent_id:&line,parent:s.parent.as_deref(),change:event.as_ref(),request:Some(hash),revision:event.is_none().then_some(s.at.revision)};
    let raw=message(&chat,&stamp,&args.text,&people,None,&[])?;

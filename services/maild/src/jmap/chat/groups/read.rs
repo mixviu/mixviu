@@ -57,9 +57,11 @@ pub(in crate::jmap::chat) fn decorate(
         "SELECT sender,event,reason,copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2").map_err(sql)?
         .query_row(params![id,seq],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?)))
         .optional().map_err(sql)? else{return Ok(())};
-    if let Some(text)=serde_json::from_str::<Value>(&sender).map_err(sql)?.get("text"){row["text"]=text.clone()}
+    let data=serde_json::from_str::<Value>(&sender).map_err(sql)?;
+    if let Some(text)=data.get("text"){row["text"]=text.clone()}
     let person: Person = serde_json::from_str(&sender).map_err(sql)?;
     row["from"] = json!({"email":person.email,"name":person.name});
+    if let Some(people)=data.get("restored"){row["event"]=json!({"restored":people})}
     if let Some(reason) = reason {
         row["reason"] = serde_json::from_str(&reason).unwrap_or_else(|_|json!(reason))
     } else if let Some(event) = event {
@@ -69,7 +71,7 @@ pub(in crate::jmap::chat) fn decorate(
     }
     if let Some(total) = copies {
         let missing=db.prepare_cached("SELECT c.member_key,c.state,a.reason FROM mail_chat_copies c LEFT JOIN mail_chat_attempts a USING(chat_id,seq,member_key) WHERE c.chat_id=?1 AND c.seq=?2 ORDER BY c.rowid").map_err(sql)?
-            .query_map(params![id,seq],|r|{let k=r.get::<_,String>(0)?;let mut v=json!({"email":addresses.get(&k),"state":r.get::<_,String>(1)?});if let Some(code)=r.get::<_,Option<String>>(2)?{v["reason"]=json!({"code":code,"node":domain(&k).split('.').next()})}Ok(v)})
+            .query_map(params![id,seq],|r|{let k=r.get::<_,String>(0)?;let mut v=json!({"email":data["destinations"][&k].as_str().or_else(||addresses.get(&k).map(String::as_str)),"state":r.get::<_,String>(1)?});if let Some(code)=r.get::<_,Option<String>>(2)?{v["reason"]=json!({"code":code,"node":domain(&k).split('.').next()})}Ok(v)})
             .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         row["copies"] =
             json!({"of":total,"delivered":total-missing.len() as i64,"missing":missing});

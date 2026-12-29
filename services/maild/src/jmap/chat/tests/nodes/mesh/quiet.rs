@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="three loopback brokers"]
+async fn test_11_rule_10_quiet_after_lost_answer_and_deleted_line()->Result<()>{
+
+ let (mut a,mut b,c,_tmp)=trio().await?;
+ let id=open(&a,&b,&c).await?;
+ b.start("mesh-answer").await?;
+ let msg=add(&id);
+ tokio::select!{
+  status=pause(&b,"mesh-answer")=>status?,
+  answer=b.send("b",&msg)=>{println!("{answer:?}");pause(&b,"mesh-answer").await?;}
+ }
+ a.mail.stop();
+ let line=b.lines("b",&id).await?[1].clone();
+ assert_eq!(line["lineId"],msg["lineId"]);
+ let r=b.api("b","Email/set",json!({"destroy":[line["id"]]})).await?;
+ assert_eq!(r["destroyed"][0],line["id"],"{r}");
+ trace(&b)?;
+ fs::write(b.root.join("capture"),"")?;
+ b.start("").await?;
+ a.start("").await?;
+ until(async||Ok(fs::read(b.root.join("alpha-maild.peer.change")).ok().and_then(|v|serde_json::from_slice::<Value>(&v).ok()).is_some_and(|v|v["orNever"]==true))).await?;
+ count(&b,"d",&id,1).await?;
+ count(&c,"c",&id,2).await?;
+ assert_ne!(c.lines("c",&id).await?[1]["text"],"added");
+ assert_eq!(calls(&b,LINE),0);
+ remove(&a,"a",&id,C).await?;
+ count(&c,"c",&id,3).await?;
+ let mut join=add(&id);join["add"]=json!([C]);a.send("a",&join).await?;
+ count(&c,"c",&id,4).await?;
+ until(async||Ok(a.lines("a",&id).await?[3]["state"]=="delivered")).await?;
+ let old=who(&b,D);
+ b.mail.stop();
+ b.db().execute_batch("PRAGMA foreign_keys=ON; DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email='d@beta.example.com'); DELETE FROM accounts WHERE email='d@beta.example.com'")?;
+ b.start("").await?;
+ assert_ne!(old,who(&b,D));
+ count(&a,"a",&id,5).await?;
+ count(&c,"c",&id,5).await?;
+ count(&b,"b",&id,4).await?;
+ assert_eq!(b.api("d","Chat/get",json!({})).await?["list"],json!([]));
+ for n in [&b,&c]{assert_eq!(snapshot(&a,&id),snapshot(n,&id))}
+ assert_eq!(a.db().query_row("SELECT count(*) FROM chat_mesh_log",[],|r|r.get::<_,i64>(0))?,5);
+ until(async||Ok(a.db().query_row("SELECT count(*)=0 FROM chat_mesh_owed",[],|r|r.get::<_,bool>(0))?)).await?;
+ Ok(())
+}
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="three loopback brokers"]
+async fn rule_05_quiet_start_with_one_or_three_hundred_groups()->Result<()>{
+
+ let (mut a,mut b,c,_tmp)=trio().await?;
+ let id=open(&a,&b,&c).await?;
+ for total in [1,300]{
+   if total==300{
+     for _ in 1..300{
+       let nonce=Uuid::new_v4().to_string();
+       let chat=Uuid::new_v5(&Uuid::NAMESPACE_OID,format!("alpha.example.com:{nonce}").as_bytes()).to_string();
+       for n in [&a,&b,&c]{
+         n.db().execute("INSERT INTO chat_mesh SELECT ?1,home,?2,revision,tag,snapshot FROM chat_mesh WHERE chat_id=?3",rusqlite::params![chat,nonce,id.as_str()])?;
+       }
+     }
+   }
+   for n in [&a,&b,&c]{trace(n)?}
+   a.start("").await?;
+   until(async||Ok(calls(&a,HELLO)>=2&&calls(&b,HELLO)>0&&calls(&c,HELLO)>0)).await?;
+   sleep(Duration::from_millis(1250)).await;
+   for (n,expected) in [(&a,2),(&b,1),(&c,1)]{
+     assert_eq!(calls(n,HELLO),expected,"{} {total}",n.name);
+     assert_eq!(calls(n,""),expected,"{} {total}",n.name);
+   }
+ }
+ tokio::try_join!(a.start(""),b.start(""))?;
+ sleep(Duration::from_secs(2)).await;
+ for n in [&a,&b,&c]{trace(n)?}
+ sleep(Duration::from_secs(4)).await;
+ for n in [&a,&b,&c]{assert_eq!(calls(n,""),0)}
+ Ok(())
+}
+
+#[tokio::test(flavor="multi_thread")]
+#[ignore="three loopback brokers"]
+async fn test_14_while_away_and_rule_13_only_exact_ack_stops_notice()->Result<()>{
+
+ let (mut a,b,mut c,_tmp)=trio().await?;
+ let id=open(&a,&b,&c).await?;
+ a.mail.stop();
+ let v=b.api("b","Email/set",json!({"create":{"m":{(PROPERTY):add(&id)}}})).await?;
+ assert!(v.to_string().contains("homeAway"),"{v}");
+ count(&b,"b",&id,1).await?;
+ a.start("").await?;
+ c.mail.stop();
+ a.send("a",&add(&id)).await?;
+ count(&b,"d",&id,1).await?;
+ let owed=||a.db().query_row("SELECT count(*) FROM chat_mesh_owed WHERE node='gamma'",[],|r|r.get::<_,i64>(0));
+ assert_eq!(owed()?,1);
+ c.start("").await?;
+ until(async||Ok(owed()?==0)).await?;
+ assert_eq!(snapshot(&c,&id)["at"],snapshot(&a,&id)["at"]);
+ fs::write(a.root.join("delay-line"),"")?;
+ let msg=line(&id,"stop");
+ trace(&a)?;
+ tokio::select!{
+  result=a.send("a",&msg)=>{result?;},
+  r=until(async|| Ok(calls(&a,LINE)>0))=>r?,
+ }
+ let answer=a.discard(&id,&msg).await?;
+ assert_eq!(answer,"discarded");
+ sleep(Duration::from_secs(1)).await;
+ let arrived=[b.lines("b",&id).await?,b.lines("d",&id).await?,c.lines("c",&id).await?].iter().any(|v|v.to_string().contains("stop"));
+ assert_eq!(answer=="delivered",arrived);
+ Ok(())
+}

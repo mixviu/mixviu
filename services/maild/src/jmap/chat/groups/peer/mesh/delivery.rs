@@ -42,7 +42,13 @@ impl Home{
     }
     p.notes.insert(key,code.into());
  }
- pub(in crate::jmap::chat::groups::peer) fn noted(&self,k:&Note)->Option<String>{self.process().notes.get(k).cloned()}
+ // Called with the recipient lane held. Read both under one guard, so a
+ // rotation on another lane cannot erase the note between these checks.
+ pub(in crate::jmap::chat::groups::peer) fn noted(&self,k:&Note,b:&Value)->std::result::Result<Option<String>,Value>{
+    let p=self.process();
+    if b["for"]!=p.id{return Err(json!({"error":"session","session":p.id}))}
+    Ok(p.notes.get(k).cloned())
+ }
  pub(super) fn receive_group(&self,g:&Group,b:Value,caller:&str,local:&str)->Result<Value>{
    let rule=self.rule();
    if b.get("files").is_some()||b["line"].get("files").is_some(){return Ok(json!({"error":"remoteFiles"}))}
@@ -68,11 +74,11 @@ impl Home{
    let allowed=if caller==local{true}else{self.policy(&target.address,&wire.from.email)?};
    let account=target.account;
    let _lane=self.store.groups.lane(account);
-   if let Some(v)=self.stale("maild.peer.line",&b){return Ok(v)}
+   let note=match self.noted(&key,&b){Ok(v)=>v,Err(reply)=>return Ok(reply)};
    let present=self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND line_id=?2 AND mine=0)",params![id,receipt],|r|r.get::<_,bool>(0)).map_err(sql))?;
    let answer=|state:&str,reason:&str,a:&At|json!({"state":state,"reason":reason,"at":a});
    if present{return Ok(answer("filed","ok",&old))}
-   if let Some(code)=self.noted(&key){return Ok(answer("dropped",&code,&old))}
+   if let Some(code)=note{return Ok(answer("dropped",&code,&old))}
    if local==g.node(){heard(&mut *self.conn()?,g,&at)?;self.sync_work()}
    let s=Snapshot::read(&*self.conn()?,&id)?.unwrap_or_default();
    if local!=g.node()&&(s.at.revision<at.revision||s.at.revision==at.revision&&s.at.tag!=at.tag){
@@ -107,7 +113,7 @@ impl Home{
  }
  #[allow(clippy::too_many_arguments)]
  pub(in crate::jmap::chat::groups) fn forward_group(&self,account:i32,key:&str,id:&str,seq:i64,actor:&Person,line:&str,hash:Option<&str>,rev:i64,changed:bool)->Result<(bool,bool)>{
-   let (home,nonce,tag)=self.store.read_chat(account,|db|db.query_row("SELECT home,nonce,tag FROM mail_chat_mesh WHERE chat_id=?1 AND seq=?2",params![id,seq],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(sql))?;
+   let (home,nonce,tag,address)=self.store.read_chat(account,|db|db.query_row("SELECT home,nonce,tag,(sender->'destinations')->>?3 FROM mail_chat_mesh JOIN mail_chat_line_info USING(chat_id,seq) WHERE chat_id=?1 AND seq=?2",params![id,seq,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).map_err(sql))?;
    let g=Group{home,nonce:nonce.parse()?};
    let local=self.local_node()?;
    let n=domain(key).split('.').next().unwrap_or_default();
@@ -116,15 +122,17 @@ impl Home{
    let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+1 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
    let Some(flight)=flight else{return Ok((false,false))};
    let waiting=||->Result<bool>{Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4)",params![id,seq,key,flight],|r|r.get(0)).map_err(sql))?)};
-   let result=if let Some(hash)=hash && let Some(m)=sender && person(&m).key==actor.key{
+   let result=if let Some(hash)=hash && let Some(m)=sender && person(&m).key==actor.key && m.address==actor.email{
       let raw=self.store.mds().get_blob(&mds::blob::from_hex(hash).ok_or_else(||anyhow!("hash"))?)?;
       let parsed=parse(&raw)?;
       let text=parsed.body_text(0).unwrap_or_default();
       let time=self.store.read_chat(account,|db|db.query_row("SELECT created FROM mail_chat_mesh WHERE chat_id=?1 AND seq=?2",params![id,seq],|r|r.get::<_,i64>(0)).map_err(sql))?;
       let mut b=json!({"kind":"group","chat":id,"group":g,"to":[key],"line":{"from":actor,"id":line,"text":text,"topic":"","time":time},"at":{"revision":rev,"tag":tag},"change":changed});
       if m.locked{json!({"state":"later","reason":"locked"})}
+      else if self.rule().unreadable{json!({"state":"later","reason":"later"})}
+      else if n!=local && !self.rule().neighbours.contains(n){json!({"state":"dropped","reason":"removed"})}
+      else if !crate::submission_guard::recipients_allowed(m.allowed.as_deref(),&[address])? || n!=local && !self.policy(&m.address,key)?{json!({"state":"later","reason":"notAllowed"})}
       else if n==local{b["for"]=json!(self.sid());self.receive_group(&g,b,&local,&local)?}
-      else if !self.rule().neighbours.contains(n){json!({"state":"dropped","reason":"removed"})}
       else{self.bound(n,"maild.peer.line",b,waiting).unwrap_or_else(|e|json!({"state":"later","reason":e.to_string()}))}
    }else{json!({"state":"dropped","reason":"deleted"})};
    if let Ok(a)=serde_json::from_value::<At>(result["at"].clone()){
