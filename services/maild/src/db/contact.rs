@@ -13,6 +13,23 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const CARD_SIZE_ERROR: &str = "ContactCard exceeds maxSizeContactCard";
+
+#[derive(Debug)]
+pub(crate) struct CardTooLarge;
+
+impl std::fmt::Display for CardTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(CARD_SIZE_ERROR)
+    }
+}
+
+impl std::error::Error for CardTooLarge {}
+
+pub(crate) fn serialise_card(data: &Value) -> Result<String, CardTooLarge> {
+    let stored = data.to_string();
+    (stored.len() <= MAX_CARD_BYTES).then_some(stored).ok_or(CardTooLarge)
+}
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
 // Migration markers use non-positive IDs, outside the changelog range.
 const LEGACY_CARD_PROJECTION: i64 = -1;
@@ -973,7 +990,7 @@ pub async fn conditional_upsert_contact_by_uid(
             }
         }
 
-        if data.to_string().len() > MAX_CARD_BYTES {
+        if serialise_card(&data).is_err() {
             return Ok(UpsertOutcome::PayloadTooLarge);
         }
         let tx = conn.unchecked_transaction()?;
@@ -1037,10 +1054,9 @@ pub async fn conditional_upsert_contact_by_uid(
                 if rendered != previous {
                     stored.as_object_mut().unwrap().remove(davproto::etag::PREVIOUS_CONTACT_ETAG);
                 }
-                let stored = stored.to_string();
-                if stored.len() > MAX_CARD_BYTES {
+                let Ok(stored) = serialise_card(&stored) else {
                     return Ok(UpsertOutcome::PayloadTooLarge);
-                }
+                };
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
@@ -1051,10 +1067,9 @@ pub async fn conditional_upsert_contact_by_uid(
                 UpsertOutcome::Updated(id)
             }
             None => {
-                let stored = data.to_string();
-                if stored.len() > MAX_CARD_BYTES {
+                let Ok(stored) = serialise_card(&data) else {
                     return Ok(UpsertOutcome::PayloadTooLarge);
-                }
+                };
                 let id = Uuid::new_v4();
                 tx.execute(
                     "INSERT INTO contacts \
@@ -1240,7 +1255,7 @@ pub async fn create_contact(
     if data.is_object() && davproto::vcard::raw_vcard(&data)?.is_none() {
         recover_from_columns(&mut data, full_name, email, company);
     }
-    let data_json = serde_json::to_string(&data)?;
+    let data_json = serialise_card(&data)?;
     let full_name = full_name.map(|s| s.to_string());
     let email = email.map(|s| s.to_string());
     let company = company.map(|s| s.to_string());
@@ -1289,7 +1304,7 @@ pub async fn update_contact(
     let conn = conn.clone();
     let id_str = id.to_string();
     davproto::validate_raw_keys(data)?;
-    let data_json = serde_json::to_string(data)?;
+    let data_json = serialise_card(data)?;
     let full_name = full_name.map(|s| s.to_string());
     let email = email.map(|s| s.to_string());
     let company = company.map(|s| s.to_string());

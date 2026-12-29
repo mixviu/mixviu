@@ -907,21 +907,6 @@ fn set(
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
                 }
-                if !books {
-                    let bytes = serde_json::to_string(&v)?.len();
-                    if bytes > MAX_CARD_BYTES
-                        && current
-                            .map(serde_json::to_string)
-                            .transpose()?
-                            .is_none_or(|old| bytes > old.len())
-                    {
-                        r[errors][key] = json!({
-                            "type": "invalidProperties",
-                            "description": "ContactCard exceeds maxSizeContactCard"
-                        });
-                        continue;
-                    }
-                }
                 let mut dav_visible = true;
                 let result = if books {
                     if op == "create" {
@@ -1018,7 +1003,14 @@ fn set(
                     }
                     data.as_object_mut().unwrap().remove("id");
                     data.as_object_mut().unwrap().remove("addressBookIds");
-                    c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,data.to_string(),v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
+                    let Ok(stored) = db::contact::serialise_card(&data) else {
+                        r[errors][key] = json!({
+                            "type": "invalidProperties",
+                            "description": db::contact::CARD_SIZE_ERROR
+                        });
+                        continue;
+                    };
+                    c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,stored,v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
                 };
                 match result {
                     Ok(_) => {

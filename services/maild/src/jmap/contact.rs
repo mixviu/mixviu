@@ -367,6 +367,11 @@ pub async fn contact_set(
                         serde_json::json!({"type":"invalidProperties","properties":["uid"]}),
                     );
                 }
+                Err(e) if e.is::<db::contact::CardTooLarge>() => {
+                    not_created.insert(client_id.clone(), serde_json::json!({
+                        "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                    }));
+                }
                 Err(e) => tracing::warn!(error = %e, "Contact create failed"),
             }
         }
@@ -489,13 +494,21 @@ pub async fn contact_set(
                 object.remove(vcard::LEGACY_VCARD_KEY);
                 data[vcard::RAW_VCARD_KEY] = vcard::patch_card(raw, &prior, &data)?.into();
             }
-            if db::contact::update_contact(
+            match db::contact::update_contact(
                 &db.conn, account_id, id, &data, full_name, email, company,
             )
-            .await?
-            {
-                db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated").await?;
-                updated_map.insert(id_str.clone(), serde_json::Value::Null);
+            .await {
+                Ok(true) => {
+                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated").await?;
+                    updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                }
+                Ok(false) => {}
+                Err(e) if e.is::<db::contact::CardTooLarge>() => {
+                    not_updated.insert(id_str.clone(), serde_json::json!({
+                        "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                    }));
+                }
+                Err(e) => return Err(e),
             }
         }
     }

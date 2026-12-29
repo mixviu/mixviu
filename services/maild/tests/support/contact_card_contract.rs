@@ -491,7 +491,7 @@ async fn malformed_jscontact_shapes_return_the_invalid_property_names() {
 }
 
 #[tokio::test]
-async fn patching_one_photo_preserves_unchanged_legacy_media() {
+async fn editing_an_oversize_legacy_card_keeps_its_media_intact() {
     let f = Fixture::new().await;
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
@@ -514,14 +514,14 @@ async fn patching_one_photo_preserves_unchanged_legacy_media() {
             json!({"update":{&card:{"media/p/label":"new"}}}),
         )
         .await;
-    assert!(patched["updated"].get(&card).is_some(), "{patched}");
+    assert_eq!(patched["notUpdated"][&card]["type"], "invalidProperties");
     let got = f
         .call(
             "ContactCard/get",
             json!({"ids":[&card],"properties":["media"]}),
         )
         .await;
-    assert_eq!(got["list"][0]["media"]["p"]["label"], "new");
+    assert_eq!(got["list"][0]["media"]["p"]["label"], "old");
     assert_eq!(got["list"][0]["media"]["q"]["uri"], legacy_uri);
 
     let rejected = f

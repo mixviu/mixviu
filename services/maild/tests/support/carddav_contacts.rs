@@ -904,6 +904,27 @@ async fn inline_photo_fits_in_the_raw_card_alone() {
 }
 
 #[tokio::test]
+async fn jmap_size_limit_counts_the_final_hidden_vcard() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "size-limit");
+    let raw = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:size-limit\r\nFN:Small\r\nPHOTO:data:image/jpeg;base64,{}\r\nEND:VCARD\r\n", "a".repeat(1_200_000));
+    assert_eq!(put(&f, &endpoint, raw.clone()).await.status(), 201);
+    let saved = card(&f, "size-limit").await;
+    let id = saved["id"].as_str().unwrap();
+    let oversized = "b".repeat(600_000);
+    for (method, edit) in [("ContactCard/set", json!({"name":{"full":oversized}})),
+        ("Contact/set", json!({"fullName":oversized}))] {
+        let response = f.call(method, json!({"update":{(id):edit}})).await;
+        assert_eq!(response["notUpdated"][id]["type"], "invalidProperties");
+        assert_eq!(get(&f, &endpoint).await, raw);
+        assert_eq!(card(&f, "size-limit").await, saved);
+    }
+    let rejected = f.call("Contact/set", json!({"create":{"c":{"addressBookId":b,"fullName":"x".repeat(2*1024*1024)}}})).await;
+    assert_eq!(rejected["notCreated"]["c"]["type"], "invalidProperties");
+}
+
+#[tokio::test]
 async fn jmap_refuses_internal_keys_on_every_contact_write() {
     let f = Fixture::new().await;
     let b = book(&f).await;
