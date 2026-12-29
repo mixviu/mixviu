@@ -7,7 +7,7 @@ use super::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::properties::{parameter, phone_type, photo_has_link};
+use super::properties::{outside_quotes, phone_type, photo_has_link, unquote_parameter, wire_parameter};
 use super::{Version, version::project_property};
 
 /// Match repeatable properties by value first so reordering or deleting an
@@ -716,24 +716,25 @@ fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
     } else {
         format!("{group}.{}", next.header)
     };
+    let supplied: HashSet<_> = next.parameters()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
+        .flat_map(|(_, values)| outside_quotes(values, ','))
+        .map(|value| unquote_parameter(value).to_ascii_lowercase())
+        .collect();
     for (key, value) in previous.parameters() {
         if key.eq_ignore_ascii_case("TYPE") {
-            let additional: Vec<_> = value
-                .split(',')
-                .map(|part| part.trim_matches('"'))
+            let additional: Vec<_> = outside_quotes(value, ',')
+                .map(unquote_parameter)
                 .filter(|part| {
                     let kind = part.to_ascii_lowercase();
                     !matches!(kind.as_str(), "home" | "work" | "pref")
                         && (previous.name != "TEL" || phone_type(&kind).is_none())
-                        && !next
-                            .parameters()
-                            .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
-                            .flat_map(|(_, values)| values.split(','))
-                            .any(|supplied| supplied.trim_matches('"').eq_ignore_ascii_case(part))
+                        && !supplied.contains(&kind)
                 })
+                .map(wire_parameter)
                 .collect();
             if !additional.is_empty() {
-                header.push_str(&format!(";TYPE={}", parameter(&additional.join(","))));
+                header.push_str(&format!(";TYPE={}", additional.join(",")));
             }
             continue;
         }
@@ -964,6 +965,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn jmap_edits_keep_each_quoted_type_value() {
+        let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example\r\nEMAIL;TYPE=\"e,f\",home,X-Desk:old@example.com\r\nEND:VCARD\r\n";
+        let old = parse_vcf(raw).unwrap().data;
+        let mut new = crate::vcard::inspect_vcf(raw).data;
+        new["emails"]["default"]["address"] = json!("new@example.com");
+        let patched = patch_card(raw, &old, &new).unwrap();
+        assert!(patched.lines().any(|line| line == "EMAIL;TYPE=home;TYPE=\"e,f\",X-Desk:new@example.com"), "{patched}");
+        assert_eq!(parse_vcf(&patched).unwrap().email.as_deref(), Some("new@example.com"));
+    }
+
+    #[test]
     fn cross_version_raw_edits_keep_stored_forms_and_noop_bytes() {
         let raw = "BEGIN:VCARD\nVERSION:3.0\nUID:test\nFN:Example\nN:Example;;;;\nN;TYPE=PREF:Alt;;;;\nX-FOO;TYPE=PREF:1\nEND:VCARD\n";
         let view = crate::vcard::convert_version(raw, Version::V4);
@@ -1128,7 +1140,7 @@ mod tests {
         assert!(
             result
                 .lines()
-                .any(|line| line == "TEL;TYPE=work,cell;TYPE=\"X-Desk\":222"),
+                .any(|line| line == "TEL;TYPE=work,cell;TYPE=X-Desk:222"),
             "{result}"
         );
     }
