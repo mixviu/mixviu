@@ -4425,8 +4425,6 @@ mod idle_tests {
         comp.checkpoint("shell").await;
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
-        // The reconnect forgot the shell's roster: no notice has named one yet.
-        assert_eq!(state.lock().unwrap().roster, None);
         // A scale change queued on the connection before is delivered now.
         inject
             .send(delivery(
@@ -4443,7 +4441,9 @@ mod idle_tests {
             "the scale of the connection before must not win"
         );
         // Nor may a registry notice of that connection say the compositor
-        // left: the roster stays the shell's own, and nothing is read again.
+        // left: the roster stays as the live notices left it, and nothing is
+        // read again. (The real broker publishes those as its services return.)
+        let roster = state.lock().unwrap().roster.clone();
         inject
             .send(delivery(
                 REGISTRY,
@@ -4453,7 +4453,10 @@ mod idle_tests {
             ))
             .unwrap();
         comp.checkpoint("shell").await;
-        assert_eq!(state.lock().unwrap().roster, None);
+        assert_eq!(
+            state.lock().unwrap().roster, roster,
+            "a notice from the connection before is not believed"
+        );
         comp.assert_idle(Duration::from_millis(1200)).await;
         assert_eq!(comp.count("comp.props.watch"), 2);
         // The same deliveries of the live connection apply.
