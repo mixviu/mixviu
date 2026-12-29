@@ -2052,6 +2052,29 @@ fn arrows_in_an_open_title_menu_leave_the_focus_behind_it_alone() {
         Some(vec![Some("load".to_owned())]),
         "the highlight moved instead"
     );
+    // The menu has no use for these, but they are still not the content's.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.get_by_label("First").is_focused(), "the focus moved");
+}
+
+#[test]
+fn tab_after_the_menu_has_closed_in_the_same_frame_still_moves_the_focus() {
+    let mut h = over_buttons();
+    menu::open_path(&h.ctx, &["File".into()]).unwrap();
+    h.run();
+    for key in [Key::ArrowDown, Key::Enter, Key::Tab] {
+        h.input_mut().events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(current(&h).is_none(), "Enter closed the menu");
+    assert!(h.get_by_label("Second").is_focused());
 }
 
 #[test]
@@ -2065,4 +2088,8 @@ fn arrows_in_a_menu_at_a_point_leave_the_focus_behind_it_alone() {
         assert!(h.get_by_label("First").is_focused(), "the focus moved");
     }
     assert!(*h.state(), "the menu is still open");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!*h.state(), "Enter ran the highlighted row");
+    assert!(h.get_by_label("First").is_focused(), "the focus moved");
 }
