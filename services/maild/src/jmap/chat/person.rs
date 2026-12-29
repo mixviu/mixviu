@@ -84,6 +84,29 @@ async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
     .await?
 }
 
+pub(super) async fn refresh_members(
+    db: &Db,
+    sender: &Member,
+    peer: &Member,
+) -> Result<(Member, Member)> {
+    let conn = db.conn.clone();
+    let (sender_id, peer_id) = (sender.account, peer.account);
+    let (current_sender, current_peer) = tokio::task::spawn_blocking(move || {
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        Ok::<_, anyhow::Error>((
+            member(&conn, "id", sender_id)?.ok_or(Refusal::Recipient)?,
+            member(&conn, "id", peer_id)?.ok_or(Refusal::Recipient)?,
+        ))
+    })
+    .await??;
+    if current_sender.key != sender.key || current_peer.key != peer.key {
+        return Err(Refusal::Recipient.into());
+    }
+    Ok((current_sender, current_peer))
+}
+
 pub(super) async fn owns_address(
     db: &Db,
     domains: &::props::Runtime,

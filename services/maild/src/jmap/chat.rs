@@ -34,7 +34,7 @@ mod person;
 mod replay;
 use person::{
     AliasUnavailable, address_spellings, admitted_addresses, check_binding, from_address,
-    owns_address, person,
+    owns_address, person, refresh_members,
 };
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
@@ -511,16 +511,16 @@ async fn send(
         .await??;
         let (sender, peer) = (&outgoing.sender, &outgoing.peer);
         outgoing.attached = Some(attach(store, sender, peer, stored, named).await?);
+        let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
-        if *addresses != PairAddresses::default() {
-            let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
-            if !admitted_addresses(domains, sender, addresses.mine.as_deref(), to, Some(peer))
-                .await?
-            {
-                return Err(Refusal::Recipient.into());
-            }
-            verify_addresses(db, domains, sender, peer, addresses).await?;
+        let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
+        if !admitted_addresses(domains, &sender, addresses.mine.as_deref(), to, Some(&peer))
+            .await?
+        {
+            return Err(Refusal::Recipient.into());
         }
+        verify_addresses(db, domains, &sender, &peer, addresses).await?;
+        (outgoing.sender, outgoing.peer) = (sender, peer);
     }
 
     // The pins go along: they must last until both copies are filed, also
