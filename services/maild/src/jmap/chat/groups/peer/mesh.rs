@@ -399,7 +399,8 @@ fn commit(
         event,
         who,
     }
-    .write(db, g, g.node())
+    .write(db, g, g.node())?;
+    prune_history(db, &g.id())
 }
 impl Home {
     fn consent(&self, local: &str, people: &[Person]) -> Result<bool> {
@@ -492,7 +493,16 @@ impl Home {
                 if let Some(caller) = caller {
                     anyhow::ensure!(b.valid(&self.rule(), caller, b.group.node()), "actor");
                 }
-                let s = Snapshot::read(&db, &id)?.unwrap_or_default();
+                let stored = Snapshot::read(&db, &id)?;
+                if caller.is_some() && stored.is_none() {
+                    return Ok(Verdict {
+                        at: At::default(),
+                        to: vec![],
+                        reason: Some(if never { "never" } else { "ended" }.into()),
+                        node: b.group.node().into(),
+                    });
+                }
+                let s = stored.unwrap_or_default();
                 if !never && !matches!(b.proposed(&s), Err("left")) {
                     anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
                     if b.seen.revision >= s.at.revision && b.seen != s.at {
@@ -524,7 +534,8 @@ impl Home {
             if let Some(v) = decision(&tx, b, &digest)? {
                 return Ok(v);
             }
-            if Snapshot::read(&tx, &id)?.unwrap_or_default().at != s.at {
+            let stored = Snapshot::read(&tx, &id)?;
+            if stored.as_ref().map(|s| &s.at).unwrap_or(&At::default()) != &s.at {
                 continue;
             }
             let mut to = Vec::new();
@@ -555,10 +566,12 @@ impl Home {
                 reason: reason.map(String::from),
                 node: n,
             };
-            tx.execute(
-                "INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,?4,?5)",
-                params![id, b.actor.key, b.line, digest, serde_json::to_string(&v)?],
-            )?;
+            if stored.is_some() || v.reason.is_none() {
+                tx.execute(
+                    "INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,?4,?5)",
+                    params![id, b.actor.key, b.line, digest, serde_json::to_string(&v)?],
+                )?;
+            }
             tx.commit()?;
             drop(db);
             checkpoint("mesh-decided");

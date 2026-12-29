@@ -28,11 +28,13 @@ async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
         let chat = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("alpha.example.com:{nonce}").as_bytes());
         let point = b.root.join(format!("before-fetch-{chat}"));
         fs::write(&point, "")?;
-        let mut notice = json!({"v":1,"kind":"group","group":{"home":"alpha.example.com","nonce":nonce},
-            "at":{"revision":1,"tag":Uuid::new_v4()},"mine":Uuid::new_v4(),
-            "update":{"since":{"revision":0,"tag":""},"snapshot":null,"log":[]}});
+        let at = json!({"revision":1,"tag":Uuid::new_v4()});
+        let notice = json!({"v":1,"kind":"group","group":{"home":"alpha.example.com","nonce":nonce},
+            "at":at,"mine":Uuid::new_v4(),"update":{"since":{"revision":0,"tag":""},
+                "snapshot":{"at":at,"seats":[{"who":who(&b,B),"joined":1,"left":null}],
+                    "topic":"","parent":null,"ended":false},"log":[]}});
         if index == 2 {
-            let reply = peer.client().call(BETA, GROUP, notice.take()).await;
+            let reply = peer.client().call(BETA, GROUP, notice).await;
             assert_eq!(reply.unwrap_err().to_string(), "later");
         } else {
             assert_eq!(peer.client().call(BETA, GROUP, notice).await?["at"]["revision"], 0);
@@ -44,6 +46,25 @@ async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
     for pause in held {
         fs::remove_file(pause)?;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_change_for_an_absent_group_leaves_no_decision() -> Result<()> {
+    let (a, mut b, _c, _tmp) = trio().await?;
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    let sid = greet(&peer, ALPHA).await?;
+    for (home, reason) in [("alpha.example.com", "ended"), ("gamma.example.com", "actor")] {
+        let group = json!({"home":home,"nonce":Uuid::new_v4()});
+        let body = json!({"v":1,"kind":"group","for":sid,"group":group,"request":{"group":group,
+            "actor":who(&b,B),"line":Uuid::new_v4(),"seen":{"revision":0,"tag":""},
+            "event":{"add":[who(&b,D)]},"topic":"","parent":null}});
+        let reply = peer.client().call(ALPHA, CHANGE, body).await?;
+        assert_eq!(reply[if reason == "ended" { "reason" } else { "error" }], reason);
+    }
+    assert_eq!(a.db().query_row("SELECT count(*) FROM chat_mesh_decisions", [], |r| r.get::<_, i64>(0))?, 0);
     Ok(())
 }
 

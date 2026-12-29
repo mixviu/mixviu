@@ -8,6 +8,7 @@ const LIST_BYTES: usize = 3 * 1024 * 1024;
 // Serve the most recent 2,048 records of a long history. Even with all
 // seats and names at their limits this takes fewer than 64 pages.
 const LIST_HISTORY: usize = 2048;
+const NEW_GROUPS_PER_MINUTE: usize = 120;
 const LIST_PAGES: usize = 64;
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
 const LIST_WORK_BUDGET: Duration = Duration::from_secs(3);
@@ -33,6 +34,44 @@ pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
+pub(super) fn prune_history(db: &Connection, id: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM chat_mesh_log AS l WHERE chat_id=?1 AND position <= (
+             SELECT position FROM chat_mesh_log WHERE chat_id=?1 ORDER BY position DESC LIMIT 1 OFFSET ?2
+         ) AND NOT EXISTS(SELECT 1 FROM chat_mesh_dividers d WHERE d.position=l.position)",
+        params![id, LIST_HISTORY as i64],
+    )?;
+    Ok(())
+}
+
+fn has_local_seat(db: &Connection, snapshot: Option<&Snapshot>, local: &str) -> Result<bool> {
+    let Some(snapshot) = snapshot else {
+        return Ok(false);
+    };
+    let mut email = db.prepare_cached("SELECT email FROM accounts WHERE chat_key=?1")?;
+    for seat in snapshot.seats.iter().filter(|seat| node(&seat.who) == local) {
+        let key = bare(&seat.who.key);
+        let address = email.query_row([key], |r| r.get::<_, String>(0)).optional()?;
+        if address.is_some_and(|address| full_key(key, &address) == seat.who.key) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn admit_group(db: &Connection, g: &Group, id: &str, now: i64) -> Result<()> {
+    db.execute("DELETE FROM chat_mesh_admissions WHERE admitted_at<=?1", [now - 60_000])?;
+    let admitted = db.execute(
+        "INSERT OR IGNORE INTO chat_mesh_admissions
+         SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM chat_mesh_admissions WHERE home=?2) < ?4",
+        params![id, g.node(), now, NEW_GROUPS_PER_MINUTE as i64],
+    )?;
+    anyhow::ensure!(admitted != 0 || db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_mesh_admissions WHERE chat_id=?1)", [id], |r| r.get::<_, bool>(0)
+    )?, "later");
+    Ok(())
+}
+
 fn update(
     db: &Connection,
     g: &Group,
@@ -210,7 +249,14 @@ pub(super) fn install(
     u.validate(g, local)?;
     let id = g.id();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let mut old = Snapshot::read(&tx, &id)?.unwrap_or_default();
+    let old = Snapshot::read(&tx, &id)?;
+    if old.is_none() {
+        if !has_local_seat(&tx, u.snapshot.as_ref(), local)? {
+            return Ok(seen.clone());
+        }
+        admit_group(&tx, g, &id, now_ms())?;
+    }
+    let mut old = old.unwrap_or_default();
     let answer = requested.is_some();
     let closed = u.snapshot.as_ref().is_none_or(|s| !s.includes(local));
     if closed && answer && !old.covers.contains(seen) {
@@ -236,6 +282,7 @@ pub(super) fn install(
             for e in u.log {
                 e.write(&tx, g, local)?;
             }
+            prune_history(&tx, &id)?;
             if u.next.is_some() {
                 tx.commit()?;
                 return Ok(old.at);
@@ -476,7 +523,17 @@ impl Home {
             return Ok(json!({"error":"home"}));
         }
         let u = Update::parse(b["update"].clone())?;
-        let current = Snapshot::read(&*self.conn()?, &g.id())?.unwrap_or_default();
+        let current = {
+            let db = self.conn()?;
+            let current = Snapshot::read(&db, &g.id())?;
+            if current.is_none() {
+                u.validate(g, local)?;
+                if !has_local_seat(&db, u.snapshot.as_ref(), local)? {
+                    return Ok(json!({"at":a}));
+                }
+            }
+            current.unwrap_or_default()
+        };
         let mine = &current.at;
         let confirm = current.includes(local)
             && u.snapshot
@@ -546,10 +603,11 @@ impl Home {
             hold_once(&format!("before-fetch-{}", g.id()));
             let fetched = home.local_node().and_then(|local| home.fetch_list(&g, &seen, &local));
             if let Some((account, key, sid)) = waiting
-                && matches!(fetched.as_ref().err().and_then(|e|e.downcast_ref::<Refusal>()),Some(Refusal::Peer(code,_)) if code=="bounds")
+                && let Some(Refusal::Peer(code, _)) = fetched.as_ref().err().and_then(|e| e.downcast_ref::<Refusal>())
+                && matches!(code.as_str(), "bounds" | "ended")
             {
                 let _lane = home.store.groups.lane(account);
-                home.note_in_session(key, "bounds", Some(&sid));
+                home.note_in_session(key, code, Some(&sid));
             }
             let ok = fetched.is_ok();
             drop(reservation);
@@ -589,7 +647,8 @@ impl Home {
         let body = json!({"kind":"group","group":g,"seen":seen});
         let mut fetch = self.start_fetch(g, body)?;
         self.fetch_pages(g, local, seen, &mut fetch)?;
-        Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
+        Snapshot::read(&*self.conn()?, &g.id())?
+            .ok_or_else(|| Refusal::Peer("ended".into(), g.node().into()).into())
     }
     fn start_fetch(&self, g: &Group, body: Value) -> Result<ListFetch> {
         let at = Snapshot::read(&*self.conn()?, &g.id())?
@@ -695,6 +754,7 @@ impl Home {
         };
         let mut pass = ListPass::default();
         let mut blocked = HashSet::new();
+        let mut filed = Vec::new();
         for (pos, k, id, data) in tasks {
             if blocked.contains(&k)
                 || self
@@ -705,10 +765,20 @@ impl Home {
                 pass.retry = true;
                 continue;
             }
-            self.conn()?.execute(
-                "DELETE FROM chat_mesh_dividers WHERE position=?1 AND member_key=?2",
-                params![pos, k],
-            )?;
+            filed.push((pos, k, id));
+        }
+        if !filed.is_empty() {
+            let mut db = self.conn()?;
+            let tx = db.transaction()?;
+            let mut groups = HashSet::new();
+            for (pos, key, id) in filed {
+                tx.execute("DELETE FROM chat_mesh_dividers WHERE position=?1 AND member_key=?2", params![pos, key])?;
+                groups.insert(id);
+            }
+            for id in groups {
+                prune_history(&tx, &id)?;
+            }
+            tx.commit()?;
         }
         let mut lanes = HashMap::<String, Vec<ListWork>>::new();
         for (home, nonce, n, at) in owed {
@@ -976,11 +1046,23 @@ impl Home {
         });
     }
 }
+#[cfg(test)]
+fn list_test_db() -> Result<Connection> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT)")?;
+    crate::db::account::migrate_chat_keys(&mut db)?;
+    Ok(db)
+}
+
+#[cfg(test)]
+fn list_test_mailbox(db: &Connection, p: &Person) -> Result<()> {
+    db.execute("INSERT INTO accounts(email,chat_key) VALUES(?1,?2)", params![p.email, bare(&p.key)])?;
+    Ok(())
+}
+
 #[test]
 fn mesh_install_once_by_tag() -> Result<()> {
-    let mut db = Connection::open_in_memory()?;
-    db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
-    crate::db::account::migrate_chat_keys(&mut db)?;
+    let mut db = list_test_db()?;
     let g = Group {
         home: "alpha.example.com".into(),
         nonce: Uuid::new_v4(),
@@ -990,6 +1072,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
         email: "a@beta.example.com".into(),
         name: None,
     };
+    list_test_mailbox(&db, &p)?;
     let at = At {
         revision: 1,
         tag: Uuid::new_v4().to_string(),
@@ -1040,9 +1123,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
 
 #[test]
 fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
-    let mut db = Connection::open_in_memory()?;
-    db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
-    crate::db::account::migrate_chat_keys(&mut db)?;
+    let mut db = list_test_db()?;
     let g = Group {
         home: "alpha.example.com".into(),
         nonce: Uuid::new_v4(),
@@ -1117,12 +1198,8 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
 
 #[test]
 fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Result<()> {
-    let mut home = Connection::open_in_memory()?;
-    let mut peer = Connection::open_in_memory()?;
-    for db in [&mut home, &mut peer] {
-        db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
-        crate::db::account::migrate_chat_keys(db)?;
-    }
+    let home = list_test_db()?;
+    let mut peer = list_test_db()?;
     let g = Group {
         home: "alpha.example.com".into(),
         nonce: Uuid::new_v4(),
@@ -1132,6 +1209,7 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         email: "beta@beta.example.com".into(),
         name: Some("B".repeat(512)),
     };
+    list_test_mailbox(&peer, &p)?;
     let mut s = Snapshot {
         seats: vec![SeatInfo {
             who: p.clone(),
@@ -1156,11 +1234,22 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         .write(&home, &g, "alpha")?;
     }
     s.save(&home, &g)?;
-    let since = At::default();
+    let stale: At = home.query_row("SELECT revision,tag FROM chat_mesh_log WHERE revision=1", [], |r| Ok(At { revision:r.get(0)?, tag:r.get(1)? }))?;
+    let protected: i64 = home.query_row("SELECT position FROM chat_mesh_log WHERE revision=2", [], |r| r.get(0))?;
+    home.execute("INSERT INTO chat_mesh_dividers VALUES(?1,?2)", params![protected, p.key])?;
+    {
+        let tx = home.unchecked_transaction()?;
+        prune_history(&tx, &g.id())?;
+        tx.commit()?;
+    }
+    assert!(!known(&home, &g.id(), &stale)?);
+    assert_eq!(home.query_row("SELECT min(revision),count(*) FROM chat_mesh_log", [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?, (2, LIST_HISTORY as i64 + 1));
+    let since = stale;
     let mut after = None;
     for _ in 0..LIST_HISTORY / LIST_ENTRIES {
         let page = update(&home, &g, "beta", since.clone(), &since, after.as_deref())?;
         assert_eq!(page.log.len(), LIST_ENTRIES);
+        assert_eq!(page.since, At::default());
         after = page.next.clone();
         let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
         assert_eq!(
@@ -1170,7 +1259,7 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         assert_eq!(
             at,
             if after.is_some() {
-                since.clone()
+                At::default()
             } else {
                 s.at.clone()
             }
@@ -1185,6 +1274,50 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         )?,
         (LIST_HISTORY as i64, 6)
     );
+    Ok(())
+}
+
+#[test]
+fn mesh_new_lists_need_a_local_mailbox_and_a_home_allowance() -> Result<()> {
+    let mut db = list_test_db()?;
+    let p = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: None,
+    };
+    let at = At { revision: 1, tag: Uuid::new_v4().to_string() };
+    let update = || Update {
+        since: At::default(),
+        snapshot: Some(Snapshot {
+            at: at.clone(),
+            seats: vec![SeatInfo { who: p.clone(), joined: 1, left: None }],
+            ..Default::default()
+        }),
+        log: vec![Entry {
+            at: at.clone(),
+            actor: p.clone(),
+            line: Uuid::new_v4().to_string(),
+            event: None,
+            who: vec![p.clone()],
+        }],
+        next: None,
+    };
+    let group = |home: &str| Group { home: home.into(), nonce: Uuid::new_v4() };
+    let missing = group("alpha.example.com");
+    for requested in [None, Some(&At::default())] {
+        assert_eq!(install(&mut db, &missing, "beta", update(), &at, requested)?, at);
+    }
+    assert!(Snapshot::read(&db, &missing.id())?.is_none());
+    assert_eq!(db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?, 0);
+    list_test_mailbox(&db, &p)?;
+    for _ in 0..NEW_GROUPS_PER_MINUTE {
+        install(&mut db, &group("alpha.example.com"), "beta", update(), &at, None)?;
+    }
+    assert!(matches!(install(&mut db, &missing, "beta", update(), &at, None), Err(e) if e.to_string()=="later"));
+    assert!(Snapshot::read(&db, &missing.id())?.is_none());
+    install(&mut db, &group("gamma.example.com"), "beta", update(), &at, None)?;
+    db.execute("UPDATE chat_mesh_admissions SET admitted_at=admitted_at-60000", [])?;
+    assert_eq!(install(&mut db, &missing, "beta", update(), &at, None)?, at);
     Ok(())
 }
 
