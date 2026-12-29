@@ -217,6 +217,7 @@ fn item(value: &Value) -> ItemId {
 
 mod attached;
 mod small_groups;
+mod people;
 
 impl Fixture {
     /// The emails there are now, where copies() has all there ever were.
@@ -740,6 +741,7 @@ async fn mixed_page_while_chats_arrive(
         reader.store.mixed_page(
             reader.alice,
             crate::mailstore::chat::MixedQuery {
+                person: None,
                 inbox: None,
                 text: None,
                 sort: Default::default(),

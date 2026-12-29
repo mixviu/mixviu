@@ -7,6 +7,7 @@ use super::*;
 use serde::Serialize;
 
 mod mixed;
+mod people;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]

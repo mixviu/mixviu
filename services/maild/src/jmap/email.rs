@@ -2696,7 +2696,7 @@ fn is_atext(b: u8) -> bool {
 
 /// Accept the common RFC 5322 dot-atom addr-spec, never a mailbox/list/group.
 /// Unsupported quoted/obsolete forms are refused rather than rewritten.
-fn single_addr_spec(value: &str, property: &str) -> Result<()> {
+pub(super) fn single_addr_spec(value: &str, property: &str) -> Result<()> {
     let (local, domain) = value
         .split_once('@')
         .ok_or_else(|| invalid_property(property).context("unsupported address form"))?;

@@ -451,7 +451,7 @@ pub(in crate::jmap) async fn mixed_query(
 ) -> Result<Value> {
     let selection = args[PROPERTY]
         .as_object()
-        .filter(|arg| arg.len() == 1)
+        .filter(|arg| arg.keys().all(|k| matches!(k.as_str(), "show" | "person")))
         .and_then(|arg| arg.get("show"))
         .and_then(Value::as_str);
     let mode = match selection {
@@ -466,12 +466,19 @@ pub(in crate::jmap) async fn mixed_query(
     };
     let store = store.clone();
     let conn = db.conn.clone();
+    let person = args[PROPERTY].get("person").map(|value| {
+        let invalid = || arguments("person must be one email address.");
+        let address = value.as_str().ok_or_else(invalid)?;
+        email::single_addr_spec(address, "person").map_err(|_| invalid())?;
+        Ok::<_, anyhow::Error>(address.to_ascii_lowercase())
+    }).transpose()?;
     let position = opts.offset;
     let page = tokio::task::spawn_blocking(move || {
         store.mixed_page(
             account,
             MixedQuery {
                 inbox: filter.in_mailbox,
+                person,
                 text: filter.text,
                 sort,
                 opts,

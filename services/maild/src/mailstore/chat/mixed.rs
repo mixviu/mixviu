@@ -17,6 +17,7 @@ pub(crate) struct PeerSummary {
 pub(crate) const PEER_LOOKUPS: usize = 8;
 
 pub(crate) struct MixedQuery {
+    pub person: Option<String>,
     pub inbox: Option<ContainerId>,
     pub text: Option<String>,
     pub sort: EmailSort,
@@ -176,23 +177,40 @@ impl SqliteMailStore {
                         let previous_address = if peer.is_none() { historical_address(&db,&id)? } else { None };
                         let sender = peer.map(|p| p.email.as_str()).or(previous_address.as_deref())
                             .unwrap_or_default().to_ascii_lowercase();
+                        if let Some(person) = &query.person {
+                            let included = match peer.and_then(|p| p.group.as_ref()) {
+                                Some(group) => group["left"] == false &&
+                                    group["members"].as_array().is_some_and(|members| members.iter().any(|m|
+                                        m["me"] == false && m["email"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(person)))),
+                                None => sender == *person,
+                            };
+                            if !included { continue; }
+                        }
                         let subject = if topic.is_empty() { sender.clone() } else { topic.to_ascii_lowercase() };
                         candidates.push(Candidate { id,chat_id,peer_key,subject,sender,seq,at,match_seq,previous_address });
                     }
                 }
             }
 
-            let mut mail_where = String::from("m.container_id=?1");
+            let mut scope = inbox;
+            let (mail_source,mut mail_where) = if let Some(person) = &query.person {
+                if query.mode != MixedMode::Chats {
+                    scope = Some(self.person_ids(&db,person)?);
+                }
+                ("(SELECT value item_id FROM json_each(?1)) m",String::from("1"))
+            } else {
+                ("membership m",String::from("m.container_id=?1"))
+            };
             if marked { mail_where.push_str(" AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"); }
             match term.as_deref() {
                 Some("") => mail_where.push_str(" AND 0"),
                 Some(_) => mail_where.push_str(" AND m.item_id IN (SELECT item_id FROM mail_search WHERE mail_search MATCH ?2)"),
                 None => {}
             }
-            let mail_total: i64 = if query.mode == MixedMode::Chats || inbox.is_none() { 0 } else {
-                db.prepare_cached(&format!("SELECT COUNT(*) FROM membership m WHERE {mail_where}"))
+            let mail_total: i64 = if query.mode == MixedMode::Chats || scope.is_none() { 0 } else {
+                db.prepare_cached(&format!("SELECT COUNT(*) FROM {mail_source} WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
-                        rusqlite::params_from_iter([inbox.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
+                        rusqlite::params_from_iter([scope.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
                         |r| r.get(0),
                     ).map_err(sql)?
             };
@@ -211,7 +229,7 @@ impl SqliteMailStore {
                 _ => "''",
             };
             let mail_sql = if mail_total == 0 { String::new() } else {
-                format!("UNION ALL SELECT i.id,i.received_at,{key},NULL FROM membership m
+                format!("UNION ALL SELECT i.id,i.received_at,{key},NULL FROM {mail_source}
                     JOIN item i ON i.id=m.item_id {envelope} WHERE {mail_where}")
             };
             let values = serde_json::to_string(&candidates).map_err(|err| mds::Error::Other(err.to_string()))?;
@@ -221,7 +239,7 @@ impl SqliteMailStore {
                    {mail_sql}
                  ) ORDER BY {order} LIMIT ?4 OFFSET ?5"
             )).map_err(sql)?;
-            let page = stmt.query_map(params![inbox,term,values,query.opts.limit,query.opts.offset], |r| {
+            let page = stmt.query_map(params![scope,term,values,query.opts.limit,query.opts.offset], |r| {
                 Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?))
             }).map_err(sql)?;
             let mut ids = Vec::new();
