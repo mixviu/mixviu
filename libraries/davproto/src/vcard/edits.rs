@@ -407,7 +407,75 @@ pub fn patch_dav_card(
     for name in ["FN", "N"] {
         patched = replace_view_lines(&patched, incoming, complete, 1, |line| line.name == name);
     }
-    Ok(patched)
+    Ok(apply_dav_types(&patched, incoming))
+}
+
+fn apply_dav_types(stored: &str, incoming: &str) -> String {
+    let version = Version::of(stored).unwrap_or_default();
+    let view_version = Version::of(incoming).unwrap_or_default();
+    let source = unfold(stored);
+    let view = unfold(incoming);
+    let collect = |text: &str, projected: bool| {
+        let mut properties: HashMap<_, Vec<_>> = HashMap::new();
+        for (index, line) in text.lines().enumerate() {
+            let Some(line) = ContentLine::parse(line) else { continue };
+            let Some((key, field)) = map_property(&line.name) else { continue };
+            if line.name == "PHOTO" && !photo_has_link(line.value) { continue; }
+            let value = if projected {
+                let projected = project_property(&line, view_version);
+                parse_item(&ContentLine::parse(&projected).expect("projected content line"), field)
+            } else {
+                parse_item(&line, field)
+            };
+            let types = if projected { line_types(&line) } else {
+                let converted = project_property(&line, version);
+                line_types(&ContentLine::parse(&converted).expect("projected content line"))
+            };
+            properties.entry((key, field)).or_default().push((index, value, types));
+        }
+        properties
+    };
+    let current = collect(&source, true);
+    let mut changes = HashMap::new();
+    for ((key, field), sent) in collect(&view, false) {
+        let Some(saved) = current.get(&(key, field)) else { continue };
+        let prior: Vec<_> = saved.iter().map(|(_, value, _)| value).collect();
+        let next: Vec<_> = sent.iter().map(|(_, value, _)| value).collect();
+        let matched = match_items(&prior, &next, field, false);
+        for ((_, _, types), index) in sent.into_iter().zip(matched) {
+            if let Some(index) = index {
+                let (slot, _, previous) = &saved[index];
+                if previous != &types {
+                    changes.insert(*slot, types);
+                }
+            }
+        }
+    }
+    if changes.is_empty() { return stored.into(); }
+    let mut out = String::with_capacity(stored.len());
+    for (index, line) in source.lines().enumerate() {
+        if let Some(types) = changes.get(&index)
+            && let Some(property) = ContentLine::parse(line)
+        {
+            out.push_str(property.header.split(';').next().unwrap_or_default());
+            for (name, value) in property.parameters().filter(|(key, _)| !key.eq_ignore_ascii_case("TYPE")) {
+                out.push_str(&format!(";{name}={value}"));
+            }
+            for value in types {
+                out.push_str(&format!(";TYPE={value}"));
+            }
+            out.push(':');
+            out.push_str(property.value);
+        } else {
+            out.push_str(line);
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn line_types(line: &ContentLine<'_>) -> Vec<String> {
+    line.parameters().filter(|(key, _)| key.eq_ignore_ascii_case("TYPE")).map(|(_, value)| value.to_owned()).collect()
 }
 
 fn replace_view_lines(

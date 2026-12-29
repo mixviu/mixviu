@@ -332,6 +332,23 @@ async fn negotiated_vcard_three_group_round_trip() {
 }
 
 #[tokio::test]
+async fn carddav_type_edits_use_the_clients_values() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "type-edit");
+    let original = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:type-edit\r\nFN:Example\r\nN:;;;;\r\nTEL;TYPE=home,X-OLD:123\r\nTEL;TYPE=X-KEEP:777\r\nEND:VCARD\r\n";
+    let created = put(&f, &endpoint, original).await;
+    assert_eq!(created.status(), 201);
+    let view = original.replace("VERSION:3.0", "VERSION:4.0").replace("home,X-OLD:123", "work,X-NEW:123");
+    let changed = put_matched(&f, &endpoint, &created.headers()["etag"], view).await;
+    assert_eq!(changed.status(), 204);
+    let read = get(&f, &endpoint).await;
+    assert!(read.contains("TEL;TYPE=work,X-NEW:123\r\n"), "{read}");
+    assert!(read.contains("TEL;TYPE=X-KEEP:777\r\n"), "{read}");
+    assert!(!read.contains("X-OLD"), "{read}");
+}
+
+#[tokio::test]
 async fn exact_etag_edits_secondary_names_from_another_version() {
     let f = Fixture::new().await;
     let b = book(&f).await;
