@@ -274,11 +274,11 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
             json!({"to":to,"topic":topic,"lineId":line_id}),
         )
     };
-    // The recovery form remains usable after the standard lookup limit.
+    // Leave room for Alice's three misses. Recovery hits consume no slot.
     {
         let conn = f.db.conn.lock().unwrap();
         let now = datetime::Utc::now().timestamp_millis();
-        for _ in 0..30 {
+        for _ in 0..27 {
             conn.execute(
                 "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
                 params![f.alice, now],

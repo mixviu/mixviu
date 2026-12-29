@@ -543,10 +543,10 @@ async fn lookup(
             .ok_or_else(|| arguments("Supply a topic and UUID lineId together."))?
             .to_string();
         let store = store.clone();
-        let peer = person(db, domains, &address).await?;
-        let key = peer
-            .filter(|peer| peer.address == peer.mailbox.address)
-            .map(|peer| peer.mailbox.key);
+        let key = person(db, domains, &address).await.map(|peer| {
+            peer.filter(|peer| peer.address == peer.mailbox.address)
+                .map(|peer| peer.mailbox.key)
+        });
         let conn = db.conn.clone();
         let id = tokio::task::spawn_blocking(move || {
             // An outstanding send can be between its two account commits.
@@ -562,17 +562,26 @@ async fn lookup(
             let from = from.filter(|from| {
                 sender.is_none_or(|sender| !address_spellings(from).contains(&sender.address))
             });
-            match store.chat_for_first_line(
-                account,
-                key.as_deref(),
-                &topic,
-                &line_id,
-                &address,
-                from.as_deref(),
-            ) {
+            let found = match key.and_then(|key| {
+                store.chat_for_first_line(
+                    account,
+                    key.as_deref(),
+                    &topic,
+                    &line_id,
+                    &address,
+                    from.as_deref(),
+                )
+            }) {
                 Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => Ok(None),
                 result => result,
+            };
+            if !matches!(found, Ok(Some(_))) {
+                let mut conn = conn
+                    .lock()
+                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
+                reserve_lookup(&mut conn, account)?;
             }
+            found
         })
         .await??;
         if id.is_none() {
@@ -585,30 +594,8 @@ async fn lookup(
         let mut conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let tx = conn.transaction()?;
-        let now = datetime::Utc::now().timestamp_millis();
-        tx.execute(
-            "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
-            params![account, now - 60_000],
-        )?;
-        let used = tx.query_row(
-            "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
-            [account],
-            |r| r.get::<_, i64>(0),
-        )?;
-        if used >= 30 {
-            return Err(error(
-                "rateLimit",
-                "Chat lookup is limited to 30 requests a minute.",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
-            params![account, now],
-        )?;
-        let sender = member(&tx, "id", account)?;
-        tx.commit()?;
-        Ok::<_, anyhow::Error>(sender)
+        reserve_lookup(&mut conn, account)?;
+        member(&conn, "id", account)
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
@@ -644,6 +631,32 @@ async fn lookup(
     })
     .await??;
     Ok(json!({"available":true,"chatId":id}))
+}
+
+fn reserve_lookup(conn: &mut Connection, account: i32) -> Result<()> {
+    let tx = conn.transaction()?;
+    let now = datetime::Utc::now().timestamp_millis();
+    tx.execute(
+        "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
+        params![account, now - 60_000],
+    )?;
+    let used = tx.query_row(
+        "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
+        [account],
+        |r| r.get::<_, i64>(0),
+    )?;
+    if used >= 30 {
+        return Err(error(
+            "rateLimit",
+            "Chat lookup is limited to 30 requests a minute.",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
+        params![account, now],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {

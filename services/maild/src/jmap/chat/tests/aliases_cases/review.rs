@@ -259,3 +259,35 @@ async fn chat_get_reads_each_alias_once_and_contains_a_record_failure() {
     assert_eq!(subset["state"], after["state"]);
     assert_eq!(subset["list"][0], after["list"][1]);
 }
+
+#[tokio::test]
+async fn chat_lookup_recovery_misses_share_the_normal_lookup_limit() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let mut args = start(BOB_ALIAS, "first");
+    args["topic"] = json!("Topic");
+    let saved = f.send(f.alice, args.clone()).await;
+    {
+        let conn = f.db.conn.lock().unwrap();
+        let now = datetime::Utc::now().timestamp_millis();
+        for _ in 0..29 {
+            conn.execute(
+                "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
+                params![f.alice, now],
+            )
+            .unwrap();
+        }
+    }
+    let lookup = |args| f.chat_call(f.alice, "Chat/lookup", args);
+    let missing = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":Uuid::new_v4()});
+    let found = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":args["lineId"]});
+    assert_eq!(lookup(missing.clone()).await.unwrap(), json!({"chatId":null}));
+    for args in [missing, json!({"to":BOB_ALIAS})] {
+        let error = lookup(args).await.unwrap_err();
+        assert_eq!(
+            error.downcast::<crate::jmap::types::JmapMethodError>().unwrap().error_type,
+            "rateLimit"
+        );
+    }
+    assert_eq!(lookup(found).await.unwrap()["chatId"], saved["chatId"]);
+}
