@@ -156,6 +156,48 @@ async fn calendar_legacy_all_day_create_writes_at_least_one_whole_day() {
 }
 
 #[tokio::test]
+async fn calendar_series_start_form_change_refuses_incompatible_recurrence_dates() {
+    let (_dir, db, calendar) = setup().await;
+    for (start, day_two, new_start) in [
+        (":20260601T100000Z", ":20260602T100000Z", json!({"date":"2026-06-01"})),
+        (";VALUE=DATE:20260601", ";VALUE=DATE:20260602", json!({"local":"2026-06-01T10:00:00","zone":"UTC"})),
+    ] {
+        let (_, until) = day_two.split_once(':').unwrap();
+        for (rule, extra, exception) in [
+            (format!("FREQ=DAILY;UNTIL={until}"), String::new(), false),
+            ("FREQ=DAILY".into(), format!("RDATE{day_two}\r\n"), false),
+            ("FREQ=DAILY".into(), format!("EXDATE{day_two}\r\n"), false),
+            ("FREQ=DAILY".into(), String::new(), true),
+            ("FREQ=DAILY;COUNT=3".into(), String::new(), false),
+        ] {
+            let uid = Uuid::new_v4().to_string();
+            let override_block = if exception {
+                format!("BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID{day_two}\r\nDTSTART{day_two}\r\nEND:VEVENT\r\n")
+            } else {
+                String::new()
+            };
+            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART{start}\r\nRRULE:{rule}\r\n{extra}END:VEVENT\r\n{override_block}END:VCALENDAR\r\n");
+            let created = event_set(&db, 1, json!({"create":{"e":{
+                "calendarId":calendar,"uid":uid,(ical::RAW_ICAL_KEY):raw,
+            }}})).await.unwrap();
+            let id = created["created"]["e"]["id"].as_str().unwrap();
+            let edited = event_set(&db, 1, json!({"update":{(id):{"item":{"start":new_start}}}})).await.unwrap();
+            if rule.ends_with("COUNT=3") {
+                assert!(edited["updated"].get(id).is_some(), "{edited}");
+                let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+                assert_eq!(found["list"][0]["item"]["start"], new_start);
+            } else {
+                let error = &edited["notUpdated"][id];
+                assert_eq!(error["type"], "invalidProperties", "{edited}");
+                assert!(error["description"].as_str().unwrap().contains("End the series and make a new one"));
+                let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+                assert_eq!(found["list"][0]["data"][ical::RAW_ICAL_KEY], raw);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn calendar_update_tolerates_unparseable_stored_dates() {
     let (_dir, db, calendar) = setup().await;
     let response = event_set(

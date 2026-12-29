@@ -687,6 +687,49 @@ pub fn patch_item(raw: &str, patch: &Value) -> Result<String> {
     patch_item_in(raw, patch, None)
 }
 
+fn check_start_form_change(doc: &Document<'_>, master: &Component, patch: &Value) -> Result<()> {
+    let (Some(old), Some(new)) = (
+        time_property(master, "DTSTART"),
+        patch.get("start").and_then(WrittenTime::from_json),
+    ) else {
+        return Ok(());
+    };
+    let new_is_date = matches!(new, WrittenTime::Date(_));
+    if matches!(old, WrittenTime::Date(_)) == new_is_date {
+        return Ok(());
+    }
+    let has_until = |rule: &str| {
+        rule.split(';').any(|part| {
+            part.split_once('=')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("UNTIL"))
+        })
+    };
+    let has_dates = master.properties.iter().any(|property| match property.name.as_str() {
+        "RRULE" => has_until(&property.value),
+        "RDATE" | "EXDATE" => true,
+        _ => false,
+    }) || patch.get("rule").and_then(Value::as_str).is_some_and(has_until)
+        || ["added", "excluded"].into_iter().any(|field| {
+            patch.get(field).and_then(Value::as_array).is_some_and(|dates| !dates.is_empty())
+        });
+    let incompatible = |time| matches!(time, WrittenTime::Date(_)) != new_is_date;
+    let has_exceptions = doc.items().any(|component| {
+        component.property("RECURRENCE-ID").is_some()
+            && ["RECURRENCE-ID", "DTSTART"].into_iter().any(|name| {
+                time_property(component, name).is_some_and(incompatible)
+            })
+    }) || patch.get("changes").and_then(Value::as_object).is_some_and(|changes| {
+        changes.values().filter_map(|change| {
+            WrittenTime::from_json(change.get("patch")?.get("start")?)
+        }).any(incompatible)
+    });
+    ensure!(
+        !has_dates && !has_exceptions,
+        "cannot switch a series between timed and all-day with recurrence dates, UNTIL or incompatible exceptions. End the series and make a new one"
+    );
+    Ok(())
+}
+
 pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<String> {
     super::check_item_text(patch)?;
     let doc = Document::parse(raw)?;
@@ -701,8 +744,11 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
             "calendar item UID cannot change"
         );
     }
-    let zones = Zones::from_document(&doc, zone);
     let mut edits = edit_fields(patch)?;
+    if patch.get("start").is_some() {
+        check_start_form_change(&doc, master, patch)?;
+    }
+    let zones = Zones::from_document(&doc, zone);
     preserve_end(master, &zones, &mut edits)?;
     if patch.get("start").is_some() || patch.get("duration").is_some() {
         date_length(
