@@ -25,6 +25,21 @@ enum SelectionWait {
     Platform(String),
     Osc52(crate::terminal::sessions::PaneClipboardReply),
 }
+/// Give the keyboard to the control that the model names in `native_focus`, once
+/// for each `serial`. Call it when the scene has been drawn. True when it asked.
+pub(crate) fn native_focus(view: &mut SceneView, model: &Value, served: &mut Value) -> bool {
+    let wanted = &model["native_focus"];
+    if wanted["serial"] == *served || !wanted["id"].is_string() {
+        return false;
+    }
+    let mut target = json!({"id":wanted["id"]});
+    if wanted["selection"].is_array() {
+        target["selection"] = wanted["selection"].clone();
+    }
+    let _ = view.request_focus_value(&target);
+    *served = wanted["serial"].clone();
+    true
+}
 pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
     if let Some(overlays) = model.get("native_overlays") {
         let overlays = overlays
@@ -2370,17 +2385,7 @@ impl Host {
                     None,
                 );
             }
-            if self.model["native_focus"]["serial"] != self.focus_serial
-                && self.model["native_focus"]["id"].is_string()
-            {
-                if let Some(id) = self.model["native_focus"]["id"].as_str() {
-                    let mut target = json!({"id":id});
-                    if self.model["native_focus"]["selection"].is_array() {
-                        target["selection"] = self.model["native_focus"]["selection"].clone();
-                    }
-                    let _ = self.view.request_focus_value(&target);
-                }
-                self.focus_serial = self.model["native_focus"]["serial"].clone();
+            if native_focus(&mut self.view, &self.model, &mut self.focus_serial) {
                 ui.ctx().request_repaint();
             }
             if self.native_drive {

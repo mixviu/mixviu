@@ -531,10 +531,10 @@ end
     }
 }
 
-/// A new message can be typed into at once: the first empty field has the
-/// keyboard, and a message that has both leaves it alone.
+/// A message can be typed into at once: the first empty field has the keyboard,
+/// or the text when both are filled in, with the caret where an answer goes.
 #[test]
-fn a_new_message_puts_the_keyboard_in_the_first_empty_field() {
+fn a_message_puts_the_keyboard_where_typing_starts() {
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
         &["--compose".into()],
@@ -543,20 +543,32 @@ fn a_new_message_puts_the_keyboard_in_the_first_empty_field() {
     let mut program = bundle.program;
     program.source.push_str(
         r#"
-fn test_focus($a)
-  $key=composer_open($a).body.window;$id=$composers[$key].draft_id
+fn test_focus($a)=test_focus_in(composer_open($a).body.window)
+fn test_parked($a)
+  global $composers
+  $key=composer_open($a).body.window;$composers[$key].parked=true
+  return test_focus_in($key)
+end
+fn test_restored($d)
+  global $compose_restore
+  $compose_restore=[merge({id:"kept",account:"a",cc:"",bcc:"",body:"Kept",attachments:[]},$d)]
+  return test_focus_in(composer_restore_answer("restore").body.window)
+end
+fn test_focus_in($key)
+  $id=$composers[$key].draft_id
   $all=[]
   $m=composer_models({})
   for $w in filter(concat($m.native_windows,[$m.native_root]),fn($w)=$w!=nil)
     $h=$w.model.headers.initial
-    if $h.identity==$id then $all=[map(filter($h.fields,fn($f)=$f.focus==true),fn($f)=$f.id),$h.focus_instance==$id] end
+    if $h.identity==$id then $all=[map(filter($h.fields,fn($f)=$f.focus==true),fn($f)=$f.id),$h.focus_instance==$id];$n=$w.model.native_focus;if $n!=nil then push($all,[$n.id,$n.selection,$n.serial==$id]) end end
   end
   composer_close($key,"discard")
   return $all
 end
 on test.focus
+  $reply={to:["x@example.test"],subject:"Re: Hello",body:"Zoë wrote:\n> Hi\n\n\n",reply_quote:"Zoë wrote:\n> Hi"}
   $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
-  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"})]))
+  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"}),test_focus(merge($reply,{reply_position:"above"})),test_focus(merge($reply,{reply_position:"below"})),test_restored({to:"",subject:"Hello"}),test_restored({to:"x@example.test",subject:"Hello"}),test_parked($reply)]))
 end
 "#,
     );
@@ -571,6 +583,11 @@ end
             [["to"], true],
             [["subject"], true],
             [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [17, 17], true]],
+            [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
             [[], true]
         ])
     );
