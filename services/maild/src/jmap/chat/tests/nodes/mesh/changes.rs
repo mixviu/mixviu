@@ -179,6 +179,61 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()> {
+    let (mut a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let a_legacy = a.root.join("legacy-for-beta");
+    let b_legacy = b.root.join("legacy-for-alpha");
+    fs::write(&a_legacy, "")?;
+    fs::write(&b_legacy, "")?;
+    for server in [&a, &b] {
+        fs::write(server.root.join("capture"), "")?;
+    }
+    tokio::try_join!(a.start(""), b.start(""))?;
+    for (server, peer) in [(&a, "beta"), (&b, "alpha")] {
+        let capture = server.root.join(format!("{peer}-{HELLO}"));
+        until(async || Ok(capture.exists())).await?;
+    }
+    let pair = a.send("a", &start(B, "pair during rollback")).await?;
+    count(&b, "b", &pair["chatId"], 1).await?;
+    fs::remove_file(a.root.join(format!("beta-{LINE}")))?;
+    let text = "group during rollback";
+    a.send("a", &line(&id, text)).await?;
+    until(async || {
+        Ok(a.lines("a", &id).await?[1]["copies"]["missing"][0]["reason"]["code"] == "update")
+    })
+    .await?;
+    b.send("b", &add(&id)).await?;
+    remove(&a, "a", &id, C).await?;
+    for (server, peer, commands) in [
+        (&a, "beta", &[GROUP, LINE][..]),
+        (&b, "alpha", &[CHANGE, LIST][..]),
+    ] {
+        for command in commands {
+            assert!(
+                !server.root.join(format!("{peer}-{command}")).exists(),
+                "{peer} received {command}"
+            );
+        }
+    }
+    fs::remove_file(a_legacy)?;
+    fs::remove_file(b_legacy)?;
+    tokio::try_join!(a.start(""), b.start(""))?;
+    count(&b, "d", &id, 1).await?;
+    until(async || {
+        Ok(b.lines("b", &id)
+            .await?
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["text"] == text))
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn test_12_kill_between_group_transactions() -> Result<()> {
     for point in [
         "mesh-authored",

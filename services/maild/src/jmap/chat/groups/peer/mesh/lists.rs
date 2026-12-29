@@ -403,7 +403,7 @@ impl Home {
                     let local = self.local_node()?;
                     if n != local {
                         let rule = self.rule();
-                        if !rule.unreadable && !rule.neighbours.contains(&n) {
+                        if (!rule.unreadable && !rule.neighbours.contains(&n)) || self.legacy(&n) {
                             continue;
                         }
                         if self.park_lists(&n) {
@@ -423,7 +423,7 @@ impl Home {
                 self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
                 continue;
             }
-            if self.park_lists(&n) {
+            if self.legacy(&n) || self.park_lists(&n) {
                 continue;
             }
             let since = {

@@ -69,6 +69,12 @@ impl Home {
             if turn == 1 && !waiting()? {
                 break;
             }
+            if body["kind"] == "group"
+                && self.rule().neighbours.contains(n)
+                && self.legacy(n)
+            {
+                anyhow::bail!("update");
+            }
             let (legacy, sid) = {
                 let proc = self.process();
                 let state = proc.peers.get(n);
@@ -322,7 +328,8 @@ impl Home {
         let n = domain(key).split('.').next().unwrap_or_default();
         let sender = member(&*self.conn()?, "id", account)?;
         let set = account_id_to_setid(account);
-        let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+1 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
+        let legacy = n != local && self.legacy(n);
+        let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key,!legacy],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
         let Some(flight) = flight else {
             return Ok((false, false));
         };
@@ -355,6 +362,8 @@ impl Home {
                 json!({"state":"later","reason":"later"})
             } else if n != local && !self.rule().neighbours.contains(n) {
                 json!({"state":"dropped","reason":"removed"})
+            } else if legacy {
+                json!({"state":"later","reason":"update"})
             } else if !crate::submission_guard::recipients_allowed(
                 m.allowed.as_deref(),
                 &[address],

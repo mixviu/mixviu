@@ -93,6 +93,12 @@ impl Home {
         n: &str,
         b: &Value,
     ) -> Result<Value> {
+        #[cfg(test)]
+        if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+            std::path::Path::new(&root).join(format!("legacy-for-{n}")).exists()
+        }) {
+            return Ok(json!({"allowed":true}));
+        }
         if let Some(id) = b["mine"].as_str() {
             self.noticed(n, id, false)
         }
@@ -109,7 +115,7 @@ impl Home {
         n: &str,
         v: Option<&Value>,
     ) -> Result<()> {
-        {
+        let proposals = {
             let mut p = self.process();
             let state = p.peers.entry(n.into()).or_default();
             state.greeting = false;
@@ -119,7 +125,13 @@ impl Home {
             state.legacy = state.known.is_none();
             state.asked = state.known.clone();
             state.unsure = false;
-        }
+            if state.legacy {
+                Default::default()
+            } else {
+                std::mem::take(&mut state.proposals)
+            }
+        };
+        self.wake_proposals(proposals);
         let local = self.local_node()?;
         let mut seen = HashMap::<String, (Group, At)>::new();
         let mut invalid = false;

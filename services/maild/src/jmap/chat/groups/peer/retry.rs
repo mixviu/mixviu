@@ -92,6 +92,7 @@ impl Home {
         for node in removed {
             self.online(&node);
         }
+        self.release_legacy_proposals(rule);
     }
 
     pub(super) fn park_lists(&self, n: &str) -> bool {
@@ -141,13 +142,7 @@ impl Home {
         if clock.lists {
             self.sync_work()
         }
-        for (account, id) in clock.proposals {
-            let home = self.clone();
-            tokio::task::spawn_blocking(move || {
-                home.finish_proposals(account, &id);
-                home.wake(account, &id);
-            });
-        }
+        self.wake_proposals(clock.proposals);
         for (account, id) in clock.withdrawals {
             let home = self.clone();
             tokio::task::spawn_blocking(move || {

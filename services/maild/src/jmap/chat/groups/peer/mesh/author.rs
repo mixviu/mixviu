@@ -113,7 +113,7 @@ impl Home {
             if args.to.is_some() || args.topic.is_some() || args.parent_id.is_some() {
                 return Err(Refusal::InvalidGroup.into());
             }
-            let s = if changing && g.node() != local {
+            let s = if changing && g.node() != local && !self.legacy(g.node()) {
                 self.fetch(&g, &At::default())?
             } else {
                 Snapshot::read(&*self.conn()?, &g.id())?.ok_or(Refusal::Recipient)?
@@ -377,6 +377,15 @@ impl Home {
                     .as_str()
                     .map(str::to_owned);
                 loop {
+                    {
+                        let mut proc = self.process();
+                        if self.rule().neighbours.contains(n)
+                            && let Some(peer) = proc.peers.get_mut(n).filter(|p| p.legacy)
+                        {
+                            peer.proposals.insert((account, id.into()));
+                            return Ok(());
+                        }
+                    }
                     if self.park_proposal(n, account, id) {
                         return Ok(());
                     }

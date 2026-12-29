@@ -563,6 +563,7 @@ struct Neighbour {
     unsure: bool,
     greeting: bool,
     retry_hello: bool,
+    proposals: HashSet<(i32, String)>,
 }
 pub(super) struct Process {
     id: String,
@@ -585,6 +586,28 @@ impl Default for Process {
     }
 }
 impl Home {
+    pub(super) fn legacy(&self, n: &str) -> bool {
+        self.process().peers.get(n).is_some_and(|peer| peer.legacy)
+    }
+    pub(super) fn wake_proposals(&self, proposals: impl IntoIterator<Item = (i32, String)>) {
+        for (account, id) in proposals {
+            let home = self.clone();
+            tokio::task::spawn_blocking(move || {
+                home.finish_proposals(account, &id);
+                home.wake(account, &id);
+            });
+        }
+    }
+    pub(super) fn release_legacy_proposals(&self, rule: &Rule) {
+        let pending: Vec<_> = self
+            .process()
+            .peers
+            .iter_mut()
+            .filter(|(n, _)| !rule.neighbours.contains(*n))
+            .flat_map(|(_, peer)| peer.proposals.drain())
+            .collect();
+        self.wake_proposals(pending);
+    }
     fn process(&self) -> std::sync::MutexGuard<'_, Process> {
         self.store
             .groups

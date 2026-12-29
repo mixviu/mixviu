@@ -85,7 +85,11 @@ impl Home {
             });
         self.record_answer(node, command, &answer);
         // A setting that can't be read says nothing about the node: callers wait.
-        answer.map_err(|code| if code == "unreadable" { "later" } else { code })
+        answer.map_err(|code| match code {
+            "unreadable" => "later",
+            "legacy" => "update",
+            _ => code,
+        })
     }
 
     /// A setting that can't be read ends a call before any was made, and
@@ -98,6 +102,9 @@ impl Home {
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
+        if matches!(answer, Err("legacy")) {
+            return;
+        }
         if command == "maild.peer.hello"
             && let Err(e) = self.greeted(node, answer.as_ref().ok())
         {
@@ -145,6 +152,13 @@ impl Home {
         }
         if !rule.neighbours.contains(node) {
             return Err("removed");
+        }
+        let step_two = matches!(
+            command,
+            "maild.peer.change" | "maild.peer.group" | "maild.peer.list"
+        ) || command == "maild.peer.line" && body["kind"] == "group";
+        if step_two && self.legacy(node) {
+            return Err("legacy");
         }
         let session = self
             .store
@@ -214,6 +228,9 @@ impl Home {
             }
             if !rule.neighbours.contains(node) {
                 return Err("removed");
+            }
+            if step_two && self.legacy(node) {
+                return Err("legacy");
             }
             let target = format!("maild.{node}");
             #[cfg(test)]
