@@ -11,6 +11,7 @@ pub(super) struct Clock {
     due: i64,
     delay: u64,
     timer: Option<Arc<Notify>>,
+    withdrawals: HashSet<(i32, String)>,
     routes: HashSet<Route>,
     repeat: HashSet<Route>,
 }
@@ -91,6 +92,14 @@ impl Home {
         }
     }
 
+    pub(super) fn park_withdrawal(&self, n: &str, account: i32, id: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.withdrawals.insert((account, id.into()));
+            return true;
+        }
+        false
+    }
     pub(super) fn online(&self, node: &str) {
         let mut clock = self
             .store
@@ -103,6 +112,12 @@ impl Home {
             .unwrap_or_default();
         if let Some(timer) = clock.timer.take() {
             timer.notify_one();
+        }
+        for (account, id) in clock.withdrawals {
+            let home = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = home.withdraw_pending(account, &id);
+            });
         }
         for route in clock.routes {
             self.signal(route, None);

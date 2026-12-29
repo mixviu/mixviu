@@ -202,3 +202,32 @@ async fn fix_03_acknowledge_snapshot_after_home_moves_on() -> Result<()> {
     until(async || Ok(empty()?)).await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_04_park_withdrawals_until_neighbour_answers() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    b.mail.stop();
+    let msg = line(&id, "pending");
+    trace(&a)?;
+    a.send("a", &msg).await?;
+    until(async || Ok(a.lines("a", &id).await?.to_string().contains("away"))).await?;
+    for _ in 0..4 {
+        assert_eq!(a.discard(&id, &msg).await?, "mayHaveArrived");
+    }
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(calls(&a, WITHDRAW), 0);
+    b.start("").await?;
+    until(async || {
+        Ok(!a
+            .lines("a", &id)
+            .await?
+            .to_string()
+            .contains("mayHaveArrived"))
+    })
+    .await?;
+    assert_eq!(calls(&a, WITHDRAW), 1);
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 1);
+    Ok(())
+}
