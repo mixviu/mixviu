@@ -8,7 +8,7 @@ use serde_json::{Value,json};
 struct Contact {
     newest: Option<i64>,
     name: Option<(i64,String)>,
-    unread: u64,
+    unread: i64,
     included: bool,
 }
 
@@ -70,7 +70,7 @@ impl SqliteMailStore {
                 let c=contacts.entry(email).or_default();
                 c.newest=c.newest.max(Some(at));
                 c.included=true;
-                c.unread+=u64::from(unread);
+                c.unread+=i64::from(unread);
                 if let Some(name)=name.as_deref().map(str::trim).filter(|s|!s.is_empty())
                     && c.name.as_ref().is_none_or(|(old,_)|at>*old) {
                     c.name=Some((at,name.chars().take(200).collect()));

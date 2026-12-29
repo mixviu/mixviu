@@ -2792,12 +2792,14 @@ impl SqliteMailStore {
         let normalized_subject = subject::normalize_subject(&envelope.subject);
         let inserted = tx
             .tx()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO mail_envelopes \
              (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
               reply_to_addrs, subject, date_ts, message_id, \
               normalized_subject) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            ).map_err(|e|mds::Error::Other(e.to_string()))?
+            .execute(
                 params![
                     item_id.0.to_string(),
                     envelope.from,
@@ -2823,9 +2825,11 @@ impl SqliteMailStore {
                 find_or_new_thread_id_in_tx(tx, account, &message.in_reply_to, &envelope.subject)?;
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_threads (item_id, account_id, thread_id) \
                  VALUES (?1, ?2, ?3)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![item_id.0.to_string(), account, thread_id],
                 )
                 .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
@@ -2867,10 +2871,12 @@ impl SqliteMailStore {
         let projection = build_search_projection(envelope, &raw_body);
         let inserted = tx
             .tx()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO mail_search \
              (item_id, account_id, headers, subject, body_text, normalized_addrs) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            ).map_err(|e|mds::Error::Other(e.to_string()))?
+            .execute(
                 params![
                     item_id.0.to_string(),
                     account,
@@ -6330,12 +6336,14 @@ impl SqliteMailStore {
             let normalized_subject = subject::normalize_subject(&envelope.subject);
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_envelopes \
                      (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
                       reply_to_addrs, subject, date_ts, message_id, \
                       normalized_subject) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![
                         item_id.0.to_string(),
                         envelope.from,
@@ -6360,9 +6368,11 @@ impl SqliteMailStore {
                 find_or_new_thread_id_in_tx(tx, account, &in_reply_to, &envelope.subject)?;
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_threads (item_id, account_id, thread_id) \
                      VALUES (?1, ?2, ?3)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![item_id.0.to_string(), account, thread_id],
                 )
                 .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
@@ -6391,10 +6401,12 @@ impl SqliteMailStore {
             let projection = build_search_projection(&envelope, &raw_body);
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_search \
                      (item_id, account_id, headers, subject, body_text, normalized_addrs) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![
                         item_id.0.to_string(),
                         account,

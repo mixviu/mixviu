@@ -8,6 +8,11 @@ use crate::mailstore::{
 };
 use serde_json::{Map, json};
 
+use std::{
+    collections::{BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
 pub(in crate::jmap) async fn people(
     db: &Db,
     store: &Arc<SqliteMailStore>,
@@ -39,10 +44,6 @@ pub(in crate::jmap) async fn people(
         Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
     }).await?
 }
-use std::{
-    collections::{BTreeSet, HashMap},
-    hash::{DefaultHasher, Hash, Hasher},
-};
 
 pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
     JmapMethodError {
