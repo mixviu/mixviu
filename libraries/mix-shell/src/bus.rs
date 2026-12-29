@@ -1520,9 +1520,7 @@ impl MixServeHandler {
         .await;
         IncomingEvent {
             caller: None,
-            // `$event.generation` says the same as `$event.args.generation`
-            // here, so a script compares deliveries against either.
-            generation,
+            generation: 0,
             command: command.into(),
             headers: BTreeMap::new(),
             body: serde_json::json!({"generation": generation}).to_string(),

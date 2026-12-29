@@ -361,15 +361,6 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
-    // The connection this delivery came over, as the host's `bus.connected`
-    // counts them: the live one, or one that is gone when the delivery was
-    // queued before a drop and drained after. Zero where the host counts
-    // no connections. Reported, never acted on: a script decides what an
-    // old delivery is worth.
-    event_map.insert(
-        "generation".to_string(),
-        Value::Number(event.generation as f64),
-    );
     if let Some(caller) = &event.caller {
         event_map.insert("caller".into(), caller.clone());
     }

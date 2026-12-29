@@ -1234,7 +1234,7 @@ on props.changed
     if gap($event) or from_noded($event) then notification_service_back($a, gap($event)) end
     if gap($event) then
       queue_registry()
-    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) and live_delivery($event) then
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) then
       services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()

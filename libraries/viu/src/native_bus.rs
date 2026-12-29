@@ -500,10 +500,7 @@ impl Endpoint {
                         headers.insert("type".into(), "event".into());
                         headers.remove("id");
                         headers.insert("from".into(), command.from);
-                        // The connection that delivered it, as `bus.connected`
-                        // counts them: an older one for a delivery queued
-                        // before a drop and drained after the reconnect.
-                        post(Notice { command: notice, args: command.args, headers, generation: command.generation });
+                        post(Notice { command: notice, args: command.args, headers, generation: 0 });
                         continue;
                     }
                     toolkit::debug::received(&name,&command.command);
