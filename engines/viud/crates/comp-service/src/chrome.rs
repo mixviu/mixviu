@@ -1537,18 +1537,20 @@ mod tests {
     #[tokio::test]
     async fn a_queue_refilled_all_the_while_still_gets_its_read() {
         let _guard = IDLE_LOCK.lock().await;
-        let mut desk = Desk::with_queue(4).await;
+        let mut desk = Desk::with_queue(256).await;
         let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
         let start = std::time::Instant::now();
-        let hints = desk.hints.clone();
-        // A thread: on the worker's own it would get its turn only after the
-        // worker had emptied the queue.
+        // Threads: on the worker's own a feeder would get its turn only after
+        // the worker had emptied the queue. Several, on a deep queue, so that
+        // the worker does not get ahead of them.
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = done.clone();
-        let feeder = std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                deliver(&hints, hint(unrelated.clone(), false));
-            }
+        let feeders = [(); 4].map(|()| {
+            let (stop, hints, unrelated) = (done.clone(), desk.hints.clone(), unrelated.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    deliver(&hints, hint(unrelated.clone(), false));
+                }
+            })
         });
         let third = desk.noded.wait("noded.list", 3);
         tokio::pin!(third);
@@ -1560,7 +1562,9 @@ mod tests {
             }
         }
         done.store(true, Ordering::Relaxed);
-        feeder.join().unwrap();
+        for feeder in feeders {
+            feeder.join().unwrap();
+        }
         assert!(start.elapsed() >= std::time::Duration::from_secs(1));
         let lists = desk.noded.count("noded.list");
         let most = 2 + start.elapsed().as_secs() as usize;
