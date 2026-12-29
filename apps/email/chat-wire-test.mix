@@ -52,7 +52,16 @@ bad_page(merge($page,{lines:[merge($line,{seq:2})]}))
 bad_page(merge($page,{lines:[merge($line,{text:repeat("x",65537)})]}))
 bad_page(merge($page,{lines:[merge($line,{files:map(split(repeat("x,",10).."x",","),fn($item)=$file)})]}))
 bad_page(merge($page,{lines:[merge($line,{files:[merge($file,{blob:"other"})]})]}))
-bad_page(merge($page,{oversize:repeat("x",1048576)}))
+-- The viu host allows no string over 1 MiB. There the reply can't be built at all, and the refusal is the transport's.
+$big=merge($page,{oversize:repeat("x",1048576)})
+$big_code="CHAT_REPLY"
+try
+  $built=json_encode($big)
+catch $error
+  $big_code="CHAT_TRANSPORT"
+end
+$big_args={chatId:"chat",after:2,limit:1}
+equal(run_wire("lines",$big_args,"Chat/lines",$big_args,$big).body.error_code,$big_code)
 equal(run_wire("lines",{chatId:"chat",limit:1},"Chat/lines",{chatId:"chat",limit:1},merge($page,{lines:[delete($line,"files")]})).rc,0)
 
 for $patch in [{readTo:4},{muted:true,starred:false},{archivedTo:4},{trashTo:4},{discard:"line"}]
