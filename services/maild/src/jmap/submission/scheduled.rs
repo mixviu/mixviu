@@ -91,9 +91,7 @@ fn due_time(obj: &Value, now: i64) -> Option<(i64, Value)> {
         let value = value.as_str()?;
         let due = if until {
             // The text is stored, and RFC 3339 allows any number of decimals.
-            if value.len() > 40
-                || !value.ends_with('Z')
-                || value.as_bytes().get(10) != Some(&b'T')
+            if value.len() > 40 || !value.ends_with('Z') || value.as_bytes().get(10) != Some(&b'T')
             {
                 return None;
             }
@@ -615,7 +613,10 @@ fn drop_old_stops(tx: &Connection, account: i32) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in old {
         change(tx, account, id.parse()?, "destroyed")?;
-        tx.execute("DELETE FROM scheduled_submission_history WHERE id=?1", [&id])?;
+        tx.execute(
+            "DELETE FROM scheduled_submission_history WHERE id=?1",
+            [&id],
+        )?;
         tx.execute("DELETE FROM email_submissions WHERE id=?1", [&id])?;
     }
     Ok(())

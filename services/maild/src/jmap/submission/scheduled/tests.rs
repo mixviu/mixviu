@@ -744,11 +744,7 @@ async fn holding_and_stopping_keeps_only_the_newest_stops() {
     let mut last = Value::Null;
     for _ in 0..MAX_STOPPED + 2 {
         let (id, _) = hold(state, request(source, "300", &["bob@example.com"])).await;
-        last = apply(
-            state,
-            json!({"update":{&id:{"undoStatus":"canceled"}}}),
-        )
-        .await;
+        last = apply(state, json!({"update":{&id:{"undoStatus":"canceled"}}})).await;
         assert_eq!(last["updated"][&id]["undoStatus"], "canceled");
         ids.push(id);
     }
@@ -760,8 +756,14 @@ async fn holding_and_stopping_keeps_only_the_newest_stops() {
     assert_eq!(got["list"].as_array().unwrap().len(), 2);
     for (sql, rows) in [
         ("SELECT count(*) FROM email_submissions", MAX_STOPPED + 1),
-        ("SELECT count(*) FROM scheduled_submissions", MAX_STOPPED + 1),
-        ("SELECT count(*) FROM scheduled_submission_history", 2 * MAX_STOPPED + 1),
+        (
+            "SELECT count(*) FROM scheduled_submissions",
+            MAX_STOPPED + 1,
+        ),
+        (
+            "SELECT count(*) FROM scheduled_submission_history",
+            2 * MAX_STOPPED + 1,
+        ),
     ] {
         assert_eq!(count(state, sql), rows, "{sql}");
     }
