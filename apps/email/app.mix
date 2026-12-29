@@ -216,6 +216,7 @@ fn apply_email($id,$origin,$args={})
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
+  if $id=="mail.chat" then return message_from_mail($message) end
   if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
   if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
   if $id=="mail.compose" and not $fixture then return message_new({}) end

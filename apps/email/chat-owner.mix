@@ -379,6 +379,11 @@ fn chat_owner_intent($input)
   $act=$owned_chat_scene.intent($chat_state,$input)
   if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
   if ($chat_state.form ?? {}).key!=nil then return message_intent($act) end
+  if $act.kind=="mail_icon" then
+    $p=chat_owner_pane()
+    $to=if $p.group and $p.meta!=nil then $owned_groups.member_addresses($p.meta) else $p.to end
+    return message_new({way:"email",to:$to})
+  end
   if $act.kind=="parent" then return chat_owner_command("email.chat.open",{id:$act.id,account:$active}) end
   if contains(["submit","member_add","confirm_change"],$act.kind) then $act.lineId=uuid() end
   chat_owner_update($act)

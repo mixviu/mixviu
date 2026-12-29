@@ -268,6 +268,7 @@ fn model($state)
   end
   $model={
     parent:button("chat-parent",link_text($p.parent)),has_parent:$state.groups==true and $p.parent!=nil,
+    mail_icon:icon_button("chat-mail","Email","mail"),has_mail:$has_pane and not $people and not $p.left and $address!="",
     people:icon_button("chat-people",if $people then "Back to chat" else "People" end,"users"),has_people:$has_people,
     show_add_person:$people and $groups.can_change($p) and $p.question==nil,
     member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
@@ -305,7 +306,7 @@ fn model($state)
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
     new_email:button("chat-new-email",if $message then "Full editor" else "Write an email" end,not $f.busy and not $f.unknown),show_new_email:($message and $f.chat==true) or $unreachable or contains(lower($f.note ?? ""),"write an email")
   }
-  for $item in ["parent","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
+  for $item in ["parent","mail_icon","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
@@ -381,7 +382,7 @@ fn intent($state,$input,$line_id=nil)
     end
   elif $action=="activate" then
     if $id=="chat-send" then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
-    $events={"chat-newer":"newer","chat-email":"write_email",
+    $events={"chat-mail":"mail_icon","chat-newer":"newer","chat-email":"write_email",
       "chat-retry":"retry","chat-discard":"discard","chat-add":"pick_files"}
     if $events[$id]!=nil and ($id!="chat-add" or $state.files_enabled) then return {kind:$events[$id],slot:$slot} end
   end
@@ -401,7 +402,7 @@ fn nodes()
     "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
     -- The requester is not in the foot: that part is measured, which draws it twice.
     "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-parent","chat-chooser"]},
-    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-people","chat-add","chat-send"]},
+    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-people","chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
       children:["chat-address","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-start","chat-new-email"]},
@@ -411,7 +412,7 @@ fn nodes()
     "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
     "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true,"writing"),"chat-blocked":node("blocked",false,"show_blocked"),
-    "chat-people":node("people",true,"has_people"),"chat-member":node("member",true,"show_add_person"),
+    "chat-mail":node("mail_icon",true,"has_mail"),"chat-people":node("people",true,"has_people"),"chat-member":node("member",true,"show_add_person"),
     "chat-member-add":node("member_add",true,"show_add_person"),
     "chat-send":node("send",true,"writing"),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
