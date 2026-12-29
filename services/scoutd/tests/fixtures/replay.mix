@@ -13,7 +13,7 @@ on settings.get
 end
 on fixture.answer
   global $answer
-  $answer = $event.args
+  $answer = if len($event.args) == 0 then nil else $event.args end
   reply(0, "{}")
 end
 on fixture.replay
