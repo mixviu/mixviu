@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-fixture.mix"
+$wire=require("chat-wire.mix")
+$calls=[]
+$parent=merge($group,{id:"up"})
+$server=fn($request)
+  global $calls
+  push($calls,$request.methodCalls)
+  $answers=[]
+  for $call in $request.methodCalls
+    $args=$call[1]
+    $body={accountId:$args.accountId}
+    if $call[0]=="Chat/get" then
+      $body=merge($body,{list:map($args.ids,fn($id)=if $id=="up" then $parent else $group end),notFound:[],state:"s"})
+    elif $call[0]=="Chat/lines" then
+      $body=merge($body,page_of([$mine]))
+    elif $call[0]=="Email/set" then
+      $body=merge($body,{oldState:"s",newState:"t",notCreated:{line:{type:"invalidProperties",description:"Six people at most. Start a new group."}}})
+    end
+    push($answers,[$call[0],$body,$call[2]])
+  end
+  return {status:200,body:json_encode({methodResponses:$answers})}
+end
+$get=$wire.execute({},$session,"get",{ids:["g","up"]},$server)
+equal($get.body.list,[$group,$parent])
+$direct=$wire.execute({},$session,"lines",{chatId:"g",limit:100,parent:"up"},$server)
+equal($direct.body.parent,$parent)
+equal($calls[1],[["Chat/lines",{accountId:"server",chatId:"g",limit:100},"chat-0"],["Chat/get",{accountId:"server",ids:["up"]},"chat-1"]])
+$update=$wire.execute({},$session,"events",{chatId:"g",seqs:[2],metadata:true},$server)
+equal($update.body.pages[0].lines[0].copies,$mine.copies)
+equal(len($calls),3)
+equal(map($calls[2],fn($c)=$c[0]),["Chat/get","Chat/lines"])
+for $args in [{to:[$ann.email,$bob.email],topic:"Topic",text:"First"},{to:[$ann.email],parentId:"up",text:"Linked",topic:""},
+    {id:"g",add:["c@example.com"],text:""},{id:"g",remove:["a"],text:""}]
+  $request=merge($args,{lineId:"same"})
+  $receipt=$wire.execute({},$session,"send",$request,$server)
+  equal($receipt.body.error_code,"FULL")
+  $sent=$calls[len($calls)-1][0]
+  equal($sent[1].accountId,"server")
+  equal($sent[1].create.line[$cap],$request)
+end
+print("Signed-in requests, batched links, event cost and group refusal pass")

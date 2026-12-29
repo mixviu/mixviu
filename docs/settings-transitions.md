@@ -1,5 +1,11 @@
 # Registry data migration and integrity rules
 
+Registry 12 → 13 adds `scouts.<id>.*`. Existing profiles have no Scouts.
+The transition preserves authored values and keeps the registry 12 record
+for rollback. A registry 12 settingsd refuses a registry 13 store before
+backup recovery, even with no Scouts. Format 4 cannot represent Scouts,
+so authored Scout keys block reverse conversion.
+
 Registry 11 → 12 adds `shell.edges.<edge>.mode` for top, bottom, left and
 right. Each edge accepts `hidden`, `pinned` or `docked`. Null restores the
 scene default. The `shell.edges` topic lists all four defaults. The key

@@ -103,7 +103,8 @@ as unsupported rather than using a potentially blocking or following open.
 The file is a restricted JSON object, at most 64 KiB of UTF-8. Exactly three
 fields are required, in any order: numeric `schema: 1`, string `gold`, and
 non-empty object `members`. `gold` and every member value are full, lower-case
-40-hex commits. Member keys match `[a-z][a-z0-9-]*` and identify the binary's
+40-hex commits; all zeros, which an unstamped debug build carries, is refused.
+Member keys match `[a-z][a-z0-9-]*` and identify the binary's
 compile-time package name (the release table's binary/package names currently
 agree). This grammar is deliberately restricted: package names containing
 underscores or upper-case letters cannot be authorised, even if their binary

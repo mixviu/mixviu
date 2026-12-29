@@ -134,6 +134,7 @@ pub fn defaults_value(domain: &str) -> PropValue {
     m.insert("dkim_selectors".into(), PropValue::List(Vec::new()));
     m.insert("tls_identity_name".into(), PropValue::Null);
     m.insert("cert_source".into(), PropValue::Null);
+    m.insert("chat_group".into(), PropValue::Null);
     m.insert("spf_policy".into(), PropValue::String("lenient".into()));
     m.insert("dmarc_policy".into(), PropValue::String("monitor".into()));
     m.insert("policy_subdomains".into(), PropValue::Bool(false));
@@ -158,6 +159,7 @@ fn schema_field_names() -> &'static [&'static str] {
         "dkim_selectors",
         "tls_identity_name",
         "cert_source",
+        "chat_group",
         "spf_policy",
         "dmarc_policy",
         "policy_subdomains",
@@ -336,6 +338,18 @@ pub fn schema() -> PropertySchema {
             help: "Issuer-of-PEM binding. Null = manual operator deployment \
                    (current behaviour)."
                 .into(),
+            since: None,
+            until: None,
+            validators: Vec::new(),
+        },
+        FieldSchema {
+            name: "chat_group".into(),
+            ty: FieldType::Option {
+                inner: Box::new(FieldType::String),
+            },
+            default: Some(PropValue::Null),
+            secret: false,
+            help: "Null or absent uses this domain's name. Empty disables chat. A group name uses up to 32 ASCII lowercase letters, digits, hyphens or underscores.".into(),
             since: None,
             until: None,
             validators: Vec::new(),
@@ -818,6 +832,19 @@ fn validate_shape(key: &str, value: &PropValue) -> Result<(), HookError> {
             HookError::validation(format!("{INVALID_FIELD_PREFIX} cert_source: {e}"))
         })?;
     }
+    match obj.get("chat_group") {
+        None | Some(PropValue::Null) => {}
+        Some(PropValue::String(group))
+            if group.len() <= 32
+                && group.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                }) => {}
+        _ => {
+            return Err(HookError::validation(format!(
+                "{INVALID_FIELD_PREFIX} chat_group must be null, empty or a group name of up to 32 ASCII lowercase letters, digits, hyphens or underscores"
+            )));
+        }
+    }
 
     // `dkim_selector_active` — Option<String>; if String, must be a
     // valid selector shape. Membership in `dkim_selectors` is the
@@ -1106,6 +1133,7 @@ pub struct DomainView {
     pub primary_hostname: Option<String>,
     pub helo_identity: Option<String>,
     pub message_id_host: Option<String>,
+    pub chat_group: Option<String>,
     pub relay_recipients: Vec<String>,
     pub dkim_selector_active: Option<String>,
     pub dkim_selectors: Vec<String>,
@@ -1184,6 +1212,7 @@ pub fn view(record: &Record) -> Result<DomainView, anyhow::Error> {
         primary_hostname,
         helo_identity,
         message_id_host,
+        chat_group: nullable_string(map.get("chat_group"), key_display, "chat_group")?,
         relay_recipients,
         dkim_selector_active,
         dkim_selectors,
