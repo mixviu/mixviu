@@ -9767,9 +9767,6 @@ fn abandon_process_threads(
     stdin_handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     mut drain_tasks: Vec<DrainTask>,
 ) {
-    for task in &drain_tasks {
-        task.stop_live_tee();
-    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
     while (stdin_handle
         .as_ref()
@@ -9785,10 +9782,15 @@ fn abandon_process_threads(
         let _ = handle.join();
     }
     for task in &mut drain_tasks {
-        if task.is_done()
-            && let Some(handle) = task.handle.take()
-        {
-            let _ = handle.join();
+        if task.is_done() {
+            if let Some(handle) = task.handle.take() {
+                let _ = handle.join();
+            }
+        } else {
+            // Match `collect_drain`: stop live teeing only after the child(ren)
+            // are already ended and reaped and we are detaching an unfinished
+            // reader.
+            task.stop_live_tee();
         }
     }
 }
@@ -10805,9 +10807,6 @@ fn run_pipeline_processes(
          drain_tasks: Vec<DrainTask>,
          error: MixError|
          -> MixError {
-            for task in &drain_tasks {
-                task.stop_live_tee();
-            }
             reap_pipeline_after_setup_failure(children);
             abandon_process_threads(stdin_handle, drain_tasks);
             let partial_stages = pipeline_started_stage_values(stages, children);
@@ -11937,9 +11936,6 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
             let _ = child.stdin.take();
             let _ = child.stdout.take();
             let _ = child.stderr.take();
-            for task in &drain_tasks {
-                task.stop_live_tee();
-            }
             #[cfg(unix)]
             terminate_process_group(child_pid, Duration::ZERO);
             let _ = child.kill();
