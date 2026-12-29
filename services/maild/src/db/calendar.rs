@@ -514,8 +514,7 @@ pub async fn conditional_upsert_event_by_uid(
         if !precond.allows(current_etag, existing.is_some()) {
             return Ok(EventPutOutcome::PreconditionFailed);
         }
-        davproto::ical::validate_item(&raw)?;
-        let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
         check_kind(&conn, &cal, parsed.kind)?;
         if existing
             .as_ref()

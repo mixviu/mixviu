@@ -65,7 +65,13 @@ pub async fn put(
     match resource {
         Resource::CalendarObject {
             calendar_id, uid, ..
-        } => put_event(state, account, calendar_id, uid, headers, body).await,
+        } => {
+            let response = put_event(&state.db, account, calendar_id, uid, headers, body).await;
+            if response.status().is_success() {
+                notify_state(state, account, "CalendarEvent").await;
+            }
+            response
+        }
         Resource::AddressbookObject { book_id, uid, .. } => {
             put_contact(state, account, book_id, uid, headers, body).await
         }
@@ -74,7 +80,7 @@ pub async fn put(
 }
 
 async fn put_event(
-    state: &Arc<AppState>,
+    db: &db::Db,
     account: i32,
     calendar_id: &str,
     uid: &str,
@@ -90,7 +96,7 @@ async fn put_event(
     let Ok(body_str) = std::str::from_utf8(body) else {
         return unprocessable();
     };
-    let parsed = match davproto::ical::parse_ics(body_str) {
+    let parsed = match davproto::ical::parse_dav_ics(body_str, None) {
         Ok(p) => p,
         Err(e) if e.is::<davproto::ical::ItemLimit>() => {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -100,12 +106,9 @@ async fn put_event(
             return unprocessable();
         }
     };
-    if let Err(error) = davproto::ical::validate_item(body_str) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response();
-    }
     let precond = parse_precondition(headers);
     let outcome = db::calendar::conditional_upsert_event_by_uid(
-        &state.db.conn,
+        &db.conn,
         account,
         cal_uuid,
         uid,
@@ -114,10 +117,7 @@ async fn put_event(
     )
     .await;
     match outcome {
-        Ok(EventPutOutcome::Stored { created, etag, .. }) => {
-            notify_state(state, account, "CalendarEvent").await;
-            write_ok(created, &etag)
-        }
+        Ok(EventPutOutcome::Stored { created, etag, .. }) => write_ok(created, &etag),
         Ok(EventPutOutcome::PreconditionFailed) => precondition_failed(),
         Ok(EventPutOutcome::CollectionMissing) => super::not_found(),
         Err(e) if e.is::<db::calendar::KindNotAllowed>() => (
@@ -322,6 +322,52 @@ fn unprocessable() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn calendar_put_preserves_phone_documents_and_reports_index_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Db::connect(
+            dir.path().join("accounts.sqlite").to_str().unwrap(),
+            dir.path().join("blobs").to_str().unwrap(),
+        ).await.unwrap();
+        db.migrate().await.unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')", [],
+        ).unwrap();
+        let calendar = db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
+            .await.unwrap();
+        for (name, fields, expected_status, expected_index) in [
+            ("master", "DTSTART:20270102T100000Z\r\n", StatusCode::CREATED, Some("complete")),
+            ("detached", "RECURRENCE-ID;TZID=Australia/Sydney:20270101T100000\r\nDTSTART;TZID=Australia/Sydney:20270102T100000\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("no-colon", "DTSTART:20270102T100000Z\r\nBROKEN\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
+            ("control", "SUMMARY:bad\u{0001}text\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
+            ("bad-nesting", "BEGIN:VALARM\r\nDTSTART:20270102T100000Z\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
+        ] {
+            let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\nSUMMARY:{name}\r\nATTENDEE:mailto:guest@example.org\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n");
+            let response = put_event(&db, 1, &calendar.to_string(), name, &HeaderMap::new(), raw.as_bytes()).await;
+            assert_eq!(response.status(), expected_status, "{name}");
+            let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, name).await.unwrap();
+            let Some(status) = expected_index else {
+                assert!(event.is_none(), "{name}");
+                continue;
+            };
+            let event = event.unwrap();
+            assert_eq!(event.document().unwrap(), raw, "{name}");
+            if name == "detached" {
+                assert_eq!(event.start_dt.as_deref(), Some("2027-01-02T10:00:00+00:00"));
+                assert_eq!(event.title.as_deref(), Some("detached"));
+            }
+            let statuses = db::calendar::recurrence_statuses(&db.conn, 1, vec![event.id.clone()]).await.unwrap();
+            assert_eq!(statuses[&event.id], status, "{name}");
+            assert!(db.conn.lock().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM calendar_item_person WHERE event_id=?1 AND address='guest@example.org')",
+                [&event.id], |row| row.get::<_, bool>(0),
+            ).unwrap());
+            let found = crate::jmap::calendar::event_get(&db, 1, serde_json::json!({"ids":[event.id]})).await.unwrap();
+            assert_eq!(found["list"][0]["data"][davproto::ical::RAW_ICAL_KEY], raw);
+            assert_eq!(found["list"][0]["item"]["recurrenceStatus"], status);
+        }
+    }
 
     #[test]
     fn parse_if_clause_star_and_tags() {

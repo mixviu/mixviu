@@ -174,13 +174,30 @@ pub fn validate_duration(duration: &serde_json::Value) -> anyhow::Result<()> {
 pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let master = document.master()?;
+    let zones = Zones::from_document(&document, calendar_zone);
+    Ok(extract_event(ics, master, Some(&zones)))
+}
+
+/// Keep DAV resources that cannot be represented as a single series. Their
+/// columns use the old first-component interpretation, including local times.
+pub fn parse_dav_ics(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
+    let document = document::Document::parse(ics)?;
+    let component = document.dav_item()?;
+    let zones = document.master().ok().map(|_| Zones::from_document(&document, calendar_zone));
+    Ok(extract_event(ics, component, zones.as_ref()))
+}
+
+fn extract_event(ics: &str, master: &document::Component, zones: Option<&Zones>) -> ParsedEvent {
     let kind = model::kind(master);
     let uid = master.value("UID").map(unescape_text);
     let title = master.value("SUMMARY").map(unescape_text);
-    let zones = Zones::from_document(&document, calendar_zone);
     let indexed = |name| {
         let time = WrittenTime::property(master.property(name)?)?;
-        DateTime::from_timestamp(zones.instant(&time, false)?, 0)
+        let instant = match zones {
+            Some(zones) => zones.instant(&time, false)?,
+            None => jiff::tz::Offset::UTC.to_timestamp(time.local()).ok()?.as_second(),
+        };
+        DateTime::from_timestamp(instant, 0)
     };
     let start = indexed("DTSTART");
     let end = if master.property("DTEND").is_some() {
@@ -189,7 +206,7 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
         let duration_end = || {
             let written = WrittenTime::property(master.property("DTSTART")?)?;
             DateTime::from_timestamp(
-                zones.end_after(&written, master.value("DURATION")?, false)?,
+                zones?.end_after(&written, master.value("DURATION")?, false)?,
                 0,
             )
         };
@@ -205,14 +222,14 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
     if let Some(d) = master.value("DESCRIPTION") {
         data["description"] = serde_json::json!(unescape_text(d));
     }
-    Ok(ParsedEvent {
+    ParsedEvent {
         kind,
         uid,
         title,
         start,
         end,
         data,
-    })
+    }
 }
 
 pub fn new_legacy_document(

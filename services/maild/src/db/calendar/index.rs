@@ -309,7 +309,7 @@ fn prepare_rebuild_row(
     let zone: Option<String> = row.get(10)?;
     let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
     let raw = event.document()?;
-    let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+    let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
     let built = prepare(&raw, zone.as_deref(), range, deadline);
     Ok(RebuildRow {
         event,

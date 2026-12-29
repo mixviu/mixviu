@@ -220,6 +220,15 @@ impl<'a> Document<'a> {
         Ok(master)
     }
 
+    pub fn dav_item(&self) -> Result<&Component> {
+        self.master().or_else(|_| {
+            self.items()
+                .find(|item| item.kind == "VEVENT")
+                .or_else(|| self.items().next())
+                .context("calendar document has no supported component")
+        })
+    }
+
     /// Replace the physical lines of each edited property in the selected
     /// component, inserting missing properties before its END.
     pub fn patch(&self, component: &Component, edits: &[(&str, Vec<String>)]) -> String {

@@ -332,13 +332,17 @@ fn event_response(
         data.remove("@type");
     }
     let raw = event.document()?;
-    let mut item = ical::item_model_in(&raw, zone)
-        .unwrap_or_else(|_| serde_json::json!({"kind": "event", "more": true}));
+    let mut item = ical::item_model_in(&raw, zone).unwrap_or_else(|_| {
+        serde_json::json!({"kind": ical::read_kind(&raw).unwrap_or("event"), "more": true})
+    });
     if let Some(status) = status {
         item["recurrenceStatus"] = serde_json::json!(status);
-    } else if let Ok(schedule) = ical::Schedule::read(&raw, zone) {
-        item["recurrenceStatus"] =
-            serde_json::to_value(crate::calendar_occurrence::status(&schedule))?;
+    } else {
+        use crate::calendar_occurrence::{ExpansionStatus, status};
+        let expansion = ical::Schedule::read(&raw, zone)
+            .as_ref()
+            .map_or(ExpansionStatus::UnsupportedRule, status);
+        item["recurrenceStatus"] = serde_json::to_value(expansion)?;
     }
     if item["uid"].is_null() {
         item["uid"] = serde_json::json!(event.uid);

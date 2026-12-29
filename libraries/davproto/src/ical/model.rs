@@ -339,7 +339,7 @@ pub fn dav_component(kind: &str) -> Option<&'static str> {
 }
 
 pub fn read_kind(raw: &str) -> Result<&'static str> {
-    Ok(kind(Document::parse(raw)?.master()?))
+    Ok(kind(Document::parse(raw)?.dav_item()?))
 }
 
 pub fn item_model(raw: &str) -> Result<Value> {
