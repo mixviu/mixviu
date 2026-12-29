@@ -138,15 +138,17 @@ fn refusal(error: anyhow::Error) -> Result<String> {
     Ok(reason.into())
 }
 
-/// One pass over everything due. A submission that fails is tried again in the
-/// next pass and never holds up the ones behind it.
+/// One pass over what is due when it starts, so that new mail can't prolong it.
+/// A submission that fails is tried again in the next pass and never holds up
+/// the ones behind it.
 async fn release_all(
     state: &AppState,
     clock: impl Fn() -> i64 + Copy + Send + 'static,
 ) -> Result<()> {
+    let now = clock();
     let mut after = None;
     let mut failed = None;
-    while let Some(pending) = due_submission(&state.db, clock(), after).await? {
+    while let Some(pending) = due_submission(&state.db, now, after).await? {
         let id = pending.id;
         after = Some((pending.due, id));
         if let Err(error) = release(state, pending, clock).await {
@@ -467,10 +469,10 @@ async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
     let (next, filing) = next_work(&state.db).await?;
     let now = Utc::now().timestamp_millis();
     let filing_due = filing.is_some_and(|due| due <= now);
-    // Neither a failing filing nor a failing release prevents the other.
+    // Neither filing nor release, failing or never done, prevents the other.
     if next.is_some_and(|due| due <= now) {
         let released = release_all(state, || Utc::now().timestamp_millis()).await;
-        if released.is_err() && filing_due {
+        if filing_due {
             finish_filing(state).await?;
         }
         return released;
