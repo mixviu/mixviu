@@ -185,6 +185,15 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
 }
 
 fn session_document(account_id: i32, username: String, base_url: &str) -> Session {
+    session_document_at(
+        account_id,
+        username,
+        base_url,
+        datetime::Utc::now().timestamp(),
+    )
+}
+
+fn session_document_at(account_id: i32, username: String, base_url: &str, now: i64) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
     capabilities.insert(
@@ -225,7 +234,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "submissionExtensions": {"FUTURERELEASE": [
                 submission::scheduled::MAX_DELAY.to_string(),
                 submission::scheduled::utc_date(
-                    (datetime::Utc::now().timestamp() + submission::scheduled::MAX_DELAY) * 1000
+                    (now + submission::scheduled::MAX_DELAY).div_euclid(86_400) * 86_400_000
                 ),
             ]},
         }),
@@ -280,6 +289,25 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         ),
         state: state_val,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn future_release_session_state_is_stable_within_utc_day() {
+    let now = 1_800_000_001;
+    let first = session_document_at(1, "alice@example.com".into(), "https://example.com", now);
+    let second = session_document_at(1, "alice@example.com".into(), "https://example.com", now + 1);
+    assert_eq!(first.state, second.state);
+    let caps = &first.accounts["1"].account_capabilities[CAPABILITY_SUBMISSION];
+    let advertised = caps["submissionExtensions"]["FUTURERELEASE"][1]
+        .as_str()
+        .unwrap();
+    let limit = datetime::DateTime::parse_from_rfc3339(advertised)
+        .unwrap()
+        .timestamp();
+    assert_eq!(limit % 86_400, 0);
+    let actual = now + submission::scheduled::MAX_DELAY;
+    assert!(limit <= actual && actual - limit < 86_400);
 }
 
 fn session_state(
