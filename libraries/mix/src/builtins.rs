@@ -9572,6 +9572,104 @@ impl DrainTask {
     }
 }
 
+#[cfg(test)]
+struct ThreadStartFailure {
+    remaining: usize,
+    before_fail: Option<Box<dyn FnOnce()>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When set, `spawn_process_thread` fails the Nth (1-indexed) thread start
+    /// on this thread with `EAGAIN` instead of spawning an OS thread.
+    static FAIL_PROCESS_THREAD: std::cell::RefCell<Option<ThreadStartFailure>> =
+        const { std::cell::RefCell::new(None) };
+    /// Direct child PIDs spawned on this thread during a test, so tests can
+    /// verify the child was ended and reaped even if cleanup killed it before
+    /// it could write a pidfile.
+    static LAST_SPAWNED_PIDS: std::cell::RefCell<Vec<u32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_spawned_pid(pid: u32) {
+    LAST_SPAWNED_PIDS.with(|pids| pids.borrow_mut().push(pid));
+}
+
+#[cfg(test)]
+fn take_spawned_pids() -> Vec<u32> {
+    LAST_SPAWNED_PIDS.with(|pids| std::mem::take(&mut *pids.borrow_mut()))
+}
+
+#[cfg(test)]
+struct FailProcessThreadGuard;
+
+#[cfg(test)]
+impl FailProcessThreadGuard {
+    fn fail_nth(nth: usize) -> Self {
+        Self::fail_nth_with_hook(nth, None)
+    }
+
+    fn fail_nth_with_hook(nth: usize, before_fail: Option<Box<dyn FnOnce()>>) -> Self {
+        assert!(nth >= 1, "nth thread failure must be 1-indexed");
+        LAST_SPAWNED_PIDS.with(|pids| pids.borrow_mut().clear());
+        FAIL_PROCESS_THREAD.with(|slot| {
+            *slot.borrow_mut() = Some(ThreadStartFailure {
+                remaining: nth,
+                before_fail,
+            });
+        });
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for FailProcessThreadGuard {
+    fn drop(&mut self) {
+        FAIL_PROCESS_THREAD.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+        LAST_SPAWNED_PIDS.with(|pids| pids.borrow_mut().clear());
+    }
+}
+
+fn spawn_process_thread<F, T>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    #[cfg(test)]
+    {
+        let triggered = FAIL_PROCESS_THREAD.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let Some(state) = guard.as_mut() else {
+                return None;
+            };
+            if state.remaining <= 1 {
+                let hook = state.before_fail.take();
+                *guard = None;
+                Some(hook)
+            } else {
+                state.remaining -= 1;
+                None
+            }
+        });
+        if let Some(before_fail) = triggered {
+            if let Some(hook) = before_fail {
+                hook();
+            }
+            #[cfg(unix)]
+            return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+            #[cfg(not(unix))]
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Resource temporarily unavailable",
+            ));
+        }
+    }
+    std::thread::Builder::new().name(name.into()).spawn(f)
+}
+
 /// Drain into shared state so a hard deadline can take an honest snapshot and
 /// abandon a reader whose EOF is held open by a detached descendant. Rust
 /// threads cannot be cancelled safely; dropping the JoinHandle detaches that
@@ -9590,7 +9688,7 @@ fn spawn_capped_drain(
     let thread_state = std::sync::Arc::clone(&state);
     let thread_done = std::sync::Arc::clone(&done);
     let thread_live_enabled = live_enabled.as_ref().map(std::sync::Arc::clone);
-    let handle = std::thread::spawn(move || {
+    let handle = spawn_process_thread("mix-proc-drain", move || {
         let mut chunk = [0u8; 65536];
         loop {
             let n = match pipe.read(&mut chunk) {
@@ -9635,7 +9733,8 @@ fn spawn_capped_drain(
             }
         }
         thread_done.store(true, Ordering::Release);
-    });
+    })
+    .expect("failed to spawn thread");
     DrainTask {
         state,
         done,
@@ -9884,11 +9983,12 @@ fn open_process_input(
         let owned_path = format!("/proc/self/fd/{}", input_anchor.as_raw_fd());
         let worker_path = owned_path.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let handle = std::thread::spawn(move || {
+        let handle = spawn_process_thread("mix-proc-in-open", move || {
             let mut options = std::fs::OpenOptions::new();
             options.read(true).custom_flags(libc::O_CLOEXEC);
             let _ = sender.send(options.open(worker_path));
-        });
+        })
+        .expect("failed to spawn thread");
         let result = match deadline {
             Some(deadline) => {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -9959,11 +10059,12 @@ fn open_process_input(
     {
         let owned_path = path.to_string();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        let _ = spawn_process_thread("mix-proc-in-open", move || {
             let mut options = std::fs::OpenOptions::new();
             options.read(true);
             let _ = sender.send(options.open(owned_path));
-        });
+        })
+        .expect("failed to spawn thread");
         recv_open_result(caller, "stdin", path, deadline, receiver)
     }
 }
@@ -9976,7 +10077,7 @@ fn open_process_output(
 ) -> MixResult<std::fs::File> {
     let owned_route = route.clone();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    let _ = spawn_process_thread("mix-proc-out-open", move || {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true);
         if owned_route.append {
@@ -9990,7 +10091,8 @@ fn open_process_output(
                 .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
         }
         let _ = sender.send(options.open(owned_route.path));
-    });
+    })
+    .expect("failed to spawn thread");
     recv_open_result(caller, stream, &route.path, deadline, receiver)
 }
 
@@ -10601,6 +10703,8 @@ fn run_pipeline_processes(
         match configured {
             Ok(child) => {
                 let pid = child.id();
+                #[cfg(test)]
+                record_spawned_pid(pid);
                 children.push(PipelineChildRuntime {
                     child,
                     pid,
@@ -10628,9 +10732,12 @@ fn run_pipeline_processes(
         RunArgvStdin::Data(data) => {
             let data = data.clone();
             let mut writer = stdin_data_writer.expect("pipeline stdin pipe was pre-created");
-            Some(std::thread::spawn(move || -> std::io::Result<()> {
-                writer.write_all(&data)
-            }))
+            Some(
+                spawn_process_thread("mix-pipe-stdin", move || -> std::io::Result<()> {
+                    writer.write_all(&data)
+                })
+                .expect("failed to spawn thread"),
+            )
         }
         RunArgvStdin::Null | RunArgvStdin::Inherit | RunArgvStdin::File(_) => None,
     };
@@ -11664,6 +11771,8 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
             format!("{caller}: spawn {} failed: {}", argv[0], e),
         )
     })?;
+    #[cfg(test)]
+    record_spawned_pid(child.id());
     // `Command` keeps custom Stdio file handles so the same command can be
     // spawned again. Drop it now: otherwise stderr:"stdout" retains a parent
     // copy of the merged pipe's writer and its drain can never observe EOF.
@@ -11682,11 +11791,14 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
     // lock if the write happened inline.
     let stdin_handle = if let Some(mut writer) = child.stdin.take() {
         let data: Vec<u8> = stdin_data.unwrap_or(&[]).to_vec();
-        Some(std::thread::spawn(move || -> std::io::Result<()> {
-            writer.write_all(&data)?;
-            // `writer` drops here → pipe closes → remote sees EOF.
-            Ok(())
-        }))
+        Some(
+            spawn_process_thread("mix-proc-stdin", move || -> std::io::Result<()> {
+                writer.write_all(&data)?;
+                // `writer` drops here → pipe closes → remote sees EOF.
+                Ok(())
+            })
+            .expect("failed to spawn thread"),
+        )
     } else {
         None
     };
@@ -43610,5 +43722,600 @@ mod spawn_journal_tests {
         stream.read_to_string(&mut text).unwrap();
         assert_eq!(text, "mix.term\n\n4\n0\n0\n0\n0\nchild-fd-two-marker\n");
         assert!(super::spawn_journal_at("term", dir.0.join("absent").to_str().unwrap()).is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod run_argv_thread_start_tests {
+    use super::{
+        FailProcessThreadGuard, builtin_run_argv, builtin_run_pipeline, take_spawned_pids,
+    };
+    use crate::evaluator::{Evaluator, SharedBuf};
+    use crate::lexer::Lexer;
+    use crate::parser::Parser;
+    use crate::value::Value;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "mix-thread-start-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct PidKillGuard(std::sync::Arc<std::sync::Mutex<Option<i32>>>);
+
+    impl Drop for PidKillGuard {
+        fn drop(&mut self) {
+            if let Ok(guard) = self.0.lock()
+                && let Some(pid) = *guard
+            {
+                // SAFETY: test cleanup of an escaped helper process we started.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    fn expected_eagain_text() -> String {
+        std::io::Error::from_raw_os_error(libc::EAGAIN).to_string()
+    }
+
+    fn str_list(items: &[&str]) -> Value {
+        Value::list(items.iter().map(|s| Value::String((*s).into())).collect())
+    }
+
+    fn file_map(path: &Path) -> Value {
+        let mut map = indexmap::IndexMap::new();
+        map.insert("file".into(), Value::String(path.display().to_string()));
+        Value::map(map)
+    }
+
+    fn assert_pid_gone_and_reaped(pid: u32) {
+        // SAFETY: signal 0 probes existence only. A live process OR an unreaped
+        // zombie returns 0; only a fully reaped PID returns -1 with ESRCH.
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        let err = std::io::Error::last_os_error();
+        assert_eq!(
+            rc, -1,
+            "pid {pid} still exists (alive or unreaped zombie)"
+        );
+        assert_eq!(
+            err.raw_os_error(),
+            Some(libc::ESRCH),
+            "expected ESRCH for reaped pid {pid}, got {err}"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "/proc/{pid} still exists"
+        );
+    }
+
+    fn wait_for_pid_file(path: &Path, timeout: Duration) -> i32 {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse::<i32>()
+            {
+                return pid;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for pid file {}", path.display());
+    }
+
+    fn wait_until_pid_gone(pid: i32, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            // SAFETY: signal 0 probes existence only.
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("pid {pid} was still present after {:?}", timeout);
+    }
+
+    fn eval_script(source: &str) -> String {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current_thread runtime");
+        rt.block_on(async {
+            let mut lexer = Lexer::new(source);
+            let tokens = lexer.tokenize().expect("tokenize script");
+            let mut parser = Parser::new(tokens, source);
+            let stmts = parser.parse_program().expect("parse script");
+            let stdout = SharedBuf::new();
+            let stderr = SharedBuf::new();
+            let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr));
+            eval.execute(&stmts).await.expect("script should succeed");
+            stdout.to_string_lossy()
+        })
+    }
+
+    fn run_argv_pre_spawn_case(fail_nth: usize, label: &str) {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let dir = TempDir::new(label);
+        let stdin_path = dir.path("in.txt");
+        let stdout_path = dir.path("out.txt");
+        let stderr_path = dir.path("err.txt");
+        let marker = dir.path("child-ran");
+        std::fs::write(&stdin_path, b"INPUT").unwrap();
+        std::fs::write(&stdout_path, b"KEEP_OUT").unwrap();
+        std::fs::write(&stderr_path, b"KEEP_ERR").unwrap();
+
+        let mut opts = indexmap::IndexMap::new();
+        opts.insert("stdin".into(), file_map(&stdin_path));
+        opts.insert("stdout".into(), file_map(&stdout_path));
+        opts.insert("stderr".into(), file_map(&stderr_path));
+
+        let _fail = FailProcessThreadGuard::fail_nth(fail_nth);
+        let result = builtin_run_argv(vec![
+            str_list(&["sh", "-c", &format!("touch '{}'", marker.display())]),
+            Value::map(opts),
+        ])
+        .expect("run_argv returns structured result value")
+        .expect("run_argv returns Some");
+
+        let Value::Map(map) = result else {
+            panic!("expected process result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PROCESS_STDIO".into()))
+        );
+        let Some(Value::String(err_msg)) = map.get("error") else {
+            panic!("expected error message string");
+        };
+        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains(&expected_eagain_text()),
+            "error missing OS reason: {err_msg}"
+        );
+        assert!(
+            take_spawned_pids().is_empty(),
+            "no child should spawn when file opener thread fails"
+        );
+        assert!(!marker.exists(), "child marker must not exist");
+        assert_eq!(
+            std::fs::read(&stdout_path).unwrap(),
+            b"KEEP_OUT",
+            "stdout output file must not be truncated"
+        );
+        assert_eq!(
+            std::fs::read(&stderr_path).unwrap(),
+            b"KEEP_ERR",
+            "stderr output file must not be truncated"
+        );
+    }
+
+    #[test]
+    fn run_argv_pre_spawn_stdin_opener_thread_failure_preserves_output_files_and_skips_spawn() {
+        run_argv_pre_spawn_case(1, "pre-stdin");
+    }
+
+    #[test]
+    fn run_argv_pre_spawn_stdout_opener_thread_failure_preserves_output_files_and_skips_spawn() {
+        run_argv_pre_spawn_case(2, "pre-stdout");
+    }
+
+    #[test]
+    fn run_argv_pre_spawn_stderr_opener_thread_failure_does_not_truncate_opened_stdout_file() {
+        run_argv_pre_spawn_case(3, "pre-stderr");
+    }
+
+    fn run_argv_post_spawn_sleep_case(fail_nth: usize) {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let mut opts = indexmap::IndexMap::new();
+        opts.insert("stdin".into(), Value::String("payload".into()));
+
+        let started = Instant::now();
+        let _fail = FailProcessThreadGuard::fail_nth(fail_nth);
+        let result = builtin_run_argv(vec![str_list(&["sleep", "10"]), Value::map(opts)])
+            .expect("run_argv returns structured result value")
+            .expect("run_argv returns Some");
+        let elapsed = started.elapsed();
+
+        let Value::Map(map) = result else {
+            panic!("expected process result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PROCESS_INTERNAL".into()))
+        );
+        let Some(Value::String(err_msg)) = map.get("error") else {
+            panic!("expected error message string");
+        };
+        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains(&expected_eagain_text()),
+            "error missing OS reason: {err_msg}"
+        );
+        let pids = take_spawned_pids();
+        assert_eq!(pids.len(), 1, "expected exactly one spawned child pid");
+        assert_pid_gone_and_reaped(pids[0]);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "failure return was delayed: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn run_argv_post_spawn_stdin_writer_thread_failure_reaps_child() {
+        run_argv_post_spawn_sleep_case(1);
+    }
+
+    #[test]
+    fn run_argv_post_spawn_stdout_drain_thread_failure_reaps_child() {
+        run_argv_post_spawn_sleep_case(2);
+    }
+
+    #[test]
+    fn run_argv_post_spawn_stderr_drain_thread_failure_reaps_child_and_group() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let dir = TempDir::new("post-stderr-group");
+        let grandchild_pid_file = dir.path("grandchild.pid");
+        let grandchild_pid_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let _cleanup = PidKillGuard(std::sync::Arc::clone(&grandchild_pid_slot));
+
+        let wait_path = grandchild_pid_file.clone();
+        let wait_slot = std::sync::Arc::clone(&grandchild_pid_slot);
+        let _fail = FailProcessThreadGuard::fail_nth_with_hook(
+            3,
+            Some(Box::new(move || {
+                let gpid = wait_for_pid_file(&wait_path, Duration::from_secs(2));
+                *wait_slot.lock().unwrap() = Some(gpid);
+            })),
+        );
+
+        let mut opts = indexmap::IndexMap::new();
+        opts.insert("stdin".into(), Value::String("payload".into()));
+
+        let started = Instant::now();
+        let result = builtin_run_argv(vec![
+            str_list(&[
+                "sh",
+                "-c",
+                "sleep 10 & printf '%d\\n' $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait",
+                "_",
+                &grandchild_pid_file.display().to_string(),
+            ]),
+            Value::map(opts),
+        ])
+        .expect("run_argv returns structured result value")
+        .expect("run_argv returns Some");
+        let elapsed = started.elapsed();
+
+        let Value::Map(map) = result else {
+            panic!("expected process result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PROCESS_INTERNAL".into()))
+        );
+        let Some(Value::String(err_msg)) = map.get("error") else {
+            panic!("expected error message string");
+        };
+        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains(&expected_eagain_text()),
+            "error missing OS reason: {err_msg}"
+        );
+        let pids = take_spawned_pids();
+        assert_eq!(pids.len(), 1, "expected exactly one direct child pid");
+        assert_pid_gone_and_reaped(pids[0]);
+
+        let gpid = grandchild_pid_slot
+            .lock()
+            .unwrap()
+            .expect("grandchild pid should have been observed before fail");
+        wait_until_pid_gone(gpid, Duration::from_secs(2));
+        *grandchild_pid_slot.lock().unwrap() = None;
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "failure return was delayed: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn run_argv_started_reader_does_not_block_return_on_later_thread_failure() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let dir = TempDir::new("reader-no-block");
+        let escaped_pid_file = dir.path("escaped.pid");
+        let escaped_pid_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let _cleanup = PidKillGuard(std::sync::Arc::clone(&escaped_pid_slot));
+
+        let wait_path = escaped_pid_file.clone();
+        let wait_slot = std::sync::Arc::clone(&escaped_pid_slot);
+        // Start 1 is stdout drain (starts); start 2 is stderr drain (fails after
+        // the setsid descendant is holding stdout open for 5 seconds).
+        let _fail = FailProcessThreadGuard::fail_nth_with_hook(
+            2,
+            Some(Box::new(move || {
+                let epid = wait_for_pid_file(&wait_path, Duration::from_secs(2));
+                *wait_slot.lock().unwrap() = Some(epid);
+            })),
+        );
+
+        let started = Instant::now();
+        let result = builtin_run_argv(vec![str_list(&[
+            "sh",
+            "-c",
+            "setsid sh -c 'printf \"%d\\n\" $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 5' _ \"$1\" </dev/null & wait",
+            "_",
+            &escaped_pid_file.display().to_string(),
+        ])])
+        .expect("run_argv returns structured result value")
+        .expect("run_argv returns Some");
+        let elapsed = started.elapsed();
+
+        let Value::Map(map) = result else {
+            panic!("expected process result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PROCESS_INTERNAL".into()))
+        );
+        let pids = take_spawned_pids();
+        assert_eq!(pids.len(), 1);
+        assert_pid_gone_and_reaped(pids[0]);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "started stdout reader blocked return for {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn run_pipeline_pre_spawn_opener_thread_failure_preserves_files_and_spawns_nothing() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let dir = TempDir::new("pipe-pre-open");
+        let stage0_err = dir.path("stage0.err");
+        let stage1_out = dir.path("stage1.out");
+        let marker = dir.path("stage0-ran");
+        std::fs::write(&stage0_err, b"KEEP_STAGE0").unwrap();
+        std::fs::write(&stage1_out, b"KEEP_STAGE1").unwrap();
+
+        let mut stage0 = indexmap::IndexMap::new();
+        stage0.insert(
+            "argv".into(),
+            str_list(&["sh", "-c", &format!("touch '{}'", marker.display())]),
+        );
+        stage0.insert("stderr".into(), file_map(&stage0_err));
+
+        let mut stage1 = indexmap::IndexMap::new();
+        stage1.insert("argv".into(), str_list(&["cat"]));
+        stage1.insert("stdout".into(), file_map(&stage1_out));
+
+        // Start 1 opens stage0 stderr; start 2 fails opening stage1 stdout.
+        let _fail = FailProcessThreadGuard::fail_nth(2);
+        let result = builtin_run_pipeline(vec![Value::list(vec![
+            Value::map(stage0),
+            Value::map(stage1),
+        ])])
+        .expect("run_pipeline returns structured result value")
+        .expect("run_pipeline returns Some");
+
+        let Value::Map(map) = result else {
+            panic!("expected pipeline result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PIPELINE_STDIO".into()))
+        );
+        let Some(Value::String(err_msg)) = map.get("error") else {
+            panic!("expected error message string");
+        };
+        assert!(
+            err_msg.contains("run_pipeline"),
+            "error missing builtin: {err_msg}"
+        );
+        assert!(
+            err_msg.contains(&expected_eagain_text()),
+            "error missing OS reason: {err_msg}"
+        );
+        assert!(take_spawned_pids().is_empty(), "no pipeline stage should spawn");
+        assert!(!marker.exists(), "stage0 must not have run");
+        assert_eq!(
+            std::fs::read(&stage0_err).unwrap(),
+            b"KEEP_STAGE0",
+            "stage0 output file must not be truncated"
+        );
+        assert_eq!(
+            std::fs::read(&stage1_out).unwrap(),
+            b"KEEP_STAGE1",
+            "stage1 output file must not be truncated"
+        );
+    }
+
+    #[test]
+    fn run_pipeline_three_stages_thread_failure_after_spawn_reaps_all_stages() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        // 5 post-spawn thread starts:
+        // 1: pipeline stdin writer
+        // 2: final stdout drain
+        // 3: stage[0] stderr drain
+        // 4: stage[1] stderr drain
+        // 5: stage[2] stderr drain
+        for fail_nth in 1..=5 {
+            let mut stage0 = indexmap::IndexMap::new();
+            stage0.insert("argv".into(), str_list(&["sleep", "10"]));
+            stage0.insert("stdin".into(), Value::String("payload".into()));
+
+            let started = Instant::now();
+            let _fail = FailProcessThreadGuard::fail_nth(fail_nth);
+            let result = builtin_run_pipeline(vec![Value::list(vec![
+                Value::map(stage0),
+                str_list(&["sleep", "10"]),
+                str_list(&["sleep", "10"]),
+            ])])
+            .expect("run_pipeline returns structured result value")
+            .expect("run_pipeline returns Some");
+            let elapsed = started.elapsed();
+
+            let Value::Map(map) = result else {
+                panic!("expected pipeline result map at fail_nth={fail_nth}");
+            };
+            assert_eq!(
+                map.get("ok"),
+                Some(&Value::Bool(false)),
+                "fail_nth={fail_nth}"
+            );
+            assert_eq!(
+                map.get("error_code"),
+                Some(&Value::String("PIPELINE_INTERNAL".into())),
+                "fail_nth={fail_nth}"
+            );
+            assert_eq!(
+                map.get("status"),
+                Some(&Value::String("setup_error".into())),
+                "fail_nth={fail_nth}"
+            );
+            let Some(Value::String(err_msg)) = map.get("error") else {
+                panic!("expected error message string at fail_nth={fail_nth}");
+            };
+            assert!(
+                err_msg.contains("run_pipeline"),
+                "error missing builtin at fail_nth={fail_nth}: {err_msg}"
+            );
+            assert!(
+                err_msg.contains(&expected_eagain_text()),
+                "error missing OS reason at fail_nth={fail_nth}: {err_msg}"
+            );
+            let Some(Value::List(stages)) = map.get("stages") else {
+                panic!("expected stages list at fail_nth={fail_nth}");
+            };
+            assert_eq!(
+                stages.len(),
+                3,
+                "all 3 started stages should be reported at fail_nth={fail_nth}"
+            );
+            let pids = take_spawned_pids();
+            assert_eq!(
+                pids.len(),
+                3,
+                "expected 3 spawned stage pids at fail_nth={fail_nth}"
+            );
+            for pid in pids {
+                assert_pid_gone_and_reaped(pid);
+            }
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "pipeline cleanup delayed at fail_nth={fail_nth}: {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_catches_thread_start_failure_and_recovers_with_normal_run_argv() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let eagain = expected_eagain_text();
+
+        // 1) Catch run_argv_must failure and follow with a normal run_argv call.
+        {
+            let _fail = FailProcessThreadGuard::fail_nth(1);
+            let script = format!(
+                "try\n\
+                   run_argv_must([\"sleep\", \"10\"])\n\
+                   print(\"unexpected-ok\")\n\
+                 catch $msg, $err\n\
+                   print($err.code)\n\
+                   print(contains($msg, \"run_argv_must\"))\n\
+                   print(contains($msg, {:?}))\n\
+                 end\n\
+                 $ok = run_argv([\"printf\", \"recovered\"])\n\
+                 print($ok.ok .. \":\" .. $ok.stdout)\n",
+                eagain
+            );
+            let out = eval_script(&script);
+            assert_eq!(out, "PROCESS_INTERNAL\ntrue\ntrue\ntrue:recovered\n");
+            let pids = take_spawned_pids();
+            assert_eq!(pids.len(), 2, "failed sleep + recovered printf");
+            for pid in pids {
+                assert_pid_gone_and_reaped(pid);
+            }
+        }
+
+        // 2) Catch run_pipeline_must failure after 3 stages start and recover.
+        {
+            let _fail = FailProcessThreadGuard::fail_nth(2);
+            let script = format!(
+                "try\n\
+                   run_pipeline_must([[\"sleep\", \"10\"], [\"sleep\", \"10\"], [\"sleep\", \"10\"]])\n\
+                   print(\"unexpected-ok\")\n\
+                 catch $msg, $err\n\
+                   print($err.code)\n\
+                   print(contains($msg, \"run_pipeline_must\"))\n\
+                   print(contains($msg, {:?}))\n\
+                 end\n\
+                 $ok = run_argv([\"printf\", \"pipe-recovered\"])\n\
+                 print($ok.ok .. \":\" .. $ok.stdout)\n",
+                eagain
+            );
+            let out = eval_script(&script);
+            assert_eq!(out, "PIPELINE_INTERNAL\ntrue\ntrue\ntrue:pipe-recovered\n");
+            let pids = take_spawned_pids();
+            assert_eq!(pids.len(), 4, "3 pipeline stages + recovered printf");
+            for pid in pids {
+                assert_pid_gone_and_reaped(pid);
+            }
+        }
     }
 }
