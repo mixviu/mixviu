@@ -400,10 +400,17 @@ impl Home {
         for row in rows {
             let (g, at) = match row {
                 ListWork::Removal(g, key) => {
-                    if self.park_lists(&n) {
-                        break;
+                    let local = self.local_node()?;
+                    if n != local {
+                        let rule = self.rule();
+                        if !rule.unreadable && !rule.neighbours.contains(&n) {
+                            continue;
+                        }
+                        if self.park_lists(&n) {
+                            break;
+                        }
                     }
-                    if !self.report_removal(&g, key)? {
+                    if !self.report_removal(&g, key, &local)? {
                         retry |= !self.park_lists(&n);
                         break;
                     }

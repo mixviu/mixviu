@@ -234,11 +234,7 @@ impl Session {
                 }
             }
             self.home.release_removed(&rule);
-            if previous
-                .neighbours
-                .iter()
-                .any(|n| !rule.neighbours.contains(n))
-            {
+            if previous.neighbours != rule.neighbours {
                 self.home.sync_work();
             }
             // A node that came back while the setting could not be read was

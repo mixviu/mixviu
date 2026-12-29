@@ -271,10 +271,9 @@ impl Home {
             })
             .collect()
     }
-    pub(super) fn report_removal(&self, g: &Group, k: String) -> Result<bool> {
-        let local = self.local_node()?;
+    pub(super) fn report_removal(&self, g: &Group, k: String, local: &str) -> Result<bool> {
         if local == g.node() {
-            self.remove_keys(g, &local, std::slice::from_ref(&k))?
+            self.remove_keys(g, local, std::slice::from_ref(&k))?
         } else {
             let at = Snapshot::read(&*self.conn()?, &g.id())?
                 .unwrap_or_default()
@@ -286,7 +285,7 @@ impl Home {
             install(
                 &mut *self.conn()?,
                 g,
-                &local,
+                local,
                 serde_json::from_value(v)?,
                 &at,
                 Some(&at),

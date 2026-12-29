@@ -51,6 +51,43 @@ async fn rule_11_removed_key_reported_again_after_home_restore() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn removal_report_waits_for_neighbour_to_be_added_back() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let key = who(&b, B);
+    b.neighbours(json!(["gamma"])).await?;
+    until(async || Ok(b.nodes().await?["node"] == "gamma")).await?;
+    b.db().execute_batch("PRAGMA foreign_keys=ON; DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email='b@beta.example.com'); DELETE FROM accounts WHERE email='b@beta.example.com'")?;
+    let pending = || -> Result<bool> {
+        Ok(b.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2)",
+            [id.as_str().unwrap(), key["key"].as_str().unwrap()],
+            |r| r.get(0),
+        )?)
+    };
+    until(async || pending()).await?;
+    sleep(Duration::from_millis(1200)).await;
+    assert!(pending()?);
+    let refused: i64 = b.db().query_row(
+        "SELECT count(*) FROM chat_peer_history WHERE node='alpha' AND action=?1 AND reason='removed'",
+        [LIST],
+        |r| r.get(0),
+    )?;
+    assert_eq!(refused, 0);
+    b.neighbours(json!(["alpha", "gamma"])).await?;
+    until(async || Ok(!pending()?)).await?;
+    assert!(
+        snapshot(&a, &id)["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["who"]["key"] == key["key"] && m["left"].is_number())
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn rule_02_step_past_and_rule_06_end_after_home_restore() -> Result<()> {
     let (mut a, b, c, _tmp) = trio().await?;
     let empty = backup(&mut a).await?;
