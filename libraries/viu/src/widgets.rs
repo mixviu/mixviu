@@ -348,13 +348,7 @@ impl Widget {
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                 return Ok(items
                     .iter()
-                    .map(|item| {
-                        if item["separator"] == true {
-                            9.0
-                        } else {
-                            command_width(ui, &chrome, item)
-                        }
-                    })
+                    .map(|item| command_width(ui, &chrome, item))
                     .sum::<f32>()
                     + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
             }
@@ -2869,11 +2863,13 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
     text
 }
 
-/// The width a gold command bar draws `item` at: an icon button, or a push
-/// button around its label.
+/// The width a gold command bar draws `item` at: a divider, an icon button, or
+/// a push button around its label.
 fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) -> f32 {
-    let icon = item["icon"].is_string() && item["primary"] != true;
-    if icon || item["separator"] == true {
+    if item["separator"] == true {
+        return chrome.style.divider_slot as f32;
+    }
+    if item["icon"].is_string() && item["primary"] != true {
         return chrome.style.icon_button as f32;
     }
     toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)

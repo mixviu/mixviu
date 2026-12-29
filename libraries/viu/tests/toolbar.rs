@@ -220,7 +220,8 @@ citizen: toolbar
 band:{widget:"band",children:["actions"],groups:{actions:{preferred:"content",minimum:"content.minimum",align:"right",shrink:1,order:0}}},
 actions:{widget:"control",on_intent:"probe.action",definition:{id:"actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
   {id:"previous",label:"Previous",enabled:true},
-  {id:"next",label:"Next",enabled:true},
+  {id:"next",label:"Next",enabled:true,icon:"search",primary:true},
+  {separator:true},
   {id:"fit",label:"Fit",enabled:true},
   {id:"actual",label:"1:1",enabled:true},
   {id:"zoom.in",label:"In",enabled:true},
