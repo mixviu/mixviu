@@ -344,19 +344,62 @@ fn targets_from_value(value: &PropValue) -> Result<Vec<String>> {
 /// Exact alias lookup only: catch-alls never grant a sender identity.
 async fn resolve_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec<String>>> {
     for addr in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
-        if let Some(targets) = lookup_targets(runtime, &addr).await? {
+        if let Some(targets) = lookup_targets(runtime.store().as_ref(), &addr).await? {
             return Ok(Some(targets));
         }
     }
     Ok(None)
 }
 
-async fn lookup_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec<String>>> {
+/// Chat addresses name one local person. Look up only the exact key.
+pub(crate) async fn chat_target(store: &dyn PropertyStore, addr: &str) -> Result<Option<String>> {
+    if !crate::smtp::envelope::valid_address(addr, false) {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    CHAT_TARGET_READS.with(|reads| reads.set(reads.get() + 1));
+    let Some(value) = enabled_alias(store, addr).await? else {
+        return Ok(None);
+    };
+    let Some(obj) = value.as_object() else {
+        return Ok(None);
+    };
+    let Some(PropValue::String(primary)) = obj.get("target") else {
+        return Ok(None);
+    };
+    if let Ok(targets) = targets_from_value(&value)
+        && let [target] = targets.as_slice()
+        && target == primary
+        && crate::smtp::envelope::valid_address(target, false)
+    {
+        return Ok(Some(canon(target)));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHAT_TARGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+async fn lookup_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<Vec<String>>> {
+    enabled_alias(store, addr)
+        .await?
+        .map(|value| {
+            Ok(targets_from_value(&value)?
+                .into_iter()
+                .map(|target| canon(&target))
+                .collect())
+        })
+        .transpose()
+}
+
+async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<PropValue>> {
     let key = RecordKey::collection(namespace_name(), canon(addr));
     // `store().get()` yields a snapshot whose `.value` is the `Record`;
     // the record's own `.value` is the `PropValue` body. NotFound is a
     // clean "not an alias"; any other error is transient.
-    let snap = match runtime.store().get(&key).await {
+    let snap = match store.get(&key).await {
         Ok(s) => s,
         Err(::props::store::StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("aliases store read failed: {e}")),
@@ -370,15 +413,7 @@ async fn lookup_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec
         None => true,
         _ => return Ok(None),
     };
-    if !enabled {
-        return Ok(None);
-    }
-    Ok(Some(
-        targets_from_value(&snap.value.value)?
-            .into_iter()
-            .map(|target| canon(&target))
-            .collect(),
-    ))
+    Ok(enabled.then_some(snap.value.value))
 }
 
 /// Every mailbox behind an alias is gone. Unlike a store error, this lasts.
@@ -799,6 +834,39 @@ mod tests {
             Some(&[("enabled", PropValue::Bool(true))]),
         );
         assert!(h.before_set(&c).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn alias_writer_rejects_a_single_target_list_without_target() {
+        let runtime = fixture().await;
+        let address = "list@example.com";
+        let key = RecordKey::collection(namespace_name(), address);
+        let value = PropValue::Object(BTreeMap::from([
+            ("address".into(), PropValue::String(address.into())),
+            (
+                "targets".into(),
+                PropValue::List(vec![PropValue::String("admin@example.com".into())]),
+            ),
+        ]));
+        let error = runtime
+            .set(
+                key.clone(),
+                value,
+                SetOpts {
+                    expected_version: Some(Version::zero()),
+                    merge: MergeMode::Replace,
+                    actor: Actor::service("test").unwrap(),
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("target"), "{error}");
+        assert!(matches!(
+            runtime.store().get(&key).await,
+            Err(StoreError::NotFound)
+        ));
     }
 
     // ── integration: registered namespace + stand-in accounts ──────────

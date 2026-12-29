@@ -40,7 +40,7 @@ pub(in crate::jmap::chat) async fn lookup(
     };
     tokio::task::spawn_blocking(move || match home.find_person(&sender, &address) {
         Ok(p) => {
-            Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key)?}))
+            Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key,&PairAddresses::default())?}))
         }
         Err(e) => match e.downcast_ref::<Refusal>() {
             Some(Refusal::Peer(code, node)) => {
@@ -659,13 +659,11 @@ impl Home {
             id: id.to_string(),
             topic: wire.topic,
             peer_key: wire.from.key.clone(),
+            addresses: Default::default(),
         };
         let line = wire.id.to_string();
         let filed = result("filed", "ok");
-        if self
-            .store
-            .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
-        {
+        if self.store.chat_receipt(target.account, &chat, &line)? {
             if !full {
                 let _people = self.people();
                 remember(&*self.conn()?, &wire.from)?;
@@ -688,10 +686,7 @@ impl Home {
         #[cfg(test)]
         hold_once("size");
         let _lane = self.store.groups.lane(target.account);
-        if self
-            .store
-            .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
-        {
+        if self.store.chat_receipt(target.account, &chat, &line)? {
             let _people = self.people();
             remember(&*self.conn()?, &wire.from)?;
             return Ok(filed);

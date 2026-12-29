@@ -151,6 +151,7 @@ impl Fixture {
             id: standing_id(&sender.key, &peer.key),
             peer_key: peer.key.clone(),
             topic: String::new(),
+            addresses: Default::default(),
         };
         let (line, message) = store_sender(
             &self.db.conn,
@@ -217,7 +218,9 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod aliases_cases;
 mod attached;
+mod people;
 mod small_groups;
 
 impl Fixture {
@@ -273,11 +276,11 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
             json!({"to":to,"topic":topic,"lineId":line_id}),
         )
     };
-    // The recovery form remains usable after the standard lookup limit.
+    // Leave room for Alice's three misses and later recovery hits.
     {
         let conn = f.db.conn.lock().unwrap();
         let now = datetime::Utc::now().timestamp_millis();
-        for _ in 0..30 {
+        for _ in 0..26 {
             conn.execute(
                 "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
                 params![f.alice, now],
@@ -354,7 +357,7 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
                 |r| r.get(0),
             )
             .unwrap();
-    assert_eq!(rate, 30);
+    assert_eq!(rate, 29);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -377,6 +380,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             id: Uuid::new_v4().to_string(),
             peer_key: peer.key.clone(),
             topic: "Lunch".into(),
+            addresses: Default::default(),
         };
         let (mut line, message) = store_sender(
             &sending.db.conn,
@@ -742,6 +746,7 @@ async fn mixed_page_while_chats_arrive(
         reader.store.mixed_page(
             reader.alice,
             crate::mailstore::chat::MixedQuery {
+                person: None,
                 inbox: None,
                 text: None,
                 sort: Default::default(),
