@@ -647,7 +647,7 @@ async fn fix_10_refuse_topic_before_install() -> Result<()> {
         s["topic"] = json!(topic);
         let v = json!({"v":1,"kind":"group","group":g,"mine":mine,"at":s["at"],"update":{"since":{"revision":0,"tag":""},"snapshot":s,"log":[]}});
         let err = peer.client().call(BETA, GROUP, v).await.unwrap_err();
-        assert_eq!(err.to_string(), "invalid");
+        assert_eq!(err.to_string(), "bounds");
         assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
     }
     Ok(())
