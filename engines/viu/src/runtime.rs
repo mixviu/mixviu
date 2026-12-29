@@ -703,7 +703,10 @@ impl State {
                 PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock
             ) && self.stored_mode(edge) != Some(after)
                 && !self.protected_mode(edge)
-                && self.mode_flight.is_none()))
+                && !self
+                    .mode_flight
+                    .as_ref()
+                    .is_some_and(|f| f.saves(edge, after))))
             && explicit
             && let Some(source) = source
             && (self.mode_owner(edge) != mode::Owner::Scenes || page.is_some())
