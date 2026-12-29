@@ -1,0 +1,291 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode wire_sessions wire_data ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
+-- lint: globals push wire_pending wire_list_targets wire_chat_counts gold_rows compact_date box rows revision mail_emails total
+-- lint: globals mail_selection mail_focus mail_everything mode surface_list_show selection_cancel
+$owned_chat=require("chat.mix")
+$owned_chat_scene=require("chat-scene.mix")
+$owned_chat_view=require("chat-view.mix")
+$owned_chat_live=require("chat-live.mix")
+$chat_state=$owned_chat.new()
+$wire_chat_owner=true
+$chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil,refresh:false}
+$chat_shown=false
+
+fn chat_owner_visible()
+  $slot=$chat_state.active ?? ""
+  $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
+  return $account!=nil and $account==$active and $mode=="mail" and $owned_chat_view.availability($wire_sessions[$active]).read
+end
+
+-- Called before each publish. A chat that comes back into view marks its lines
+-- read; one that is hidden asks for nothing.
+fn chat_owner_shown()
+  global $chat_shown
+  $now=chat_owner_visible() and $chat_state.form==nil
+  if $now!=$chat_shown then chat_owner_update({kind:"focus",focused:$now}) end
+  $chat_shown=$now
+end
+-- The session is new or was read again: say what it allows to the open chat.
+fn chat_owner_session($account)
+  $pane=$chat_state.panes[$chat_state.active ?? ""]
+  if $pane==nil or $pane.account!=$account then return end
+  $support=$owned_chat_view.availability($wire_sessions[$account])
+  chat_owner_update({kind:"capability",read:$support.read,send:$support.send})
+end
+
+fn chat_owner_update($event)
+  global $chat_state,$status,$wire_data
+  $was=$chat_state.active
+  $out=$owned_chat.update_pane($chat_state,$event,floor(time()*1000))
+  $chat_state=$out.state
+  -- Another chat came forward: it may have been told what the account allows long ago.
+  if $chat_state.active!=nil and $chat_state.active!=$was then
+    chat_owner_session($chat_state.panes[$chat_state.active].account)
+  end
+  if $event.kind=="answer" and $event.slot!=nil then
+    $slot=$chat_state.redirects[$event.slot] ?? $event.slot
+    $pane=$chat_state.panes[$slot]
+    if $pane!=nil and $wire_data[$pane.account]!=nil then
+      $ids=$wire_data[$pane.account].chat_ids ?? {}
+      for $line in $pane.lines
+        $ids[$line.id]=true
+      end
+      if ($pane.pending ?? {}).id!=nil then $ids[$pane.pending.id]=true end
+      $wire_data[$pane.account].chat_ids=$ids
+    end
+  end
+  for $effect in $out.effects
+    if $effect.kind=="timer" then
+      viu_timer("email-chat-"..$effect.slot,$effect.delay,merge($effect,{kind:"chat-wait"}))
+    elif $effect.kind=="request" then
+      $op=$effect.op
+      if $op=="refresh-list" then
+        if not $event.pane_only then wire_refresh_list($effect.account) end
+      elif $op=="refresh-counts" then
+        if not $event.pane_only then wire_refresh_boxes($effect.account) end
+      elif $op=="refresh-session" then wire_start("email.account.connect",{id:$effect.account},nil,"connect")
+      elif $op=="write-email" then
+        $compose=composer_open({account:$effect.account,to:[$effect.to],subject:$effect.topic,body:$effect.text})
+        if $compose.rc!=0 then $status=$compose.body.message end
+      else
+        $guard=if $effect.purpose=="read" then {comp:env("MIX_COMP_SERVICE","viud"),pid:$ctx.pid} else nil end
+        $result=wire_start("chat.pane",{account:$effect.account,request:$effect,focus_guard:$guard},nil,"chat-pane")
+        if $result.rc!=0 then chat_owner_answer($effect,$result) end
+      end
+    end
+  end
+end
+
+fn chat_live_scope($account,$epoch)
+  global $chat_live
+  if $chat_live.account!=$account or $chat_live.epoch!=$epoch then
+    $chat_live={account:$account,epoch:$epoch,queued:{},armed:false,running:nil,refresh:false}
+  end
+end
+fn push_chat_reconnected($account,$epoch)
+  chat_live_scope($account,$epoch)
+  if ($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account then
+    chat_owner_update({kind:"reconnect",account:$account,pane_only:true})
+  end
+end
+fn push_chat_event($account,$epoch,$event)
+  global $chat_live
+  if $account!=$active then return end
+  chat_live_scope($account,$epoch)
+  $pane=$chat_state.panes[$chat_state.active ?? ""] ?? {}
+  -- Also behind the Calendar or the New Chat form, or a line would be missing later.
+  if $pane.id==$event.chatId and $pane.account==$account then
+    chat_owner_update(merge($event,{kind:"event",account:$account}))
+  end
+  $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,$event)
+  chat_live_ready()
+end
+fn chat_live_ready()
+  global $chat_live
+  if ($chat_live.account!=$active or $chat_live.epoch!=$push.epoch or $chat_live.armed or $chat_live.running!=nil or
+      (len(keys($chat_live.queued))==0 and not $chat_live.refresh)) then return end
+  if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil then return end
+  $chat_live.armed=true
+  viu_timer("email-chat-events",if $chat_live.refresh then 1000 else 35 end,{kind:"chat-events",account:$active,epoch:$chat_live.epoch})
+end
+fn chat_live_timer($event)
+  global $chat_live
+  if $event.account!=$active or $event.epoch!=$push.epoch or $event.epoch!=$chat_live.epoch or not $chat_live.armed then return end
+  $chat_live.armed=false
+  if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil or $chat_live.running!=nil then return end
+  $session=$wire_sessions[$active]
+  if not $owned_chat_view.availability($session).read then return end
+  if $chat_live.refresh then
+    $chat_live.refresh=false
+    $chat_live.queued={}
+    wire_refresh_list($active)
+    wire_refresh_boxes($active)
+    return
+  end
+  $core=(($session.raw ?? {}).capabilities ?? {})["urn:ietf:params:jmap:core"] ?? {}
+  $limit=min(100,max(1,$core.maxObjectsInGet ?? 100))
+  $ids=slice(keys($chat_live.queued),0,$limit)
+  if len($ids)==0 then return end
+  $batch={}
+  for $id in $ids
+    $batch[$id]=$chat_live.queued[$id]
+    $chat_live.queued=delete($chat_live.queued,$id)
+  end
+  $args={ids:$ids,inbox:$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+  $request={account:$active,epoch:$chat_live.epoch,batch:$batch,list_ticket:$wire_list_targets[$active],args:$args}
+  $chat_live.running=$request
+  $r=wire_start("chat.live",$request,nil,"chat-live")
+  if $r.rc!=0 then chat_live_finished($request,nil,0) end
+end
+fn chat_live_finished($request,$answer,$sequence)
+  global $chat_live,$wire_data,$rows,$revision,$total
+  if not deep_eq($request,$chat_live.running) then return end
+  $chat_live.running=nil
+  if $request.account!=$active or $request.epoch!=$push.epoch then return end
+  if ($answer ?? {}).rc==0 then
+    if $answer.body.mailbox!=nil then wire_chat_counts($active,$answer.body.mailbox,$sequence) end
+    if $request.list_ticket!=$wire_list_targets[$active] or $wire_pending[$wire_list_targets[$active] ?? ""]!=nil then
+      for $id in keys($request.batch)
+        $newer=$chat_live.queued[$id] ?? {}
+        $chat_live.queued[$id]={line:$newer.line==true or $request.batch[$id].line}
+      end
+    else
+      $data=$wire_data[$active]
+      $next=$owned_chat_live.reconcile($data.mixed,$data.list_args ?? {},$mail_emails,$answer.body.meta.list,$request.batch)
+      if $next.changed then
+        $wire_data[$active].mixed=$next.page
+        -- Changed here, so the server knows this list under another state now.
+        $wire_data[$active].mixed.stale=true
+        $rows=$owned_chat_view.rows($active,$next.page,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
+        $total=$next.page.total
+        $wire_data[$active].total=$total
+        $revision=$revision+1
+      end
+      if $next.refresh then wire_refresh_list($active) end
+    end
+  elif ($answer ?? {}).body!=nil and $answer.body.error_code=="CAPABILITY_CHANGED" then
+    wire_start("email.account.connect",{id:$active},nil,"connect")
+  else
+    -- These rows are out of date now, and nothing would ask for them again.
+    $chat_live.refresh=true
+  end
+  chat_live_ready()
+end
+fn chat_owner_answer($request,$result)
+  chat_owner_update({kind:"answer",slot:$request.slot,ticket:$request.ticket,result:$result})
+end
+fn chat_owner_close()
+  if $chat_state.active!=nil or $chat_state.form!=nil then chat_owner_update({kind:"close"}) end
+end
+fn chat_owner_forget($account)
+  global $chat_state
+  if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account or ($chat_state.form ?? {}).account==$account) then
+    chat_owner_close()
+  end
+  for $slot in keys($chat_state.panes)
+    if $chat_state.panes[$slot].account==$account then $chat_state.panes=delete($chat_state.panes,$slot) end
+  end
+  for $key in keys($chat_state.routes)
+    if $chat_state.panes[$chat_state.routes[$key]]==nil then $chat_state.routes=delete($chat_state.routes,$key) end
+  end
+end
+fn chat_owner_open($id,$match=nil)
+  global $wire_open_targets,$wire_data,$mail_everything
+  if not $owned_chat_view.availability($wire_sessions[$active]).read then return wire_refuse("DISABLED","Chat is unavailable.") end
+  $wire_open_targets=delete($wire_open_targets,$active)
+  $mail_everything=false
+  selection_cancel($active)
+  $known=($wire_data[$active] ?? {}).chat_ids ?? {}
+  $known[$owned_chat.key($active,$id)]=true
+  $wire_data[$active]=merge($wire_data[$active] ?? {},{chat_ids:$known})
+  chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match})
+  chat_owner_session($active)
+  chat_owner_update({kind:"focus",focused:true})
+  return {rc:0,body:{chatId:$id}}
+end
+fn chat_owner_intent($input)
+  if not chat_owner_visible() then return wire_refuse("DISABLED","Chat is unavailable.") end
+  -- $event belongs to the host inside a handler, and is read-only there.
+  $act=$owned_chat_scene.intent($chat_state,$input)
+  if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  if $act.kind=="submit" then $act.lineId=uuid() end
+  chat_owner_update($act)
+  return {rc:0,body:{}}
+end
+fn chat_owner_pane()
+  if not chat_owner_visible() or $chat_state.form!=nil then return nil end
+  return $chat_state.panes[$chat_state.active ?? ""]
+end
+fn chat_owner_read_current($request)
+  $p=chat_owner_pane()
+  $slot=$chat_state.redirects[$request.slot] ?? $request.slot
+  return $p!=nil and $chat_state.active==$slot and $p.bottom and not $p.detached
+end
+fn chat_owner_info()
+  $pane=chat_owner_pane()
+  if $pane==nil then return nil end
+  return {id:$pane.id,state:if not $pane.loaded then "loading" elif not $pane.available or not $pane.capable then "unavailable" else "open" end,
+    lines:len($pane.lines),at_end:$pane.bottom and not $pane.detached,new_lines:len(keys($pane.arrivals)),
+    unsent:($pane.pending ?? {}).state}
+end
+fn chat_owner_actions()
+  $support=$owned_chat_view.availability($wire_sessions[$active])
+  $p=chat_owner_pane()
+  $ready=$p!=nil and $p.mutation==nil and $owned_chat.ready($p.pending)
+  -- With a chat account the menus keep one layout, whichever account is selected.
+  $offered=any(values($wire_sessions),fn($session)=$owned_chat_view.availability($session).read)
+  return {offered:$offered,read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
+    retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
+end
+fn chat_owner_new($args)
+  global $mode,$mail_selection,$mail_focus,$mail_everything
+  if not $owned_chat_view.availability($wire_sessions[$active]).send then
+    return wire_refuse("DISABLED","The selected account can’t send chats.")
+  end
+  $to=$args.to ?? ""
+  $topic=$args.topic ?? ""
+  if type($to)!="string" or byte_length($to)>4096 then return wire_refuse("INVALID_ARGUMENT","Supply a chat address.") end
+  if type($topic)!="string" or len($topic)>200 then return wire_refuse("INVALID_ARGUMENT","The topic is too long. Use up to 200 characters.") end
+  $mode="mail"
+  $mail_selection=[];$mail_focus=nil;$mail_everything=false
+  selection_cancel($active)
+  chat_owner_update({kind:"new",account:$active})
+  if $to!="" or $topic!="" then chat_owner_update({kind:"new_input",to:$to,topic:$topic}) end
+  if trim($to)!="" then chat_owner_update({kind:"new_submit"}) end
+  return {rc:0,body:{accepted:true}}
+end
+fn chat_owner_command($command,$args)
+  global $mail_selection,$mail_focus,$mode
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
+  if $args.account!=nil and $args.account!=$active then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
+  if $command=="email.list.show" then return surface_list_show($args.show) end
+  if $command=="email.chat.new" then return chat_owner_new($args) end
+  if $command=="email.chat.open" then
+    if type($args.id)!="string" or $args.id=="" or byte_length($args.id)>255 then return wire_refuse("INVALID_ARGUMENT","Supply a chat ID.") end
+    if $args.matchSeq!=nil and (type($args.matchSeq)!="number" or $args.matchSeq<1 or floor($args.matchSeq)!=$args.matchSeq) then
+      return wire_refuse("INVALID_ARGUMENT","The match sequence must be a positive integer.")
+    end
+    $answer=chat_owner_open($args.id,$args.matchSeq)
+    if $answer.rc==0 then
+      $mode="mail"
+      $mail_focus=$owned_chat.key($active,$args.id)
+      $mail_selection=[$mail_focus]
+    end
+    return $answer
+  end
+  $pane=chat_owner_pane()
+  if $pane==nil then return wire_refuse("DISABLED","Open a chat first.") end
+  if $command=="email.chat.send" then
+    $text=$args.text
+    if type($text)!="string" or trim($text)=="" then return wire_refuse("INVALID_ARGUMENT","Write a line to send.") end
+    $why=$owned_chat.blocked($pane,false,$text)
+    if $why!="" then return wire_refuse("DISABLED",$why) end
+    chat_owner_update({kind:"submit",text:$text,lineId:uuid()})
+  elif contains(["email.chat.retry","email.chat.discard"],$command) then
+    if not $owned_chat.ready($pane.pending) or $pane.mutation!=nil then return wire_refuse("DISABLED","There’s no line ready for this action.") end
+    if $command=="email.chat.retry" and not $pane.available then return wire_refuse("DISABLED","You can’t reach this person by chat.") end
+    chat_owner_update({kind:if $command=="email.chat.retry" then "retry" else "discard" end})
+  else return wire_refuse("INVALID_ARGUMENT","Unknown chat command.") end
+  return {rc:0,body:{accepted:true}}
+end

@@ -1,0 +1,268 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "surface.mix"
+include "selection.mix"
+include "navigation.mix"
+include "reader-files.mix"
+include "previews.mix"
+include "composer.mix"
+include "forms.mix"
+include "chat-owner.mix"
+$c=require("core.mix")
+$frame=require("frame.mix")
+$actions=require("actions.mix")
+$chat=require("chat.mix")
+$chat_scene=require("chat-scene.mix")
+$dir=dirname(script_path())
+$source=read_file($dir.."/scene.mix")
+$nodes=data_parse(before(after($source,"```mix\n"),"\n```"))
+$widgets=read_file($dir.."/../../libraries/viu/src/widgets.rs")
+$kinds=map(re_find(before(after($widgets,"pub const KINDS: &[&str] = &["),"];"),'"([^"]+)"'),fn($m)=$m.groups[0])
+$native=false
+try
+  $native=viu_context().host=="viu-local"
+catch $standalone
+  -- Plain mix checks the model directly. A headless host also validates the scene.
+end
+
+$active="";$entries=[];$boxes=[];$box="";$rows=[];$revision=0;$offset=0;$total=0;$message=nil;$connected=false
+$fixture=false;$view="Mail";$status="";$account="No account connected";$mailbox="No mailbox";$reader="No message open"
+$draft={to:"",subject:"",text:""};$push={}
+$chrome={bindings:{},theme_choice:{scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil},
+  theme_effective:{scheme:"mono",mode:"dark"},dialog:nil,macros_open:false,window_close:false}
+fn reader_shown($text)
+  return $text
+end
+fn check($condition,$message)
+  if not $condition then raise("TEST",$message) end
+end
+fn resolve_definition($value,$model)
+  if type($value)=="map" then return $value end
+  $parts=split($value," ?? ")
+  check(starts_with($parts[0],'= $model.'),"unexpected definition expression "..$value)
+  $current=$model
+  for $part in split(substr($parts[0],9),".")
+    $current=($current ?? {})[$part]
+  end
+  if $current==nil and len($parts)==2 then return data_parse($parts[1]) end
+  return $current
+end
+fn bounded_text($value,$limit)
+  return type($value)=="string" and byte_length($value)<=$limit
+end
+fn whole_number($n)
+  return type($n)=="number" and $n>=0 and floor($n)==$n
+end
+fn verify_value($control,$value,$where)
+  $p=$control.properties ?? {}
+  $kind=$control.kind
+  if contains(["tabs","combo"],$kind) then
+    check(type($value)=="string" and type($p.choices)=="list" and contains($p.choices,$value),$where.." needs a valid choice")
+  elif $kind=="block-list" then
+    check(type($value)=="list" and all($value,fn($r)=type($r.id)=="string" and type($r.kind)=="string"),$where.." needs block ids and kinds")
+    for $key in ["report_scroll","anchor"]
+      if has_key($p,$key) then check(type($p[$key])=="bool",$where.." needs a boolean "..$key) end
+    end
+    if $p.anchor then check(len(unique(map($value,fn($r)=$r.id)))==len($value),$where.." needs unique block ids") end
+    if has_key($p,"jump_bottom") then check(whole_number($p.jump_bottom),$where.." needs a whole jump_bottom") end
+  elif $kind=="tree-table" then
+    check(bounded_text($value.key,4096) and $value.key!="" and type($value.rows)=="list",$where.." needs a key and rows")
+    $columns=$value.columns
+    check(type($columns)=="list" and len($columns)>=1 and len($columns)<=16,$where.." needs 1–16 columns")
+    $ids=[]
+    for $column in $columns
+      check(type($column.id)=="string" and $column.id!="" and type($column.label)=="string",$where.." needs named columns")
+      push($ids,$column.id)
+    end
+    check(len(unique($ids))==len($ids),$where.." column ids must be unique")
+    $keys=[]
+    for $row in $value.rows
+      check(type($row.key)=="string" and $row.key!="" and whole_number($row.depth) and $row.depth<=256,$where.." has an invalid row key or depth")
+      for $flag in ["branch","expanded","selected","focused"]
+        check(type($row[$flag])=="bool",$where.." has an invalid row flag "..$flag)
+      end
+      check(type($row.cells)=="list" and len($row.cells)==len($columns) and all($row.cells,fn($cell)=bounded_text($cell,4096)),$where.." row must match columns")
+      push($keys,$row.key)
+    end
+    check(len(unique($keys))==len($keys),$where.." row keys must be unique")
+    $selection=$value.selected_keys ?? []
+    check(type($selection)=="list" and len(unique($selection))==len($selection) and all($selection,fn($key)=contains($keys,$key)),$where.." selection must be on this page")
+    check($value.focused_key==nil or contains($keys,$value.focused_key),$where.." focus must be on this page")
+  elif contains(["file-tiles","file-previews"],$kind) then
+    check(type($value.expanded)=="bool" and type($value.items)=="list" and len($value.items)<=1024,$where.." needs bounded file items")
+    for $key in ["title","count","size","actions","save_all","open_all","save","open","save_only","undecodable"]
+      check(bounded_text($value[$key],4096),$where.." needs a valid "..$key.." label")
+    end
+    for $item in $value.items
+      for $key in ["key","name","size","label","icon"]
+        check(bounded_text($item[$key],4096),$where.." needs a valid item "..$key)
+      end
+      check(type($item.enabled)=="bool" and type($item.save_only)=="bool",$where.." needs file eligibility")
+      if $kind=="file-previews" then
+        check(type($item.preview)=="map" and bounded_text($item.alt,4096) and bounded_text($item.status,8192),$where.." needs a bounded preview")
+      end
+    end
+  elif contains(["editor","markdown"],$kind) then
+    $budget=if $p.read_only then $p.max_bytes ?? 65536 else 65536 end
+    check(bounded_text($value,$budget),$where.." text exceeds the editor budget")
+    if $p.rows!=nil then check(whole_number($p.rows) and $p.rows>=1 and $p.rows<=100,$where.." has invalid rows") end
+    if has_key($p,"submit_chord") then
+      check(contains(["Shift+Enter","Ctrl+Enter"],$p.submit_chord),$where.." has an invalid submit chord")
+    end
+    if has_key($p,"max_rows") then
+      check(whole_number($p.max_rows) and $p.max_rows>=($p.rows ?? 24) and $p.max_rows<=100,$where.." has invalid max_rows")
+    end
+    if has_key($p,"max_rows") or $p.submit_chord=="Shift+Enter" then
+      check($p.read_only!=true and $p.native_document!=true,$where.." needs an editable text buffer")
+    end
+  else
+    check(contains(["label","field","button","separator"],$kind),$where.." needs validation for its kind")
+    check(bounded_text($value,$p.max_bytes ?? 4096),$where.." needs bounded text")
+  end
+end
+fn verify_scene($case)
+  $model=email_scene_model()
+  if $native then
+    send "viu-local" "scene.validate" body={source:$source,model:$model}
+    check($rc==0 and ($reply ?? {}).valid==true,$case..": viu rejected the scene: "..to_string($result))
+  end
+  $count=0
+  for $id in sort(keys($nodes))
+    $node=$nodes[$id]
+    if $node.widget!="control" then continue end
+    $control=resolve_definition($node.definition,$model)
+    check(type($control)=="map",$case..": "..$id.." needs a control definition")
+    check($control.id==$id,$case..": control ID "..to_string($control.id).." differs from node "..$id)
+    check(contains($kinds,$control.kind),$case..": unsupported kind "..$control.kind)
+    check(type($control.label)=="string" and type($control.properties ?? {})=="map",$case..": invalid control "..$id)
+    $props=$control.properties ?? {}
+    if $node.on_intent=="chat.intent" or has_key($props,"context") then
+      check(bounded_text($props.context,128) and $props.context!="",$case..": invalid context on "..$id)
+    end
+    if has_key($props,"enabled") then
+      check(type($props.enabled)=="bool",$case..": invalid enabled on "..$id)
+    end
+    verify_value($control,$control.initial,$case..": "..$id)
+    if has_key($model.values,$id) then verify_value($control,$model.values[$id],$case..": model value for "..$id) end
+    $count=$count+1
+  end
+  check($count>=40,"the scene test must cover hidden controls")
+end
+
+verify_scene("no account")
+$entries=[{id:"a",name:"Example",enabled:true}]
+$active="a";$wire_views.a={state:"ready"};$connected=true
+$boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
+$wire_data.a={box:$box,boxes:$boxes}
+$wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
+$message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
+  attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
+$rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
+verify_scene("ordinary mail")
+
+$cap="https://mixviu.ai/jmap/chat"
+$wire_sessions.a.raw.capabilities[$cap]={version:1}
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+$slot=$chat.key("a","chat-a")
+$chat_state.active=$slot
+$chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
+$line={id:"email-line",lineId:"line",seq:1,text:"A chat line",mine:true,state:"delivered",
+  files:[{blob:"b3:"..repeat("a",64),name:"note.txt",type:"text/plain",size:7}]}
+$chat_state.panes[$slot].lines=[$line]
+$mail_selection=[$slot]
+$mail_focus=$slot
+verify_scene("open chat, files off")
+$chat_state.panes[$slot].draft=repeat("雪",21846)
+verify_scene("chat draft exceeds the send budget")
+check(byte_length($chat_state.panes[$slot].draft)>65536,"display bounds must preserve the draft")
+$clipped=$chat_scene.model($chat_state).editor
+check($chat_scene.intent($chat_state,{id:$clipped.id,context:$clipped.properties.context,action:"submit",value:$clipped.initial})==nil,
+  "the clipped display must never be submitted")
+$chat_state.panes[$slot].draft="A draft"
+$chat_state.panes[$slot].pending=merge($line,{state:"failed"})
+verify_scene("chat in trouble")
+$chat_state.files_enabled=true
+$chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
+verify_scene("open chat, files on")
+for $n in [1,3,4,10]
+  $many=$chat_state
+  $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})
+  $props=$chat_scene.model($many).draft_files.properties
+  check(if $n<=3 then $props.scroll==false else $props.max_height==200 end,to_string($n).." draft files: "..json_encode($props))
+end
+$pane_a=$chat_state
+$view_a=$chat_scene.model($pane_a)
+$context_a=$view_a.editor.properties.context
+$pane_b=$pane_a
+$pane_b.active=$chat.key("a","chat-b")
+$pane_b.panes[$pane_b.active]=merge($chat.pane("a","chat-b","other@example.com"),{available:true,loaded:true,draft:"Chat B draft"})
+$context_b=$chat_scene.model($pane_b).editor.properties.context
+check($context_a!=$context_b,"different chats must carry different contexts")
+$intents=[
+  {id:"chat-editor",action:"set",value:"Late draft"},
+  {id:"chat-editor",action:"submit",value:"Late message"},
+  {id:"chat-send",action:"activate"},
+  {id:"chat-retry",action:"activate"},
+  {id:"chat-discard",action:"activate"},
+  {id:"chat-newer",action:"activate"},
+  {id:"chat-add",action:"activate"},
+  {id:"chat-lines",action:"scroll",value:{at_bottom:true,at_top:false}},
+  {id:"chat-draft-files",action:"choose",value:{choice:"remove_file",value:{id:1}}}
+]
+for $input in $intents
+  check($chat_scene.intent($pane_a,merge($input,{context:$context_a}))!=nil,"current intent should resolve: "..$input.id)
+  check($chat_scene.intent($pane_b,merge($input,{context:$context_a}))==nil,"previous chat intent reached the next chat: "..$input.id)
+  check($chat_scene.intent($pane_b,$input)==nil,"intent without context was accepted: "..$input.id)
+end
+
+$again=$chat.update_pane($chat.update_pane($pane_a,{kind:"close"},0).state,{kind:"open",account:"a",chatId:"chat-a"},0).state
+check($again.active==$pane_a.active,"the same chat should be open again")
+for $input in $intents
+  check($chat_scene.intent($again,merge($input,{context:$context_a}))==nil,"an intent from an earlier visit was accepted: "..$input.id)
+end
+
+$chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
+verify_scene("New Chat form")
+$form_context=$chat_scene.model($chat_state).address.properties.context
+$forms=[
+  {id:"chat-address",action:"set",value:"person@example.com"},
+  {id:"chat-new-topic",action:"set",value:"Lunch"},
+  {id:"chat-start",action:"activate"},
+  {id:"chat-new-email",action:"activate"}
+]
+$closed=$chat.update_pane($chat_state,{kind:"close"},0).state
+$reopened=$chat.update_pane($closed,{kind:"new",account:"a"},0).state
+$reopened_context=$chat_scene.model($reopened).address.properties.context
+check($form_context!=$reopened_context,"reopening must give the form a fresh context")
+for $input in $forms
+  $bound=merge($input,{context:$form_context})
+  check($chat_scene.intent($chat_state,$bound)!=nil,"current form intent should resolve: "..$input.id)
+  check($chat_scene.intent($chat_state,$input)==nil,"form accepted missing context: "..$input.id)
+  check($chat_scene.intent($closed,$bound)==nil,"closed form accepted a late intent: "..$input.id)
+  check($chat_scene.intent($reopened,$bound)==nil,"new form accepted a late intent: "..$input.id)
+end
+for $input in $intents
+  check($chat_scene.intent($chat_state,merge($input,{context:$context_a}))==nil,"hidden pane accepted a late intent")
+  check($chat_scene.intent($pane_b,merge($input,{context:$form_context}))==nil,"pane accepted the closed form's context")
+end
+print("email scene: every control resolves in each chat and mail state")
+print("email scene: chat and form intents require the current context")
+
+-- Times and days follow this desk’s clock, whatever zone the server writes.
+$noon=date_parse(date_format(time(),"%Y-%m-%dT12:00:00%:z"))
+$old=date_parse("2024-03-05T12:05:00Z")
+fn stamped($id,$at,$mine=false)
+  return {seq:1,id:"e",lineId:$id,mine:$mine,state:"delivered",text:$id,at:date_format($at,"%Y-%m-%dT%H:%M:%SZ",{utc:true})}
+end
+$rows=$chat_scene.line_rows([stamped("old",$old),stamped("eve",$noon-86400),stamped("early",$noon-86340),
+  stamped("now",$noon),{lineId:"mine",mine:true,state:"waiting",text:"Hi",at_ms:($noon+60)*1000},{lineId:"odd",mine:false,state:"delivered",text:"?",at:"soon"}],
+  "Sam",false,nil,$noon)
+$days=filter($rows,fn($row)=starts_with($row.id,"day:"))
+check(deep_eq(map($days,fn($row)=$row.text),[date_format($old,"%A %-d %B 2024"),"Yesterday","Today"]),"each day is named once: "..json_encode($days))
+$times=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside)
+check(deep_eq($times,[date_format($old,"%H:%M"),"12:00","12:01","12:00","12:01",""]),"each line has its time: "..json_encode($times))
+$ids=map($rows,fn($row)=$row.id)
+check(len(unique($ids))==len($ids),"row IDs are unique")
+print("chat scene: times and days pass")

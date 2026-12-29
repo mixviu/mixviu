@@ -1,0 +1,793 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$shape=require("chat-shape.mix")
+
+fn new($files_enabled=false)
+  return {active:nil,focused:false,files_enabled:$files_enabled,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
+end
+fn key($account,$id)
+  return json_encode([$account,$id])
+end
+fn pane($account,$id,$to="",$topic="")
+  return {account:$account,id:$id,to:$to,topic:$topic,available:$id==nil,capable:true,
+    lines:[],draft:"",files:[],pending:nil,mutation:nil,running:nil,events:{},meta_due:$id!=nil,
+    loaded:$id==nil,bottom:false,at_top:false,more:false,arrivals:{},detached:false,match:nil,document:0,jump:0,
+    last_read:0,read_tried:0,meta:nil,window:nil,reload:false,scan:nil,note:"",hold_history:false,lower:0,
+    upper:nil,new_edge:0}
+end
+fn window($id,$mode,$seq=nil,$limit=100)
+  $args={chatId:$id,limit:$limit}
+  if $seq!=nil then $args[$mode]=$seq end
+  return {op:"lines",purpose:$mode,args:$args}
+end
+fn open_pane($s,$e)
+  $address=key($e.account,$e.chatId)
+  $slot=$s.routes[$address] ?? $address
+  $p=$s.panes[$slot] ?? pane($e.account,$e.chatId)
+  $again=$s.active!=$slot or not $p.capable
+  if $again then
+    $p.capable=true
+    $p.refusals=0
+  end
+  if $e.matchSeq!=nil then
+    $p.match=$e.matchSeq
+    $p.detached=true
+    $p.bottom=false
+    $p.arrivals={}
+    $p.window=window($p.id,"around",$p.match)
+    $p.loaded=false
+    $p.scan=nil
+    $p.document=$p.document+1
+  elif $s.panes[$slot]==nil then
+    $p.window=window($p.id,"tail")
+  elif not $p.loaded then
+    -- It failed to load before: opening it again is asking again.
+    if $p.running==nil then
+      $p.note=""
+      $p.meta_due=true
+      if $p.window==nil then
+        $p.window=if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
+      end
+    end
+  elif $again then
+    $p.reload=true
+    $p.meta_due=true
+  end
+  $s.panes[$slot]=$p
+  $s.active=$slot
+  $s.form=nil
+  return $s
+end
+fn line_key($line)
+  return $shape.line_key($line)
+end
+fn first($p)
+  return (($p.lines ?? [])[0] ?? {}).seq ?? 0
+end
+fn last($p)
+  return if len($p.lines)==0 then 0 else $p.lines[len($p.lines)-1].seq end
+end
+fn trim_tail($p)
+  if $p.bottom and not $p.detached then
+    $p.arrivals={}
+    $p.new_edge=last($p)
+    if len($p.lines)>100 and not $p.hold_history then
+      $p.lines=slice($p.lines,-100)
+      $p.more=true
+      $p.lower=first($p)-1
+    end
+  end
+  return $p
+end
+fn merge_lines($old,$fresh)
+  $rows={}
+  $ids={}
+  for $line in concat($old,$fresh)
+    $key=to_string($line.seq)
+    $id=$shape.line_key($line)
+    $shape.need(($ids[$id]==nil or $ids[$id]==$key) and ($rows[$key]==nil or $shape.line_key($rows[$key])==$id))
+    $ids[$id]=$key
+    $rows[$key]=$line
+  end
+  return sort_by(values($rows),fn($line)=$line.seq)
+end
+fn meta($p,$row)
+  if $row==nil then
+    $p.available=false
+    $p.note="This chat is no longer available."
+    return $p
+  end
+  $p.meta=$row
+  $p.available=$row.peer.available
+  $p.to=$row.peer.email ?? $p.to
+  $p.topic=$row.topic
+  return $p
+end
+fn ready($pending)
+  return $pending!=nil and ($pending.state=="failed" or $pending.state=="unknown" or $pending.expired==true)
+end
+fn same_message($left,$right)
+  return ($left.text==$right.text and
+    deep_eq(map($left.files ?? [],fn($f)=$shape.file_fields($f)),map($right.files ?? [],fn($f)=$shape.file_fields($f))))
+end
+fn observe($p,$line)
+  if not $line.mine then return $p end
+  if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
+  if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
+  if $line.state=="delivered" then
+    $p.pending=nil
+    $p.mutation=nil
+  else
+    $prior=$p.pending ?? {}
+    $p.pending=merge($prior,merge($line,{files:$line.files ?? [],expired:$prior.expired ?? false}))
+    if $prior.state=="unknown" and $line.state=="waiting" then $p.pending.state="unknown" end
+  end
+  return $p
+end
+fn replace_pending($p,$seq)
+  if $p.pending!=nil and $p.pending.seq==$seq then
+    $p.pending=nil
+    $p.mutation=nil
+  end
+  return $p
+end
+fn exact($p,$seq,$line)
+  if $line!=nil then
+    $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $shape.line_key($old)!=$shape.line_key($line)))
+  end
+  $p.lines=filter($p.lines,fn($old)=$old.seq!=$seq)
+  if $line==nil then
+    $p.arrivals=delete($p.arrivals,to_string($seq))
+    return replace_pending($p,$seq)
+  end
+  $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
+  $p=observe($p,$line)
+  -- My line has arrived past the end of an old place: go to it, or it seems lost.
+  if $sending and $p.pending==nil and $p.detached and $seq>($p.upper ?? 0) then return newest($p) end
+  if $seq>$p.lower and (not $p.detached or $seq<=($p.upper ?? 0)) then
+    $p.lines=merge_lines($p.lines,[$line])
+  end
+  if $seq>$p.new_edge and (not $p.bottom or $p.detached) then
+    $p.arrivals[to_string($seq)]=true
+  end
+  return $p
+end
+fn send_args($p)
+  $line=$p.pending
+  $args={lineId:$line.lineId,text:$line.text}
+  if len($line.files)>0 then $args.files=map($line.files,fn($f)=$shape.file_fields($f)) end
+  return merge($args,$line.target ?? {id:$p.id})
+end
+fn drop_arrivals($p,$to)
+  for $seq in keys($p.arrivals)
+    if to_number($seq)<=$to then $p.arrivals=delete($p.arrivals,$seq) end
+  end
+  return $p
+end
+fn newest($p)
+  $p.hold_history=false
+  if $p.detached then
+    -- Lines still on their way are for the place we leave.
+    if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
+    $p.detached=false
+    $p.upper=nil
+    $p.loaded=false
+    $p.scan=nil
+    $p.match=nil
+    $p.window=window($p.id,"tail")
+  else
+    if not $p.loaded and ($p.running ?? {}).op!="lines" then $p.reload=true end
+    $p.jump=$p.jump+1
+    $p.arrivals={}
+  end
+  return $p
+end
+fn blocked($p,$enabled,$text)
+  if byte_length($text)>65536 then return "This line is too long for chat." end
+  if not $p.capable then return "Chat is unavailable." end
+  if $p.sendable==false then return "This account can’t send chats." end
+  if not $p.available then return "You can’t reach this person by chat." end
+  if $p.pending!=nil then return "Wait for the previous line." end
+  if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
+  if $enabled and any($p.files,fn($f)=$f.state=="failed") then return "Retry or remove the file." end
+  if $enabled and any($p.files,fn($f)=$f.state=="adding") then return "Wait for the files to finish adding." end
+  return ""
+end
+fn submit($p,$enabled,$e,$now)
+  $text=$e.text ?? $p.draft
+  if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) then return $p end
+  $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
+  if trim($text)=="" and len($files)==0 then return $p end
+  $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
+  $p.pending={lineId:$e.lineId,mine:true,text:$text,files:$files,state:"waiting",target:$target,at_ms:$now}
+  if $text==$p.draft then $p.draft="" end
+  if $enabled then $p.files=[] end
+  $p.mutation="send"
+  $p.note=""
+  -- Sending goes to the end of the chat, where the line lands. From an old
+  -- place that waits for the receipt, so the pane is not emptied meanwhile.
+  if $p.id!=nil and not $p.detached and not $p.bottom then $p=newest($p) end
+  return $p
+end
+fn plan($p,$active,$focused)
+  if $p.running!=nil or not $p.capable then return nil end
+  if $p.mutation=="send" then return {op:"send",purpose:"send",args:send_args($p)} end
+  if contains(["discard","discard-found"],$p.mutation) then
+    if $p.mutation=="discard" and ($p.id==nil or ($p.pending.state=="unknown" and $p.pending.seq==nil and $p.to!="")) then
+      return {op:"lookup",purpose:"find-discard",args:{to:$p.to,topic:$p.topic,lineId:$p.pending.lineId}}
+    end
+    return {op:"set",purpose:"discard",args:{chatId:$p.id,patch:{discard:$p.pending.lineId}}}
+  end
+  if $p.id==nil then return nil end
+  if $p.meta_due then return {op:"get",purpose:"meta",args:{ids:[$p.id]}} end
+  if $p.window!=nil then return $p.window end
+  -- Without a first page there is nothing to refresh: ask for that page again.
+  if $p.reload and not $p.loaded then
+    return if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
+  end
+  if $p.reload or $p.scan!=nil then
+    $from=($p.scan ?? {}).after ?? $p.lower
+    return merge(window($p.id,"after",$from),{purpose:"sync"})
+  end
+  if len(keys($p.events))>0 then
+    return {op:"events",purpose:"events",args:{chatId:$p.id,metadata:$p.events.meta==true,
+      seqs:sort(map(filter(keys($p.events),fn($k)=$k!="meta"),fn($k)=to_number($k)))}}
+  end
+  $tail=last($p)
+  if $active and $focused and $p.loaded and $p.bottom and not $p.detached and $tail>max($p.last_read,$p.read_tried) then
+    return {op:"set",purpose:"read",args:{chatId:$p.id,patch:{readTo:$tail}}}
+  end
+  return nil
+end
+fn schedule($s,$slot,$effects,$now)
+  $p=$s.panes[$slot]
+  $request=plan($p,$slot==$s.active and $s.form==nil,$s.focused)
+  if $request!=nil then
+    $s.serial=$s.serial+1
+    $request=merge($request,{kind:"request",slot:$slot,ticket:$s.serial,account:$p.account,document:$p.document})
+    $p.running=$request
+    if $request.purpose=="meta" then $p.meta_due=false end
+    if $request.purpose=="events" then $p.events={} end
+    if $request.purpose=="read" then $p.read_tried=$request.args.patch.readTo end
+    if $request.purpose=="sync" and $p.scan==nil then
+      $p.scan={lower:$request.args.after,after:$request.args.after,upper:$p.upper,lines:[]}
+      $p.reload=false
+    end
+    if contains(["tail","before","around","fill"],$request.purpose) then $p.window=nil end
+    if contains(["tail","around"],$request.purpose) then $p.reload=false end
+    push($effects,$request)
+  end
+  if $p.pending!=nil and $p.pending.state=="waiting" and $p.mutation==nil and not $p.pending.expired and $p.pending.deadline==nil then
+    $at=$p.pending.at_ms
+    if $at==nil then
+      try
+        $stamp=$p.pending.at
+        $fraction=(re_find($stamp,"\\.[0-9]{1,9}")[0] ?? {}).match ?? ""
+        $at=date_parse($stamp)*1000+ceil(to_number("0"..$fraction)*1000)
+      catch $invalid
+        $at=$now
+      end
+    end
+    $deadline=$at+10000
+    $p.pending.deadline=$deadline
+    if $deadline<=$now then
+      $p.pending.expired=true
+    else
+      push($effects,{kind:"timer",slot:$slot,lineId:$p.pending.lineId,deadline:$deadline,delay:$deadline-$now})
+    end
+  end
+  $s.panes[$slot]=$p
+  return {state:$s,effects:$effects}
+end
+
+fn apply_page($p,$r,$q)
+  $shape.page($r,$q.args)
+  if $q.purpose=="sync" then
+    $scan=$p.scan
+    $upper=$scan.upper
+    $rows=if $upper==nil then $r.lines else filter($r.lines,fn($line)=$line.seq<=$upper) end
+    $scan.lines=concat($scan.lines,$rows)
+    if len($r.lines)>0 then $scan.after=$r.lines[len($r.lines)-1].seq end
+    if $r.more and ($upper==nil or $scan.after<$upper) then
+      $p.scan=$scan
+      return $p
+    end
+    $p.lines=filter($p.lines,fn($line)=$line.seq<=$scan.lower or ($upper!=nil and $line.seq>$upper))
+    $p.lines=merge_lines($p.lines,$scan.lines)
+    if ($p.pending!=nil and $p.pending.seq!=nil and $p.pending.seq>$scan.lower and ($upper==nil or $p.pending.seq<=$upper) and
+        not any($scan.lines,fn($line)=$line.seq==$p.pending.seq)) then
+      $p=replace_pending($p,$p.pending.seq)
+    end
+    -- Newer lines than this part shows are still new.
+    if $p.detached then $p=drop_arrivals($p,$upper ?? 0) else $p.arrivals={} end
+    if not $p.bottom and not $p.detached then
+      for $line in $scan.lines
+        if $line.seq>$p.new_edge then $p.arrivals[to_string($line.seq)]=true end
+      end
+    end
+    for $line in $scan.lines
+      $p=observe($p,$line)
+    end
+    $p.scan=nil
+    $p.loaded=true
+    if $p.bottom and not $p.detached and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
+    return $p
+  end
+  if $q.purpose=="tail" or $q.purpose=="around" then
+    $p.lines=$r.lines
+    $p.loaded=true
+    $p.more=$r.more
+    $p.lower=if $r.more then max(0,first($p)-1) else 0 end
+    $p.upper=if $q.purpose=="around" then max(last($p),$q.args.around) else nil end
+    $p.new_edge=$p.upper ?? last($p)
+    if $q.purpose=="around" and len($p.lines)>0 then
+      -- Block-list starts at its top for a new document. Put the match there.
+      $match=$q.args.around
+      $pivot=sort_by($p.lines,fn($line)=abs($line.seq-$match))[0].seq
+      $p.more=$p.more or first($p)<$pivot
+      $p.lower=$pivot-1
+      $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
+      $p=drop_arrivals($p,$p.new_edge)
+    elif $q.purpose=="tail" then
+      $p.detached=false
+      $p.jump=$p.jump+1
+      $p.arrivals={}
+      if $r.more and len($p.lines)<100 then
+        $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
+      end
+    end
+  else
+    $p.lines=merge_lines($p.lines,$r.lines)
+    $p.more=$r.more
+    $p.lower=if $r.more then max(0,first($p)-1) else 0 end
+    if $q.purpose=="fill" and $r.more and len($p.lines)<100 then
+      $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
+    end
+  end
+  for $line in $r.lines
+    $p=observe($p,$line)
+  end
+  return $p
+end
+
+fn apply_meta($p,$body)
+  $shape.need(type($body.list)=="list" and len($body.list)<=1)
+  $row=$body.list[0]
+  if $row!=nil then
+    $shape.row($row,true)
+    $shape.need($row.id==$p.id)
+    $pending=$p.pending ?? {}
+    if $row.stuck!=nil and $pending.lineId!=$row.stuck.lineId then
+      $p.events[to_string($row.stuck.seq)]=true
+    end
+    if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
+      $p.events[to_string($pending.seq)]=true
+    end
+  end
+  return meta($p,$row)
+end
+
+fn apply_events($p,$body,$q)
+  $shape.need($body.chatId==$p.id and type($body.pages)=="list" and len($body.pages)==len($q.args.seqs))
+  $i=0
+  for $seq in $q.args.seqs
+    $page=$shape.page($body.pages[$i],{chatId:$p.id,after:$seq-1,limit:1})
+    $line=$page.lines[0]
+    $p=exact($p,$seq,if $line!=nil and $line.seq==$seq then $line else nil end)
+    $i=$i+1
+  end
+  if $q.args.metadata then $p=apply_meta($p,$body.meta) end
+  return $p
+end
+
+fn adopt($p,$id)
+  if $p.id==nil then
+    $p.id=$id
+    $p.meta_due=true
+    $p.window=window($id,"tail")
+  end
+  return $p
+end
+fn sent($p,$body)
+  $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
+    $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
+  $shape.need($p.id==nil or $p.id==$body.chatId)
+  $p=adopt($p,$body.chatId)
+  $p.mutation=nil
+  $line={seq:$body.seq,id:$body.id,lineId:$body.lineId,mine:true,state:$body.state,
+    text:$p.pending.text,files:$p.pending.files,at_ms:$p.pending.at_ms}
+  $p=exact($p,$line.seq,$line)
+  return $p
+end
+fn discarded($p,$body)
+  $shape.need($body.id==$p.id and ($body.discard=="discarded" or $body.discard=="delivered"))
+  $p=meta($p,$shape.row($body,true))
+  $line=$p.pending
+  if $body.discard=="delivered" then
+    $p.note="The line had arrived."
+    if $line.seq!=nil then
+      $line.state="delivered"
+      $p=exact($p,$line.seq,$line)
+    elif $p.detached then
+      $p=newest($p)
+    elif $p.window==nil or $p.window.purpose!="tail" then
+      $p.reload=true
+    end
+  else
+    $p.lines=filter($p.lines,fn($old)=not $old.mine or $old.lineId!=$line.lineId)
+  end
+  $p.pending=nil
+  $p.mutation=nil
+  return $p
+end
+fn succeeded($p,$r,$q)
+  if $q.op=="lines" then return apply_page($p,$r,$q) end
+  if $q.purpose=="meta" then return apply_meta($p,$r) end
+  if $q.purpose=="events" then return apply_events($p,$r,$q) end
+  if $q.purpose=="send" then return sent($p,$r) end
+  if $q.purpose=="discard" then return discarded($p,$r) end
+  if $q.purpose=="find-discard" then
+    $shape.need(type($r)=="map" and contains(keys($r),"chatId") and ($r.chatId==nil or $shape.id_ok($r.chatId)))
+    if $r.chatId!=nil then
+      $shape.need($p.id==nil or $p.id==$r.chatId)
+      $p=adopt($p,$r.chatId)
+      $p.mutation="discard-found"
+      return $p
+    end
+    $p.pending=nil
+    $p.mutation=nil
+  elif $q.purpose=="read" then
+    $shape.need($r.id==$p.id)
+    $p.last_read=$q.args.patch.readTo
+    $p=meta($p,$shape.row($r,true))
+  end
+  return $p
+end
+fn refused($p,$q,$code)
+  if $q.purpose=="send" then
+    $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND"],$code)
+    $p.pending.uncertain=not $definite or $p.pending.uncertain==true
+    $p.pending.state=if $p.pending.uncertain then "unknown" else "failed" end
+    $p.pending.local_only=$p.pending.seq==nil and not $p.pending.uncertain
+    $p.mutation=nil
+  elif contains(["discard","find-discard"],$q.purpose) then
+    $p.mutation=nil
+    $p.note="Couldn’t discard the line. Try again."
+  elif $q.purpose=="sync" then
+    $p.scan=nil
+    $p.note="Couldn’t refresh the chat."
+  elif $q.purpose!="read" then
+    $p.note="Couldn’t load the chat."
+  end
+  if $code=="ROUTE" then $p.available=false end
+  if $code=="CAPABILITY_CHANGED" then
+    $p.capable=false
+    $p.refusals=($p.refusals ?? 0)+1
+  end
+  return $p
+end
+fn answer($p,$e)
+  $q=$p.running
+  $p.running=nil
+  if $q.op=="lines" and $q.document!=$p.document then
+    $p.scan=nil
+    return $p
+  end
+  $r=$e.result ?? {}
+  if $r.rc!=0 then
+    $code=if $e.result==nil and $q.purpose=="send" then "OUTCOME_UNKNOWN" else ($r.body ?? {}).error_code end
+    return refused($p,$q,$code)
+  end
+  try
+    $p=trim_tail(succeeded($p,$e.result.body,$q))
+    if $q.op=="lines" then
+      $p.refusals=0
+      -- An older page says nothing about what failed before it.
+      if (contains(["tail","around","sync"],$q.purpose) and $p.scan==nil and $p.meta!=nil and
+          contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)) then $p.note="" end
+    end
+    return $p
+  catch $invalid
+    return refused($p,$q,if $q.purpose=="send" then "OUTCOME_UNKNOWN" else "CHAT_REPLY" end)
+  end
+end
+
+fn form_step($s,$e,$effects)
+  $form=$s.form
+  if $e.kind=="new" then
+    $s.serial=$s.serial+1
+    $s.form={account:$e.account,instance:$s.serial,to:"",topic:"",ticket:nil,note:""}
+  elif $form!=nil then
+    if $e.kind=="new_input" then
+      $to=$e.to ?? $form.to
+      $topic=$e.topic ?? $form.topic
+      if $to!=$form.to or $topic!=$form.topic then
+        $form=merge($form,{to:$to,topic:$topic,ticket:nil,note:""})
+      end
+      $s.form=$form
+    elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
+      if len($form.topic)>200 then
+        $s.form.note="The topic is too long. Use up to 200 characters."
+      else
+        $s.serial=$s.serial+1
+        $s.form.ticket=$s.serial
+        $s.form.note=""
+        push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:trim($form.to)}})
+      end
+    elif $e.kind=="answer" and $e.ticket==$form.ticket and $form.ticket!=nil then
+      $s.form.ticket=nil
+      $result=$e.result ?? {}
+      $r=$result.body ?? {}
+      if $result.rc!=0 or type($r.available)!="bool" or ($r.chatId!=nil and not $shape.id_ok($r.chatId)) then
+        $s.form.note="Couldn’t check this address. Try again."
+      elif not $r.available then
+        $s.form.note="You can’t reach this person by chat."
+      elif trim($form.topic)=="" and $r.chatId!=nil then
+        $s=open_pane($s,{account:$form.account,chatId:$r.chatId})
+        $draft_key=json_encode([$form.account,lower(trim($form.to)),""])
+        $early=$s.provisional[$draft_key]
+        $prior=$s.panes[$early ?? ""]
+        if $prior!=nil and $prior.id==nil then
+          $s.provisional=delete($s.provisional,$draft_key)
+          $prior.id=$r.chatId
+          $s=bind_pane($s,$early,$prior).state
+        end
+      else
+        $to=trim($form.to)
+        $topic=if trim($form.topic)=="" then "" else $form.topic end
+        $draft_key=json_encode([$form.account,lower($to),$topic])
+        $slot=$s.provisional[$draft_key] ?? ""
+        $prior=$s.panes[$slot]
+        if $prior==nil or $prior.id!=nil then
+          $slot=json_encode([$form.account,"new",$form.ticket])
+          $s.provisional[$draft_key]=$slot
+          $s.panes[$slot]=pane($form.account,nil,$to,$topic)
+        end
+        $s.active=$slot
+        $s.form=nil
+      end
+    end
+  end
+  return {state:$s,effects:$effects}
+end
+
+-- A list row can be opened before the first-send receipt reveals its chat ID.
+-- Keep the visible document, and route earlier jobs and uploads to it.
+fn bind_pane($s,$slot,$p)
+  $identity=key($p.account,$p.id)
+  $other_slot=$s.routes[$identity] ?? $identity
+  $other=$s.panes[$other_slot]
+  if $slot!=$other_slot and $other!=nil then
+    $keep=if $s.active==$other_slot then $other_slot else $slot end
+    $drop=if $keep==$slot then $other_slot else $slot end
+    $front=if $keep==$slot then $p else $other end
+    $back=if $keep==$slot then $other else $p end
+    $front.draft=join(filter([$front.draft,$back.draft],fn($text)=$text!=""),"\n")
+    $front.files=concat($front.files,$back.files)
+    $front.events=merge($front.events,$back.events)
+    $front.recoveries=concat($front.recoveries ?? [],$back.recoveries ?? [])
+    $front.running=$p.running ?? $other.running
+    -- Lines the other pane asked for don't fit what this one shows.
+    if ($back.running ?? {}).op=="lines" and $front.running.ticket==$back.running.ticket then $front.running.document=nil end
+    $first=if $p.running!=nil then $p elif $other.running!=nil then $other else $front end
+    $second=if $p.running!=nil then $other elif $other.running!=nil then $p else $back end
+    if $first.pending==nil then
+      $front.pending=$second.pending
+      $front.mutation=$second.mutation
+    else
+      $front.pending=$first.pending
+      $front.mutation=$first.mutation
+      if $second.pending!=nil and $second.pending.lineId!=$first.pending.lineId then
+        $front.recoveries=concat($front.recoveries ?? [],[$second.pending])
+      end
+    end
+    $front.reload=true
+    $front.meta_due=true
+    $p=$front
+    $s.redirects[$drop]=$keep
+    for $from in keys($s.redirects)
+      if $s.redirects[$from]==$drop then $s.redirects[$from]=$keep end
+    end
+    $s.panes=delete($s.panes,$drop)
+    $slot=$keep
+  end
+  $s.routes[$identity]=$slot
+  $s.panes[$slot]=$p
+  return {state:$s,slot:$slot}
+end
+
+fn file_index($files,$id)
+  for $i=0 to len($files)-1
+    if $files[$i].id==$id then return $i end
+  end
+  return nil
+end
+fn attachment($p,$e,$ticket,$slot,$effects)
+  $index=if $e.id==nil then nil else file_index($p.files,$e.id) end
+  $file=nil
+  if $e.kind=="add_file" and len($p.files)<10 and $shape.string_ok($e.path,4096) and $e.path!="" then
+    $file={id:$ticket,ticket:$ticket,path:$e.path,state:"adding"}
+    $p.files=concat($p.files,[$file])
+  elif $e.kind=="retry_file" and $index!=nil and $p.files[$index].state=="failed" then
+    $file=merge($p.files[$index],{ticket:$ticket,state:"adding"})
+    $p.files[$index]=$file
+  elif $e.kind=="remove_file" and $index!=nil then
+    $p.files=filter($p.files,fn($file)=$file.id!=$e.id)
+  elif $e.kind=="attached" and $index!=nil and $p.files[$index].ticket==$e.ticket and $p.files[$index].state=="adding" then
+    if ($e.result ?? {}).rc==0 and $shape.file_ok($e.result.body) then
+      $p.files[$index]=merge($p.files[$index],{state:"ready",file:$shape.file_fields($e.result.body)})
+    else
+      $p.files[$index].state="failed"
+    end
+  end
+  if $file!=nil then
+    push($effects,{kind:"attach",slot:$slot,account:$p.account,id:$file.id,ticket:$file.ticket,path:$file.path})
+  end
+  return {pane:$p,effects:$effects}
+end
+fn message($p,$id)
+  if $p.pending!=nil and $p.pending.lineId==$id then return $p.pending end
+  return filter($p.lines,fn($line)=$line.lineId==$id)[0]
+end
+fn interact($p,$e,$enabled,$now)
+  if $e.kind=="draft" and type($e.text)=="string" then
+    $p.draft=$e.text
+  elif $e.kind=="submit" then
+    $p=submit($p,$enabled,$e,$now)
+  elif $e.kind=="retry" and ready($p.pending) and $p.available and $p.mutation==nil then
+    $p.pending=merge($p.pending,{state:"waiting",expired:false,at_ms:$now,deadline:nil,local_only:false})
+    $p.mutation="send"
+    $p.note=""
+  elif $e.kind=="discard" and ready($p.pending) and $p.mutation==nil then
+    $p.note=""
+    if $p.pending.local_only==true then
+      $p.pending=nil
+    else
+      $p.mutation="discard"
+    end
+  elif $e.kind=="scroll" and type($e.at_bottom)=="bool" and type($e.at_top)=="bool" then
+    if $e.at_bottom and not $p.bottom then $p.hold_history=false end
+    $p.bottom=$e.at_bottom
+    $p.at_top=$e.at_top
+    $p=trim_tail($p)
+    -- Reaching the top asks for the page before it; the list keeps its place.
+    if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
+      $p.window=window($p.id,"before",first($p))
+      $p.hold_history=$p.bottom
+    end
+  elif $e.kind=="newer" and $p.id!=nil then
+    $p=newest($p)
+  elif $e.kind=="timer" and $p.pending!=nil and $p.pending.lineId==$e.lineId and $p.pending.deadline==$e.deadline and $now>=$e.deadline then
+    $p.pending.expired=true
+  end
+  return $p
+end
+
+-- Owner supplies an opaque local account key, tickets from effects, and UTC ms.
+-- The slot is stable across the first send, so widget identity and late answers survive.
+fn update_pane($s,$e,$now)
+  $before=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
+  $effects=[]
+  $slot=$e.slot ?? $s.active
+  if $slot!=nil then $slot=$s.redirects[$slot] ?? $slot end
+  $kind=$e.kind
+  if $kind=="open" then
+    $s=open_pane($s,$e)
+    $slot=$s.active
+  elif $kind=="close" then
+    $s.active=nil
+    $s.form=nil
+    $slot=nil
+  elif $kind=="focus" then
+    $s.focused=$e.focused
+    if $e.focused and $s.panes[$slot ?? ""]!=nil then $s.panes[$slot].read_tried=0 end
+  elif $kind=="files_enabled" then
+    $s.files_enabled=$e.enabled==true
+  elif $kind=="write_email" and $s.form!=nil then
+    push($effects,{kind:"request",op:"write-email",account:$s.form.account,to:trim($s.form.to),topic:$s.form.topic,text:""})
+  elif contains(["new","new_input","new_submit"],$kind) or ($kind=="answer" and $e.slot==nil) then
+    $changed=form_step($s,$e,$effects)
+    $s=$changed.state
+    $effects=$changed.effects
+    $slot=$s.active
+  elif $kind=="event" then
+    $identity=key($e.account,$e.chatId)
+    $slot=$s.routes[$identity] ?? $identity
+    $p=$s.panes[$slot]
+    if $p!=nil then
+      if $e.what=="chat" then $p.events.meta=true
+      elif $e.what=="lines" then
+        -- Too many changed to name each one.
+        $p.reload=$p.id!=nil
+        $p.meta_due=$p.id!=nil
+        $p.read_tried=0
+      elif contains(["line","state"],$e.what) and $shape.seq_ok($e.seq) and $e.seq>0 then
+        $p.events[to_string($e.seq)]=true
+      end
+      $s.panes[$slot]=$p
+    end
+  elif $kind=="reconnect" then
+    push($effects,{kind:"request",op:"refresh-list",account:$e.account})
+    push($effects,{kind:"request",op:"refresh-counts",account:$e.account})
+    if ($s.panes[$slot ?? ""] ?? {}).account==$e.account then
+      $p=$s.panes[$slot]
+      $p.reload=$p.id!=nil
+      $p.meta_due=$p.id!=nil
+      $p.read_tried=0
+      $s.panes[$slot]=$p
+    end
+  elif $s.panes[$slot ?? ""]!=nil then
+    $p=$s.panes[$slot]
+    if $kind=="answer" and $p.running!=nil and $p.running.ticket==$e.ticket then
+      $p=answer($p,$e)
+      if not $p.capable then push($effects,{kind:"request",op:"refresh-session",account:$p.account}) end
+    elif $kind=="capability" then
+      -- A server that offers chat and still refuses it gets three tries.
+      if not $p.capable and $e.read==true and ($p.refusals ?? 0)<3 then
+        $p.capable=true
+        $p.meta_due=$p.id!=nil
+        if $p.id!=nil and $p.loaded then $p.reload=true
+        elif $p.id!=nil and $p.window==nil then
+          $p.window=if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
+        end
+      elif $e.read!=true then
+        $p.capable=false
+      end
+      $p.sendable=$e.send==true
+    elif $kind=="attached" or ($s.files_enabled and $slot==$s.active and contains(["add_file","retry_file","remove_file"],$kind)) then
+      $next=attachment($p,$e,$s.serial+1,$slot,$effects)
+      $p=$next.pane
+      $effects=$next.effects
+      if len($effects)>0 then $s.serial=$s.serial+1 end
+    elif $slot==$s.active and contains(["file_open","file_save","write_email"],$kind) then
+      if $kind=="write_email" then
+        push($effects,{kind:"request",op:"write-email",account:$p.account,to:$p.to,topic:$p.topic,text:$p.draft})
+      else
+        $line=message($p,$e.lineId)
+        if $s.files_enabled and $line!=nil and $shape.seq_ok($e.index) and $e.index<len($line.files ?? []) then
+          push($effects,{kind:$kind,account:$p.account,file:$line.files[$e.index]})
+        end
+      end
+    elif $slot==$s.active or $kind=="timer" then
+      $p=interact($p,$e,$s.files_enabled,$now)
+    end
+    if $p.pending==nil and len($p.recoveries ?? [])>0 then
+      $p.pending=merge($p.recoveries[0],{deadline:nil})
+      $p.recoveries=slice($p.recoveries,1)
+    end
+    if $p.id==nil or $s.routes[key($p.account,$p.id)]==$slot then
+      $s.panes[$slot]=$p
+    else
+      $bound=bind_pane($s,$slot,$p)
+      $s=$bound.state
+      $slot=$bound.slot
+    end
+  end
+  if $s.panes[$slot ?? ""]!=nil then
+    $next=schedule($s,$slot,$effects,$now)
+    $s=$next.state
+    $effects=$next.effects
+  end
+  if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
+    $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
+  end
+  $after=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
+  if not deep_eq($before,$after) then push($effects,{kind:"publish"}) end
+  return {state:$s,effects:$effects}
+end
+
+fn preview($text)
+  return filter(split($text,"\n"),fn($line)=trim($line)!="")[0] ?? ""
+end
+fn mixed_page($account,$previous,$body)
+  if $body.position>0 and $previous!=$body.queryState then return {restart:true,position:0} end
+  $rows=[]
+  for $id in $body.ids
+    $chat=$body.chats[$id]
+    if $chat==nil then
+      push($rows,{kind:"mail",id:$id})
+    else
+      push($rows,{kind:"chat",key:key($account,$chat.id),chatId:$chat.id,chat:$chat,preview:preview($chat.preview ?? "")})
+    end
+  end
+  return {rows:$rows,queryState:$body.queryState,total:$body.total,position:$body.position}
+end

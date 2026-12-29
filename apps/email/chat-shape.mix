@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared checks for the job boundary and for line pages entering the pane.
+fn need($ok)
+  if not $ok then raise("CHAT_REPLY","The mail server sent an unreadable chat reply.") end
+end
+fn string_ok($value,$max)
+  return type($value)=="string" and byte_length($value)<=$max
+end
+fn id_ok($value)
+  return string_ok($value,255) and $value!=""
+end
+fn seq_ok($value)
+  return type($value)=="number" and $value>=0 and $value<=9007199254740991 and floor($value)==$value
+end
+fn state_ok($value)
+  return type($value)=="string" and contains(["waiting","failed","delivered"],$value)
+end
+fn file_ok($file)
+  return (type($file)=="map" and string_ok($file.blob,67) and re_match($file.blob,"^b3:[0-9a-fA-F]{64}$") and
+    string_ok($file.name,4096) and string_ok($file.type,255) and seq_ok($file.size))
+end
+fn files_ok($files)
+  return type($files)=="list" and len($files)<=10 and all($files,fn($file)=file_ok($file))
+end
+fn file_fields($file)
+  return {blob:$file.blob,name:$file.name,type:$file.type,size:$file.size}
+end
+-- The other person chooses their own line IDs, and may choose one of mine.
+fn line_key($line)
+  return (if $line.mine then "mine:" else "theirs:" end)..$line.lineId
+end
+fn row($r,$detail)
+  need(type($r)=="map" and id_ok($r.id) and id_ok($r.kind) and string_ok($r.topic,65536))
+  need(seq_ok($r.lastSeq) and seq_ok($r.newestSeq) and $r.newestSeq<=$r.lastSeq and seq_ok($r.unread))
+  need($r.newestAt==nil or string_ok($r.newestAt,64))
+  need($r.startedAt==nil or string_ok($r.startedAt,64))
+  need($r.matchSeq==nil or (seq_ok($r.matchSeq) and $r.matchSeq>0 and $r.matchSeq<=$r.newestSeq))
+  need(type($r.muted)=="bool" and type($r.archived)=="bool" and type($r.starred)=="bool")
+  need(type($r.peer)=="map" and ($r.peer.email==nil or id_ok($r.peer.email)) and ($r.peer.name==nil or string_ok($r.peer.name,1024)))
+  need($r.preview==nil or (string_ok($r.preview,65536) and not contains($r.preview,"\n")))
+  if $detail then need(seq_ok($r.lines) and type($r.peer.available)=="bool") end
+  $stuck=$r.stuck
+  if $stuck!=nil then
+    need(type($stuck)=="map" and id_ok($stuck.lineId) and seq_ok($stuck.seq) and $stuck.seq>0 and $stuck.seq<=$r.newestSeq)
+    need($stuck.state=="waiting" or $stuck.state=="failed")
+  end
+  return $r
+end
+fn page($r,$args)
+  need(type($r)=="map" and $r.chatId==$args.chatId and id_ok($r.chatId))
+  need(type($r.lines)=="list" and len($r.lines)<=$args.limit and seq_ok($r.lastSeq) and type($r.more)=="bool")
+  need(byte_length(json_encode($r))<=1048576)
+  $lower=$args.after ?? 0
+  $ids={}
+  for $line in $r.lines
+    need(type($line)=="map" and seq_ok($line.seq) and $line.seq>$lower and $line.seq<=$r.lastSeq)
+    need($args.before==nil or $line.seq<$args.before)
+    need(id_ok($line.lineId) and id_ok($line.id) and type($line.mine)=="bool" and state_ok($line.state))
+    need(string_ok($line.text,65536) and id_ok($line.at) and byte_length($line.at)<=64)
+    need(files_ok($line.files ?? []))
+    need($ids[line_key($line)]==nil)
+    $ids[line_key($line)]=true
+    $lower=$line.seq
+  end
+  need(not $r.more or $args.limit==0 or len($r.lines)>0)
+  return $r
+end

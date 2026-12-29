@@ -1,0 +1,251 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$chat=require("chat.mix")
+$dates=require("dates.mix")
+$draft_max=200
+$draft_natural=3
+
+fn control($id,$kind,$label,$value,$properties={})
+  return {id:$id,kind:$kind,label:$label,initial:$value,properties:$properties}
+end
+fn button($id,$text,$enabled=true)
+  return control($id,"button",$text,"",{text:$text,enabled:$enabled,style:"secondary"})
+end
+fn icon_button($id,$label,$icon,$enabled=true)
+  return control($id,"button",$label,"",{style:"icon",icon:$icon,enabled:$enabled})
+end
+fn heading($id,$text)
+  return control($id,"label","",$text,{wrap:true})
+end
+fn file_name($name)
+  $clean=re_replace($name,"[\\p{Cc}\\p{Bidi_Control}]","")
+  if trim($clean)=="" then return "File" end
+  if grapheme_count($clean)<=64 then return $clean end
+  return grapheme_substr($clean,0,31).."…"..grapheme_substr($clean,grapheme_count($clean)-32,32)
+end
+fn file_label($file)
+  $type=re_replace($file.type,"[\\p{Cc}\\p{Bidi_Control}]","")
+  return file_name($file.name).." · "..$type.." · "..to_string($file.size).." B"
+end
+fn choice($id,$label,$value)
+  return {id:$id,label:$label,value:$value}
+end
+-- When a line was sent, in this desk’s time zone; nil when it can’t be told.
+fn sent_at($line)
+  if type($line.at)=="string" then
+    try return $dates.instant($line.at) catch $odd return nil end
+  end
+  return if type($line.at_ms)=="number" then $line.at_ms/1000 else nil end
+end
+fn day_name($at,$now)
+  $day=date_format($at,"%Y-%m-%d")
+  if $day==date_format($now,"%Y-%m-%d") then return "Today" end
+  -- From noon, as a day can have 23 or 25 hours.
+  $noon=date_parse(date_format($now,"%Y-%m-%dT12:00:00%:z"))
+  if $day==date_format($noon-86400,"%Y-%m-%d") then return "Yesterday" end
+  return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
+end
+-- Every line with its time at the right, and a row that names each new day.
+fn line_rows($lines,$name,$enabled,$match,$now)
+  $rows=[]
+  $day=""
+  for $line in $lines
+    $at=sent_at($line)
+    $new=if $at==nil then $day else date_format($at,"%Y-%m-%d") end
+    if $new!=$day then
+      push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
+      $day=$new
+    end
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,if $at==nil then "" else date_format($at,"%H:%M") end))
+  end
+  return $rows
+end
+fn message_rows($line,$name,$enabled,$match,$time)
+  $id=$line.lineId
+  $row=$chat.line_key($line)
+  $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
+  $title=if $line.mine then "You · "..$status[$line.state] else $name end
+  $rows=[
+    {id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time},
+    {id:"text:"..$row,kind:"text",text:$line.text}
+  ]
+  $i=0
+  for $file in $line.files ?? []
+    $key=to_string($i)..":"..$row
+    push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)})
+    if $enabled then
+      $value={lineId:$id,index:$i}
+      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
+    end
+    $i=$i+1
+  end
+  return $rows
+end
+fn draft_rows($files)
+  $rows=[]
+  for $item in $files
+    $id="chat-draft-file-"..to_string($item.id)
+    $title=if $item.file!=nil then file_label($item.file) else file_name(basename($item.path)) end
+    $suffix=if $item.state=="adding" then " · Adding file…" elif $item.state=="failed" then " · Couldn’t add this file." else "" end
+    push($rows,{id:$id,kind:"text",text:$title..$suffix})
+    $choices=[choice("remove_file","Remove",{id:$item.id})]
+    if $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end
+    push($rows,{id:$id.."-actions",kind:"choices",choices:$choices})
+  end
+  return $rows
+end
+fn pane_context($state)
+  $slot=$state.active ?? ""
+  return hash_blake3(json_encode([$slot,($state.panes[$slot] ?? {}).visit ?? 0]))
+end
+fn form_context($form)
+  return hash_blake3(json_encode(["new-chat",($form ?? {}).account,($form ?? {}).instance]))
+end
+fn editor_text($text)
+  if byte_length($text)<=65536 then return $text end
+  -- Leave room for a replacement character if the prefix ends inside UTF-8.
+  return bytes_to_string(slice(string_to_bytes($text),0,65533),{lossy:true})
+end
+fn model($state)
+  $has_pane=$state.panes[$state.active ?? ""]!=nil
+  $p=$state.panes[$state.active ?? ""] ?? {}
+  $has_form=$state.form!=nil
+  $f=$state.form ?? {}
+  $enabled=$state.files_enabled
+  $address=$p.to ?? ""
+  $name=(($p.meta ?? {}).peer ?? {}).name ?? $address
+  if $name=="" then $name="Other person" end
+  $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
+  $text=$p.draft ?? ""
+  $pending=$p.pending ?? {}
+  $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
+  if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
+  $rows=line_rows($lines,$name,$enabled,$p.match,time())
+  $waiting=$pending.state=="waiting" and not $pending.expired
+  $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
+    elif $pending.state=="failed" then "The line couldn’t be sent."
+    elif $pending.expired==true then "The line is still waiting."
+    else "" end
+  $trouble=$chat.ready($p.pending)
+  $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
+  $reason=if not $has_pane or $p.available or not $p.loaded then "" else "You can’t reach this person by chat." end
+  if $p.sendable==false then $reason="This account can’t send chats." end
+  if $p.capable==false then $reason="Chat is unavailable." end
+  $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
+  $file_count=len($p.files ?? [])
+  -- A few files take the room they need; more than that scroll.
+  $draft_view=if $file_count>$draft_natural then {max_height:$draft_max} else {scroll:false} end
+  $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
+  $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
+  $n=len(keys($p.arrivals ?? {}))
+  $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
+  $generation=pane_context($state)
+  $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
+  $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
+  $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
+    stick_to_bottom:not ($p.detached==true)}
+  if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
+  $model={
+    pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled,drop_enabled:$enabled and $has_pane and not $has_form,
+    route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
+    lines:control("chat-lines","block-list","Chat lines",$rows,$scroll),
+    newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer,
+    editor:control("chat-editor","editor","Message",editor_text($text),{
+      enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
+      placeholder:"Message · Shift+Enter sends"}),
+    send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
+    show_blocked:$why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
+    notice:heading("chat-note",$notice),show_notice:$notice!="",
+    trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
+    retry:button("chat-retry","Retry",$p.available==true and $p.mutation==nil),
+    discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
+    email:button("chat-email","Write an email"),show_email:$email,show_actions:$trouble or $email,
+    add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:len($draft_blocks)>0,
+    draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
+    address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
+    new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
+    start:button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!=""),
+    new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
+    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat."
+  }
+  for $item in ["route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files"]
+    $model[$item].properties.context=$generation
+  end
+  $context=form_context($f)
+  for $item in ["address","new_topic","start","new_note","new_email"]
+    $model[$item].properties.context=$context
+  end
+  return $model
+end
+
+-- The owner mints a UUID only for a Send or submit intent, and supplies the
+-- editor's current draft for the Send button through the pane state.
+fn intent($state,$input,$line_id=nil)
+  if type($input)!="map" or type($input.context)!="string" then return nil end
+  $slot=$state.active
+  $id=$input.id
+  $action=$input.action
+  $value=$input.value
+  if $state.form!=nil then
+    if $input.context!=form_context($state.form) then return nil end
+    if $action=="set" and type($value)=="string" then
+      if $id=="chat-address" then return {kind:"new_input",to:$value} end
+      if $id=="chat-new-topic" then return {kind:"new_input",topic:$value} end
+    elif $action=="activate" then
+      if $id=="chat-start" then return {kind:"new_submit"} end
+      if $id=="chat-new-email" then return {kind:"write_email"} end
+    end
+    return nil
+  end
+  $p=$state.panes[$slot ?? ""]
+  if $p==nil or $input.context!=pane_context($state) then return nil end
+  if $id=="chat-editor" and type($value)=="string" then
+    if $action=="set" then return {kind:"draft",slot:$slot,text:$value} end
+    -- The editor can show only a prefix of an oversized draft.
+    if $action=="submit" and byte_length($p.draft)<=65536 then
+      return {kind:"submit",slot:$slot,text:$value,lineId:$line_id}
+    end
+  elif $id=="chat-lines" and $action=="scroll" and type($value)=="map" then
+    return {kind:"scroll",slot:$slot,at_bottom:$value.at_bottom,at_top:$value.at_top}
+  elif $action=="choose" and type($value)=="map" and type($value.value)=="map" then
+    $choices=if $id=="chat-lines" then ["file_open","file_save"]
+      elif $id=="chat-draft-files" then ["remove_file","retry_file"]
+      else [] end
+    if contains($choices,$value.choice) and $state.files_enabled then
+      return merge($value.value,{kind:$value.choice,slot:$slot})
+    end
+  elif $action=="activate" then
+    if $id=="chat-send" then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
+    $events={"chat-newer":"newer","chat-email":"write_email",
+      "chat-retry":"retry","chat-discard":"discard","chat-add":"pick_files"}
+    if $events[$id]!=nil and ($id!="chat-add" or $state.files_enabled) then return {kind:$events[$id],slot:$slot} end
+  end
+  return nil
+end
+
+fn node($item,$intent=false,$visible=nil)
+  $n={widget:"control",definition:"= $model.chat."..$item}
+  if $intent then $n.on_intent="chat.intent" end
+  if $visible!=nil then $n.hidden="= !$model.chat."..$visible end
+  return $n
+end
+fn nodes()
+  return {
+    "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
+      placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
+    "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
+    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic"]},
+    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-add","chat-send"]},
+    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
+    "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
+      children:["chat-address","chat-new-topic","chat-start","chat-new-note","chat-new-email"]},
+    "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
+    "chat-topic":node("topic",false,"has_topic"),
+    "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
+    "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
+    "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true),"chat-blocked":node("blocked",false,"show_blocked"),
+    "chat-send":node("send",true),"chat-add":node("add",true,"attach_enabled"),
+    "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
+    "chat-address":node("address",true),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
+    "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")
+  }
+end
