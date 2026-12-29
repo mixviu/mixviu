@@ -103,6 +103,8 @@ end
 
 on timer.tick
   global $retry
+  -- A timer of this process has no headers. Anyone on the Bus can send a command of this name.
+  if len(keys($event.headers ?? {})) != 0 then return end
   if $event.args.tag != "scouts.read" or $event.args.id != $retry then return end
   $retry = nil
   read_prefix()

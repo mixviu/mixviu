@@ -13,6 +13,10 @@ fn surface($ctx)
     $r = $t.request("scout", "scout.execute", {id: "scout." .. $id})
     $t.check($r.rc != 0 and $r.value.error_code == "UNKNOWN_ACTION" and len($r.value.hint) > 0, "unknown " .. $id)
   end
+  $reads = $t.reads()
+  $_ = $t.request("scout", "timer.tick", {tag: "scouts.read"})
+  sleep(0.5)
+  $t.check($t.reads() == $reads, "a local timer.tick request starts no read")
   $file = $ctx.vars.MIX_SCOUTD_DB
   $db = sqlopen($file, "rw")
   $t.check(stat($file).perm == 0o600 and sqlexec($db, "PRAGMA user_version")[0].user_version == 1, "private versioned database")
@@ -48,6 +52,10 @@ fn surface($ctx)
       $t.check($answer.rc != 0 and $v.error_code == "LOCAL_ONLY" and len($v.message) > 0 and len($v.hint) > 0,
         $command .. " refuses off-node caller with a hint")
     end
+    $reads = $t.reads()
+    $_ = $t.request("remote", "impostor.call", {service: "scout", command: "timer.tick", body: {tag: "scouts.read"}})
+    sleep(0.5)
+    $t.check($t.reads() == $reads, "an off-node timer.tick request starts no read")
   finally
     kill($peer, 9)
   end
