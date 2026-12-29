@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 mod properties;
+mod edits;
+pub use edits::{merge_dav_edit, patch_card};
 use properties::{ContentLine, MAPS, map_property, member_uri, parse_item, property_lines};
 pub use properties::local_member_uid;
 
@@ -86,6 +88,14 @@ pub fn contact_to_vcf(
             lines.extend(members.iter().filter(|(_, value)| **value == true)
                 .map(|(key, _)| format!("MEMBER:{}", member_uri(key))));
         }
+    }
+    for (key, prop) in [("prodId", "PRODID"), ("language", "LANGUAGE")] {
+        if let Some(value) = data[key].as_str() { lines.push(format!("{prop}:{}", esc(value))); }
+    }
+    if let Some(keywords) = data["keywords"].as_object() {
+        let values = keywords.iter().filter(|(_, value)| **value == true)
+            .map(|(key, _)| esc(key)).collect::<Vec<_>>();
+        if !values.is_empty() { lines.push(format!("CATEGORIES:{}", values.join(","))); }
     }
     for (field, prop, _) in MAPS {
         if let Some(items) = data[field].as_object() {
@@ -432,28 +442,14 @@ pub fn patch_vcf(
 /// phone lives only in the raw vCard) surface a number too.
 pub fn primary_phone(data: &serde_json::Value) -> anyhow::Result<Option<String>> {
     let raw = raw_vcard(data)?;
-    if let Some(num) = data
-        .get("phones")
-        .and_then(|v| v.as_object())
-        .and_then(|m| m.values().next())
-        .and_then(|p| p.get("number"))
-        .and_then(|n| n.as_str())
-        && !num.is_empty()
+    if let Some(num) = preferred(data, "phones", "number").filter(|num| !num.is_empty())
     {
         return Ok(Some(num.to_string()));
     }
     if let Some(raw) = raw {
-        for line in unfold(raw).lines() {
-            let l = line.trim_end_matches('\r');
-            let prop = l
-                .split([';', ':'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase();
-            if prop == "TEL"
-                && let Some(i) = l.find(':')
-            {
-                let v = unesc(l[i + 1..].trim());
+        for line in unfold(raw).lines().filter_map(ContentLine::parse) {
+            if line.name == "TEL" {
+                let v = unesc(line.value.trim());
                 if !v.is_empty() {
                     return Ok(Some(v));
                 }

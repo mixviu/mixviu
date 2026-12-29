@@ -52,3 +52,72 @@ async fn group_before_contacts_resolves_text_uuid_and_uri_members() {
     let matched = f.call("ContactCard/query", json!({"filter":{"hasMember":"a"}})).await;
     assert_eq!(matched["ids"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn three_emails_two_phones_round_trip_from_either_protocol() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let created = f.call("ContactCard/set", json!({"create":{"p":{
+        "uid":"jmap","addressBookIds":{&b:true},"name":{"full":"Zoë"},
+        "emails":{"first":{"address":"a@example.com","pref":1},
+            "middle":{"address":"b@example.com","contexts":{"work":true}},
+            "last":{"address":"c@example.com","contexts":{"private":true}}},
+        "phones":{"mobile":{"number":"111","features":{"mobile":true}},
+            "work":{"number":"222","contexts":{"work":true},"pref":1}}
+    }}})).await;
+    assert!(created["created"]["p"]["id"].is_string(), "{created}");
+    let from_phone = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:dav\r\nFN:Zoë\r\nN:山田;Zoë;;;\r\n\
+        EMAIL;PREF=1:a@example.com\r\nEMAIL;TYPE=work;X-EXAMPLE=\"a:b;c\":b@example.com\r\n\
+        EMAIL;TYPE=home:c@example.com\r\nTEL;TYPE=cell:111\r\nTEL;TYPE=work;PREF=1:222\r\nX-KEEP:yes\r\nEND:VCARD\r\n";
+    assert_eq!(put(&f, &url(&f, &b, "dav"), from_phone).await.status(), 201);
+    assert_eq!(card(&f, "dav").await["name"]["components"][1]["value"], "Zoë");
+    for uid in ["jmap", "dav"] {
+        let mut expected = card(&f, uid).await;
+        let endpoint = url(&f, &b, uid);
+        let raw = get(&f, &endpoint).await;
+        assert!(raw.contains("a@example.com") && raw.contains("c@example.com") && raw.contains(":222"));
+        assert_eq!(put(&f, &endpoint, raw.replace("b@example.com", "edited@example.com")).await.status(), 204);
+        let email = if uid == "jmap" { "middle" } else { "p0000001" };
+        expected["emails"][email]["address"] = json!("edited@example.com");
+        assert_eq!(card(&f, uid).await, expected);
+    }
+    let before = card(&f, "dav").await;
+    let id = before["id"].as_str().unwrap();
+    let edit = f.call("ContactCard/set", json!({"update":{id:{
+        "emails/default/address":"jmap@example.com", "phones/p0000001/number":"333"
+    }}})).await;
+    assert!(edit["updated"].get(id).is_some(), "{edit}");
+    let raw = get(&f, &url(&f, &b, "dav")).await;
+    for value in ["jmap@example.com", "edited@example.com", "c@example.com", ":111", ":333", "X-KEEP:yes", "X-EXAMPLE=\"a:b;c\""] {
+        assert!(raw.contains(value), "{value}: {raw}");
+    }
+}
+
+#[tokio::test]
+async fn group_edits_keep_missing_and_nested_members_and_allow_empty_groups() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let created = f.call("ContactCard/set", json!({"create":{
+        "nested":{"uid":"nested","kind":"group","members":{},"addressBookIds":{&b:true}},
+        "gone":{"uid":"gone","addressBookIds":{&b:true}},
+        "remove":{"uid":"remove","addressBookIds":{&b:true}},
+        "group":{"uid":"group","kind":"group","addressBookIds":{&b:true},"members":{
+            "nested":true,"gone":true,"remove":true,"mailto:absent@example.com":true,"https://example.com/m":true
+        }}
+    }})).await;
+    let gone = &created["created"]["gone"]["id"];
+    assert!(gone.is_string(), "{created}");
+    f.call("ContactCard/set", json!({"destroy":[gone]})).await;
+    let endpoint = url(&f, &b, "group");
+    let raw = get(&f, &endpoint).await;
+    assert_eq!(raw.lines().filter(|line| line.starts_with("MEMBER:")).count(), 5);
+    let raw = raw.replace("MEMBER:urn:uuid:remove\r\n", "").replace("END:VCARD", "X-KEEP:yes\r\nEND:VCARD");
+    assert_eq!(put(&f, &endpoint, raw).await.status(), 204);
+    let group = card(&f, "group").await;
+    assert_eq!(group["members"], json!({"nested":true,"gone":true,"mailto:absent@example.com":true,"https://example.com/m":true}));
+    let id = group["id"].as_str().unwrap();
+    f.call("ContactCard/set", json!({"update":{id:{"members":{}}}})).await;
+    let raw = get(&f, &endpoint).await;
+    assert!(raw.contains("KIND:group") && raw.contains("X-KEEP:yes") && !raw.contains("MEMBER:"), "{raw}");
+    assert_eq!(card(&f, "group").await["members"], json!({}));
+}

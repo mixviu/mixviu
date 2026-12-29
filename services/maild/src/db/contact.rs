@@ -560,19 +560,38 @@ pub async fn conditional_upsert_contact_by_uid(
         let outcome = match existing {
             Some((id_str, _)) => {
                 let id = id_str.parse::<Uuid>()?;
-                let (old, old_email, old_company): (String, Option<String>, Option<String>) = tx
+                let (old, old_name, old_email, old_company): (String, Option<String>, Option<String>, Option<String>) = tx
                     .query_row(
-                        "SELECT data,email,company FROM contacts WHERE id=?1 AND account_id=?2",
+                        "SELECT data,full_name,email,company FROM contacts WHERE id=?1 AND account_id=?2",
                         params![id_str, account_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )?;
-                let mut stored: serde_json::Value = serde_json::from_str(&old).unwrap_or_default();
-                merge_dav_contact(
-                    &mut stored,
-                    &data,
-                    (old_email.as_deref(), email.as_deref()),
-                    (old_company.as_deref(), company.as_deref()),
+                let mut stored: serde_json::Value = serde_json::from_str(&old)?;
+                let previous = davproto::vcard::contact_to_vcf(
+                    &uid, old_name.as_deref(), old_email.as_deref(), old_company.as_deref(), &stored,
                 )?;
+                if davproto::vcard::raw_vcard(&data)? == Some(previous.as_str()) {
+                    return Ok(UpsertOutcome::Updated(id));
+                }
+                if let Some(mut pending) = data.as_object_mut().unwrap().remove(PENDING_MEMBERS) {
+                    pending.as_object_mut().unwrap().retain(|uri, local| {
+                        let local = local.as_str().unwrap();
+                        if stored["members"][local] == true {
+                            let members = data["members"].as_object_mut().unwrap();
+                            if let Some(value) = members.remove(uri) { members.insert(local.into(), value); }
+                            false
+                        } else { true }
+                    });
+                    if pending.as_object().is_some_and(|members| !members.is_empty()) {
+                        data[PENDING_MEMBERS] = pending;
+                    }
+                }
+                davproto::vcard::merge_dav_edit(&mut stored, &previous, &data)?;
+                if let Some(pending) = data.get(PENDING_MEMBERS) {
+                    stored[PENDING_MEMBERS] = pending.clone();
+                } else {
+                    stored.as_object_mut().unwrap().remove(PENDING_MEMBERS);
+                }
                 let stored = stored.to_string();
                 if stored.len() > MAX_CARD_BYTES {
                     return Ok(UpsertOutcome::PayloadTooLarge);
@@ -615,84 +634,6 @@ pub async fn conditional_upsert_contact_by_uid(
         Ok(outcome)
     })
     .await?
-}
-
-// DAV projects one email, phone and organisation, plus the formatted name.
-// Change those slots in place so a DAV save keeps the JMAP-only data.
-fn merge_dav_contact(
-    stored: &mut serde_json::Value,
-    incoming: &serde_json::Value,
-    email: (Option<&str>, Option<&str>),
-    company: (Option<&str>, Option<&str>),
-) -> Result<()> {
-    use serde_json::json;
-    let previous_phone = if let Some(raw) = davproto::vcard::raw_vcard(stored)? {
-        davproto::vcard::parse_vcf(raw).ok().and_then(|parsed| {
-            parsed.data["phones"]["default"]["number"]
-                .as_str()
-                .map(str::to_owned)
-        })
-    } else {
-        davproto::vcard::primary_phone(stored)?
-    };
-    if !stored.is_object() {
-        *stored = json!({});
-    }
-    if !stored["name"].is_object() {
-        stored["name"] = json!({});
-    }
-    stored["name"]["full"] = incoming["name"]["full"].clone();
-    if let Some(components) = incoming["name"].get("components") {
-        stored["name"]["components"] = components.clone();
-    } else if let Some(name) = stored["name"].as_object_mut() {
-        name.remove("components");
-    }
-    stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
-    for key in ["kind", "members", PENDING_MEMBERS] {
-        if let Some(value) = incoming.get(key) { stored[key] = value.clone(); }
-        else { stored.as_object_mut().unwrap().remove(key); }
-    }
-    for (property, field, (previous, value)) in [
-        ("emails", "address", email),
-        ("organizations", "name", company),
-        (
-            "phones",
-            "number",
-            (
-                previous_phone.as_deref(),
-                incoming["phones"]["default"]["number"].as_str(),
-            ),
-        ),
-    ] {
-        if previous == value {
-            continue;
-        }
-        if !stored[property].is_object() {
-            if let Some(value) = value {
-                stored[property] = json!({"default":{field:value}});
-            }
-            continue;
-        }
-        if let Some(items) = stored[property].as_object_mut() {
-            match (items.keys().next().cloned(), value) {
-                (Some(key), Some(value)) => {
-                    let item = items.entry(key).or_insert_with(|| json!({}));
-                    if !item.is_object() {
-                        *item = json!({});
-                    }
-                    item[field] = value.into();
-                }
-                (Some(key), None) => {
-                    items.remove(&key);
-                }
-                (None, Some(value)) => {
-                    items.insert("default".into(), json!({field:value}));
-                }
-                (None, None) => {}
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Record the DAV hrefs lost during a ContactCard update. Use the same

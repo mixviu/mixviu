@@ -969,17 +969,14 @@ fn set(
                         )?;
                         let old: Value = serde_json::from_str(&raw)?;
                         if let Some(raw) = davproto::vcard::raw_vcard(&old)? {
-                            let mut patched = davproto::vcard::patch_vcf(
-                                raw,
-                                v["name"]["full"].as_str(),
-                                primary(&v, "emails", "address"),
-                                primary(&v, "organizations", "name"),
-                                primary(&v, "phones", "number"),
-                            );
-                            if old["name"]["components"] != v["name"]["components"] {
-                                patched = davproto::vcard::patch_name(&patched, &v);
-                            }
+                            let patched = davproto::vcard::patch_card(raw, &old, &v)?;
                             data[davproto::vcard::RAW_VCARD_KEY] = patched.into();
+                        }
+                        if let Some(pending) = old[db::contact::PENDING_MEMBERS].as_object() {
+                            let pending: serde_json::Map<_,_> = pending.iter()
+                                .filter(|(uri, _)| v["members"][*uri] == true)
+                                .map(|(uri, uid)| (uri.clone(), uid.clone())).collect();
+                            if !pending.is_empty() { data[db::contact::PENDING_MEMBERS] = pending.into(); }
                         }
                     }
                     data.as_object_mut().unwrap().remove("id");
@@ -1186,7 +1183,7 @@ fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
     Ok(r)
 }
 fn primary<'a>(v: &'a Value, field: &str, key: &str) -> Option<&'a str> {
-    v[field].as_object()?.values().next()?[key].as_str()
+    davproto::vcard::preferred(v, field, key)
 }
 
 pub async fn call(
