@@ -6484,14 +6484,17 @@ impl Evaluator {
     /// Carry the accepted Bus action from a reverted candidate to the
     /// running evaluator, whose pump will resume on the same connection.
     pub fn carry_deferred_serve_action(&mut self, candidate: &mut Self) {
-        if let Some(pending @ PendingPumpWork::Stop(_)) =
-            candidate.globals.borrow_mut().pending_pump_work.pop_back()
-        {
-            self.globals
-                .borrow_mut()
-                .pending_pump_work
-                .push_back(pending);
-        }
+        let pending = {
+            let mut g = candidate.globals.borrow_mut();
+            if !matches!(g.pending_pump_work.back(), Some(PendingPumpWork::Stop(_))) {
+                return;
+            }
+            g.pending_pump_work.pop_back().expect("checked queued stop")
+        };
+        self.globals
+            .borrow_mut()
+            .pending_pump_work
+            .push_back(pending);
     }
 
     /// This evaluator generation's owner id for the process-global legacy
@@ -6968,6 +6971,10 @@ impl Evaluator {
     /// path per [`ChainClass::from_entries`] (plan §4 WS3
     /// "Mixed-class-per-event rule — Class C if ANY matching handler is
     /// `async`").
+    ///
+    /// With a serve runtime, reserved commands are answered before handler
+    /// dispatch. An accepted `QUIT` or `RELOAD` takes effect on the next
+    /// call to [`Self::run_event_pump`].
     ///
     /// **Class S (atomic).** Acquires the scheduler writer permit via
     /// [`DispatchScheduler::acquire_writer_dispatch`], builds a

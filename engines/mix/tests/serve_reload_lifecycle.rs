@@ -446,6 +446,57 @@ async fn quit_during_sleep_survives_a_failed_reload() {
     assert_eq!(trace(&dir), "asleep\nawake\n");
 }
 
+const TRACE_SLEEP_COMMIT: &str = r#"
+on lifecycle.commit
+  append_file($TRACE, "committed " .. to_string($event.args.generation) .. "\n")
+end
+"#;
+
+#[tokio::test]
+async fn quit_queued_during_sleep_waits_for_reloaded_generation() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-queued-quit");
+    let broker = Broker::start();
+    let mut citizen = boot_sleep(&dir, &broker, "wait_asleep()\n");
+    let c = connect(&broker).await;
+    wait_trace(&dir, "asleep", HARD);
+    dir.write("svc.mix", &format!("{SLEEP_HANDLERS}{TRACE_SLEEP_COMMIT}"));
+    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
+
+    // Keep the same call alive after checking that it has no early reply.
+    let mut quit = std::pin::pin!(call_during_sleep(&c, "QUIT"));
+    let early = tokio::time::timeout(Duration::from_secs(1), quit.as_mut()).await;
+    assert!(early.is_err(), "QUIT replied before release: {early:?}");
+    assert_eq!(trace(&dir), "asleep\n");
+
+    dir.write("state", "");
+    assert_eq!(quit.await, json!({}));
+    assert!(citizen.wait_exit(HARD).success());
+    assert_eq!(trace(&dir), "asleep\nawake\ncommitted 1\n");
+}
+
+#[tokio::test]
+async fn successful_reload_commits_before_quit_accepted_during_sleep() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-commit-before-quit");
+    let broker = Broker::start();
+    let mut citizen = boot_sleep(&dir, &broker, "");
+    let c = connect(&broker).await;
+    wait_service(&c, &dir, HARD).await;
+    dir.write(
+        "svc.mix",
+        &format!("{SLEEP_HANDLERS}{TRACE_SLEEP_COMMIT}wait_asleep()\n"),
+    );
+    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
+    wait_trace(&dir, "asleep", HARD);
+    assert_eq!(call_during_sleep(&c, "QUIT").await, json!({}));
+    assert_eq!(trace(&dir), "asleep\n");
+
+    dir.write("state", "");
+    assert!(citizen.wait_exit(HARD).success());
+    assert_eq!(trace(&dir), "asleep\nawake\ncommitted 1\n");
+}
+
 // ── the citizen under test ───────────────────────────────────────────────
 
 const NORMAL_LEGACY: &str = r#"["sleep", "600"]"#;
