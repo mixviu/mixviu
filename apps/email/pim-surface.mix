@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Calendar and address-book presentation policy, copied from pinned gold.
--- lint: globals table_cell reader_shown
+-- lint: globals table_cell reader_shown active wire_views wire_start wire_refuse surface_account wire_pending outline_row contacts_table
 $email_dates=require("dates.mix")
 fn contact_name($c)
   return $c.full_name ?? (($c.data ?? {}).name ?? {}).full ?? ""
@@ -32,7 +32,7 @@ fn surface_mode($name)
   $mode=$name;$d=$wire_data[$active] ?? {}
   if ($wire_views[$active] ?? {}).state=="ready" then
     if $mode=="calendar" and $d.calendar!=nil and $d.events==nil then wire_start("email.events",{},nil,"events")
-    elif $mode=="contacts" and $d.book!=nil and $d.contacts==nil then wire_start("email.contacts",{},nil,"contacts") end
+ end
   end
   return {rc:0,body:{mode:$mode}}
 end
@@ -77,7 +77,7 @@ fn pim_model($m)
         if $value[1]!=nil and $value[1]!="" then push($lines,$value[0]..$value[1]) end
       end
       $found=filter($parents,fn($p)=$p.id==$item.addressBookId)
-      if len($found)>0 then push($lines,"Address book: "..$found[0].name) end
+
       for $value in values(($item.data ?? {}).emails ?? {})
         if $value.address!=nil and $value.address!=contact_email($item) then push($body,$value.address) end
       end
@@ -88,5 +88,10 @@ fn pim_model($m)
     $m["pim_line_"..to_string($i)]=$lines[$i]!=nil
   end
   $m.values["pim-body"]=reader_shown(join($body,"\n"))
+  if $mode=="contacts" then
+    $m.pim_titles=["All contacts"]
+    $m.pim_table.initial.rows=contacts_table($d.contact_filter)
+    $m.pim_table.initial.selected_keys=[]
+  end
   return $m
 end

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals mail_form form_open revision contacts_open_once people_enabled
 -- lint: globals composer_suggest_completed message_suggested chat_state
 -- lint: globals wire_data wire_entries entries active wire_entry wire_sessions wire_start wire_refuse mail_settings
 $contact_cache=require("contact-cache.mix")
@@ -10,7 +11,7 @@ $contacts_index={rows:{},addresses:{},groups:{},cards:{}}
 $contacts_serial=0
 fn contacts_home()
   $id=$mail_settings.contacts_home ?? $mail_settings.default_account
-  if $id!=nil and wire_entry($id)!=nil then return $id end
+  if $id!=nil and wire_entry($id)!=nil and wire_entry($id).enabled!=false then return $id end
   return (filter($entries,fn($entry)=$entry.enabled!=false)[0] ?? {}).id
 end
 fn contacts_rebuild()
@@ -63,6 +64,58 @@ fn contacts_received($job,$answer,$current)
   $wire_data[$id].contact_cards=$answer.body.cards
   $wire_data[$id].contacts_more=$answer.body.more
   contacts_rebuild()
+  if len(keys($contacts_index.rows))>0 and not people_enabled($id) then contacts_open_once($id) end
+  global $revision
+  $revision=($revision ?? 0)+1
+end
+fn contact_display($card)
+  return $contact_cache.display_name($card.name,$card.emails[0] ?? "Unnamed contact")
+end
+fn contact_tree_name($card)
+  $name=contact_display($card)
+  if $card.emails[0]!=nil and re_match($name,"\\p{N}") then return $card.emails[0] end
+  return $name
+end
+fn contacts_find($address)
+  $key=$contacts_index.addresses[lower($address)]
+  return if $key==nil then nil else $contacts_index.rows[$key] end
+end
+fn contacts_available($id)
+  return $contact_cache.supported($wire_sessions[$id]) or len(keys($contacts_index.rows))>0
+end
+fn contacts_filter($text)
+  $query=lower(trim($text ?? ""))
+  return sort_by(filter(values($contacts_index.rows),fn($row)=
+    $query=="" or contains(lower($row.name),$query) or any($row.emails,fn($email)=contains(lower($email),$query))),
+    fn($row)=[lower($row.name),lower($row.emails[0] ?? ""),$row.key])
+end
+fn contact_owner($args)
+  $key=$args.key
+  if type($key)=="string" then return $contacts_index.cards[$key] end
+  $id=$contact_args.required($args,"id")
+  $rows=filter(values($contacts_index.cards),fn($c)=$c.id==$id and ($args.account==nil or $c.account==$args.account))
+  return if len($rows)==1 then $rows[0] else nil end
+end
+fn contact_command($command,$args,$event=nil,$purpose="query")
+  try
+    if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply contact arguments.") end
+    if $command=="email.contacts" then return {rc:0,body:{contacts:contacts_filter($contact_args.text($args,"filter"))}} end
+    if $command=="email.contact.create" then
+      $home=contacts_home()
+      if $home==nil then return wire_refuse("DISABLED","Set a home account for contacts.") end
+      $data=$wire_data[$home] ?? {}
+      $book=$data.book ?? (($data.books ?? [])[0] ?? {}).id
+      if $book==nil then return wire_refuse("DISABLED","No contact folder on the home account.") end
+      return wire_start($command,merge($args,{account:$home,book:$book}),$event,$purpose)
+    end
+    $owner=contact_owner($args)
+    if $owner==nil or $owner.data.kind=="group" then return wire_refuse("NOT_FOUND","Contact unavailable.") end
+    if $command=="email.contact.get" then return {rc:0,body:$owner} end
+    if $command=="email.contact.delete" and $args.confirm!=true then return wire_refuse("CONFIRM","Delete this contact? Send confirm=true to continue.") end
+    return wire_start($command,merge($args,{account:$owner.account,id:$owner.id}),$event,$purpose)
+  catch $bad
+    return wire_refuse("INVALID_ARGUMENT",$bad)
+  end
 end
 fn contacts_recent()
   $recent=[]

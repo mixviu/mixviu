@@ -47,7 +47,7 @@ $active="a";$boxes=$folders;$box="in";$rows=[{key:"m1"}];$mail_emails=[{id:"m1"}
 equal(keys_shown(),["a","b"],"only the addresses show at first")
 equal([navigation_selected(),navigation_shown(navigation_rows())],["a/mailbox/in","a"],"the address is highlighted for its hidden inbox")
 click("a","expand")
-equal(keys_shown(),["a","a/mailbox/in","a/mailbox/sent","a/mailbox/work","a/calendars","a/books","b"],"subfolders, calendars and address books stay folded")
+equal(keys_shown(),["a","a/mailbox/in","a/mailbox/sent","a/mailbox/work","a/calendars","b"],"subfolders, calendars and address books stay folded")
 equal(navigation_shown(navigation_rows()),"a/mailbox/in","a row that shows is highlighted itself")
 $box="old"
 equal(navigation_shown(navigation_rows()),"a/mailbox/work","a folded subfolder is highlighted through its parent")

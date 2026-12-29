@@ -42,7 +42,6 @@ fn registry($s)
   push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
   $chat=$s.chat ?? {}
   if $chat.people then
-    push($out,{id:"email.people",label:"People",enabled:true,palette:false,class:"intent"})
     push($out,{id:"email.person.show",label:"Show person",enabled:true,palette:false,class:"intent"})
   end
   if $chat.send then

@@ -90,7 +90,7 @@ end
 fn restart_page($old,$previous,$args,$page)
   if $old==nil or $page==nil or ($args.offset ?? 0)==0 or $old.queryState==$page.queryState then return false end
   for $key in ["mailbox","query","sort","ascending","chat_show","person","limit"]
-    if $previous[$key]!=$args[$key] then return false end
+    if not deep_eq($previous[$key],$args[$key]) then return false end
   end
   return true
 end
