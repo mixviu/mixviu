@@ -855,7 +855,6 @@ fn encoded_part(kind: ContentType<'static>, text: &str) -> Result<MimePart<'stat
     Ok(MimePart::new(kind, String::from_utf8(encoded)?).transfer_encoding("base64"))
 }
 
-#[cfg(test)]
 fn compose(
     sender: &Member,
     peer: &Member,
