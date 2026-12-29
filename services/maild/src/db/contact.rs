@@ -436,9 +436,11 @@ mod recovery_tests {
         ] {
             for key in ["mix:rawVCard", "mixos:rawVCard"] {
                 let card = json!({ key: raw });
-                let mut cleaned = card.as_object().unwrap().clone();
-                clean_contact_metadata(&mut cleaned);
-                assert_eq!(Value::Object(cleaned), card);
+                for projection_done in [false, true] {
+                    let mut cleaned = card.as_object().unwrap().clone();
+                    clean_contact_metadata(&mut cleaned, projection_done);
+                    assert_eq!(Value::Object(cleaned), card);
+                }
             }
         }
     }
