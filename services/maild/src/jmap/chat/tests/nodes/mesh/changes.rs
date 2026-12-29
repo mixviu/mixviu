@@ -204,7 +204,7 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
 #[ignore = "three loopback brokers"]
 async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> Result<()> {
     let (mut a, b, c, _tmp) = trio().await?;
-    let id = open(&a, &b, &c).await?;
+    let ids = [open(&a, &b, &c).await?, open(&a, &b, &c).await?];
     a.mail.stop();
     fs::write(a.root.join("capture"), "")?;
     a.start("").await?;
@@ -217,22 +217,35 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     // membership line could otherwise fetch the list itself.
     fs::write(a.root.join(format!("lose-beta-{LINE}")), "")?;
     b.neighbours(json!(["gamma"])).await?;
-    remove(&a, "a", &id, C).await?;
+    fs::write(a.root.join("before-group-notice"), "")?;
+    remove(&a, "a", &ids[0], C).await?;
+    let held = a.root.join("before-group-notice.held");
+    until(async || Ok(held.exists())).await?;
+    remove(&a, "a", &ids[1], C).await?;
+    assert_eq!(a.db().query_row(
+        "SELECT count(*) FROM chat_mesh_owed WHERE node='beta'",
+        [], |r| r.get::<_, i64>(0)
+    )?, 2);
+    fs::remove_file(held)?;
     let refused = || -> Result<bool> {
         Ok(a.db().query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE node='beta' AND action=?1
              AND reason='notNeighbour') AND NOT EXISTS(SELECT 1 FROM chat_mesh_owed
-             WHERE node='beta' AND chat_id=?2)",
-            [GROUP, id.as_str().unwrap()],
+             WHERE node='beta')",
+            [GROUP],
             |r| r.get(0),
         )?)
     };
     until(async || refused()).await?;
-    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
+    for id in &ids {
+        assert_eq!(snapshot(&b, id)["at"]["revision"], 1);
+    }
     b.neighbours(json!(["alpha", "gamma"])).await?;
     until(async || Ok(captured(&a, "beta", &answer).is_some())).await?;
     assert_eq!(captured(&a, "beta", &answer).unwrap()["session"], session);
-    until(async || Ok(snapshot(&b, &id)["at"] == snapshot(&a, &id)["at"])).await?;
+    for id in &ids {
+        until(async || Ok(snapshot(&b, id)["at"] == snapshot(&a, id)["at"])).await?;
+    }
     Ok(())
 }
 

@@ -1041,6 +1041,8 @@ impl Home {
                 pass.deferred = true;
                 break;
             }
+            #[cfg(test)]
+            hold_once("before-group-notice");
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
@@ -1056,8 +1058,8 @@ impl Home {
                     peer.hello_after = None;
                     peer.unsure = true;
                 }
-                pass.progress |= Self::clear_owed(&db, &g, &n, &at)?;
-                continue;
+                pass.progress |= db.execute("DELETE FROM chat_mesh_owed WHERE node=?1", [&n])? > 0;
+                break;
             }
             if reply.is_err() {
                 pass.retry |= !self.park_lists(&n);
