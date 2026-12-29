@@ -366,9 +366,9 @@ impl Fixture {
     }
 }
 
-/// `(new, reregistered)` of the next `services.registered` notice, or
-/// `None` when nothing arrives within 5 s of paused time.
-async fn listed(rx: &mut mpsc::Receiver<String>) -> Option<(Json, Json)> {
+/// The next `services.registered` notice whole, or `None` when nothing
+/// arrives within 5 s of paused time.
+async fn notice_body(rx: &mut mpsc::Receiver<String>) -> Option<Json> {
     loop {
         let wire = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
@@ -376,9 +376,16 @@ async fn listed(rx: &mut mpsc::Receiver<String>) -> Option<(Json, Json)> {
         let message = bus::parse(&wire).unwrap();
         let body: Json = serde_json::from_str(&message.body).unwrap();
         if body["path"] == REGISTERED {
-            return Some((body["new"].clone(), body["reregistered"].clone()));
+            return Some(body);
         }
     }
+}
+
+/// `(new, reregistered)` of the next `services.registered` notice.
+async fn listed(rx: &mut mpsc::Receiver<String>) -> Option<(Json, Json)> {
+    notice_body(rx)
+        .await
+        .map(|body| (body["new"].clone(), body["reregistered"].clone()))
 }
 
 fn notice(names: &[&str], again: &[&str]) -> Option<(Json, Json)> {
@@ -470,14 +477,26 @@ async fn leave_return_leave_inside_the_window_is_a_departure() {
 #[tokio::test(start_paused = true)]
 async fn reverted_burst_publishes_with_no_name() {
     let (mut fixture, mut rx) = Fixture::new(&[("shell", "shell")]).await;
+    // Another arrival sends at once; the burst below lands inside its cap.
+    fixture.step("register:other", "other", Some("other")).await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["other", "shell"], &["other"])
+    );
+    // A name joins and leaves again before the cap lifts: the deferred
+    // notice has two alike lists and no name that registered again.
+    tokio::time::advance(Duration::from_millis(30)).await;
     fixture.step("register:prefs", "prefs", Some("prefs")).await;
-    assert_eq!(listed(&mut rx).await, notice(&["prefs", "shell"], &["prefs"]));
     tokio::time::advance(Duration::from_millis(30)).await;
     fixture.step("disconnect:prefs", "prefs", None).await;
+    held(&mut rx);
     fixture.settle().await;
-    // The roster is unchanged, yet still published for a reader that saw
-    // the burst, and nobody registered again.
-    assert_eq!(listed(&mut rx).await, notice(&["shell"], &[]));
+    // It still publishes: a reader may have read the roster mid-burst and
+    // seen prefs, which nothing else will ever take back.
+    let body = notice_body(&mut rx).await.expect("the reverted burst publishes");
+    assert_eq!(body["old"], serde_json::json!(["other", "shell"]));
+    assert_eq!(body["new"], body["old"]);
+    assert_eq!(body["reregistered"], serde_json::json!([]));
     held(&mut rx);
 }
 
@@ -555,4 +574,97 @@ async fn a_new_name_that_registers_twice_inside_the_window_is_listed() {
         listed(&mut rx).await,
         notice(&["comp", "other", "shell"], &["comp"])
     );
+}
+
+// ── the broker's own emit path ───────────────────────────────────────────
+
+/// The paused clock past the change cap, with the trailer's timer run.
+async fn past_cap() {
+    tokio::time::advance(Duration::from_secs(1)).await;
+}
+
+/// A registered name in a broker state's registry, as `noded.register`
+/// leaves it.
+async fn register_in(state: &super::super::AppState, name: &str, id: &str) {
+    let (tx, _rx) = mpsc::channel(1);
+    let mut info = bus::ServiceInfo {
+        name: name.into(),
+        ..Default::default()
+    };
+    info.meta.insert(
+        "noded.registration_id".into(),
+        serde_json::Value::String(id.into()),
+    );
+    state.registry.write().await.insert(
+        name.into(),
+        super::super::ServiceEntry {
+            origin: super::super::Origin::Client,
+            commands: Default::default(),
+            protected_responses: Default::default(),
+            traffic_class: Default::default(),
+            tx,
+            info,
+            attachment: None,
+        },
+    );
+}
+
+/// Two registry changes read side by side through `emit_props_change`: the
+/// one read first is published first, so the last notice names the roster
+/// that was read last. The turn holds each capture from its read to its
+/// notice; without it the second could publish before the first resumed,
+/// and the notice after that would name the older roster, for good.
+#[tokio::test(start_paused = true)]
+async fn captures_read_side_by_side_publish_in_that_order() {
+    let state = super::reload_test_state(super::reload_posture(1, vec![]), vec![]).await;
+    let (tx, mut rx) = mpsc::channel(64);
+    state
+        .broker
+        .subscribe_topic(crate::props::PROPS_CHANGED_TOPIC, "watcher", tx)
+        .await;
+    register_in(&state, "shell", "shell").await;
+    state
+        .change_bus
+        .seed(&super::super::collect_props(&state).await)
+        .await;
+
+    // The first change is read, then held before its notice.
+    let gate = state.change_bus.hold_next_capture();
+    register_in(&state, "one", "one").await;
+    let first = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            super::super::emit_props_change(&state, "register:one").await
+        })
+    };
+    tokio::task::yield_now().await;
+    // The second arrives meanwhile and is read after it.
+    register_in(&state, "two", "two").await;
+    let second = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            super::super::emit_props_change(&state, "register:two").await
+        })
+    };
+    tokio::task::yield_now().await;
+    gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        first.await.unwrap();
+        second.await.unwrap();
+    })
+    .await
+    .unwrap();
+    // The second notice follows the cap.
+    past_cap().await;
+    assert_eq!(
+        listed(&mut rx).await,
+        notice(&["one", "shell"], &["one"])
+    );
+    let last = notice_body(&mut rx)
+        .await
+        .expect("the second change publishes");
+    assert_eq!(last["old"], serde_json::json!(["one", "shell"]));
+    assert_eq!(last["new"], serde_json::json!(["one", "shell", "two"]));
+    assert_eq!(last["reregistered"], serde_json::json!(["two"]));
+    held(&mut rx);
 }

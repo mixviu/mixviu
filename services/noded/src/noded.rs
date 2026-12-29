@@ -4732,6 +4732,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
 async fn emit_props_change(state: &AppState, cause: &str) {
     let _turn = state.change_bus.turn().await;
     let snap = collect_props(state).await;
+    #[cfg(test)]
+    state.change_bus.captured().await;
     state.change_bus.observe(&snap, cause).await;
 }
 

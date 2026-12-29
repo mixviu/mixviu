@@ -348,6 +348,10 @@ pub struct ChangeBus {
     /// touches it, and its callers hold `last_emit`, so no two notices
     /// interleave. Never held across an await.
     published: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Test only: a gate the next capture stops at between its read and its
+    /// notice, so a test can race two of them through `emit_props_change`.
+    #[cfg(test)]
+    capture_gate: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 /// A deferred `props.changed` for one path. `old` is the value watchers
@@ -381,6 +385,8 @@ impl ChangeBus {
             last_world_publish: Mutex::new(None),
             pending_world: Mutex::new(None),
             published: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            capture_gate: std::sync::Mutex::new(None),
         })
     }
 
@@ -388,6 +394,30 @@ impl ChangeBus {
     /// First in the lock order.
     pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.turn.lock().await
+    }
+
+    /// Test only: the next capture to reach `captured` stops between its
+    /// read and its notice until the returned gate is notified. A capture
+    /// after that passes.
+    #[cfg(test)]
+    pub(crate) fn hold_next_capture(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.capture_gate.lock().unwrap_or_else(|g| g.into_inner()) = Some(gate.clone());
+        gate
+    }
+
+    /// Test only: the stop `hold_next_capture` armed, for the first capture
+    /// to get here.
+    #[cfg(test)]
+    pub(crate) async fn captured(&self) {
+        let gate = self
+            .capture_gate
+            .lock()
+            .unwrap_or_else(|g| g.into_inner())
+            .take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
     }
 
     /// Seed the cache without emitting events. Call once after the props
