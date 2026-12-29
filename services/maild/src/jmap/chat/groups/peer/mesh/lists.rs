@@ -5,10 +5,12 @@ use std::time::Instant;
 
 const LIST_ENTRIES: usize = 128;
 const LIST_BYTES: usize = 3 * 1024 * 1024;
+const STAGED_LIST_BYTES: usize = 32 * 1024 * 1024;
 // Serve the most recent 2,048 records of a long history. Even with all
 // seats and names at their limits this takes fewer than 64 pages.
 const LIST_HISTORY: usize = 2048;
 const NEW_GROUPS_PER_MINUTE: usize = 120;
+const LIVE_GROUPS_PER_HOME: i64 = 5_000;
 const LIST_PAGES: usize = 64;
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
 const LIST_WORK_BUDGET: Duration = Duration::from_secs(3);
@@ -84,6 +86,17 @@ fn admit_group(db: &Connection, g: &Group, id: &str, now: i64) -> Result<()> {
             )?,
         "later"
     );
+    Ok(())
+}
+
+fn live_group_slot(db: &Connection, g: &Group) -> Result<()> {
+    let full: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_mesh WHERE home=?1
+         AND NOT COALESCE(snapshot->>'$.ended',0) LIMIT 1 OFFSET ?2)",
+        params![g.home, LIVE_GROUPS_PER_HOME - 1],
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(!full, "later");
     Ok(())
 }
 
@@ -279,6 +292,13 @@ fn install(
             return Ok(seen.clone());
         }
         admit_group(&tx, g, &id, now_ms())?;
+    }
+    if old.as_ref().is_none_or(|s| s.ended)
+        && u.snapshot.as_ref().is_some_and(|s| {
+            old.as_ref().is_none_or(|old| s.at.revision > old.at.revision)
+        })
+    {
+        live_group_slot(&tx, g)?;
     }
     let mut old = old.unwrap_or_default();
     let answer = requested.is_some();
@@ -507,6 +527,7 @@ struct ListFetch {
     pages: usize,
     cursors: HashSet<String>,
     snapshot: Option<(At, blake3::Hash)>,
+    staged_bytes: usize,
 }
 
 impl ListFetch {
@@ -519,6 +540,7 @@ impl ListFetch {
             pages: 0,
             cursors: HashSet::new(),
             snapshot: None,
+            staged_bytes: 0,
         }
     }
 
@@ -542,6 +564,8 @@ impl ListFetch {
         if self.pages >= LIST_PAGES || !self.cursors.insert(next.clone()) {
             return Err(list_bounds(home));
         }
+        self.staged_bytes += serde_json::to_vec(&page.log)?.len();
+        anyhow::ensure!(self.staged_bytes <= STAGED_LIST_BYTES, list_bounds(home));
         self.body["tip"] = tip;
         self.body["after"] = json!(next);
         Ok(false)
@@ -627,6 +651,7 @@ impl Home {
                 if !has_local_seat(&db, u.snapshot.as_ref(), local)? {
                     return Ok(json!({"at":a}));
                 }
+                live_group_slot(&db, g)?;
             }
             current.unwrap_or_default()
         };
@@ -1657,6 +1682,53 @@ fn mesh_restored_history_dividers_wait_for_their_own_fetch() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     assert_eq!(dividers, [prior.at, last.at]);
     assert!(!known(&db, &group.id(), &different.at)?);
+    Ok(())
+}
+
+#[test]
+fn mesh_live_group_limit_is_per_home_and_leaves_existing_groups_usable() -> Result<()> {
+    let mut db = list_test_db()?;
+    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let p = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(), name: None,
+    };
+    list_test_mailbox(&db, &p)?;
+    let mut snapshot = Snapshot {
+        at: At { revision: 1, tag: Uuid::new_v4().to_string() },
+        seats: vec![SeatInfo { who: p, joined: 1, left: None }],
+        ..Default::default()
+    };
+    db.execute(
+        "INSERT INTO chat_mesh
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?3)
+         SELECT 'existing-'||i, ?1, '', 1, '', ?2 FROM n",
+        params![g.home, serde_json::to_string(&snapshot)?, LIVE_GROUPS_PER_HOME],
+    )?;
+    let error = install(&mut db, &g, "beta", input_page(&snapshot), &snapshot.at, None, None).unwrap_err();
+    assert_eq!(error.to_string(), "later");
+    assert!(Snapshot::read(&db, &g.id())?.is_none());
+    assert_eq!(db.query_row("SELECT count(*) FROM chat_mesh_admissions", [], |r| r.get::<_, i64>(0))?, 0);
+    let other = Group { home: "gamma.example.com".into(), nonce: g.nonce };
+    install(&mut db, &other, "beta", input_page(&snapshot), &snapshot.at, None, None)?;
+    db.execute("UPDATE chat_mesh SET chat_id=?1,home=?2 WHERE chat_id='existing-1'", params![g.id(), g.home])?;
+    snapshot.at.revision += 1;
+    assert_eq!(install(&mut db, &g, "beta", input_page(&snapshot), &snapshot.at, None, None)?, snapshot.at);
+    db.execute("UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.ended',1) WHERE chat_id='existing-2'", [])?;
+    let next = Group { home: g.home, nonce: Uuid::new_v4() };
+    install(&mut db, &next, "beta", input_page(&snapshot), &snapshot.at, None, None)?;
+    assert!(Snapshot::read(&db, &next.id())?.is_some());
+    Ok(())
+}
+
+#[test]
+fn mesh_staged_list_byte_limit_is_terminal() -> Result<()> {
+    let mut fetch = ListFetch::new(At::default(), json!({}));
+    fetch.staged_bytes = STAGED_LIST_BYTES - 1;
+    let mut page = input_page(&Snapshot::default());
+    page.next = Some(Uuid::new_v4().to_string());
+    let error = fetch.accept(&page, "alpha").unwrap_err();
+    assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"));
     Ok(())
 }
 

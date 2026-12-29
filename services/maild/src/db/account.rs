@@ -55,6 +55,7 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              chat_id TEXT PRIMARY KEY, home TEXT NOT NULL, nonce TEXT NOT NULL,
              revision INTEGER NOT NULL, tag TEXT NOT NULL, snapshot TEXT NOT NULL
          );
+         CREATE INDEX IF NOT EXISTS chat_mesh_home ON chat_mesh(home);
          CREATE TABLE IF NOT EXISTS chat_mesh_log (
              position INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, tag TEXT NOT NULL,
              revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(chat_id,tag)
