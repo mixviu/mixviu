@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -373,8 +373,7 @@ pub async fn conditional_upsert_event_by_uid(
     davproto::validate_raw_keys(data)?;
     let data_json = serde_json::to_string(data)?;
     let title = title.map(|s| s.to_string());
-    let start = start_dt.map(|d| d.to_rfc3339());
-    let end = end_dt.map(|d| d.to_rfc3339());
+    let raw = davproto::ical::raw_ical(data)?.map(str::to_owned);
     let now = datetime::Utc::now().to_rfc3339();
     let precond = precond.clone();
     tokio::task::spawn_blocking(move || {
@@ -384,14 +383,9 @@ pub async fn conditional_upsert_event_by_uid(
 
         // 1. Collection must exist for THIS account (the FK alone is not
         //    account-scoped — a foreign calendar id would otherwise bind).
-        let owns = conn
-            .prepare("SELECT 1 FROM calendars WHERE id = ?1 AND account_id = ?2")?
-            .query_map(params![cal, account_id], |_| Ok(()))?
-            .next()
-            .is_some();
-        if !owns {
+        let Some(zone) = collection_zone(&conn, account_id, &cal)? else {
             return Ok(UpsertOutcome::CollectionMissing);
-        }
+        };
 
         // 2. Read the existing row (if any) and compute its strong ETag —
         //    the same tuple GET hashes, so the precondition compares like
@@ -403,6 +397,10 @@ pub async fn conditional_upsert_event_by_uid(
         if !precond.allows(current_etag.as_deref(), existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
+        let parsed = raw.as_deref().map(|raw| davproto::ical::parse_ics_in(raw, zone.as_deref())).transpose()?;
+        let (start, end) = parsed.map_or((start_dt, end_dt), |parsed| (parsed.start, parsed.end));
+        let start = start.map(|d| d.to_rfc3339());
+        let end = end.map(|d| d.to_rfc3339());
 
         // 4. Write + changelog in ONE transaction so a committed write is
         //    never sync-invisible.
@@ -674,6 +672,14 @@ pub struct EventMetadata<'a> {
     pub end_dt: Option<datetime::DateTime<datetime::Utc>>,
 }
 
+fn collection_zone(conn: &Connection, account_id: i32, calendar_id: &str) -> Result<Option<Option<String>>> {
+    Ok(conn.query_row(
+        "SELECT timezone FROM calendars WHERE id = ?1 AND account_id = ?2",
+        params![calendar_id, account_id],
+        |row| row.get(0),
+    ).optional()?)
+}
+
 pub async fn create_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
@@ -696,31 +702,26 @@ pub async fn create_event(
     } else {
         davproto::ical::event_to_ics(&uid, title, start_dt, end_dt, Some(now), data)?
     };
-    let parsed = davproto::ical::parse_ics(&raw)?;
     let mut data = data.clone();
     let object = data.as_object_mut().context("expected calendar object")?;
     object.remove("item");
     object.remove("@type");
     object.insert(davproto::ical::RAW_ICAL_KEY.to_owned(), serde_json::json!(raw));
     let data_json = serde_json::to_string(&data)?;
-    let title = parsed.title;
-    let start_str = parsed.start.map(|d| d.to_rfc3339());
-    let end_str = parsed.end.map(|d| d.to_rfc3339());
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         // The FK only checks the calendar id exists globally, not that it
         // belongs to this account — verify ownership so a caller can't
         // attach an event to another account's calendar.
-        let owns = conn
-            .prepare("SELECT 1 FROM calendars WHERE id = ?1 AND account_id = ?2")?
-            .query_map(params![calendar_id_str, account_id], |_| Ok(()))?
-            .next()
-            .is_some();
-        if !owns {
+        let Some(zone) = collection_zone(&conn, account_id, &calendar_id_str)? else {
             return Err(anyhow::anyhow!(
                 "calendar {calendar_id_str} does not belong to account {account_id}"
             ));
-        }
+        };
+        let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        let title = parsed.title;
+        let start_str = parsed.start.map(|d| d.to_rfc3339());
+        let end_str = parsed.end.map(|d| d.to_rfc3339());
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let tx = conn.unchecked_transaction()?;
@@ -739,7 +740,7 @@ pub async fn update_event(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     id: Uuid,
-    edit: impl FnOnce(&mut CalendarEvent) -> Result<()> + Send + 'static,
+    edit: impl FnOnce(&mut CalendarEvent, Option<&str>) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
     let conn = conn.clone();
     let id_str = id.to_string();
@@ -748,7 +749,6 @@ pub async fn update_event(
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        use rusqlite::OptionalExtension;
         let tx = conn.unchecked_transaction()?;
         let current = tx.query_row(
             &format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 AND id = ?2"),
@@ -756,7 +756,8 @@ pub async fn update_event(
             row_to_event,
         ).optional()?;
         let Some(mut event) = current else { return Ok(false) };
-        edit(&mut event)?;
+        let zone = collection_zone(&tx, account_id, &event.calendar_id)?.flatten();
+        edit(&mut event, zone.as_deref())?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
              updated_at = ?7 WHERE account_id = ?1 AND id = ?2",

@@ -87,12 +87,20 @@ impl WrittenTime {
     }
 
     pub(super) fn line(&self, name: &str) -> String {
+        let value = self.ical_value();
+        match self {
+            Self::Date(_) => format!("{name};VALUE=DATE:{value}"),
+            Self::Local(_, zone) => format!("{name};TZID=\"{zone}\":{value}"),
+            _ => format!("{name}:{value}"),
+        }
+    }
+
+    pub(super) fn ical_value(&self) -> String {
         let local = self.local().strftime("%Y%m%dT%H%M%S");
         match self {
-            Self::Date(date) => format!("{name};VALUE=DATE:{}", date.strftime("%Y%m%d")),
-            Self::Floating(_) => format!("{name}:{local}"),
-            Self::Utc(_) => format!("{name}:{local}Z"),
-            Self::Local(_, zone) => format!("{name};TZID=\"{zone}\":{local}"),
+            Self::Date(date) => date.strftime("%Y%m%d").to_string(),
+            Self::Utc(_) => format!("{local}Z"),
+            _ => local.to_string(),
         }
     }
 }

@@ -15,9 +15,11 @@ use icalendar::{Calendar, Component, Event, EventLike};
 mod document;
 mod model;
 mod time;
+mod zones;
 
-pub use model::{create_item, item_model, patch_item};
+pub use model::{create_item, item_model, item_model_in, patch_item};
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
+pub use zones::{Zones, utc_time, validate_calendar_zone, weekday, zone_data_version};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
 /// in the stored JSCalendar `data`. GET/REPORT return it unchanged for a
@@ -108,25 +110,24 @@ pub struct ParsedEvent {
     pub data: serde_json::Value,
 }
 
-fn legacy_instant(value: &str) -> Option<DateTime<Utc>> {
-    let value = value.strip_suffix('Z').unwrap_or(value);
-    if value.len() == 8 {
-        return datetime::NaiveDate::parse_from_str(value, "%Y%m%d")
-            .ok()?.and_hms_opt(0, 0, 0).map(|date| date.and_utc());
-    }
-    datetime::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
-        .ok().map(|date| date.and_utc())
-}
-
 /// Extract the master component and retain the complete original document.
 pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
+    parse_ics_in(ics, None)
+}
+
+pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let master = document.master()?;
     anyhow::ensure!(master.kind == "VEVENT", "expected VEVENT");
     let uid = master.value("UID").map(unescape_text);
     let title = master.value("SUMMARY").map(unescape_text);
-    let start = master.value("DTSTART").and_then(legacy_instant);
-    let end = master.value("DTEND").and_then(legacy_instant);
+    let zones = Zones::from_document(&document, calendar_zone);
+    let indexed = |name| {
+        let time = WrittenTime::property(master.property(name)?)?;
+        DateTime::from_timestamp(zones.instant(&time, false)?, 0)
+    };
+    let start = indexed("DTSTART");
+    let end = indexed("DTEND");
     let mut data = serde_json::json!({ RAW_ICAL_KEY: ics });
     if let Some(u) = &uid {
         data["uid"] = serde_json::json!(u);
@@ -168,8 +169,19 @@ pub fn patch_ics(
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
 ) -> anyhow::Result<String> {
+    patch_ics_in(raw, summary, start, end, None)
+}
+
+pub fn patch_ics_in(
+    raw: &str,
+    summary: Option<&str>,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    calendar_zone: Option<&str>,
+) -> anyhow::Result<String> {
     let doc = document::Document::parse(raw)?;
     let master = doc.master()?;
+    let zones = Zones::from_document(&doc, calendar_zone);
     let mut edits = Vec::new();
     if let Some(summary) = summary {
         edits.push(("SUMMARY", vec![format!("SUMMARY:{}", esc_text(summary))]));
@@ -177,15 +189,19 @@ pub fn patch_ics(
     for (name, instant) in [("DTSTART", start), ("DTEND", end)] {
         let Some(instant) = instant else { continue };
         let template = master.property(name).or_else(|| master.property("DTSTART"));
-        let head = template.map_or(name.to_owned(), |p| {
-            p.head.replacen(&p.head[..p.name.len()], name, 1)
-        });
-        let pattern = match template {
-            Some(p) if p.value.len() == 8 => "%Y%m%d",
-            Some(p) if !p.value.ends_with('Z') => "%Y%m%dT%H%M%S",
-            _ => "%Y%m%dT%H%M%SZ",
+        let value = if let Some(written) = template.and_then(WrittenTime::property) {
+            zones.local_at(instant.timestamp(), &written)
+                .ok_or_else(|| anyhow::anyhow!("cannot edit a time in an unknown calendar zone"))?
+        } else {
+            utc_time(instant.timestamp())?
         };
-        edits.push((name, vec![format!("{head}:{}", instant.format(pattern))]));
+        let line = if let Some(template) = template {
+            let suffix = template.head.get(template.name.len()..).unwrap_or_default();
+            format!("{name}{suffix}:{}", value.ical_value())
+        } else {
+            value.line(name)
+        };
+        edits.push((name, vec![line]));
     }
     if end.is_some() && master.property("DURATION").is_some() {
         edits.push(("DURATION", Vec::new()));
@@ -335,7 +351,7 @@ mod tests {
         for (old, new) in [
             (
                 "DTSTART;TZID=Australia/Sydney:20260101T100000",
-                "DTSTART;TZID=Australia/Sydney:20260701T090000",
+                "DTSTART;TZID=Australia/Sydney:20260701T190000",
             ),
             ("DTSTART;VALUE=DATE:20260101", "DTSTART;VALUE=DATE:20260701"),
         ] {

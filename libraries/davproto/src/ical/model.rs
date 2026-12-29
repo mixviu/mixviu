@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
 use super::document::{Component, Document, Property};
-use super::{WrittenTime, esc_text, unescape_text};
+use super::{WrittenTime, Zones, esc_text, unescape_text};
 
 const TEXT: [(&str, &str); 4] = [
     ("title", "SUMMARY"), ("text", "DESCRIPTION"), ("place", "LOCATION"), ("status", "STATUS"),
@@ -32,9 +32,14 @@ pub(super) fn kind(component: &Component) -> &'static str {
 }
 
 pub fn item_model(raw: &str) -> Result<Value> {
+    item_model_in(raw, None)
+}
+
+pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     let document = Document::parse(raw)?;
     let master = document.master()?;
-    let mut item = fields(&document, master);
+    let zones = Zones::from_document(&document, calendar_zone);
+    let mut item = fields(&document, master, &zones);
     item["kind"] = json!(kind(master));
     item["uid"] = json!(master.value("UID").map(unescape_text));
     item["sequence"] = json!(master.value("SEQUENCE").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0));
@@ -49,7 +54,7 @@ pub fn item_model(raw: &str) -> Result<Value> {
         let change = if component.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED")) {
             json!({"cancelled": true})
         } else {
-            json!({"patch": fields(&document, component)})
+            json!({"patch": fields(&document, component, &zones)})
         };
         changes.insert(original.key(), change);
     }
@@ -57,7 +62,15 @@ pub fn item_model(raw: &str) -> Result<Value> {
     Ok(item)
 }
 
-fn fields(document: &Document<'_>, component: &Component) -> Value {
+fn time_model(time: &WrittenTime, zones: &Zones) -> Value {
+    let mut value = time.json();
+    if !zones.zone_known(time) {
+        value["unknownZone"] = json!(true);
+    }
+    value
+}
+
+fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Value {
     let mut item = json!({});
     for (key, property) in TEXT {
         if let Some(value) = component.value(property) {
@@ -66,11 +79,11 @@ fn fields(document: &Document<'_>, component: &Component) -> Value {
     }
     for (key, property) in TIMES {
         if let Some(time) = component.property(property).and_then(WrittenTime::property) {
-            item[key] = time.json();
+            item[key] = time_model(&time, zones);
         }
     }
     if let Some(duration) = component.value("DURATION").map(str::to_owned)
-        .or_else(|| derived_duration(component))
+        .or_else(|| derived_duration(component, zones))
     {
         item["duration"] = json!(duration);
     }
@@ -83,7 +96,7 @@ fn fields(document: &Document<'_>, component: &Component) -> Value {
         for property in component.properties.iter().filter(|p| p.name == name) {
             for value in property.value.split(',') {
                 match WrittenTime::from_ical(value, property.parameter("TZID")) {
-                    Some(time) => values.push(time.json()),
+                    Some(time) => values.push(time_model(&time, zones)),
                     None => more = true,
                 }
             }
@@ -142,16 +155,17 @@ fn fields(document: &Document<'_>, component: &Component) -> Value {
     item
 }
 
-fn derived_duration(component: &Component) -> Option<String> {
+fn derived_duration(component: &Component, zones: &Zones) -> Option<String> {
     let start = component.property("DTSTART").and_then(WrittenTime::property)?;
     let end = component.property("DTEND").and_then(WrittenTime::property);
     if let Some(end) = end {
-        let seconds = start.local().duration_until(end.local()).as_secs();
+        let seconds = if matches!(start, WrittenTime::Date(_)) && matches!(end, WrittenTime::Date(_)) {
+            return Some(format!("P{}D", start.local().duration_until(end.local()).as_secs() / 86_400));
+        } else {
+            zones.instant(&end, false)? - zones.instant(&start, false)?
+        };
         if seconds < 0 {
             return None;
-        }
-        if matches!(start, WrittenTime::Date(_)) && matches!(end, WrittenTime::Date(_)) {
-            return Some(format!("P{}D", seconds / 86_400));
         }
         return Some(format!("PT{seconds}S"));
     }
