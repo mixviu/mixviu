@@ -325,7 +325,12 @@ impl MixServeRuntime {
         // documented entry wins over an undocumented duplicate. (The
         // evaluator already passes one entry per command; belt-and-braces.)
         authored.sort_unstable_by_key(|c| (c.name, c.doc.is_none(), c.doc));
-        authored.dedup_by_key(|c| c.name);
+        authored.dedup_by(|dup, kept| {
+            let same = dup.name == kept.name;
+            // One entry that is no query is enough to say so.
+            kept.read_only &= !same || dup.read_only;
+            same
+        });
         for c in authored {
             cmds.push(json!({
                 "name": c.name,
@@ -1302,6 +1307,23 @@ end
         assert_eq!(read_only_of(&help, "statecache.get"), json!(true));
         assert_eq!(read_only_of(&help, "statecache.put"), json!(false));
         assert_eq!(read_only_of(&help, "statecache.plain"), json!(false));
+    }
+
+    #[test]
+    fn help_merges_two_entries_for_one_command_to_not_read_only() {
+        let query = HelpCommand {
+            read_only: true,
+            ..cmd("statecache.get", Some("Documented"))
+        };
+        let plain = cmd("statecache.get", None);
+        for entries in [[query, plain], [plain, query]] {
+            let out = rt()
+                .handle_reserved("HELP", None, "", &entries, true)
+                .expect("HELP is reserved");
+            let help: Json = serde_json::from_str(&out.body).unwrap();
+            assert_eq!(help.as_array().unwrap().len(), 8);
+            assert_eq!(read_only_of(&help, "statecache.get"), json!(false));
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
