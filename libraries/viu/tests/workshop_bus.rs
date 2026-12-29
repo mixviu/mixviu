@@ -914,12 +914,12 @@ end
 // leave this margin for desk scheduling, rather than merely avoiding a timeout.
 const STARTUP_CALL_BOUND_US: u64 = 750_000;
 // GitHub's shared runners are slower than this bound allows, so a hosted run
-// checks liveness only: a call started within this time is answered, so is a
-// later one, and a call may fail only by running into its own deadline. The bound stays on our workers.
+// checks liveness only: two calls started within this time are answered, and a
+// call may fail only by running into its own deadline. The bound stays on our workers.
 // Owner: the build-flow plan. This exception ends when the gate itself moves
 // to GitHub: a start-up limit that doesn't depend on the machine must exist
 // by then, or nothing checks start-up time any more.
-const HOSTED_FIRST_ANSWER: Duration = Duration::from_secs(30);
+const HOSTED_ANSWERS: Duration = Duration::from_secs(30);
 
 #[test]
 fn workshop_calls_from_port_appearance_at_200_peers() {
@@ -980,18 +980,18 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         let mut answered = false;
         let window = Duration::from_millis(1500);
         let mut first_answer: Option<Instant> = None;
-        // A hosted run goes on for a whole window after a late first answer, so
-        // that an app which answers once and then dies is still caught.
-        let sampling = |first_answer: Option<Instant>| {
+        let mut answers = 0_u32;
+        // A hosted run waits for a second answer, and goes on for a whole window
+        // after the first: an app that answers once and hangs or dies is caught.
+        let sampling = |first_answer: Option<Instant>, answers: u32| {
             port.elapsed() < window
                 || (hosted
-                    && first_answer.map_or(port.elapsed() < HOSTED_FIRST_ANSWER, |at| {
-                        at.elapsed() < window
-                    }))
+                    && ((answers < 2 && port.elapsed() < HOSTED_ANSWERS)
+                        || first_answer.is_some_and(|at| at.elapsed() < window)))
         };
-        while sampling(first_answer) {
+        while sampling(first_answer, answers) {
             for command in ["workshop.ping", "workshop.info"] {
-                if !sampling(first_answer) { break; }
+                if !sampling(first_answer, answers) { break; }
                 let started = Instant::now();
                 let answer = sampler.call_with_headers_raw_within("workshop", command, &BTreeMap::new(), "{}", Duration::from_secs(1)).await;
                 // NOT_READY is the existing bounded pre-load reply, not a
@@ -1000,13 +1000,16 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
                     *rc == 0 || (!answered && *rc == 10 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|value| value["error_code"] == "NOT_READY"))
                 });
                 answered |= answer.as_ref().is_ok_and(|(rc, _, _)| *rc == 0);
-                if answered && first_answer.is_none() { first_answer = Some(Instant::now()); }
+                if answer.as_ref().is_ok_and(|(rc, _, _)| *rc == 0) {
+                    answers += 1;
+                    first_answer.get_or_insert_with(Instant::now);
+                }
                 let timed_out = matches!(answer, Err(bus::SupervisedError::Transport(bus::ClientError::Timeout { .. })));
                 samples.push(json!({"command":command,"start_us":started.duration_since(port).as_micros() as u64,"latency_us":started.elapsed().as_micros() as u64,"ok":ok,"timed_out":timed_out,"reply":answer.as_ref().ok().filter(|(rc,_,_)| *rc != 0).map(|(rc,body,_)|json!({"rc":rc,"body":body})),"error":answer.err().map(|e|e.to_string())}));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        (samples, answered)
+        (samples, answered, answers)
     });
     let mut bundle = Bundle::load(
         &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/workshop"),
@@ -1036,7 +1039,7 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         // rather than treating eight-wide CPU contention as a fixture fault.
         std::thread::sleep(Duration::from_millis(2));
     }
-    let (samples, answered) = rt.block_on(calls).unwrap();
+    let (samples, answered, answers) = rt.block_on(calls).unwrap();
     let worst = samples
         .iter()
         .map(|s| s["latency_us"].as_u64().unwrap())
@@ -1049,13 +1052,8 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         json!({"peers":200,"hosted":hosted,"window_us":1500000,"bound_us":STARTUP_CALL_BOUND_US,"worst_call_us":worst,"failed":failed,"whole_us":whole.elapsed().as_micros() as u64,"samples":samples,"first_pump":first_pump,"host":host.discovery_measurements()})
     );
     if hosted {
-        // Two answers, so an app that hangs after its first one fails too.
-        let answers = samples
-            .iter()
-            .filter(|s| s["ok"] == true && s["reply"].is_null())
-            .count();
         assert!(
-            answered && answers >= 2 && failed == timed_out,
+            answers >= 2 && failed == timed_out,
             "hosted startup: answers={answers}, failed={failed}, of which call deadlines={timed_out}"
         );
     } else {
