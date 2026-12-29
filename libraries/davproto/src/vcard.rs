@@ -11,7 +11,7 @@ use std::collections::HashSet;
 mod edits;
 mod properties;
 mod version;
-pub use edits::{merge_dav_edit, patch_card, preserve_unmapped};
+pub use edits::{merge_dav_edit, patch_card, preserve_unmapped, recover_legacy_properties};
 use properties::{
     ContentLine, MAPS, map_property, member_uri, parse_item, property_lines, timestamp,
     wire_timestamp,
@@ -25,6 +25,9 @@ pub use version::{Version, convert_version};
 pub const RAW_VCARD_KEY: &str = "mix:rawVCard";
 /// Previous storage spelling, accepted by readers during the rename.
 pub const LEGACY_VCARD_KEY: &str = "mixos:rawVCard";
+/// Fields materialised from columns that used to appear before the other
+/// properties of a generated vCard. Keep their position through the upgrade.
+pub const COLUMN_ORDER_KEY: &str = "mix:davColumnOrder";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -103,11 +106,19 @@ fn render_contact(
         lines.push(format!("N:{name}"));
     }
 
-    if let Some(e) = email.filter(|_| legacy || !data["emails"].is_object()) {
-        lines.push(format!("EMAIL:{}", esc(e)));
-    }
-    if let Some(c) = company.filter(|_| legacy || !data["organizations"].is_object()) {
-        lines.push(format!("ORG:{}", esc(c)));
+    for (field, prop, column) in [
+        ("emails", "EMAIL", email),
+        ("organizations", "ORG", company),
+    ] {
+        if legacy || !data[field].is_object() {
+            if let Some(value) = column {
+                lines.push(format!("{prop}:{}", esc(value)));
+            }
+        } else if data[COLUMN_ORDER_KEY][field] == true
+            && let Some(items) = data[field].as_object()
+        {
+            lines.extend(items.values().filter_map(|item| property_lines(prop, item)));
+        }
     }
     if legacy {
         if let Some(phone) = data["phones"]
@@ -155,7 +166,9 @@ fn render_contact(
         }
     }
     for (field, prop, _) in MAPS {
-        if let Some(items) = data[field].as_object() {
+        if data[COLUMN_ORDER_KEY][field] != true
+            && let Some(items) = data[field].as_object()
+        {
             lines.extend(items.values().filter_map(|item| property_lines(prop, item)));
         }
     }
@@ -345,6 +358,15 @@ pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
 
 /// Parse the shared contact properties and retain the original card.
 pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
+    let mut parsed = inspect_vcf(vcf);
+    anyhow::ensure!(parsed.full_name.is_some(), "vCard missing required FN");
+    parsed.data[RAW_VCARD_KEY] = vcf.into();
+    Ok(parsed)
+}
+
+/// Extract readable properties from previously imported cards, including
+/// those with no FN. PUT still requires FN and retains the original body.
+pub fn inspect_vcf(vcf: &str) -> ParsedContact {
     let unfolded = unfold(vcf);
     let mut uid = None;
     let mut full_name = None;
@@ -404,10 +426,6 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
         }
     }
 
-    if full_name.is_none() {
-        return Err(anyhow::anyhow!("vCard missing required FN"));
-    }
-
     if let Some(u) = &uid {
         data["uid"] = serde_json::Value::String(u.clone());
     }
@@ -423,17 +441,16 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
         }
         data["kind"] = json!(kind);
     }
-    data[RAW_VCARD_KEY] = serde_json::Value::String(vcf.to_string());
     let email = preferred(&data, "emails", "address").map(str::to_owned);
     let company = preferred(&data, "organizations", "name").map(str::to_owned);
 
-    Ok(ParsedContact {
+    ParsedContact {
         uid,
         full_name,
         email,
         company,
         data,
-    })
+    }
 }
 
 /// Lowest explicit preference wins, with property order resolving ties.

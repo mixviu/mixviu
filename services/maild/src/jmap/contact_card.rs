@@ -17,8 +17,8 @@ mod shapes;
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
             CASE WHEN NOT json_valid(data) THEN '{}'
-                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7,?8)
-                 ELSE json_remove(data,?4,?5,?6,?7,?8,'$.media') END
+                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7,?8,?9)
+                 ELSE json_remove(data,?4,?5,?6,?7,?8,?9,'$.media') END
      FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
      ORDER BY id";
 
@@ -37,6 +37,7 @@ fn contact_rows_query<'stmt>(
         format!("$.{}", davproto::vcard::LEGACY_VCARD_KEY),
         format!("$.{}", db::contact::PENDING_MEMBERS),
         format!("$.{}", davproto::etag::PREVIOUS_CONTACT_ETAG),
+        format!("$.{}", davproto::vcard::COLUMN_ORDER_KEY),
     ])
 }
 
@@ -563,7 +564,9 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
         if !books
             && matches!(
                 k.as_str(),
-                db::contact::PENDING_MEMBERS | davproto::etag::PREVIOUS_CONTACT_ETAG
+                db::contact::PENDING_MEMBERS
+                    | davproto::etag::PREVIOUS_CONTACT_ETAG
+                    | davproto::vcard::COLUMN_ORDER_KEY
             )
         {
             return Err(k.clone());
@@ -985,6 +988,9 @@ fn set(
                         if let Some(raw) = davproto::vcard::raw_vcard(&old)? {
                             let patched = davproto::vcard::patch_card(raw, &old, &v)?;
                             data[davproto::vcard::RAW_VCARD_KEY] = patched.into();
+                        }
+                        if let Some(order) = old.get(davproto::vcard::COLUMN_ORDER_KEY) {
+                            data[davproto::vcard::COLUMN_ORDER_KEY] = order.clone();
                         }
                         if let Some(pending) = old[db::contact::PENDING_MEMBERS].as_object() {
                             let pending: serde_json::Map<_, _> = pending

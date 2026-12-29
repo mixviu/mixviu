@@ -416,10 +416,40 @@ pub async fn contact_set(
 
             let mut data = cur.data.clone();
             if let Some(fname) = patch_full {
-                data["name"] = serde_json::json!({ "full": fname });
+                if !data["name"].is_object() {
+                    data["name"] = serde_json::json!({});
+                }
+                data["name"]["full"] = fname.into();
             }
             if let Some(p) = patch_phone {
                 vcard::set_primary_phone(&mut data, p)?;
+            }
+            for (map, field, before, edit) in [
+                ("emails", "address", cur.email.as_deref(), patch_email),
+                (
+                    "organizations",
+                    "name",
+                    cur.company.as_deref(),
+                    patch_company,
+                ),
+            ] {
+                if let Some(edit) = edit
+                    && let Some(items) =
+                        data.get_mut(map).and_then(serde_json::Value::as_object_mut)
+                {
+                    let key = items
+                        .iter()
+                        .find(|(_, item)| item[field].as_str() == before)
+                        .or_else(|| items.iter().next())
+                        .map(|(key, _)| key.clone());
+                    if let Some(key) = key
+                        && let Some(item) = items
+                            .get_mut(&key)
+                            .and_then(serde_json::Value::as_object_mut)
+                    {
+                        item.insert(field.into(), edit.into());
+                    }
+                }
             }
             // Patch only the changed lines of the verbatim vCard, keeping
             // its other lines, so DAV clients see the edit too.

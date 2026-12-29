@@ -60,6 +60,67 @@ fn projection(prop: &str, item: &Value, field: &str) -> Option<Value> {
     Some(parse_item(&ContentLine::parse(&line)?, field))
 }
 
+/// Fill properties missing from an older JSContact projection. Match the raw
+/// values to the stored IDs before adding siblings so an existing edit wins.
+pub fn recover_legacy_properties(stored: &mut Value, parsed: &Value) {
+    if let Some(name) = parsed.get("name") {
+        if stored["name"].is_null() {
+            stored["name"] = name.clone();
+        } else if let Some(target) = stored["name"].as_object_mut() {
+            for (key, value) in name.as_object().unwrap() {
+                target.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    if stored["kind"].is_null()
+        && let Some(kind) = parsed.get("kind")
+    {
+        stored["kind"] = kind.clone();
+    }
+    for &(key, _, field) in MAPS {
+        if !matches!(key, "emails" | "phones" | "organizations" | "addresses") {
+            continue;
+        }
+        let Some(raw) = parsed[key].as_object() else {
+            continue;
+        };
+        if stored[key].is_null() {
+            stored[key] = parsed[key].clone();
+            continue;
+        }
+        let Some(target) = stored[key]
+            .as_object_mut()
+            .filter(|items| !items.is_empty())
+        else {
+            continue;
+        };
+        let keys: Vec<_> = target.keys().cloned().collect();
+        let before: Vec<_> = target.values().collect();
+        let on_wire: Vec<_> = raw.values().collect();
+        let matches = match_items(&before, &on_wire, field, true);
+        let mut serial = 0;
+        for ((raw_id, item), matched) in raw.iter().zip(matches) {
+            if let Some(index) = matched {
+                if let (Some(existing), Some(fields)) = (
+                    target.get_mut(&keys[index]).and_then(Value::as_object_mut),
+                    item.as_object(),
+                ) {
+                    for (field, value) in fields {
+                        existing.entry(field).or_insert_with(|| value.clone());
+                    }
+                }
+            } else {
+                let mut id = raw_id.clone();
+                while target.contains_key(&id) {
+                    id = format!("p{serial:07}");
+                    serial += 1;
+                }
+                target.insert(id, item.clone());
+            }
+        }
+    }
+}
+
 fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
     if old == new {
         return;

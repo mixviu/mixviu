@@ -8,13 +8,16 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::Serialize;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
+// Migration markers use non-positive IDs, outside the changelog range.
+const LEGACY_CARD_PROJECTION: i64 = -1;
 
 /// ContactCard change IDs that leave the CardDAV resource unchanged. Row 0
-/// marks the one-time projection upgrade and is outside the changelog range.
+/// marks the original projection upgrade and is outside the changelog range.
 pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     use davproto::{etag, vcard};
     c.execute_batch(
@@ -99,6 +102,154 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     }
     c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(0)", [])?;
     Ok(())
+}
+
+/// Fill the JSContact projection of pre-existing DAV and imported cards.
+/// Each batch commits its data and JMAP history together. Restarting can
+/// rescan earlier batches because a recovered projection needs no further write.
+pub(super) fn recover_legacy_cards(c: &mut Connection) -> Result<()> {
+    use davproto::vcard;
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=?1)",
+        [LEGACY_CARD_PROJECTION],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+
+    let mut last = None;
+    loop {
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let rows = {
+            let mut query = tx.prepare(
+                "SELECT rowid,id,account_id,full_name,email,company,data FROM contacts
+                 WHERE rowid >= COALESCE(?1+1, -9223372036854775808) ORDER BY rowid LIMIT 256",
+            )?;
+            query
+                .query_map([last], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i32>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if rows.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO dav_contact_jmap_only(change_id) VALUES(?1)",
+                [LEGACY_CARD_PROJECTION],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+        for (rowid, id, account, name, email, company, stored) in rows {
+            last = Some(rowid);
+            let before: Value = serde_json::from_str(&stored).unwrap_or_default();
+            if davproto::validate_raw_keys(&before).is_err() {
+                continue;
+            }
+            let mut recovered = if before.is_object() {
+                before.clone()
+            } else {
+                json!({})
+            };
+            if let Some(raw) = vcard::raw_vcard(&before)? {
+                let mut parsed = vcard::inspect_vcf(raw).data;
+                vcard::recover_legacy_properties(&mut recovered, &parsed);
+                if recovered["kind"] == "group"
+                    && recovered["members"].is_null()
+                    && parsed["kind"] == "group"
+                {
+                    resolve_dav_members(&tx, account, &mut parsed)?;
+                    recovered["members"] = parsed["members"].clone();
+                    if let Some(pending) = parsed.get(PENDING_MEMBERS) {
+                        recovered[PENDING_MEMBERS] = pending.clone();
+                    }
+                }
+            } else {
+                recover_from_columns(
+                    &mut recovered,
+                    name.as_deref(),
+                    email.as_deref(),
+                    company.as_deref(),
+                );
+            }
+            if before != recovered && (before.is_object() || recovered != json!({})) {
+                tx.execute(
+                    "UPDATE contacts SET data=?2 WHERE id=?1",
+                    params![id, recovered.to_string()],
+                )?;
+                record_card_change(&tx, account, id.parse()?, "updated", false)?;
+            }
+        }
+        tx.commit()?;
+    }
+}
+
+fn recover_from_columns(
+    data: &mut Value,
+    name: Option<&str>,
+    email: Option<&str>,
+    company: Option<&str>,
+) {
+    if let Some(name) = name
+        && data["name"]["full"].is_null()
+    {
+        if data["name"].is_null() {
+            data["name"] = json!({"full":name});
+        } else if let Some(name_data) = data["name"].as_object_mut() {
+            name_data.insert("full".into(), name.into());
+        }
+    }
+    for (map, field, column) in [
+        ("emails", "address", email),
+        ("organizations", "name", company),
+    ] {
+        if let Some(value) = column
+            && data[map].is_null()
+        {
+            data[map] = json!({"default":{field:value}});
+            data[davproto::vcard::COLUMN_ORDER_KEY][map] = true.into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn recovers_remaining_batches_after_interruption() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE contacts(id TEXT, account_id INTEGER, full_name TEXT, email TEXT, company TEXT, data TEXT);
+             CREATE TABLE changelog(id INTEGER PRIMARY KEY, account_id INTEGER, object_type TEXT, object_id TEXT, change_type TEXT);
+             CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);
+             INSERT INTO contacts(rowid,id,account_id,email,data) VALUES
+                 (1,'00000000-0000-0000-0000-000000000001',1,'first@example.com','{}');
+             WITH RECURSIVE seq(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM seq WHERE n<256)
+             INSERT INTO contacts(rowid,id,account_id,data) SELECT n, 'empty-'||n, 1, '{}' FROM seq;
+             INSERT INTO contacts(rowid,id,account_id,email,data) VALUES
+                 (257,'00000000-0000-0000-0000-000000000101',1,'last@example.com','{}');
+             CREATE TRIGGER stop_recovery BEFORE UPDATE ON contacts WHEN old.rowid=257
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )?;
+        assert!(recover_legacy_cards(&mut c).is_err());
+        let count_changes = |c: &Connection| {
+            c.query_row("SELECT COUNT(*) FROM changelog", [], |r| r.get::<_, i64>(0))
+        };
+        assert_eq!(count_changes(&c)?, 1);
+        c.execute("DROP TRIGGER stop_recovery", [])?;
+        recover_legacy_cards(&mut c)?;
+        recover_legacy_cards(&mut c)?;
+        assert_eq!(count_changes(&c)?, 2);
+        Ok(())
+    }
 }
 
 pub(crate) fn record_card_change(
@@ -951,7 +1102,11 @@ pub async fn create_contact(
     let ab_id_str = addressbook_id.to_string();
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
-    let data_json = serde_json::to_string(data)?;
+    let mut data = data.clone();
+    if data.is_object() && davproto::vcard::raw_vcard(&data)?.is_none() {
+        recover_from_columns(&mut data, full_name, email, company);
+    }
+    let data_json = serde_json::to_string(&data)?;
     let full_name = full_name.map(|s| s.to_string());
     let email = email.map(|s| s.to_string());
     let company = company.map(|s| s.to_string());

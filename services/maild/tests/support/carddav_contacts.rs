@@ -406,6 +406,253 @@ async fn projection_upgrade_and_noop_put_keep_state_and_etags_in_step() {
 }
 
 #[tokio::test]
+async fn legacy_cards_fill_missing_fields_and_remain_editable() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:old-dav\r\nFN:Raw Name\r\nN:山田;Zoë;;;\r\n\
+        EMAIL;TYPE=work:first@example.com\r\nEMAIL;TYPE=home;PREF=1:second@example.com\r\n\
+        TEL;TYPE=cell:111\r\nTEL;TYPE=work:222\r\nORG:First;Team\r\nORG:Second\r\n\
+        ADR;TYPE=work:;;1 Example Street;Example;;;;\r\nX-KEEP:yes\r\nEND:VCARD\r\n";
+    let group = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:old-group\r\nFN:Group\r\n\
+        X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:old-dav\r\n\
+        X-ADDRESSBOOKSERVER-MEMBER:mailto:absent@example.com\r\nEND:VCARD\r\n";
+    let r2 = raw
+        .replace("UID:old-dav", "UID:already-projected")
+        .replace("second@example.com", "r2@example.com");
+    let db = &f.built.app_state.db;
+    let rows = [
+        // The first TEL and FN were all main had in these JSContact fields.
+        (
+            "old-dav",
+            json!({"name":{"full":"Stored Name"},"phones":{"default":{"number":"111"}},"mix:rawVCard":raw}),
+            Some("Raw Name"),
+            Some("first@example.com"),
+            Some("First"),
+        ),
+        (
+            "old-columns",
+            json!({}),
+            Some("Columns"),
+            Some("column@example.com"),
+            Some("Column Co"),
+        ),
+        ("old-empty", json!({}), None, None, None),
+        (
+            "old-group",
+            json!({"mixos:rawVCard":group}),
+            Some("Group"),
+            None,
+            None,
+        ),
+        // This row has already passed r2. A structured email edit takes
+        // precedence at its slot while a raw sibling remains recoverable.
+        (
+            "old-import",
+            json!({"emails":{"saved":{"address":"saved@example.com"}},"mix:rawVCard":raw.replace("UID:old-dav", "UID:old-import")}),
+            Some("Raw Name"),
+            Some("first@example.com"),
+            Some("First"),
+        ),
+        (
+            "old-layout",
+            json!({"phones":{"default":{"number":"333"}}}),
+            Some("Layout"),
+            Some("layout@example.com"),
+            Some("Layout Co"),
+        ),
+        (
+            "already-projected",
+            davproto::vcard::parse_vcf(&r2).unwrap().data,
+            Some("Raw Name"),
+            Some("first@example.com"),
+            Some("First"),
+        ),
+    ];
+    let mut ids = std::collections::BTreeMap::new();
+    {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=-1", [])
+            .unwrap();
+        for (uid, data, name, email, company) in rows {
+            let id = uuid::Uuid::new_v4();
+            c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES (?1,1,?2,?3,?4,?5,?6,?7)",
+                rusqlite::params![id.to_string(), b, uid, data.to_string(), name, email, company]).unwrap();
+            maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap();
+            ids.insert(uid, id.to_string());
+        }
+    }
+    let view = |uid| {
+        f.client
+            .get(url(&f, &b, uid))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+    };
+    let mut old_views = Vec::new();
+    for uid in ids.keys() {
+        let response = view(uid).await.unwrap().error_for_status().unwrap();
+        old_views.push((
+            *uid,
+            response.headers()["etag"].clone(),
+            response.text().await.unwrap(),
+        ));
+    }
+    let filter = json!({"email":"second@example.com"});
+    let before = f.call("ContactCard/query", json!({"filter":filter})).await;
+    assert_eq!(before["ids"], json!([]));
+
+    db.migrate().await.unwrap();
+    let imported = card(&f, "old-dav").await;
+    assert_eq!(imported["name"]["full"], "Stored Name");
+    assert_eq!(imported["name"]["components"][1]["value"], "Zoë");
+    assert_eq!(
+        imported["emails"]["default"]["address"],
+        "first@example.com"
+    );
+    assert_eq!(
+        imported["emails"]["p0000001"]["address"],
+        "second@example.com"
+    );
+    assert_eq!(imported["phones"]["default"]["features"]["mobile"], true);
+    assert_eq!(imported["phones"]["p0000001"]["number"], "222");
+    assert_eq!(
+        imported["organizations"]["default"]["units"][0]["name"],
+        "Team"
+    );
+    assert_eq!(imported["organizations"]["p0000001"]["name"], "Second");
+    assert!(imported["addresses"]["default"]["components"].is_array());
+    let columns = card(&f, "old-columns").await;
+    assert_eq!(columns["name"]["full"], "Columns");
+    assert_eq!(
+        columns["emails"]["default"]["address"],
+        "column@example.com"
+    );
+    assert_eq!(columns["organizations"]["default"]["name"], "Column Co");
+    let empty = card(&f, "old-empty").await;
+    for field in ["name", "emails", "phones", "organizations"] {
+        assert!(empty.get(field).is_none(), "{empty}");
+    }
+    let imported_group = card(&f, "old-group").await;
+    assert_eq!(imported_group["kind"], "group");
+    assert_eq!(
+        imported_group["members"],
+        json!({"old-dav":true,"mailto:absent@example.com":true})
+    );
+    assert_eq!(
+        card(&f, "old-import").await["emails"]["saved"]["address"],
+        "saved@example.com"
+    );
+
+    let found = f.call("ContactCard/query", json!({"filter":filter})).await;
+    assert_eq!(found["ids"].as_array().unwrap().len(), 2);
+    assert!(
+        found["ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(ids["old-dav"]))
+    );
+    assert!(
+        found["ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(ids["old-import"]))
+    );
+    let delta = f
+        .call(
+            "ContactCard/queryChanges",
+            json!({"filter":filter,"sinceQueryState":before["queryState"]}),
+        )
+        .await;
+    assert_eq!(delta["newQueryState"], found["queryState"]);
+    assert_eq!(delta["added"][0]["id"], found["ids"][0]);
+    assert_eq!(delta["added"][1]["id"], found["ids"][1]);
+    let changes = f
+        .call(
+            "ContactCard/changes",
+            json!({"sinceState":before["queryState"]}),
+        )
+        .await;
+    assert_eq!(changes["updated"].as_array().unwrap().len(), 5, "{changes}");
+    assert!(
+        !changes["updated"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(ids["already-projected"]))
+    );
+    let column_match = f
+        .call(
+            "ContactCard/query",
+            json!({"filter":{"email":"column@example.com"}}),
+        )
+        .await;
+    assert_eq!(column_match["ids"], json!([ids["old-columns"]]));
+    for (uid, tag, body) in old_views {
+        let response = view(uid).await.unwrap().error_for_status().unwrap();
+        assert_eq!(response.headers()["etag"], tag, "{uid}");
+        assert_eq!(response.text().await.unwrap(), body, "{uid}");
+    }
+    assert!(
+        !sync(&f, &b, before["queryState"].as_str().unwrap())
+            .await
+            .contains(".vcf")
+    );
+    db.migrate().await.unwrap();
+    assert_eq!(
+        f.call("ContactCard/query", json!({"filter":filter})).await,
+        found
+    );
+
+    let edit = f.call("ContactCard/set", json!({"update":{
+        (&ids["old-dav"]):{"emails/p0000001/address":"new@example.com","phones/p0000001/number":"999"},
+        (&ids["old-columns"]):{"emails/default/address":"new-column@example.com"},
+        (&ids["old-empty"]):{"name":{"full":"New name"}},
+        (&ids["old-group"]):{"members": {"old-dav":true}}
+    }})).await;
+    assert_eq!(edit["updated"].as_object().unwrap().len(), 4, "{edit}");
+    let updated = get(&f, &url(&f, &b, "old-dav")).await;
+    for kept in [
+        "UID:old-dav",
+        "first@example.com",
+        "new@example.com",
+        ":111",
+        ":999",
+        "ORG:First;Team",
+        "ORG:Second",
+        "X-KEEP:yes",
+    ] {
+        assert!(updated.contains(kept), "{kept}: {updated}");
+    }
+    assert!(!updated.contains("second@example.com"));
+    let columns = get(&f, &url(&f, &b, "old-columns")).await;
+    assert!(columns.contains("EMAIL:new-column@example.com") && columns.contains("ORG:Column Co"));
+    assert!(
+        get(&f, &url(&f, &b, "old-empty"))
+            .await
+            .contains("FN:New name")
+    );
+    let group = get(&f, &url(&f, &b, "old-group")).await;
+    assert!(group.contains("MEMBER:urn:uuid:old-dav") && !group.contains("absent@example.com"));
+    let legacy_edit = f
+        .call(
+            "Contact/set",
+            json!({"update":{(&ids["old-columns"]):{"email":"legacy-edit@example.com"}}}),
+        )
+        .await;
+    assert!(
+        legacy_edit["updated"].get(&ids["old-columns"]).is_some(),
+        "{legacy_edit}"
+    );
+    assert_eq!(
+        card(&f, "old-columns").await["emails"]["default"]["address"],
+        "legacy-edit@example.com"
+    );
+    assert!(
+        get(&f, &url(&f, &b, "old-columns"))
+            .await
+            .contains("EMAIL:legacy-edit@example.com")
+    );
+}
+
+#[tokio::test]
 async fn large_group_and_card_size_limit() {
     let f = Fixture::new().await;
     let b = book(&f).await;

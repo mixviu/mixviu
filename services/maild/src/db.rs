@@ -379,6 +379,7 @@ impl Db {
             }
             contact::migrate_carddav(&tx)?;
             tx.commit()?;
+            contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive
