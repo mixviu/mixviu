@@ -718,6 +718,24 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
 }
 
 #[tokio::test]
+async fn stopping_an_already_stopped_hold_does_not_wake_the_timer() {
+    let (_dir, built) = fixture().await;
+    let mut state = (*built.app_state).clone();
+    state.db.scheduled_wake = Default::default();
+    let (id, _) = hold(&state, request(draft(&state), "300", &["bob@example.com"])).await;
+    let wake = || tokio::time::timeout(Duration::ZERO, state.db.scheduled_wake.notified());
+    wake().await.unwrap();
+    let args = json!({"update":{&id:{"undoStatus":"canceled"}}});
+    let first = apply(&state, args.clone()).await;
+    assert_eq!(first["updated"][&id]["undoStatus"], "canceled");
+    wake().await.unwrap();
+    let second = apply(&state, args).await;
+    assert_eq!(second["updated"][&id]["undoStatus"], "canceled");
+    assert_eq!(second["newState"], first["newState"]);
+    assert!(wake().await.is_err());
+}
+
+#[tokio::test]
 async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
     use rusqlite::ffi;
     use std::{ffi::{CStr, c_void}, sync::atomic::{AtomicUsize, Ordering}};

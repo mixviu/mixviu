@@ -720,7 +720,7 @@ pub(in crate::jmap) async fn set(
         Ok(((old, last_write, updated, not_updated), false))
     })
     .await?;
-    if !updated.is_empty() {
+    if last_write.is_some() {
         db.scheduled_wake.notify_one();
     }
     let mut created = Map::new();
