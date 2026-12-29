@@ -29,7 +29,15 @@ fn contacts_refresh($id)
   if $d.contacts_loading then return end
   $wire_data[$id].contacts_loading=true
   $r=wire_start("contacts.cache",{account:$id,ticket:$contacts_serial},nil,"contacts-cache")
-  if $r.rc!=0 then $wire_data[$id].contacts_loading=false end
+  if $r.rc!=0 then
+    $wire_data[$id].contacts_loading=false
+    contacts_unread($id,$r)
+  end
+end
+-- A list that silently stays empty looks like an empty address book.
+fn contacts_unread($id,$answer)
+  $why=$answer.body ?? {}
+  eprint("Email: contacts of account "..to_string($id).." were not read: "..to_string($why.error_code).." "..to_string($why.message))
 end
 fn contacts_disconnect($id)
   global $wire_data
@@ -60,7 +68,7 @@ fn contacts_received($job,$answer,$current)
   end
   $wire_data[$id].contacts_loading=false
   if $d.contacts_ticket!=$job.args.ticket then contacts_refresh($id);return end
-  if $answer.rc!=0 then return end
+  if $answer.rc!=0 then contacts_unread($id,$answer);return end
   $wire_data[$id].contact_cards=$answer.body.cards
   $wire_data[$id].contacts_more=$answer.body.more
   contacts_rebuild()
