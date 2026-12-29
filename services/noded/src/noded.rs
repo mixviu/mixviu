@@ -4730,6 +4730,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
 /// emit `props.changed` events for any leaves that moved since the last
 /// observation. Called at every known mutation site (register, disconnect).
 async fn emit_props_change(state: &AppState, cause: &str) {
+    let _turn = state.change_bus.turn().await;
     let snap = collect_props(state).await;
     #[cfg(test)]
     state.change_bus.captured().await;

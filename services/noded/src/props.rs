@@ -657,7 +657,7 @@ impl ChangeBus {
             return;
         };
         drop(trailing);
-        if t.old == t.new {
+        if t.old == t.new && !t.path.as_str().starts_with("services.") {
             return;
         }
         last_emit.insert(key.to_string(), Instant::now());
