@@ -8,6 +8,7 @@
 -- lint: globals chat_owner_close chat_owner_session chat_owner_answer chat_owner_forget preview_completed config_migrate_start config_migrate_finish composer_reconcile
 -- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
 -- lint: globals selection_targets selection_notice selection_mail_id selection_rows selection_folder chat_owner_read_current
+-- lint: globals people_read people_unavailable
 -- lint: globals message_sent message_suggested
 -- lint: globals chat_live_finished chat_live_ready push_sync push_eligible
 $account_policy=require("accounts.mix")
@@ -64,12 +65,18 @@ fn wire_schedule($command,$args,$event,$purpose)
     if $command=="email.list" then $args.mailbox=$args.mailbox ?? ($wire_data[$id] ?? {}).box ?? (if $id==$active then $box else nil end) end
     if contains(["email.list","email.search"],$command) then
       $args.limit=$args.limit ?? $mail_settings.page_size
-      $args=delete($args,"chat_show")
+      $args=delete(delete($args,"chat_show"),"person")
       $data=$wire_data[$id] ?? {}
       $args=$wire_chat_view.list_args($args,$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),$data.chat_show ?? "all")
+      if $data.person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$data.chat_show end
+      if $data.person!=nil and $args.mailbox==$data.box then
+        if not $wire_chat_view.availability($wire_sessions[$id]).people or $args.chat_show==nil then return wire_refuse("DISABLED","People is unavailable.") end
+        $args.person=$data.person
+      end
     end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
     if contains(["email.contacts","email.contact.create"],$command) then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
+    if $command=="email.ids" and (($wire_data[$id] ?? {}).person!=nil or ($wire_data[$active] ?? {}).person!=nil) then return wire_refuse("DISABLED","Select rows on this page.") end
     if $command=="email.ids" then
       $data=$wire_data[$id] ?? {}
       $args=$wire_chat_view.list_args(delete($args,"chat_show"),$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),"mail")
@@ -92,6 +99,16 @@ fn wire_schedule($command,$args,$event,$purpose)
       $args.id=$argument_policy.text($args,"id") ?? ((($wire_data[$id] ?? {}).message ?? {}).id)
       if $args.id==nil then return wire_refuse("NOT_FOUND","No email is open") end
       $args.markdown=$id==$active and ($message ?? {}).id==$args.id and $reader_markdown
+    end
+    if (contains(["email.mark","email.move","email.junk","email.delete"],$command) and
+        (($wire_data[$id] ?? {}).person!=nil or ($wire_data[$active] ?? {}).person!=nil)) then
+      $ids=$argument_policy.list($args,"ids") ?? []
+      $visible=map(($wire_data[$id] ?? {}).emails ?? [],fn($m)=$m.id)
+      if $id!=$active or len($ids)==0 or any($ids,fn($key)=not contains($visible,$key)) then
+        return wire_refuse("DISABLED","Select rows on this page.")
+      end
+      -- Inbox is only the query anchor. Let batch read actual memberships.
+      $args=delete($args,"from")
     end
     if wire_chat_denied($command,$id,$args) then return $wire_chat_view.refusal() end
     $request_policy.check_request($command,$args)
@@ -456,6 +473,9 @@ fn wire_apply_completed($d)
   wire_pump()
   $entry=wire_entry($job.account)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
+  if contains(["list","refresh-list"],$job.purpose) and ($job.args.person!=nil or ($wire_data[$job.account] ?? {}).person!=nil) then
+    if $job.account!=$active or $wire_list_targets[$job.account]!=$id or $job.args.person!=($wire_data[$job.account] ?? {}).person then return end
+  end
   if $job.purpose=="chat-live" then
     $current=wire_current($job)
     if $current and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
@@ -496,7 +516,10 @@ fn wire_apply_completed($d)
   if contains(["events","contacts"],$job.purpose) and $wire_pim_targets[$job.account.."/"..$job.purpose]!=$id then return end
   if $answer.rc==0 and $answer.session!=nil then
     $wire_sessions[$job.account]=$answer.session
-    if $wire_chat_owner and $job.command=="email.account.connect" then chat_owner_session($job.account) end
+    if $wire_chat_owner and $job.command=="email.account.connect" then
+      if ($wire_data[$job.account] ?? {}).person!=nil and not $wire_chat_view.availability($answer.session).people then people_unavailable($job.account) end
+      chat_owner_session($job.account)
+    end
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
@@ -574,6 +597,7 @@ fn wire_apply_completed($d)
       elif len($inbox)>0 and not $left_missing then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
     end
     if $answer.rc==0 then
+      if $wire_chat_owner and $wire_chat_view.availability($answer.session).people then people_read($job.account,time()) end
       wire_start("email.calendars",{account:$job.account},nil,"parents")
       wire_start("email.books",{account:$job.account},nil,"parents")
     end
@@ -636,6 +660,7 @@ fn wire_apply_completed($d)
     viu_reply("finish",$job.token,{rc:$answer.rc,body:$public})
   end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
+    if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)
     $left=false
     if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end

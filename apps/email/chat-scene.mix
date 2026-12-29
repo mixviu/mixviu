@@ -297,7 +297,7 @@ fn model($state)
     address:control("chat-address","field",if $message then "To" else $hint end,$f.to ?? "",{placeholder:if $message then "To" else $hint end,enabled:not $f.busy}),
     suggestions:control("chat-suggestions","block-list","Suggestions",$suggestions,{max_height:$draft_max}),has_suggestions:len($suggestions)>0,
     way:control("chat-way","tabs","Send by",$f.way ?? "email",{choices:["chat","email"],labels:{chat:"Chat",email:"Email"},enabled:not $f.busy}),
-    has_way:$message and $f.chat==true,has_text:$message,
+    has_way:$message and ($f.chat==true or $chat),has_text:$message,
     new_topic:control("chat-new-topic","field",$subject,$f.topic ?? "",{placeholder:$subject,enabled:not $f.busy}),
     new_text:control("chat-new-text","editor","Message",$f.text ?? "",{enabled:not $f.busy,plain:true,rows:4,max_rows:10,placeholder:"Message"}),
     start:if $message then button("chat-start",if $chat then "Send chat" else "Send email" end,

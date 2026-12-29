@@ -136,10 +136,11 @@ fn post($e,$s,$body,$read=false)
   if $r.status>=400 and $r.status<500 and $r.status!=408 then $email_protocol_transport.ambiguous=false end
   return $r
 end
-fn call($e,$s,$method,$args)
+fn call($e,$s,$method,$args,$transport=nil)
   global $email_protocol_transport
   $args.accountId=$s.account
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
+  $packet={using:$s.using,methodCalls:[[$method,$args,"c0"]]}
+  $r=if $transport==nil then post($e,$s,json_encode($packet),re_match($method,"/(get|query)$")) else $transport($packet) end
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
   $reply=json_parse($r.body)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
@@ -189,9 +190,9 @@ fn list_query($s,$a)
   $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
   return {filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true}
 end
-fn list_emails($e,$s,$ids)
+fn list_emails($e,$s,$ids,$transport=nil)
   if len($ids)==0 then return [] end
-  $get=call($e,$s,"Email/get",{ids:$ids})
+  $get=call($e,$s,"Email/get",{ids:$ids},$transport)
   $by={};for $m in $get.list $by[$m.id]=$m end
   if not deep_eq(sort(keys($by)),sort($ids)) then raise("SERVER","Query/get identities changed") end
   return emails(map($ids,fn($id)=$by[$id]))

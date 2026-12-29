@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "composer.mix"
+$entries[0].signature="Sam"
+equal(message_new({to:$ann.email,subject:"Lunch",text:"Friday",way:"email"}).rc,0)
+equal(last_job().args.request.op,"lookup")
+finish_job(last_job(),{available:true,chatId:nil})
+equal($wire_waiting,[])
+fn tap_send()
+  $b=$owned_chat_scene.model($chat_state).start
+  return chat_owner_intent({id:$b.id,action:"activate",context:$b.properties.context}).rc
+end
+equal(tap_send(),0)
+equal(tap_send(),10)
+equal(len($wire_waiting),1)
+$j=last_job()
+equal([$j.command,$j.args.from,$j.args._compose_owner,$j.args.body],["email.send",$me.email,true,"Friday\n\n-- \nSam\n"])
+surface_address("two")
+$wire_waiting=filter($wire_waiting,fn($id)=$id!=$j.id)
+$attempt={ambiguous:true,email_id:"out1"}
+wire_completed({tag:{owner:{id:$j.id}},rc:0,body:{rc:10,body:{message:"No reply"},attempt:$attempt}})
+surface_address("one")
+equal([$chat_state.form.text,$chat_state.form.note,$chat_state.form.attempt],["Friday","No reply",$attempt])
+equal(tap_send(),0)
+equal(last_job().args.attempt,$attempt)
+finish_job(last_job(),{sent:true,filed:true})
+equal($chat_state.form,nil)
+print("An inline send has Compose ownership and keeps the receipt across accounts")

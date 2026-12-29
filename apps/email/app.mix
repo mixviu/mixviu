@@ -26,6 +26,7 @@ fn push_eligible()
   return not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil
 end
 fn publish_email()
+  people_streams_sync(not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing)
   push_sync(if $fixture then nil else $active end,push_eligible(),time())
   $app_mode.save("email",$chrome.theme_choice.mode)
   composer_launch()
@@ -69,6 +70,7 @@ fn send_request()
 end
 include "wire.mix"
 include "push.mix"
+include "people-streams.mix"
 $push_window_open=true
 fn push_now()
   return time()
@@ -216,6 +218,7 @@ fn apply_email($id,$origin,$args={})
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
+  if contains(["email.people","email.person.show"],$id) then return chat_owner_command($id,$args) end
   if $id=="mail.chat" then return message_from_mail($message) end
   if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
   if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
@@ -350,7 +353,9 @@ on email.search.intent
 end
 on viu.timer
   $a=$event.args.value
+  if $a.background!=nil then people_stream_dispatch("timer",$a);return end
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
+  if $a.kind=="people" then people_timer($a,time());return end
   if $a.kind=="message-check" then message_timer($a);publish_email();return end
   if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
   if $a.kind=="chat-events" then chat_live_timer($a);return end
@@ -610,7 +615,8 @@ on email.print
 end
 
 on viu.http.stream
-  push_dispatch("stream",$event.args,time())
+  if $event.args.id==$push.id then push_dispatch("stream",$event.args,time())
+  else people_stream_dispatch("stream",$event.args) end
 end
 on email.push.status
   reply(0,json_encode(push_status()))
@@ -619,6 +625,13 @@ fn chat_bus($command,$args)
   $out=chat_owner_command($command,$args)
   publish_email()
   reply($out.rc,json_encode($out.body))
+end
+on email.people
+  $out=chat_owner_command("email.people",$event.args)
+  reply($out.rc,json_encode($out.body))
+end
+on email.person.show
+  chat_bus("email.person.show",$event.args)
 end
 on email.message.new
   chat_bus("email.message.new",$event.args)

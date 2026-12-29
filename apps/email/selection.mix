@@ -29,6 +29,11 @@ end
 fn selection_targets($account)
   $d=$wire_data[$account] ?? {}
   $ids=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  if $d.person!=nil then
+    $visible=map($d.emails ?? [],fn($m)=$m.id)
+    $wanted=filter($ids,fn($id)=contains($visible,$id))
+    return {ids:$wanted,skipped:len($ids)-len($wanted)}
+  end
   if len($ids)==0 then
     if $account==$active and $selection_chat.availability($wire_sessions[$account]).read and chat_owner_visible() then
       return {ids:[],skipped:1}
@@ -61,6 +66,7 @@ fn selection_act($action)
 end
 fn selection_folder($action,$command,$args,$event)
   global $bulk_fetches,$bulk_serial,$status
+  if ($wire_data[$active] ?? {}).person!=nil then return {rc:10,body:{error_code:"DISABLED",message:"Select rows on this page."}} end
   if $bulk_fetches[$active]!=nil then return {rc:10,body:{error_code:"BUSY",message:"The selected emails are being listed."}} end
   $count=selection_count()
   $data=$wire_data[$active] ?? {}
@@ -92,6 +98,7 @@ fn selection_page($f)
 end
 fn selection_completed($job,$answer)
   global $bulk_fetches,$status
+  if ($wire_data[$job.account] ?? {}).person!=nil then selection_cancel($job.account);return end
   $f=$bulk_fetches[$job.account]
   if $f==nil or $f.ticket!=$job.args.ticket or $f.generation!=($wire_generations[$job.account] ?? 0) or ($wire_data[$job.account] ?? {}).box!=$f.mailbox then return end
   if $answer.rc!=0 then

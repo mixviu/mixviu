@@ -16,7 +16,7 @@ fn message_keep()
   $f=$chat_state.form
   if $f!=nil and $f.key!=nil then $message_drafts[$f.key]=$f end
 end
-fn message_restore($account)
+fn message_restore($account,$defer=false)
   global $chat_state,$message_drafts
   $key=message_key($account)
   $f=$message_drafts[$key]
@@ -26,7 +26,10 @@ fn message_restore($account)
   $f.instance=$chat_state.serial
   $chat_state.form=$f
   chat_owner_session($account)
-  if $f.ticket!=nil or $f.checking then message_check() end
+  if $f.ticket!=nil or $f.checking then
+    if $defer then $chat_state.form=merge($f,{deferred:true,ticket:nil,checking:false,note:""})
+    else message_check() end
+  end
 end
 fn message_mine($entry,$mail)
   $own=concat([$entry.user ?? $entry.email ?? ""],map($entry.identities ?? [],fn($i)=$i.address))
@@ -41,7 +44,7 @@ fn message_from_mail($mail)
   if $to=="" then return wire_refuse("DISABLED","No chat address.") end
   return message_new({way:"chat",to:$to})
 end
-fn message_new($args)
+fn message_new($args,$defer=false)
   global $chat_state,$mode,$wire_open_targets,$mail_selection,$mail_focus,$mail_everything,$pane
   if wire_entry($active)==nil then return wire_refuse("UNKNOWN_ACCOUNT","Select an account.") end
   $to=$args.to ?? ($wire_data[$active] ?? {}).person ?? ""
@@ -59,12 +62,13 @@ fn message_new($args)
   $key=message_key($active)
   if ($chat_state.form ?? {}).key!=$key then
     chat_owner_close()
-    message_restore($active)
+    message_restore($active,$defer)
   end
   $old=$chat_state.form ?? {}
   if $old.busy then return wire_refuse("BUSY","Sending…") end
   if $old.key==$key and $args.to==nil and $args.subject==nil and $args.text==nil then
     if $way!=nil then message_way($way) end
+    if not $defer and $old.deferred then message_check() end
     return {rc:0,body:{accepted:true}}
   end
   if $old.key==$key and (($old.text ?? "")!="" or ($old.topic ?? "")!="" or len(keys($old.attempt ?? {}))>0) then
@@ -77,9 +81,10 @@ fn message_new($args)
   chat_owner_update({kind:"new",account:$active,to:$to,topic:$args.subject ?? ""})
   chat_owner_session($active)
   $support=$owned_chat_view.availability($wire_sessions[$active])
-  $chat_state.form=merge($chat_state.form,{key:$key,way:if $support.send then $way ?? "email" else "email" end,
+  $chat_state.form=merge($chat_state.form,{key:$key,focus:if $to=="" then "chat-address" else "chat-new-text" end,way:if $support.send then $way ?? "email" else "email" end,
     chosen:$way!=nil,text:$args.text ?? "",chat:$support.send,attempt:{},busy:false})
-  message_check()
+  if $defer then $chat_state.form.deferred=true
+  else message_check() end
   return {rc:0,body:{accepted:true}}
 end
 fn message_way($way)
@@ -107,7 +112,8 @@ end
 -- the Bus goes straight to lookup, without a contact search.
 fn message_check($typed=false)
   global $chat_state
-  $f=merge($chat_state.form,{route:nil,ticket:nil,checking:false,suggest:nil,note:"",choice:nil})
+  $f=merge($chat_state.form,{deferred:false,route:nil,ticket:nil,checking:false,suggest:nil,note:"",choice:nil})
+  if not $f.chat and $owned_chat_view.availability($wire_sessions[$active]).read then $f.note="This account can’t send chats." end
   $emails=[]
   try $emails=map($message_addresses.decode($f.to),fn($a)=$a.email) catch $invalid $emails=[] end
   if $f.chat and len($emails)>0 then
@@ -125,6 +131,8 @@ fn message_check($typed=false)
     $recent=($wire_data[$active] ?? {}).recent ?? []
     $f.suggest={query:$token.query,cursor:0,items:$message_suggest.ranked([],$recent,$token.query)}
   end
+  if $f.chat and len($emails)==0 and trim($f.to)!="" then $f.note="Enter a complete address." end
+  if $f.way=="chat" and not $f.chat then $f.note="Chat is unavailable. Choose Email." end
   $chat_state.form=$f
   $tag={kind:"message-check",instance:$f.instance,to:$f.to}
   if $typed then viu_timer("email-message",250,$tag)
@@ -185,11 +193,14 @@ fn message_intent($a)
   if $a.kind=="new_input" then
     $chat_state.form.topic=$a.topic ?? $f.topic
     $chat_state.form.text=$a.text ?? $f.text
+    if ($a.text ?? "")!="" then $chat_state.form.chosen=true end
     if $a.to!=nil and $a.to!=$f.to then
       $chat_state.form.to=$a.to
       message_check(true)
-    end
-  elif $a.kind=="way" then message_way($a.way)
+    elif $f.deferred then message_check() end
+  elif $a.kind=="way" then
+    message_way($a.way)
+    if $f.deferred then message_check() end
   elif $a.kind=="complete" and $f.suggest!=nil then
     $item=$f.suggest.items[$a.value.index]
     if $item!=nil and $item.email==$a.value.email then
