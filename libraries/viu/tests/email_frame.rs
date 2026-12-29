@@ -544,6 +544,11 @@ fn a_message_puts_the_keyboard_where_typing_starts() {
     program.source.push_str(
         r#"
 fn test_focus($a)=test_focus_in(composer_open($a).body.window)
+fn test_parked($a)
+  global $composers
+  $key=composer_open($a).body.window;$composers[$key].parked=true
+  return test_focus_in($key)
+end
 fn test_restored($d)
   global $compose_restore
   $compose_restore=[merge({id:"kept",account:"a",cc:"",bcc:"",body:"Kept",attachments:[]},$d)]
@@ -563,7 +568,7 @@ end
 on test.focus
   $reply={to:["x@example.test"],subject:"Re: Hello",body:"Zoë wrote:\n> Hi\n\n\n",reply_quote:"Zoë wrote:\n> Hi"}
   $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
-  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"}),test_focus(merge($reply,{reply_position:"above"})),test_focus(merge($reply,{reply_position:"below"})),test_restored({to:"",subject:"Hello"}),test_restored({to:"x@example.test",subject:"Hello"})]))
+  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"}),test_focus(merge($reply,{reply_position:"above"})),test_focus(merge($reply,{reply_position:"below"})),test_restored({to:"",subject:"Hello"}),test_restored({to:"x@example.test",subject:"Hello"}),test_parked($reply)]))
 end
 "#,
     );
@@ -582,7 +587,8 @@ end
             [[], true, ["compose-body", [0, 0], true]],
             [[], true, ["compose-body", [17, 17], true]],
             [["to"], true],
-            [[], true, ["compose-body", [0, 0], true]]
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true]
         ])
     );
 }
