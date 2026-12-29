@@ -92,6 +92,13 @@ content:{widget:"control",definition:{id:"content",kind:"command-bar",label:"",p
             h.event(Event::ModifiersChanged(Modifiers::NONE));
             h.run();
             assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "File");
+            for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+                for _ in 0..8 {
+                    h.key_press_modifiers(modifiers, Key::Tab);
+                    h.run();
+                    assert!(!h.get_by_label("Open").is_focused(), "{modifiers:?}");
+                }
+            }
             h.key_press(Key::ArrowRight);
             h.run();
             assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "View");

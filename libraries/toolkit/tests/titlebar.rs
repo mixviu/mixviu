@@ -170,6 +170,24 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 "header entered traversal: {style:?}, {modifiers:?}: {seen:?}"
             );
         }
+        h.get_by_label("Content 0").click();
+        h.run();
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run();
+        let row = if style == design::MenuStyle::Bar {
+            "Quit"
+        } else {
+            "File"
+        };
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            for _ in 0..8 {
+                h.key_press_modifiers(modifiers, egui::Key::Tab);
+                h.run();
+                assert!(!h.get_by_label(row).is_focused(), "{style:?}, {modifiers:?}");
+            }
+        }
     }
 }
 
