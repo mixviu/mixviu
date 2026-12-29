@@ -615,3 +615,38 @@ async fn refusals_share_budget_with_session_reserve() -> Result<()> {
     assert_eq!(writes, 3);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn made_change_survives_a_setting_that_invalidates_the_proposal() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut req = proposal(&a, &b, &id);
+    req["request"]["event"] = json!({"remove":[who(&c,C)]});
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    req["for"] = greet(&peer, ALPHA).await?;
+    let made = peer.client().call(ALPHA, CHANGE, req.clone()).await?;
+    assert_eq!(made["at"]["revision"], 2);
+    assert!(made["reason"].is_null());
+    a.client()
+        .call_with_headers(
+            "maild",
+            "maild.props.set",
+            &[
+                ("namespace".into(), "chat_neighbours".into()),
+                ("merge".into(), "replace".into()),
+            ]
+            .into(),
+            &json!({"suffix":"example.net","chat_group":"mesh","neighbours":["beta","gamma"]})
+                .to_string(),
+        )
+        .await?;
+    req["orNever"] = json!(true);
+    let repeated = peer.client().call(ALPHA, CHANGE, req.clone()).await?;
+    assert_eq!(repeated, made);
+    req["request"]["line"] = json!(Uuid::new_v4());
+    reject(&peer, CHANGE, req, "actor").await;
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    Ok(())
+}

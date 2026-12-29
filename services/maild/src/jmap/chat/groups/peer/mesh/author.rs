@@ -371,7 +371,7 @@ impl Home {
             let n = b.group.node();
             let never = !self.has_item(account, id, seq)? || now_ms() - created >= 600000;
             let v = if n == self.local_node()? {
-                self.decide(&b, never)?
+                self.decide(&b, never, None)?
             } else {
                 let mut stopped = serde_json::from_str::<Value>(&data)?["stopped"]
                     .as_str()

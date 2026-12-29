@@ -520,6 +520,7 @@ impl Session {
                     .map_err(|e| match e.to_string().as_str() {
                         "bounds" => "bounds",
                         "differentRequest" => "differentRequest",
+                        "actor" => "actor",
                         _ => "invalid",
                     });
             }

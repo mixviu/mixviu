@@ -468,7 +468,7 @@ impl Home {
         });
         Ok(denied)
     }
-    fn decide(&self, b: &Proposal, never: bool) -> Result<Verdict> {
+    fn decide(&self, b: &Proposal, never: bool, caller: Option<&str>) -> Result<Verdict> {
         let id = b.group.id();
         let digest = blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
         loop {
@@ -476,6 +476,9 @@ impl Home {
                 let mut db = self.conn()?;
                 if let Some(v) = decision(&db, b, &digest)? {
                     return Ok(v);
+                }
+                if let Some(caller) = caller {
+                    anyhow::ensure!(b.valid(&self.rule(), caller, b.group.node()), "actor");
                 }
                 let s = Snapshot::read(&db, &id)?.unwrap_or_default();
                 if !never && !matches!(b.proposed(&s), Err("left")) {
@@ -611,10 +614,11 @@ impl Home {
             "maild.peer.line" => self.receive_group(&g, b, caller, local),
             "maild.peer.change" => {
                 let p: Proposal = serde_json::from_value(b["request"].clone())?;
-                if g.id() != p.group.id() || !p.valid(&self.rule(), caller, local) {
+                // Only the original actor's node can replay a saved decision.
+                if g.id() != p.group.id() || g.node() != local || node(&p.actor) != caller {
                     return Ok(json!({"error":"actor"}));
                 }
-                Ok(json!(self.decide(&p, b["orNever"] == true)?))
+                Ok(json!(self.decide(&p, b["orNever"] == true, Some(caller))?))
             }
             "maild.peer.consent" => {
                 if !g.valid(&self.rule(), caller) {
