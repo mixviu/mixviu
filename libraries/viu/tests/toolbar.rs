@@ -33,56 +33,97 @@ citizen: toolbar
     assert_eq!(anchor, Some(view.geometry["root.command.help.macros"]));
 }
 
-/// The icons of a client-side title bar are for the pointer, as its menus and
-/// captions are. With a server title bar the strip is part of the content.
 #[test]
-fn tab_stops_on_the_icon_bar_only_outside_a_client_title_bar() {
+fn title_band_tab_order_preserves_pointer_and_menu_commands() {
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::{Harness, kittest::Queryable};
+
     let source = r#"---
 scene: 1
-name: icon-bar
+name: title-band
 citizen: toolbar
 ---
 ```mix
-{root:{widget:"control",definition:{id:"root",kind:"command-bar",label:"",initial:[{id:"sidebar",label:"Sidebar",enabled:true,icon:"panel-left"},{id:"search",label:"Search",enabled:true,icon:"search"}],properties:{style:"gold"}}}}
+{root:{widget:"dock",children:["band","content"],placements:{band:{edge:"top",size:38},content:{edge:"fill"}}},
+band:{widget:"band",children:["menu","title-actions"],groups:{
+  menu:{preferred:300,minimum:300,align:"left",order:0},
+  "title-actions":{preferred:120,minimum:120,align:"right",order:1}}},
+menu:{widget:"control",on_intent:"probe.menu",definition:{id:"menu",kind:"menubar",label:"",properties:{style:"gold",header_icon:"monitor"},initial:[
+  {label:"File",children:[{id:"file.open",label:"Open",enabled:true}]},
+  {label:"View",children:[{id:"view.refresh",label:"Refresh",enabled:true}]}]}},
+"title-actions":{widget:"control",on_intent:"probe.icon",definition:{id:"title-actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
+  {id:"sidebar",label:"Title sidebar",enabled:true,icon:"panel-left"},
+  {id:"search",label:"Title search",enabled:true,icon:"search"}]}},
+content:{widget:"control",definition:{id:"content",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
+  {id:"first",label:"Content first",enabled:true,icon:"panel-left"},
+  {id:"second",label:"Content second",enabled:true,icon:"panel-right"}]}}}
 ```
 "#;
+
     for client in [true, false] {
-        let mut view = viu::view::SceneView::new(source).unwrap();
-        let ctx = egui::Context::default();
-        viu::appearance::install(&ctx);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), client));
-        let mut stops = std::collections::BTreeSet::new();
-        for frame in 0..8 {
-            let events = if frame % 2 == 1 {
-                vec![egui::Event::Key {
-                    key: egui::Key::Tab,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }]
-            } else {
-                vec![]
-            };
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1040.0, 38.0),
-                    )),
-                    events,
-                    ..Default::default()
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1040.0, 160.0))
+            .with_context_setup(move |ctx| {
+                viu::appearance::install(ctx);
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), client));
+            })
+            .build_ui_state(
+                |ui, (view, events): &mut (viu::view::SceneView, Vec<viu::view::Event>)| {
+                    events.extend(view.show(ui));
                 },
-                |ui| {
-                    view.show(ui);
-                },
-            )
-            .drop_without_applying_deltas();
-            stops.extend(ctx.memory(|m| m.focused()).map(|id| format!("{id:?}")));
+                (viu::view::SceneView::new(source).unwrap(), Vec::new()),
+            );
+        h.run();
+        let mut expected = vec!["Content first", "Content second"];
+        if client {
+            h.get_by_label("Window menu");
+        } else {
+            expected.extend(["File", "View", "Title sidebar", "Title search"]);
         }
-        assert!(view.geometry.contains_key("root.command.sidebar"));
-        let expected = if client { 0 } else { 2 };
-        assert_eq!(stops.len(), expected, "client {client}: {stops:?}");
+
+        if client {
+            h.get_by_label("Title sidebar").click();
+            h.run();
+            assert!(h.state().1.iter().any(|event| {
+                event.command == "probe.icon" && event.body["value"]["command"] == "sidebar"
+            }));
+            h.event(Event::ModifiersChanged(Modifiers::ALT));
+            h.run_steps(1);
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run();
+            assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "File");
+            h.key_press(Key::ArrowRight);
+            h.run();
+            assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "View");
+            h.key_press(Key::ArrowDown);
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            assert!(h.state().1.iter().any(|event| {
+                event.command == "probe.menu" && event.body["value"]["command"] == "view.refresh"
+            }));
+            assert!(!toolkit::menu::is_open(&h.ctx));
+        }
+
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..16 {
+                h.key_press_modifiers(modifiers, Key::Tab);
+                h.run();
+                if h.ctx.memory(|m| m.focused()).is_some() {
+                    let focused = expected
+                        .iter()
+                        .copied()
+                        .find(|label| h.get_by_label(label).is_focused());
+                    seen.insert(focused);
+                }
+            }
+            assert_eq!(
+                seen,
+                expected.iter().copied().map(Some).collect(),
+                "client={client}, modifiers={modifiers:?}"
+            );
+        }
     }
 }
 
