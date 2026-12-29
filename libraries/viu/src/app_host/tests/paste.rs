@@ -68,22 +68,32 @@ impl Window {
                 self.image = Some(image.clone());
             }
         }
-        self.ctx.run_ui(input, |ui| {
-            for (i, field) in self.fields.iter_mut().enumerate() {
-                ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
-            }
-        }).drop_without_applying_deltas();
+        self.ctx
+            .run_ui(input, |ui| {
+                for (i, field) in self.fields.iter_mut().enumerate() {
+                    ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
+                }
+            })
+            .drop_without_applying_deltas();
     }
 
     fn read(&self) -> u64 {
-        let Ok(Request::Read { id, primary: false, .. }) = self.requests.try_recv() else {
+        let Ok(Request::Read {
+            id, primary: false, ..
+        }) = self.requests.try_recv()
+        else {
             panic!("paste did not submit a non-blocking clipboard read");
         };
         id
     }
 
     fn answer(&self, id: u64, result: Result<&str, ReadError>) {
-        self.answers.send(Answer { id, result: result.map(|s| Event::Paste(s.into())) }).unwrap();
+        self.answers
+            .send(Answer {
+                id,
+                result: result.map(|s| Event::Paste(s.into())),
+            })
+            .unwrap();
     }
 }
 
@@ -96,10 +106,17 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
 
     struct State(Reads);
     impl HasReads for State {
-        fn reads(&mut self) -> &mut Reads { &mut self.0 }
+        fn reads(&mut self) -> &mut Reads {
+            &mut self.0
+        }
     }
     w.frame(vec![paste()]);
-    let Ok(Request::Read { id, images, primary: false }) = w.requests.try_recv() else {
+    let Ok(Request::Read {
+        id,
+        images,
+        primary: false,
+    }) = w.requests.try_recv()
+    else {
         panic!("no read");
     };
     let (_, image) = paste_type(&[mime.to_owned()], images).expect("offer refused");
@@ -113,13 +130,22 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
     let worker = std::thread::spawn(move || {
         let mut events = EventLoop::<State>::try_new().unwrap();
         let mut state = State(Reads::new(answers, Arc::new(|| {})));
-        Reads::start(&events.handle(), &mut state, id, ReadPipe::from(OwnedFd::from(read)), Duration::from_millis(150), image);
+        Reads::start(
+            &events.handle(),
+            &mut state,
+            id,
+            ReadPipe::from(OwnedFd::from(read)),
+            Duration::from_millis(150),
+            image,
+        );
         assert!(state.0.busy());
         started.send(()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while state.0.busy() {
             assert!(std::time::Instant::now() < deadline, "read never timed out");
-            events.dispatch(Some(Duration::from_secs(1)), &mut state).unwrap();
+            events
+                .dispatch(Some(Duration::from_secs(1)), &mut state)
+                .unwrap();
         }
     });
     ready.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -141,7 +167,9 @@ fn silent_image_owner_keeps_frames_running_and_next_png_arrives() {
     transfer(&mut w, "image/png", None);
     assert!(w.image.is_none());
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(2, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    image::RgbaImage::new(2, 1)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
     transfer(&mut w, "image/png", Some(bytes.get_ref()));
     assert_eq!(w.image.unwrap().size, [2, 1]);
 }
@@ -200,7 +228,11 @@ fn late_answer_cannot_follow_window() {
 #[test]
 fn paste_before_typing_even_in_one_batch() {
     let mut w = Window::new();
-    w.frame(vec![paste(), key(Key::A, Modifiers::NONE), Event::Text("a".into())]);
+    w.frame(vec![
+        paste(),
+        key(Key::A, Modifiers::NONE),
+        Event::Text("a".into()),
+    ]);
     w.frame(vec![Event::Text("b".into())]);
     assert_eq!(w.fields[0], "");
     w.answer(w.read(), Ok("first"));

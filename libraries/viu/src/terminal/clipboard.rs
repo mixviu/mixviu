@@ -110,7 +110,14 @@ impl Clipboard {
             self.refuse(pane, Err(ReadError::Empty));
             return;
         };
-        if worker.send(Request::Read { id, primary, images: false }).is_err() {
+        if worker
+            .send(Request::Read {
+                id,
+                primary,
+                images: false,
+            })
+            .is_err()
+        {
             self.refuse(
                 pane,
                 Err(ReadError::Failed("the clipboard worker stopped".into())),
@@ -134,7 +141,9 @@ impl Clipboard {
 
     fn collect(&mut self) {
         while let Ok(answer) = self.rx.try_recv() {
-            if let Some(paste) = &mut self.paste && paste.id == answer.id {
+            if let Some(paste) = &mut self.paste
+                && paste.id == answer.id
+            {
                 paste.answer = Some(answer.result);
                 continue;
             }

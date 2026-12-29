@@ -172,7 +172,11 @@ fn run(
         calloop::channel::Event::Msg(Request::Write { text, primary }) => {
             state.write(text, primary);
         }
-        calloop::channel::Event::Msg(Request::Read { id, primary, images }) => state.read(id, primary, images),
+        calloop::channel::Event::Msg(Request::Read {
+            id,
+            primary,
+            images,
+        }) => state.read(id, primary, images),
         calloop::channel::Event::Msg(Request::Exit) | calloop::channel::Event::Closed => {
             state.exit = true;
         }
@@ -419,7 +423,7 @@ fn set_non_blocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The first of our text types `offered` has.
+/// Keep image validation, decode and colour conversion off the window thread.
 fn decode_image(bytes: &[u8]) -> Result<egui::Event, ReadError> {
     use image::ImageFormat::{Gif, Jpeg, Png, WebP};
     if !matches!(image::guess_format(bytes), Ok(Png | Jpeg | WebP | Gif)) {
@@ -445,6 +449,7 @@ pub(crate) fn paste_type(offered: &[String], images: bool) -> Option<(&'static s
         .map(|mime| (mime, true))
 }
 
+/// The first of our text types `offered` has.
 fn text_type(offered: &[String]) -> Option<&'static str> {
     MIME_TYPES
         .into_iter()
@@ -574,11 +579,16 @@ impl Selection {
                 .as_ref()
                 .and_then(|d| d.data().selection_offer())
                 .ok_or(ReadError::Empty)?;
-            let (mime, image) = offer.with_mime_types(|types| paste_type(types, images)).ok_or(ReadError::Empty)?;
-            offer.receive(mime.to_owned()).map(|pipe| (pipe, image)).map_err(|e| match e {
-                DataOfferError::InvalidReceive => ReadError::Empty,
-                DataOfferError::Io(e) => ReadError::Failed(e.to_string()),
-            })
+            let (mime, image) = offer
+                .with_mime_types(|types| paste_type(types, images))
+                .ok_or(ReadError::Empty)?;
+            offer
+                .receive(mime.to_owned())
+                .map(|pipe| (pipe, image))
+                .map_err(|e| match e {
+                    DataOfferError::InvalidReceive => ReadError::Empty,
+                    DataOfferError::Io(e) => ReadError::Failed(e.to_string()),
+                })
         }
     }
 
@@ -1092,7 +1102,10 @@ mod tests {
             false,
         );
         let done = run_until(&mut event_loop, &mut state, &answers);
-        assert_eq!((done.id, done.result), (4, Ok(egui::Event::Paste("pasted\n".into()))));
+        assert_eq!(
+            (done.id, done.result),
+            (4, Ok(egui::Event::Paste("pasted\n".into())))
+        );
         assert!(!state.reads.busy());
     }
 }
