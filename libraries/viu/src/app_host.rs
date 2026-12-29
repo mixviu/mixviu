@@ -176,6 +176,8 @@ struct Host {
     /// The last tick answered `{"rest": true}` and no other event has finished
     /// since.
     tick_rests: bool,
+    /// How many times the window had been shown again at the last tick.
+    tick_shown: u64,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -2035,9 +2037,24 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
+        let hidden = toolkit::decorations::window_hidden(ctx);
+        // Someone looks at the window again: its state is as old as the rest.
+        // Counted, because no pass ran while it was being hidden.
+        let times_shown = toolkit::decorations::times_shown(ctx);
+        let shown = !hidden && self.tick_shown != times_shown;
+        if shown {
+            self.tick_rests = false;
+        }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
-            if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
-                self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
+            if self.ready && (shown || Instant::now() >= self.next_tick) && self.inflight.is_empty()
+            {
+                self.tick_shown = times_shown;
+                self.dispatch(
+                    "viu.tick".into(),
+                    json!({ "hidden": hidden }),
+                    BTreeMap::new(),
+                    None,
+                );
                 self.next_tick = Instant::now() + tick;
             }
             let wait = self.next_tick.saturating_duration_since(Instant::now());
@@ -2049,7 +2066,8 @@ impl Host {
     /// topic, a job, a timer, input) may have given the application work, so
     /// they start again. Events queue behind a running tick: none is missed.
     /// `next_tick` stays, so after a rest the first tick is due at once, and
-    /// ticks never come faster than their period.
+    /// ticks never come faster than their period, except the one for a window
+    /// that is shown again.
     fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
         self.tick_rests = done.command == "viu.tick"
             && done.error.is_none()
@@ -3046,6 +3064,7 @@ fn create_with_theme(
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
         tick_rests: false,
+        tick_shown: 0,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
