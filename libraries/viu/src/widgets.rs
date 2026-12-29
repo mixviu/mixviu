@@ -1296,12 +1296,21 @@ impl Intent {
 }
 
 #[derive(Clone)]
+struct EditorDraft {
+    submitted: String,
+    text: String,
+    refusal: Option<u64>,
+    edited: bool,
+    undoer: Option<egui::util::undoer::Undoer<(CCursorRange, String)>>,
+}
+
+#[derive(Clone)]
 struct TextEdits {
     owner: String,
     pending: VecDeque<String>,
     // The next draft starts at submit. Keep it even if the owner echoes its
     // edits before publishing the clear for the submitted text.
-    next_draft: Option<String>,
+    next_draft: Option<EditorDraft>,
 }
 
 impl TextEdits {
@@ -1321,11 +1330,11 @@ impl TextEdits {
         if owner.is_empty()
             && let Some(draft) = self.next_draft.take()
         {
-            if draft.is_empty() {
+            if draft.text.is_empty() {
                 self.pending.clear();
             } else {
-                if self.pending.back() != Some(&draft) {
-                    self.push(&draft);
+                if self.pending.back() != Some(&draft.text) {
+                    self.push(&draft.text);
                 }
                 return true;
             }
@@ -1338,9 +1347,23 @@ impl TextEdits {
         false
     }
 
+    fn refused(&mut self, refusal: Option<u64>) -> Option<EditorDraft> {
+        if refusal.is_some()
+            && self
+                .next_draft
+                .as_ref()
+                .is_some_and(|draft| draft.refusal != refusal)
+        {
+            self.next_draft.take()
+        } else {
+            None
+        }
+    }
+
     fn push(&mut self, text: &str) {
         if let Some(draft) = &mut self.next_draft {
-            *draft = text.into();
+            draft.text = text.into();
+            draft.edited = true;
         }
         self.pending.push_back(text.into());
         if self.pending.len() > 256 {
@@ -2236,6 +2259,7 @@ impl Widgets {
             }
             "field" | "multiline" | "editor" => {
                 let owner = value.as_str().unwrap_or_default();
+                let submit_refusal = whole(&widget.properties["submit_refusal"]);
                 let mut measurement = None;
                 let sizing = ui.is_sizing_pass();
                 let edits = if context_changed {
@@ -2247,8 +2271,19 @@ impl Widgets {
                     self.edits.get_mut(id)
                 };
                 let mut restore_draft = false;
+                let mut refused = None;
                 if let Some(edits) = edits {
+                    refused = edits.refused(submit_refusal);
                     restore_draft = edits.accept(owner);
+                    if let Some(draft) = &refused {
+                        let restored = format!("{}{}", draft.submitted, draft.text);
+                        restore_draft = draft.edited || restored != owner;
+                        if restore_draft {
+                            edits.push(&restored);
+                        } else {
+                            edits.pending.clear();
+                        }
+                    }
                     if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() {
                         self.edits.remove(id);
                     }
@@ -2260,7 +2295,13 @@ impl Widgets {
                 } else {
                     self.edits.get(id)
                 }
-                .and_then(|edits| edits.next_draft.as_ref().or_else(|| edits.pending.back()))
+                .and_then(|edits| {
+                    edits
+                        .next_draft
+                        .as_ref()
+                        .map(|draft| &draft.text)
+                        .or_else(|| edits.pending.back())
+                })
                 .cloned()
                 .unwrap_or_else(|| owner.to_owned());
                 if self.focus.as_deref() == Some(id)
@@ -2282,6 +2323,28 @@ impl Widgets {
                 let submit_chord =
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                if !sizing
+                    && let Some(draft) = refused
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
+                {
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+                    if widget.properties.get("max_rows").is_some() {
+                        ui.data_mut(|data| {
+                            data.insert_temp(edit_id.with("editor-follow-caret"), true);
+                        });
+                    }
+                    if let Some(mut undoer) = draft.undoer {
+                        if !draft.text.is_empty() {
+                            let end =
+                                CCursorRange::one(CCursor::new(draft.submitted.chars().count()));
+                            undoer.add_undo(&(end, draft.submitted));
+                        }
+                        state.set_undoer(undoer);
+                    }
+                    state.store(ui.ctx(), edit_id);
+                }
                 if context_changed && !sizing {
                     reset_text_edit(ui, edit_id, owner);
                     if widget.properties.get("max_rows").is_some() {
@@ -2419,18 +2482,31 @@ impl Widgets {
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
-                    if submit_on_enter {
-                        self.edits
-                            .entry(id.clone())
-                            .or_insert_with(|| TextEdits::new(owner))
-                            .next_draft = Some(String::new());
+                    if !sizing
+                        && (submit_on_enter
+                            || (widget.kind == "editor"
+                                && widget.properties["submit_chord"] == "Ctrl+Enter"
+                                && submit_refusal.is_some()))
+                    {
+                        let mut undoer = None;
                         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            undoer = Some(state.undoer());
                             state
                                 .cursor
                                 .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
                             state.clear_undoer();
                             state.store(ui.ctx(), r.id);
                         }
+                        self.edits
+                            .entry(id.clone())
+                            .or_insert_with(|| TextEdits::new(owner))
+                            .next_draft = Some(EditorDraft {
+                            submitted: text.clone(),
+                            text: String::new(),
+                            refusal: submit_refusal,
+                            edited: false,
+                            undoer,
+                        });
                         ui.ctx().request_repaint();
                     }
                     events.push(Intent {

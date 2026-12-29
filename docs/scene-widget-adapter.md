@@ -259,6 +259,13 @@ submits. Enter inserts a new line. Focus stays in the editor and typing
 starts the next draft while the owner processes the submit and clears its
 text value.
 
+Set `properties.submit_refusal: 0` and increment it when the owner refuses an
+editor's `submit` intent. Keep the value unchanged when accepting a submit
+and clear the submitted text as usual. The editor restores the submitted text,
+appends any typing since the submit and places the caret at the end. For
+`"Ctrl+Enter"`, supplying the counter also enables clearing the editor while
+the owner processes the submit.
+
 Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
 Longer text scrolls inside the editor, keeping the caret in view as you edit.
 `max_rows` is a whole number from `rows` to 100. The default for `rows` is 24.

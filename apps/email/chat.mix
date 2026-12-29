@@ -281,9 +281,11 @@ fn blocked($p,$enabled,$text)
 end
 fn submit($p,$enabled,$e,$now)
   $text=$e.text ?? $p.draft
-  if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) then return $p end
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
-  if trim($text)=="" and len($files)==0 then return $p end
+  if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) or (trim($text)=="" and len($files)==0) then
+    if $e.editor==true then $p.submit_refusal=($p.submit_refusal ?? 0)+1 end
+    return $p
+  end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
   if $p.group then $p.sent_files=$p.files end
   if $p.id==nil and $p.group then

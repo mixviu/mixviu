@@ -26,10 +26,10 @@ end
 
 for $case in [
   {changes:{pending:{lineId:"previous",state:"waiting"}},reason:"Wait for the previous line."},
-  {changes:{files:[{state:"ready"}]},files_enabled:false,reason:"This account can’t use files in chats. Remove them first."},
-  {changes:{files:map(range(0,10),fn($n)={id:to_string($n),state:"ready"})},reason:"A line can have up to 10 files."},
-  {changes:{files:[{state:"failed"}]},reason:"Retry or remove the file."},
-  {changes:{files:[{state:"adding"}]},reason:"Wait for the files to finish adding."},
+  {changes:{files:[{id:"off",path:"/tmp/draft",state:"ready"}]},files_enabled:false,reason:"This account can’t use files in chats. Remove them first."},
+  {changes:{files:map(range(0,10),fn($n)={id:to_string($n),path:"/tmp/draft-"..to_string($n),state:"ready"})},reason:"A line can have up to 10 files."},
+  {changes:{files:[{id:"fail",path:"/tmp/draft",state:"failed"}]},reason:"Retry or remove the file."},
+  {changes:{files:[{id:"add",path:"/tmp/draft",state:"adding"}]},reason:"Wait for the files to finish adding."},
   {changes:{left:true,group:true},left:true},
   {changes:{gone:true},reason:"This chat is no longer available."},
   {changes:{},draft:repeat("é",33000),reason:"This line is too long for chat."}
@@ -49,9 +49,11 @@ for $case in [
   end
 end
 
-$s=setup("Send this draft",{},true)
+$s=setup("Send this draft",{pending:{lineId:"previous",state:"waiting"}},true)
+$s=press($s,"refused")
+$s.panes[$s.active].pending=nil
 $s=press($s,"sent")
 equal($s.panes[$s.active].draft,"","accepted draft clears")
 equal($s.panes[$s.active].pending.lineId,"sent","accepted line")
-equal($scene.model($s).editor.properties.submit_refusal ?? 0,0,"accepted submit leaves refusal count")
+equal($scene.model($s).editor.properties.submit_refusal,1,"accepted submit leaves refusal count")
 print("chat submit OK")
