@@ -2313,15 +2313,17 @@ async fn submission_query_caps_sort_fields_and_total_filter_terms() {
         "sort":sort(3),"filter":{"operator":"OR","conditions":terms(63)}
     })).await;
     assert_eq!(valid["ids"], json!([]));
-    let too_many_sorts = f.call("EmailSubmission/query", json!({"sort":sort(4)})).await;
-    assert_eq!(too_many_sorts["type"], "unsupportedSort");
-    let too_many_terms = f.call("EmailSubmission/query", json!({
-        "filter":{"operator":"AND","conditions":[
+    let errors = f.request(json!([
+        ["EmailSubmission/query", {"accountId":"1","sort":sort(4)}, "sort"],
+        ["EmailSubmission/query", {"accountId":"1","filter":{"operator":"AND","conditions":[
             {"operator":"OR","conditions":terms(32)},
             {"operator":"OR","conditions":terms(32)}
-        ]}
-    })).await;
-    assert_eq!(too_many_terms["type"], "unsupportedFilter");
+        ]}}, "filter"]
+    ])).await;
+    assert_eq!(errors["methodResponses"][0][0], "error");
+    assert_eq!(errors["methodResponses"][0][1]["type"], "unsupportedSort");
+    assert_eq!(errors["methodResponses"][1][0], "error");
+    assert_eq!(errors["methodResponses"][1][1]["type"], "unsupportedFilter");
 }
 
 #[tokio::test]
