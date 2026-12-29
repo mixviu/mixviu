@@ -180,10 +180,15 @@ async fn a_hello_keeps_claims_from_the_page_after_four_hundred() -> Result<()> {
         }
     }
     trace(&a)?;
+    fs::write(a.root.join("capture"), "")?;
     a.start("").await?;
     until(async || Ok(snapshot(&b, &json!(missing))["ended"] == true)).await?;
     assert_eq!(calls(&a, GROUP), 1);
-    assert!(calls(&a, HELLO) >= 4);
+    let continued: Value = serde_json::from_slice(&fs::read(a.root.join("beta-maild.peer.hello"))?)?;
+    let mut ids: Vec<_> = copies.iter().map(|(chat, _)| chat.as_str()).collect();
+    ids.push(id.as_str().unwrap());
+    ids.sort_unstable();
+    assert_eq!(continued["after"], ids[399]);
     Ok(())
 }
 
