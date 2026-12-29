@@ -1374,7 +1374,7 @@ on bus.connected
   $state.tray_rejected = false
   $state.icons = empty_icons()
   -- Counted as in reset_icons.
-  $state.icons_resets = ($state.icons_resets ?? 0) + 1
+  $state.icons_resets = $state.icons_resets + 1
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   if $state.ready then
