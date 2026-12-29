@@ -600,6 +600,13 @@ mod idle_bus;
 #[cfg(test)]
 mod tests {
     static IDLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// One test at a time, and none starts with a loss that the one before
+    /// did not live to make up for.
+    async fn idle_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        let guard = IDLE_LOCK.lock().await;
+        let _ = tokio::time::timeout(std::time::Duration::ZERO, LOST.notified()).await;
+        guard
+    }
     use super::*;
     #[tokio::test]
     async fn native_props_watch_echoes_the_requested_command() {
@@ -660,7 +667,7 @@ mod tests {
     }
     #[tokio::test]
     async fn idle_chrome_reads_once_and_titlebar_changes_read_once() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut broker = test_broker::Broker::bounce_stable();
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         let mut app = idle_bus::Service::start(&broker, "example-app").await;
@@ -869,7 +876,7 @@ mod tests {
     }
     #[tokio::test]
     async fn failed_titlebar_reads_back_off() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let broker = test_broker::Broker::bounce_stable();
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         let app = idle_bus::Service::start(&broker, "example-app").await;
@@ -1116,8 +1123,6 @@ mod tests {
         }
         /// A worker whose queue holds `deliveries`.
         async fn with_queue(deliveries: usize) -> Self {
-            // A loss the test before did not live to make up for.
-            let _ = tokio::time::timeout(std::time::Duration::ZERO, LOST.notified()).await;
             let broker = test_broker::Broker::start();
             let settings = idle_bus::Service::start(&broker, "settingsd").await;
             let app = idle_bus::Service::start(&broker, "example-app").await;
@@ -1259,7 +1264,7 @@ mod tests {
 
     #[tokio::test]
     async fn notice_field_another_program_asks_noded_nothing() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         let _late = idle_bus::Service::start(&desk.broker, "late-app").await;
         desk.notice(
@@ -1284,7 +1289,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_listing_a_target_reads_its_bar_once() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // Both lists hold the target: a restart inside noded's cap. Only the
         // field shows it.
@@ -1301,7 +1306,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_arrival_is_read_once_and_departure_sends_nothing() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // A target that is not registered yet: the read that follows owes
         // nothing for it.
@@ -1341,7 +1346,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_absent_reads_the_registry_as_before() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1374,7 +1379,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_gap_reads_the_registry_as_before() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1404,7 +1409,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_departure_is_undone_by_the_next_full_read() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // A notice from before the last read says that the target left; the
         // one that has it again is lost, and noded says so with a gap.
@@ -1422,7 +1427,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_target_that_returns_during_an_owed_read_is_read_again() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1444,7 +1449,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_target_that_returns_unseen_is_read_again() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1462,7 +1467,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_notice_that_finds_the_queue_full_is_made_up_for() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1491,7 +1496,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_title_bar_change_that_finds_the_queue_full_is_made_up_for() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
         while desk.hints.capacity() > 0 {
@@ -1512,7 +1517,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_queue_that_is_full_again_leads_to_one_read_a_second() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         // Both bursts fit in the engine queue with room to spare. An update
         // that found none would be tried again a second later, and that
         // would wake the worker without its own timer.
@@ -1532,26 +1537,48 @@ mod tests {
         desk.settle_behind().await;
         desk.assert_calls(3, 3).await;
     }
+    /// Threads that keep a queue full. They stop when this is dropped, so a
+    /// test that fails leaves none behind.
+    struct Feeders {
+        done: Arc<std::sync::atomic::AtomicBool>,
+        threads: Vec<std::thread::JoinHandle<()>>,
+    }
+    impl Feeders {
+        fn start(hints: &tokio::sync::mpsc::Sender<IncomingCommand>, args: &Value) -> Self {
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let threads = (0..4)
+                .map(|_| {
+                    let (stop, hints, args) = (done.clone(), hints.clone(), args.clone());
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            deliver(&hints, hint(args.clone(), false));
+                        }
+                    })
+                })
+                .collect();
+            Self { done, threads }
+        }
+    }
+    impl Drop for Feeders {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Relaxed);
+            for thread in self.threads.drain(..) {
+                let _ = thread.join();
+            }
+        }
+    }
     /// The worker counts down what was queued at the loss. It never waits for
     /// an empty queue, which a busy program could keep from it for good.
     #[tokio::test]
     async fn a_queue_refilled_all_the_while_still_gets_its_read() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::with_queue(256).await;
         let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
         let start = std::time::Instant::now();
         // Threads: on the worker's own a feeder would get its turn only after
         // the worker had emptied the queue. Several, on a deep queue, so that
         // the worker does not get ahead of them.
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let feeders = [(); 4].map(|()| {
-            let (stop, hints, unrelated) = (done.clone(), desk.hints.clone(), unrelated.clone());
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    deliver(&hints, hint(unrelated.clone(), false));
-                }
-            })
-        });
+        let feeders = Feeders::start(&desk.hints, &unrelated);
         let third = desk.noded.wait("noded.list", 3);
         tokio::pin!(third);
         loop {
@@ -1561,10 +1588,7 @@ mod tests {
                 () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
             }
         }
-        done.store(true, Ordering::Relaxed);
-        for feeder in feeders {
-            feeder.join().unwrap();
-        }
+        drop(feeders);
         assert!(start.elapsed() >= std::time::Duration::from_secs(1));
         let lists = desk.noded.count("noded.list");
         let most = 2 + start.elapsed().as_secs() as usize;
@@ -1572,7 +1596,7 @@ mod tests {
     }
     #[tokio::test]
     async fn arrivals_hold_no_name_that_is_no_target() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         targets(BTreeSet::new());
         for name in ["one", "two", "three"] {
             targets(BTreeSet::from([name.into()]));
@@ -1583,7 +1607,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_change_of_a_service_without_a_window_owes_nothing() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         targets(BTreeSet::new());
         let mut change = hint(json!({}), false);
@@ -1599,7 +1623,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_absent_target_that_returns_unseen_is_read_again() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // No notice carried the field yet, so noded is asked.
         targets(BTreeSet::new());
@@ -1615,7 +1639,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_new_target_after_a_gap_reads_the_registry() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.hints
@@ -1632,7 +1656,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_from_an_earlier_connection_reads_the_registry() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // Queued before a reconnect and taken after its read: this roster
         // is over, so it is only a reason to ask.
@@ -1649,7 +1673,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_with_something_else_than_names_reads_the_registry() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.hints
             .send(hint(
@@ -1664,7 +1688,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_while_a_read_is_owed_keeps_the_read() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         desk.notice(&DESK, &[]).await;
         desk.settle().await;
@@ -1687,7 +1711,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_new_target_reads_its_bar_and_asks_noded_nothing() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         let late = idle_bus::Service::start(&desk.broker, "late-app").await;
         // noded says it arrived, with the field: no read, and it is no
@@ -1731,7 +1755,7 @@ mod tests {
     }
     #[tokio::test]
     async fn notice_field_restart_is_seen_again_by_the_next_full_read() {
-        let _guard = IDLE_LOCK.lock().await;
+        let _guard = idle_lock().await;
         let mut desk = Desk::start().await;
         // The target registered again: a new registration at the broker, and
         // a notice that lists it.
