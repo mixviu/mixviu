@@ -9642,9 +9642,7 @@ where
     {
         let triggered = FAIL_PROCESS_THREAD.with(|slot| {
             let mut guard = slot.borrow_mut();
-            let Some(state) = guard.as_mut() else {
-                return None;
-            };
+            let state = guard.as_mut()?;
             if state.remaining <= 1 {
                 let hook = state.before_fail.take();
                 *guard = None;
@@ -44010,10 +44008,7 @@ mod run_argv_thread_start_tests {
         // zombie returns 0; only a fully reaped PID returns -1 with ESRCH.
         let rc = unsafe { libc::kill(pid as i32, 0) };
         let err = std::io::Error::last_os_error();
-        assert_eq!(
-            rc, -1,
-            "pid {pid} still exists (alive or unreaped zombie)"
-        );
+        assert_eq!(rc, -1, "pid {pid} still exists (alive or unreaped zombie)");
         assert_eq!(
             err.raw_os_error(),
             Some(libc::ESRCH),
@@ -44109,7 +44104,10 @@ mod run_argv_thread_start_tests {
         let Some(Value::String(err_msg)) = map.get("error") else {
             panic!("expected error message string");
         };
-        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains("run_argv"),
+            "error missing builtin: {err_msg}"
+        );
         assert!(
             err_msg.contains(&expected_eagain_text()),
             "error missing OS reason: {err_msg}"
@@ -44173,7 +44171,10 @@ mod run_argv_thread_start_tests {
         let Some(Value::String(err_msg)) = map.get("error") else {
             panic!("expected error message string");
         };
-        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains("run_argv"),
+            "error missing builtin: {err_msg}"
+        );
         assert!(
             err_msg.contains(&expected_eagain_text()),
             "error missing OS reason: {err_msg}"
@@ -44248,7 +44249,10 @@ mod run_argv_thread_start_tests {
         let Some(Value::String(err_msg)) = map.get("error") else {
             panic!("expected error message string");
         };
-        assert!(err_msg.contains("run_argv"), "error missing builtin: {err_msg}");
+        assert!(
+            err_msg.contains("run_argv"),
+            "error missing builtin: {err_msg}"
+        );
         assert!(
             err_msg.contains(&expected_eagain_text()),
             "error missing OS reason: {err_msg}"
@@ -44375,7 +44379,10 @@ mod run_argv_thread_start_tests {
             err_msg.contains(&expected_eagain_text()),
             "error missing OS reason: {err_msg}"
         );
-        assert!(take_spawned_pids().is_empty(), "no pipeline stage should spawn");
+        assert!(
+            take_spawned_pids().is_empty(),
+            "no pipeline stage should spawn"
+        );
         assert!(!marker.exists(), "stage0 must not have run");
         assert_eq!(
             std::fs::read(&stage0_err).unwrap(),
