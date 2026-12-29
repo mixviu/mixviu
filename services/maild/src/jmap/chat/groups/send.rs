@@ -284,6 +284,7 @@ impl Home {
             id: id.clone(),
             peer_key: String::new(),
             topic,
+            addresses: Default::default(),
         };
         let raw = message(&chat, &stamp, &args.text, &to.people, last, files)?;
         if raw.len() > self.store.max_message_size {

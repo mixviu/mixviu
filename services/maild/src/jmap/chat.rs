@@ -19,7 +19,7 @@ use crate::{
     files::{self, FileError},
     mailstore::{
         EmailImport, MailStore, SqliteMailStore, account_id_to_setid,
-        chat::{Chat, Line, LineState, Refusal, StoredLine},
+        chat::{Chat, Line, LineState, PairAddresses, Refusal, StoredLine},
         files::{ChatFile, RECORD_TYPE, record},
     },
     props::domains,
@@ -512,8 +512,9 @@ impl Outgoing {
             Request::Existing(_) => Ok(self.existing.clone().ok_or(Refusal::Recipient)?),
             Request::Start(args) => {
                 let (account, key) = (self.sender.account, &self.peer.key);
+                let addresses = PairAddresses::default();
                 let id = if args.topic.is_empty() {
-                    standing_id(&self.sender.key, key)
+                    standing_pair_id(&self.sender, &self.peer, &addresses)
                 } else {
                     self.store
                         .chat_for_first_line(account, Some(key), &args.topic, &self.line_id, None)?
@@ -523,6 +524,7 @@ impl Outgoing {
                     id,
                     peer_key: key.clone(),
                     topic: args.topic.clone(),
+                    addresses,
                 })
             }
         }
@@ -554,6 +556,19 @@ fn standing_id(a: &str, b: &str) -> String {
     let mut keys = [a, b];
     keys.sort_unstable();
     Uuid::new_v5(&Uuid::NAMESPACE_OID, keys.join(":").as_bytes()).to_string()
+}
+
+fn standing_pair_id(sender: &Member, peer: &Member, addresses: &PairAddresses) -> String {
+    if addresses == &PairAddresses::default() {
+        return standing_id(&sender.key, &peer.key);
+    }
+    let mut pair = [
+        addresses.mine.as_deref().unwrap_or(&sender.address),
+        addresses.theirs.as_deref().unwrap_or(&peer.address),
+    ];
+    pair.sort_unstable();
+    let name = format!("chat-addresses\0{}\0{}", pair[0], pair[1]);
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes()).to_string()
 }
 
 fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {

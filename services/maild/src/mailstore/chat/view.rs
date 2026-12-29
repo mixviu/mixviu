@@ -285,7 +285,8 @@ impl SqliteMailStore {
     ) -> Result<Option<String>> {
         Ok(self.read_chat(account, |db| {
             db.prepare_cached(
-                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1",
+                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1
+                 AND my_address IS NULL AND peer_address IS NULL",
             )
             .map_err(sql)?
             .query_row([peer_key], |r| r.get(0))

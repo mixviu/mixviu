@@ -45,10 +45,10 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     newest_seq INTEGER NOT NULL DEFAULT 0,
     unread INTEGER NOT NULL DEFAULT 0,
     starred INTEGER NOT NULL DEFAULT 0,
-    started_at INTEGER NOT NULL DEFAULT 0
+    started_at INTEGER NOT NULL DEFAULT 0,
+    my_address TEXT,
+    peer_address TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
-    ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
 CREATE TABLE IF NOT EXISTS mail_chat_lines (
     chat_id TEXT NOT NULL REFERENCES mail_chats(chat_id),
     seq INTEGER NOT NULL,
@@ -70,8 +70,16 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
+// Keep the index name so the previous daemon's CREATE INDEX IF NOT EXISTS
+// leaves the widened index in place. NULLs represent mailbox addresses.
+const STANDING_INDEX: &str = "
+CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
+    ON mail_chats(peer_key, COALESCE(my_address,''), COALESCE(peer_address,''))
+    WHERE kind = 'pair' AND topic = '';";
+
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)?;
+    db.execute_batch(STANDING_INDEX).map_err(sql)?;
     db.execute_batch(GROUP_SCHEMA).map_err(sql)
 }
 
@@ -387,6 +395,13 @@ pub(crate) struct Chat {
     pub id: String,
     pub peer_key: String,
     pub topic: String,
+    pub addresses: PairAddresses,
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct PairAddresses {
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -423,6 +438,15 @@ fn has_start_date(db: &rusqlite::Connection) -> mds::Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='started_at')",
         [],
         |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn has_pair_addresses(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='my_address')",
+        [],
+        |r| r.get(0),
     )
     .map_err(sql)
 }
@@ -562,6 +586,7 @@ impl SqliteMailStore {
                 return Ok(Some(true));
             }
             if !has_start_date(db)?
+                || !has_pair_addresses(db)?
                 || !db
                     .query_row(
                         "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
@@ -586,6 +611,16 @@ impl SqliteMailStore {
         }
         self.mds.with_set_tx(set, |tx| {
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
+            if !has_pair_addresses(tx.tx())? {
+                tx.tx()
+                    .execute_batch(
+                        "ALTER TABLE mail_chats ADD COLUMN my_address TEXT;
+                         ALTER TABLE mail_chats ADD COLUMN peer_address TEXT;
+                         DROP INDEX IF EXISTS mail_chats_standing;",
+                    )
+                    .map_err(sql)?;
+                tx.tx().execute_batch(STANDING_INDEX).map_err(sql)?;
+            }
             if !has_start_date(tx.tx())? {
                 tx.tx()
                     .execute(
@@ -639,13 +674,18 @@ impl SqliteMailStore {
     pub(crate) fn chat(&self, account: AccountId, id: &str) -> Result<Option<Chat>> {
         Ok(self.read_chat(account, |db| {
             db.query_row(
-                "SELECT peer_key, topic FROM mail_chats WHERE chat_id=?1 AND kind='pair'",
+                "SELECT peer_key,topic,my_address,peer_address
+                 FROM mail_chats WHERE chat_id=?1 AND kind='pair'",
                 [id],
                 |row| {
                     Ok(Chat {
                         id: id.into(),
                         peer_key: row.get(0)?,
                         topic: row.get(1)?,
+                        addresses: PairAddresses {
+                            mine: row.get(2)?,
+                            theirs: row.get(3)?,
+                        },
                     })
                 },
             )
@@ -699,8 +739,12 @@ impl SqliteMailStore {
                  FROM mail_chat_lines l JOIN mail_chats c ON c.chat_id=l.chat_id
                  LEFT JOIN item i ON i.id=l.item_id
                  WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2
-                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4",
-                params![chat.id, line_id, chat.peer_key, chat.topic],
+                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4
+                   AND c.my_address IS ?5 AND c.peer_address IS ?6",
+                params![
+                    chat.id, line_id, chat.peer_key, chat.topic,
+                    chat.addresses.mine, chat.addresses.theirs
+                ],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -823,8 +867,9 @@ impl SqliteMailStore {
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(
-                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 FROM mail_chats WHERE chat_id=?1",
-                params![chat.id, chat.peer_key, chat.topic,kind],
+                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 AND my_address IS ?5 AND peer_address IS ?6
+                 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, chat.peer_key, chat.topic, kind, chat.addresses.mine, chat.addresses.theirs],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
             if owner == Some(false) {
@@ -849,8 +894,10 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind) VALUES (?1,?2,?3,?4,?5)",
-                    params![chat.id, chat.peer_key, chat.topic, message.received_at,kind],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind,my_address,peer_address)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    params![chat.id, chat.peer_key, chat.topic, message.received_at, kind,
+                            chat.addresses.mine, chat.addresses.theirs],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;

@@ -2232,6 +2232,7 @@ mod push_tests {
                 id: format!("20000000-0000-4000-8000-{:012x}", n % 200),
                 peer_key: keys[n % 200].clone(),
                 topic: String::new(),
+                addresses: Default::default(),
             };
             store
                 .file_chat_copy(
