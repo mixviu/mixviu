@@ -20,7 +20,7 @@ end
 fn press($s,$id)
   $editor=$scene.model($s).editor
   equal($editor.properties.enabled,true,"editor enabled")
-  $event=$scene.intent($s,{id:$editor.id,context:$editor.properties.context,action:"submit",value:$editor.initial},$id)
+  $event=$scene.intent($s,{id:$editor.id,context:$editor.properties.context,action:"submit",value:{text:$editor.initial,submit_id:$id}},$id)
   return $chat.update_pane($s,$event,1000).state
 end
 
@@ -42,10 +42,12 @@ for $case in [
   else
     equal($why,$case.reason,"blocked reason")
   end
-  for $n in [1,2]
-    $s=press($s,"refused-"..to_string($n))
+  $refused=[]
+  for $id in ["refused-first","refused-second"]
+    $s=press($s,$id)
+    push($refused,$id)
     equal($s.panes[$s.active].draft==$draft,true,$why.." retains draft")
-    equal($scene.model($s).editor.properties.submit_refusal,$n,$why.." signals refusal")
+    equal($scene.model($s).editor.properties.refused_submits,$refused,$why.." identifies each refusal")
   end
 end
 
@@ -55,5 +57,5 @@ $s.panes[$s.active].pending=nil
 $s=press($s,"sent")
 equal($s.panes[$s.active].draft,"","accepted draft clears")
 equal($s.panes[$s.active].pending.lineId,"sent","accepted line")
-equal($scene.model($s).editor.properties.submit_refusal,1,"accepted submit leaves refusal count")
+equal($scene.model($s).editor.properties.refused_submits,["refused"],"accepted submit leaves refusal IDs")
 print("chat submit OK")

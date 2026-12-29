@@ -259,12 +259,15 @@ submits. Enter inserts a new line. Focus stays in the editor and typing
 starts the next draft while the owner processes the submit and clears its
 text value.
 
-Set `properties.submit_refusal: 0` and increment it when the owner refuses an
-editor's `submit` intent. Keep the value unchanged when accepting a submit
-and clear the submitted text as usual. The editor restores the submitted text,
-appends any typing since the submit and places the caret at the end. For
-`"Ctrl+Enter"`, supplying the counter also enables clearing the editor while
-the owner processes the submit.
+Set `properties.refused_submits: []` to opt into refusal handling. The editor
+then sends `submit` with a value of `{text, submit_id}`, where `submit_id` is
+an opaque string. Append that ID to `refused_submits` when refusing the submit.
+Keep refusal IDs in the current context so several replies can reach the
+editor in one update. On acceptance, clear the submitted value as usual.
+An ID outside the editor's outstanding submits has no effect. The editor
+prepends the refused text to the current draft and moves the caret to the end.
+Changing `context` drops the outstanding submits. For `"Ctrl+Enter"`, opting in
+also enables clearing the editor while the owner processes the submit.
 
 Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
 Longer text scrolls inside the editor, keeping the caret in view as you edit.

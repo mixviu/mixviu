@@ -283,7 +283,7 @@ fn submit($p,$enabled,$e,$now)
   $text=$e.text ?? $p.draft
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
   if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) or (trim($text)=="" and len($files)==0) then
-    if $e.editor==true then $p.submit_refusal=($p.submit_refusal ?? 0)+1 end
+    if $e.submit_id!=nil then $p.refused_submits=concat($p.refused_submits ?? [],[$e.submit_id]) end
     return $p
   end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
@@ -1075,6 +1075,7 @@ fn update_pane($s,$e,$now)
   if $s.picking!=nil and $s.picking.slot!=$s.active then $s.picking=nil end
   if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
     $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
+    $s.panes[$s.active].refused_submits=[]
   end
   if ($s.form ?? {}).parentId!=nil and $slot!=nil and ($s.panes[$slot] ?? {}).left and $s.form.parentId==$s.panes[$slot].id then
     $s.form=nil

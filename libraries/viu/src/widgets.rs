@@ -1296,11 +1296,9 @@ impl Intent {
 }
 
 #[derive(Clone)]
-struct EditorDraft {
-    submitted: String,
+struct EditorSubmit {
+    id: String,
     text: String,
-    refusal: Option<u64>,
-    edited: bool,
     undoer: Option<egui::util::undoer::Undoer<(CCursorRange, String)>>,
 }
 
@@ -1310,7 +1308,10 @@ struct TextEdits {
     pending: VecDeque<String>,
     // The next draft starts at submit. Keep it even if the owner echoes its
     // edits before publishing the clear for the submitted text.
-    next_draft: Option<EditorDraft>,
+    next_draft: Option<String>,
+    // Value echoes can be clears or edits, so only an explicit refusal
+    // consumes its record. A context change discards the rest.
+    submits: VecDeque<EditorSubmit>,
 }
 
 impl TextEdits {
@@ -1319,22 +1320,43 @@ impl TextEdits {
             owner: owner.into(),
             pending: VecDeque::new(),
             next_draft: None,
+            submits: VecDeque::new(),
         }
+    }
+
+    fn text(&self) -> &str {
+        self.next_draft
+            .as_ref()
+            .or_else(|| self.pending.back())
+            .unwrap_or(&self.owner)
     }
 
     fn accept(&mut self, owner: &str) -> bool {
         if self.owner == owner {
             return false;
         }
+        // A clear from an older submit can arrive before the owner echoes a
+        // newer, already submitted draft. Keep showing the local draft.
+        if !owner.is_empty()
+            && !self.pending.iter().any(|text| text == owner)
+            && self.submits.iter().any(|submit| submit.text == owner)
+            && self.text() != owner
+        {
+            if self.next_draft.is_none() {
+                self.next_draft = Some(self.text().into());
+            }
+            self.owner = owner.into();
+            return false;
+        }
         self.owner = owner.into();
         if owner.is_empty()
             && let Some(draft) = self.next_draft.take()
         {
-            if draft.text.is_empty() {
+            if draft.is_empty() {
                 self.pending.clear();
             } else {
-                if self.pending.back() != Some(&draft.text) {
-                    self.push(&draft.text);
+                if self.pending.back() != Some(&draft) {
+                    self.push(&draft);
                 }
                 return true;
             }
@@ -1347,23 +1369,48 @@ impl TextEdits {
         false
     }
 
-    fn refused(&mut self, refusal: Option<u64>) -> Option<EditorDraft> {
-        if refusal.is_some()
-            && self
-                .next_draft
-                .as_ref()
-                .is_some_and(|draft| draft.refusal != refusal)
-        {
-            self.next_draft.take()
+    fn restore(&mut self, refused: &[Value]) -> Option<(EditorSubmit, bool)> {
+        let matches = |submit: &EditorSubmit| refused.iter().any(|id| *id == submit.id);
+        let first = self.submits.iter().position(matches)?;
+        let oldest = self.submits.remove(first).expect("refused submit exists");
+        let mut restored = oldest.text.clone();
+        self.submits.retain(|submit| {
+            if matches(submit) {
+                restored.push_str(&submit.text);
+                false
+            } else {
+                true
+            }
+        });
+        restored.push_str(self.text());
+        let publish = restored != self.owner;
+        self.next_draft = (first < self.submits.len()).then(|| restored.clone());
+        if publish {
+            self.push(&restored);
         } else {
-            None
+            self.pending.clear();
         }
+        Some((oldest, publish))
+    }
+
+    fn submit(&mut self, text: &str, state: Option<&egui::TextEditState>, tracked: bool) -> Value {
+        self.next_draft = Some(String::new());
+        if !tracked {
+            return json!(text);
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let value = json!({"text":text,"submit_id":id});
+        self.submits.push_back(EditorSubmit {
+            id,
+            text: text.into(),
+            undoer: state.map(egui::TextEditState::undoer),
+        });
+        value
     }
 
     fn push(&mut self, text: &str) {
         if let Some(draft) = &mut self.next_draft {
-            draft.text = text.into();
-            draft.edited = true;
+            *draft = text.into();
         }
         self.pending.push_back(text.into());
         if self.pending.len() > 256 {
@@ -2259,7 +2306,11 @@ impl Widgets {
             }
             "field" | "multiline" | "editor" => {
                 let owner = value.as_str().unwrap_or_default();
-                let submit_refusal = whole(&widget.properties["submit_refusal"]);
+                let track_submits = widget.kind == "editor"
+                    && matches!(widget.properties["submit_chord"].as_str(), Some("Shift+Enter" | "Ctrl+Enter"));
+                let refused_submits = track_submits
+                    .then(|| widget.properties["refused_submits"].as_array())
+                    .flatten();
                 let mut measurement = None;
                 let sizing = ui.is_sizing_pass();
                 let edits = if context_changed {
@@ -2273,18 +2324,12 @@ impl Widgets {
                 let mut restore_draft = false;
                 let mut refused = None;
                 if let Some(edits) = edits {
-                    refused = edits.refused(submit_refusal);
                     restore_draft = edits.accept(owner);
-                    if let Some(draft) = &refused {
-                        let restored = format!("{}{}", draft.submitted, draft.text);
-                        restore_draft = draft.edited || restored != owner;
-                        if restore_draft {
-                            edits.push(&restored);
-                        } else {
-                            edits.pending.clear();
-                        }
+                    if let Some((submit, publish)) = refused_submits.and_then(|ids| edits.restore(ids)) {
+                        refused = Some(submit);
+                        restore_draft = publish;
                     }
-                    if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() {
+                    if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() && edits.submits.is_empty() {
                         self.edits.remove(id);
                     }
                 }
@@ -2295,15 +2340,8 @@ impl Widgets {
                 } else {
                     self.edits.get(id)
                 }
-                .and_then(|edits| {
-                    edits
-                        .next_draft
-                        .as_ref()
-                        .map(|draft| &draft.text)
-                        .or_else(|| edits.pending.back())
-                })
-                .cloned()
-                .unwrap_or_else(|| owner.to_owned());
+                .map_or(owner, TextEdits::text)
+                .to_owned();
                 if self.focus.as_deref() == Some(id)
                     && let Some(range) = &mut self.focus_selection
                 {
@@ -2324,7 +2362,7 @@ impl Widgets {
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
                 if !sizing
-                    && let Some(draft) = refused
+                    && let Some(submit) = refused
                     && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
                 {
                     state
@@ -2337,11 +2375,11 @@ impl Widgets {
                             data.insert_temp(edit_id.with("editor-follow-caret"), true);
                         });
                     }
-                    if let Some(mut undoer) = draft.undoer {
-                        if !draft.text.is_empty() {
+                    if let Some(mut undoer) = submit.undoer {
+                        if submit.text != text {
                             let end =
-                                CCursorRange::one(CCursor::new(draft.submitted.chars().count()));
-                            undoer.add_undo(&(end, draft.submitted));
+                                CCursorRange::one(CCursor::new(submit.text.chars().count()));
+                            undoer.add_undo(&(end, submit.text));
                         }
                         state.set_undoer(undoer);
                     }
@@ -2484,37 +2522,35 @@ impl Widgets {
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
-                    if !sizing
+                    let value = if !sizing
                         && (submit_on_enter
                             || (widget.kind == "editor"
                                 && widget.properties["submit_chord"] == "Ctrl+Enter"
-                                && submit_refusal.is_some()))
+                                && refused_submits.is_some()))
                     {
-                        let mut undoer = None;
-                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                            undoer = Some(state.undoer());
+                        let mut state = egui::TextEdit::load_state(ui.ctx(), r.id);
+                        let value = self.edits
+                            .entry(id.clone())
+                            .or_insert_with(|| TextEdits::new(owner))
+                            .submit(&text, state.as_ref(), refused_submits.is_some());
+                        if let Some(state) = &mut state {
                             state
                                 .cursor
                                 .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
                             state.clear_undoer();
+                        }
+                        if let Some(state) = state {
                             state.store(ui.ctx(), r.id);
                         }
-                        self.edits
-                            .entry(id.clone())
-                            .or_insert_with(|| TextEdits::new(owner))
-                            .next_draft = Some(EditorDraft {
-                            submitted: text.clone(),
-                            text: String::new(),
-                            refusal: submit_refusal,
-                            edited: false,
-                            undoer,
-                        });
                         ui.ctx().request_repaint();
-                    }
+                        value
+                    } else {
+                        json!(text)
+                    };
                     events.push(Intent {
                         id: id.clone(),
                         action: "submit".into(),
-                        value: json!(text),
+                        value,
                     });
                 } else if r.lost_focus() && widget.properties["notify_blur"] == true {
                     events.push(Intent {

@@ -110,7 +110,7 @@ fn shift_submit() -> Value {
 }
 
 fn tracked_submit() -> Value {
-    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[],"submit_refusal":0})
+    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[]})
 }
 
 impl Editor {
@@ -118,17 +118,13 @@ impl Editor {
         let intents = self.tick(tap("Enter", Modifiers::SHIFT));
         let values = values(&intents, "submit");
         assert_eq!(values.len(), 1);
-        if values[0].is_string() {
-            assert_eq!(values[0], expected);
-            return Value::Null;
-        }
         assert_eq!(values[0]["text"], expected);
+        assert!(values[0]["submit_id"].is_string());
         values[0]["submit_id"].clone()
     }
 
     fn refuse(&mut self, submit_id: Value) {
         self.widget.properties["refused_submits"] = json!([submit_id]);
-        self.widget.properties["submit_refusal"] = json!(1);
     }
 
     fn expect_draft(&mut self, expected: &str) -> Vec<Intent> {
@@ -146,6 +142,7 @@ fn two_submits() -> (Editor, Value, Value) {
     let first = editor.submit("one");
     assert_eq!(values(&editor.tick(vec![Event::Text("two".into())]), "set"), [json!("two")]);
     let second = editor.submit("two");
+    assert_ne!(first, second);
     (editor, first, second)
 }
 
@@ -204,7 +201,8 @@ fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
     editor.submit("first");
     editor.owner.clear();
     editor.widget.properties["refused_submits"] = json!([]);
-    editor.widget.properties["submit_refusal"] = json!(0);
+    assert!(editor.tick(vec![]).is_empty());
+    editor.refuse(json!("unknown-submit"));
     assert!(editor.tick(vec![]).is_empty());
     assert_eq!(values(&editor.tick(vec![Event::Text("next".into())]), "set"), [json!("next")]);
 }
@@ -370,12 +368,11 @@ fn editor_retains_the_next_draft_across_a_delayed_clear() {
 
 #[test]
 fn editor_restores_an_immediately_refused_submit() {
-    let mut editor = Editor::new("café", shift_submit(), 2);
-    let submit = editor.tick(tap("Enter", Modifiers::SHIFT));
-    assert_eq!(values(&submit, "submit"), [json!("café")]);
+    let mut editor = Editor::new("café", tracked_submit(), 2);
+    let submit = editor.submit("café");
     assert_eq!(editor.caret(), 0);
 
-    editor.widget.properties["submit_refusal"] = json!(1);
+    editor.refuse(submit);
     let (_, output) = editor.show(vec![]);
     assert!(
         output
@@ -393,9 +390,8 @@ fn editor_restores_an_immediately_refused_submit() {
 
 #[test]
 fn editor_restores_a_delayed_refusal_before_later_keys() {
-    let mut editor = Editor::new("first", shift_submit(), 5);
-    let submit = editor.tick(tap("Enter", Modifiers::SHIFT));
-    assert_eq!(values(&submit, "submit"), [json!("first")]);
+    let mut editor = Editor::new("first", tracked_submit(), 5);
+    let submit = editor.submit("first");
     let edits = editor.tick(vec![Event::Text(" and".into())]);
     assert_eq!(values(&edits, "set"), [json!(" and")]);
     for _ in 0..30 {
@@ -409,7 +405,7 @@ fn editor_restores_a_delayed_refusal_before_later_keys() {
         output.drop_without_applying_deltas();
     }
 
-    editor.widget.properties["submit_refusal"] = json!(1);
+    editor.refuse(submit);
     assert_eq!(
         values(&editor.tick(vec![Event::Text(" last".into())]), "set"),
         [json!("first and last")]

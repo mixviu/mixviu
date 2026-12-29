@@ -16,9 +16,7 @@ fn edit($s,$action,$value,$line_id=nil)
 end
 
 fn submit($s,$text,$id,$line_id)
-  $props=$scene.model($s).editor.properties
-  $value=if $props.refused_submits==nil then $text else {text:$text,submit_id:$id} end
-  return edit($s,"submit",$value,$line_id)
+  return edit($s,"submit",{text:$text,submit_id:$id},$line_id)
 end
 
 $s=$chat.new()
@@ -27,12 +25,12 @@ $b=$chat.key("account","chat-b")
 $s.active=$a
 $s.panes[$a]=merge($chat.pane("account","chat-a"),{available:true,loaded:true,draft:"one"})
 $s.panes[$b]=merge($chat.pane("account","chat-b"),{available:true,loaded:true,draft:"other"})
-$s=submit($s,"one",41,"line-one")
+$s=submit($s,"one","first-submit","line-one")
 equal($s.panes[$a].pending.text,"one","first line is sent")
 equal($s.panes[$a].draft,"","first draft clears")
 $accepted=$scene.model($s).editor.properties.refused_submits
 $s=edit($s,"set","two")
-$s=submit($s,"two",42,"line-two")
+$s=submit($s,"two","second-submit","line-two")
 $p=$s.panes[$a]
 equal($chat.blocked($p,false,$p.draft),"Wait for the previous line.","second line is blocked")
 equal($p.pending.lineId,"line-one","first request stays pending")
@@ -46,8 +44,9 @@ $other_refusals=$scene.model($s).editor.properties.refused_submits
 $s=$chat.update_pane($s,{kind:"open",account:"account",chatId:"chat-a"},1002).state
 equal($scene.model($s).editor.initial,"two","returning to the first chat keeps the refused line")
 equal($scene.model($s).editor.properties.context!=$old_context,true,"reopened chat has a new context")
+equal($scene.model($s).editor.properties.refused_submits,[],"reopened chat starts with no refusals")
 
-equal($refused,[42],"only the second submit is refused")
+equal($refused,["second-submit"],"only the second submit is refused")
 equal($accepted,[],"acceptance publishes no refusal")
 equal($other_refusals,[],"second chat has no refusals")
 print("chat submit order OK")
