@@ -394,6 +394,7 @@ pub(crate) async fn scheduled_payload(db: &Db, queue_id: i64) -> Result<Option<V
 
 pub(crate) async fn enqueue_scheduled_redirect(
     db: &Db,
+    source: i64,
     key: Uuid,
     from: &str,
     to: &str,
@@ -402,17 +403,16 @@ pub(crate) async fn enqueue_scheduled_redirect(
     let from = from.to_owned();
     let to = [to.to_owned()];
     enqueue_transaction(db, move |tx| {
+        // Keep this deduplication key while the source can retry, even if
+        // the redirected queue entry was already retired or canceled.
         if tx.execute(
-            "INSERT OR IGNORE INTO scheduled_redirects(id) VALUES(?1)",
-            [key.to_string()],
+            "INSERT INTO scheduled_queue_payloads(id,data,source_queue_id) VALUES(?1,?2,?3)
+             ON CONFLICT(id) DO NOTHING",
+            params![key.to_string(), bytes, source],
         )? == 0
         {
             return Ok(((), false));
         }
-        tx.execute(
-            "INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)",
-            params![key.to_string(), bytes],
-        )?;
         let id = insert_entry(tx, &from, &to, None, None, None, None)?;
         tx.execute(
             "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
@@ -765,7 +765,7 @@ pub(crate) async fn deliver_local_bytes(
     data: &[u8],
     from: &str,
     to: &str,
-    key: Option<Uuid>,
+    attempt: Option<crate::sieve::delivery::ScheduledAttempt>,
 ) -> Result<&'static str> {
     use mds::Tags;
     let data = crate::sieve::delivery::stamp_spam(data, "UNKNOWN", 0.0);
@@ -787,7 +787,7 @@ pub(crate) async fn deliver_local_bytes(
             smtp_reject: false,
             routing: None,
         },
-        key,
+        attempt,
     )
     .await?;
     Ok(LOCAL_DELIVERED_REPLY)
@@ -835,6 +835,47 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 #[cfg(test)]
 mod cleanup_regressions {
     use super::*;
+
+    #[tokio::test]
+    async fn scheduled_redirect_payload_retires_after_both_queue_entries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+
+        for source_first in [false, true] {
+            let recipients = ["local@example.net".to_owned()];
+            let source = enqueue(&db, "", &recipients, BlobHash([1; 32])).await?;
+            let key = Uuid::new_v4();
+            let enqueue_redirect = || {
+                enqueue_scheduled_redirect(
+                    &db, source, key, "", "remote@example.net", b"body".to_vec(),
+                )
+            };
+            enqueue_redirect().await?;
+            let child: i64 = db.conn.lock().unwrap().query_row(
+                "SELECT queue_id FROM scheduled_queue_links WHERE payload_id=?1",
+                [key.to_string()],
+                |row| row.get(0),
+            )?;
+            if source_first {
+                mark_delivered(&db.conn, source).await?;
+                assert!(scheduled_payload(&db, child).await?.is_some());
+                mark_delivered(&db.conn, child).await?;
+            } else {
+                mark_delivered(&db.conn, child).await?;
+                enqueue_redirect().await?;
+                assert_eq!(list(&db.conn, 10).await?.len(), 1, "redirect replayed");
+                mark_delivered(&db.conn, source).await?;
+            }
+            assert_eq!(db.conn.lock().unwrap().query_row(
+                "SELECT count(*) FROM scheduled_queue_payloads WHERE id=?1",
+                [key.to_string()],
+                |row| row.get::<_, i64>(0),
+            )?, 0);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
         use mds::Mds;

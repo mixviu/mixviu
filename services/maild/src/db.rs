@@ -726,9 +726,10 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_
 -- Payload lifetime follows the existing queue, including operator cancellation.
 CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (
     id TEXT PRIMARY KEY,
-    data BLOB NOT NULL
+    data BLOB NOT NULL,
+    source_queue_id INTEGER REFERENCES smtp_queue(id) ON DELETE SET NULL
 );
-CREATE TABLE IF NOT EXISTS scheduled_redirects (id TEXT PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS idx_scheduled_redirect_source ON scheduled_queue_payloads(source_queue_id);
 CREATE TABLE IF NOT EXISTS scheduled_queue_links (
     queue_id INTEGER PRIMARY KEY REFERENCES smtp_queue(id) ON DELETE CASCADE,
     payload_id TEXT NOT NULL REFERENCES scheduled_queue_payloads(id)
@@ -737,8 +738,15 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_queue_payload ON scheduled_queue_links(
 CREATE TRIGGER IF NOT EXISTS scheduled_queue_retired
 AFTER DELETE ON scheduled_queue_links
 BEGIN
-    DELETE FROM scheduled_queue_payloads WHERE id=OLD.payload_id
+    DELETE FROM scheduled_queue_payloads WHERE id=OLD.payload_id AND source_queue_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=OLD.payload_id);
+END;
+CREATE TRIGGER IF NOT EXISTS scheduled_redirect_source_retired
+AFTER UPDATE OF source_queue_id ON scheduled_queue_payloads
+WHEN NEW.source_queue_id IS NULL
+BEGIN
+    DELETE FROM scheduled_queue_payloads WHERE id=NEW.id
+        AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=NEW.id);
 END;
 
 CREATE TABLE IF NOT EXISTS scheduled_submission_history (

@@ -579,10 +579,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                             data,
                             &entry.from_addr,
                             &local_pending[0],
-                            Some(uuid::Uuid::new_v5(
-                                &uuid::Uuid::NAMESPACE_OID,
-                                &entry.id.to_be_bytes(),
-                            )),
+                            Some(crate::sieve::delivery::ScheduledAttempt::new(entry.id)),
                         )
                         .await
                     }

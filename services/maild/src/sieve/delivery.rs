@@ -227,15 +227,30 @@ pub async fn deliver(
     deliver_with_key(db, ms, delivery, None).await
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScheduledAttempt {
+    source: i64,
+    key: uuid::Uuid,
+}
+
+impl ScheduledAttempt {
+    pub(crate) fn new(source: i64) -> Self {
+        Self {
+            source,
+            key: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &source.to_be_bytes()),
+        }
+    }
+}
+
 pub(crate) async fn deliver_with_key(
     db: &Db,
     ms: &Arc<SqliteMailStore>,
     delivery: Delivery<'_>,
-    key: Option<uuid::Uuid>,
+    attempt: Option<ScheduledAttempt>,
 ) -> Result<Option<ItemId>> {
     let mut remaining = super::MAX_REDIRECTS;
     let hops = own_received(delivery.data, &db.sieve_hostname);
-    deliver_inner(db, ms, delivery, &mut remaining, hops, key).await
+    deliver_inner(db, ms, delivery, &mut remaining, hops, attempt).await
 }
 
 async fn deliver_inner(
@@ -244,7 +259,7 @@ async fn deliver_inner(
     delivery: Delivery<'_>,
     remaining: &mut usize,
     hops: usize,
-    key: Option<uuid::Uuid>,
+    attempt: Option<ScheduledAttempt>,
 ) -> Result<Option<ItemId>> {
     let selected = plan(db, ms, &delivery).await;
     let mut plan = match selected {
@@ -450,8 +465,9 @@ async fn deliver_inner(
                 received_at: datetime::Utc::now().timestamp_millis(),
             };
             // Resolution folds repeated filings to one occurrence per mailbox.
-            let key =
-                key.map(|key| uuid::Uuid::new_v5(&key, format!("file:{}", target.0).as_bytes()));
+            let key = attempt.map(|attempt| {
+                uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes())
+            });
             Ok(ms.append_delivery(id, target, message, key)?.0)
         })
         .await?;
@@ -469,7 +485,10 @@ async fn deliver_inner(
         *remaining -= plan.redirects.len();
         let mut handled = first.is_some() || plan.discarded;
         for (destination, local) in redirects {
-            let redirect_key = key.map(|key| uuid::Uuid::new_v5(&key, destination.as_bytes()));
+            let redirect = attempt.map(|attempt| ScheduledAttempt {
+                key: uuid::Uuid::new_v5(&attempt.key, destination.as_bytes()),
+                ..attempt
+            });
             let bytes = delivery.data;
             let result = async {
                 if let Some(account) = local {
@@ -512,7 +531,7 @@ async fn deliver_inner(
                         },
                         remaining,
                         hops + 1,
-                        redirect_key,
+                        redirect,
                     ))
                     .await?;
                 } else {
@@ -528,7 +547,7 @@ async fn deliver_inner(
                             || name.to_ascii_lowercase().starts_with("x-mix-spam-")
                             || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
                     }));
-                    enqueue(db, ms, delivery.from, &destination, &outgoing, redirect_key).await?;
+                    enqueue(db, ms, delivery.from, &destination, &outgoing, redirect).await?;
                 }
                 Ok::<(), anyhow::Error>(())
             }
@@ -781,12 +800,13 @@ async fn enqueue(
     from: &str,
     to: &str,
     bytes: &[u8],
-    key: Option<uuid::Uuid>,
+    attempt: Option<ScheduledAttempt>,
 ) -> Result<()> {
     let ms = ms.clone();
     let bytes = crate::smtp::headers::strip_own_results(bytes, ms.authserv_id()).0;
-    if let Some(key) = key {
-        crate::smtp::queue::enqueue_scheduled_redirect(db, key, from, to, bytes).await?;
+    if let Some(attempt) = attempt {
+        crate::smtp::queue::enqueue_scheduled_redirect(db, attempt.source, attempt.key, from, to, bytes)
+            .await?;
         return Ok(());
     }
     let hash = tokio::task::spawn_blocking(move || ms.mds().put_blob(&bytes)).await??;
