@@ -234,6 +234,42 @@ async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn owed_notice_asks_again_after_a_failed_initial_hello() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    let id = id.as_str().unwrap();
+    a.db().execute(
+        "INSERT OR REPLACE INTO chat_mesh_owed SELECT chat_id,'beta',revision,tag,NULL
+         FROM chat_mesh WHERE chat_id=?1",
+        [id],
+    )?;
+    fs::write(a.root.join("capture"), "")?;
+    let loss = a.root.join(format!("lose-beta-{HELLO}"));
+    fs::write(&loss, "")?;
+    a.start("").await?;
+    until(async || {
+        Ok(a.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE node='beta' AND action=?1 AND reason='later')",
+            [HELLO],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    fs::remove_file(loss)?;
+    until(async || {
+        Ok(a.db().query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_owed WHERE chat_id=?1 AND node='beta')",
+            [id],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn test_12_kill_between_group_transactions() -> Result<()> {
     for point in [
         "mesh-authored",

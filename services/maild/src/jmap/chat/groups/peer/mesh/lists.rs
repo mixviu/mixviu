@@ -433,13 +433,20 @@ impl Home {
                     .get(&n)
                     .is_none_or(|v| v.asked.is_none() || v.unsure)
                 {
-                    retry = true;
-                    continue;
+                    None
+                } else {
+                    Some(
+                        proc.versions
+                            .get(&(g.id(), n.clone()))
+                            .cloned()
+                            .unwrap_or_default(),
+                    )
                 }
-                proc.versions
-                    .get(&(g.id(), n.clone()))
-                    .cloned()
-                    .unwrap_or_default()
+            };
+            let Some(since) = since else {
+                self.hello(&n);
+                retry = true;
+                continue;
             };
             let mine = self.sid();
             let u = update(&*self.conn()?, &g, &n, since.clone(), &since)?;
