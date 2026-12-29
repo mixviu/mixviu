@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$shape=require("chat-shape.mix")
+
+fn event($raw,$account)
+  if not $shape.string_ok($raw,4096) then return nil end
+  try
+    $r=json_parse($raw)
+    if (type($r)=="map" and $r.accountId==$account and $shape.id_ok($r.chatId) and
+        contains(["line","state","chat","lines"],$r.what) and $shape.seq_ok($r.seq) and (contains(["chat","lines"],$r.what) or $r.seq>0)) then
+      return {chatId:$r.chatId,seq:$r.seq,what:$r.what}
+    end
+  catch $invalid
+  end
+  return nil
+end
+fn enqueue($queue,$event)
+  $prior=$queue[$event.chatId] ?? {}
+  $queue[$event.chatId]={line:contains(["line","lines"],$event.what) or $prior.line==true}
+  return $queue
+end
+fn clock_key($stamp)
+  if $stamp==nil or $stamp=="" then return 0 end
+  try
+    $fraction=(re_find($stamp,"\\.[0-9]{1,9}")[0] ?? {}).match ?? ""
+    return date_parse($stamp)*1000+round(to_number("0"..$fraction)*1000)
+  catch $invalid
+    return 0
+  end
+end
+fn subject_key($subject)
+  $text=lower(trim(re_replace($subject ?? "","\\s+"," ")))
+  for $attempt=1 to 256
+    $next=trim(re_replace($text,"\\s*\\(fwd\\)$",""))
+    $next=trim(re_replace($next,"^(?:\\[[^\\[\\]]*\\]\\s*)*(?:re|fwd?)\\s*(?:\\[[^\\[\\]]*\\]\\s*)?:\\s*",""))
+    if starts_with($next,"[fwd:") and ends_with($next,"]") then $next=trim(substr($next,5,len($next)-6)) end
+    $next=re_replace($next,"^\\[[^\\[\\]]*\\]\\s*(.+)$","$1")
+    if $next==$text then return $text end
+    $text=$next
+  end
+  return $text
+end
+fn sort_values($id,$chat,$mail,$sort)
+  if $chat!=nil then
+    $sender=lower($chat.peer.email ?? "")
+    -- maild sorts by all members in list order, including this account.
+    if $chat.kind=="group" then
+      $sender=lower(join(map($chat.members,fn($m)=if ($m.name ?? "")=="" then $m.email else $m.name end),", "))
+    end
+    $subject=if $chat.topic=="" then $sender else lower($chat.topic) end
+    $at=clock_key($chat.newestAt)
+  else
+    $from=($mail.from ?? [])[0]
+    $sender=lower(if type($from)=="string" then $from else ($from ?? {}).email ?? "" end)
+    $subject=if $sort=="subject" then subject_key($mail.subject) else "" end
+    $at=clock_key($mail.receivedAt ?? $mail.date)
+  end
+  return {id:$id,primary:if $sort=="subject" then $subject else $sender end,at:if $sort=="receivedAt" then $at else -$at end}
+end
+fn ranked($keys,$ascending,$date)
+  $ordered=sort_by($keys,fn($key)=$key.id)
+  $ordered=sort_by($ordered,fn($key)=$key.at)
+  if not $date then $ordered=sort_by($ordered,fn($key)=$key.primary) end
+  if not $ascending then $ordered=reverse($ordered) end
+  return map($ordered,fn($key)=$key.id)
+end
+fn precedes($left,$right,$asc,$date)
+  if not $date and $left.primary!=$right.primary then
+    return if $asc then $left.primary<$right.primary else $left.primary>$right.primary end
+  end
+  if $left.at!=$right.at then return if $asc then $left.at<$right.at else $left.at>$right.at end end
+  return if $asc then $left.id<$right.id else $left.id>$right.id end
+end
+
+-- Chat/get has no search hit or current representative Email id. Keep the
+-- original row slot, checking with the query at search and page boundaries.
+fn reconcile($page,$list,$emails,$rows,$changes)
+  if $page==nil or $list.chat_show=="mail" then return {page:$page,refresh:false,changed:false} end
+  $sort=$list.sort ?? "receivedAt"
+  $date=$sort=="receivedAt"
+  $asc=$list.ascending==true
+  $search=trim($list.query ?? "")!=""
+  $by_chat={}
+  $incoming={}
+  $keys={}
+  $mail_by={}
+  for $m in $emails $mail_by[$m.id]=$m end
+  for $id in $page.ids
+    $chat=$page.chats[$id]
+    $keys[$id]=sort_values($id,$chat,$mail_by[$id],$sort)
+    if $chat!=nil then $by_chat[$chat.id]=$id end
+  end
+  for $row in $rows $incoming[$row.id]=$row end
+  $refresh=false
+  $changed=false
+  $reorder=false
+  for $id in keys($changes)
+    $old_id=$by_chat[$id]
+    $row=$incoming[$id]
+    $visible=$row!=nil and not $row.archived and $row.newestSeq>0
+    if $search and $changes[$id].line then
+      $refresh=true
+    elif $old_id==nil then
+      if $visible and not $search then
+        $last=$page.ids[len($page.ids)-1]
+        $candidate=sort_values($id,$row,nil,$sort)
+        if $last==nil or len($page.ids)<($list.limit ?? 100) or ranked([$candidate,$keys[$last]],$asc,$date)[0]==$id then
+          $refresh=true
+        end
+      end
+    elif not $visible then
+      $page.chats=delete($page.chats,$old_id)
+      $page.ids=filter($page.ids,fn($key)=$key!=$old_id)
+      $keys=delete($keys,$old_id)
+      $page.total=max(0,$page.total-1)
+      $changed=true
+      $refresh=$refresh or $page.total>$page.position+len($page.ids)
+    else
+      $old=$page.chats[$old_id]
+      if $search then $row.matchSeq=$old.matchSeq end
+      $prior=$keys[$old_id]
+      $next=sort_values($old_id,$row,nil,$sort)
+      $page.chats[$old_id]=$row
+      $changed=true
+      if not deep_eq($prior,$next) or $old.newestSeq!=$row.newestSeq then
+        $ties=any(values($keys),fn($key)=$key.id!=$old_id and $key.at==$next.at and ($date or $key.primary==$next.primary))
+        $first=$page.ids[0]
+        $last=$page.ids[len($page.ids)-1]
+        $refresh=($refresh or $ties or ($page.position>0 and precedes($next,$keys[$first],$asc,$date)) or
+          ($page.total>$page.position+len($page.ids) and precedes($keys[$last],$next,$asc,$date)))
+        $keys[$old_id]=$next
+        $reorder=true
+      end
+    end
+  end
+  if $reorder then $page.ids=ranked(values($keys),$asc,$date) end
+  return {page:$page,refresh:$refresh,changed:$changed}
+end

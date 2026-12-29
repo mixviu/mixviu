@@ -725,7 +725,7 @@ fn install_upgrade($opts,$node,$io)
   end
 end
 
-fn install_provision($p,$run,$state,$stage,$source_dir)
+fn install_provision($p,$run,$state,$stage,$source_dir,$download=nil)
   $o = $p.opts
   $id = $o.id
   $status = "Inspect with " .. install_hint({node:$o.node,id:$id},"status")
@@ -733,7 +733,7 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   $in = fn($args,$t)=$pct(concat(["exec",$id,"--keep-env","0","--"],$args),$t)
   print("Verify MixViu " .. $p.version)
   try
-    install_stage_release($p,$stage,$source_dir)
+    install_stage_release($p,$stage,$source_dir,"create",$download)
   catch $message,$error
     refuse_release($message,$error,install_hint($o,"create"))
   end

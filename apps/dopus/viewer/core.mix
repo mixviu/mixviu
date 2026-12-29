@@ -68,7 +68,7 @@ fn destination($s,$id)
   return $s.files[$i]
 end
 fn actions()
-  return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",enabled:true},{id:"actual",label:"1:1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
+  return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",shortcut:"F",enabled:true},{id:"actual",label:"1:1",shortcut:"1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
 end
 
 fn paths($r)

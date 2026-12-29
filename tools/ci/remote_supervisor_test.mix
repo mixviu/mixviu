@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$supervisor = args()[0]
+for $case in [
+  {mode: "deadline", status: 124, terminated: 0, killed: 2},
+  {mode: "orphan", status: 0, terminated: 0, killed: 1},
+  {mode: "TERM-responsive", status: 124, terminated: 1, killed: 0},
+  {mode: "chain-7", status: 124, terminated: 0, killed: 7}
+]
+  $child = if $case.terminated == 1 then ["sleep", "5"] else ["env", "--ignore-signal=TERM",
+    $supervisor, "--self-test-child", $case.mode] end
+  $seconds = if $case.mode == "chain-7" then "1" else "2" end
+  $run = run_argv(concat([$supervisor, $seconds], $child), {timeout: 5, stderr: "stdout"})
+  print($run.stdout)
+  $expected = ("no child processes remain, reaped " .. ($case.killed + $case.terminated)
+    .. ", SIGTERM exits " .. $case.terminated .. ", SIGKILL required for " .. $case.killed .. ", ")
+  if $case.mode != "chain-7" then
+    $expected = $expected .. "SIGKILL after SIGTERM " .. $case.killed .. ")"
+  end
+  $elapsed = re_find($run.stdout, "(?m)^fixture command timed out after ([0-9]+) ms$")
+  $deadline_ok = ($case.status == 0 and len($elapsed) == 0
+    or $case.status == 124 and len($elapsed) == 1 and to_number($elapsed[0].groups[0]) >= to_number($seconds) * 1000)
+  if $run.timed_out or $run.exit_code != $case.status or not $deadline_ok or not contains($run.stdout, $expected) then
+    raise("FIXTURE", "supervisor " .. $case.mode .. " proof failed", $run)
+  end
+  if $case.killed > 0 and $case.mode != "chain-7" then
+    $grace = re_find($run.stdout, "(?m)^Supervisor shortest TERM grace: ([0-9]+) ms$")
+    if len($grace) != 1 or to_number($grace[0].groups[0]) < 400 then
+      raise("FIXTURE", "supervisor " .. $case.mode .. " did not prove the 400 ms grace", $run)
+    end
+  end
+  if $case.mode == "chain-7" then
+    $final = re_find($run.stdout, "(?m)^Supervisor final-sweep SIGKILLs: ([0-9]+)$")
+    if len($final) != 1 or to_number($final[0].groups[0]) <= 0 then
+      raise("FIXTURE", "the shutdown chain did not reach the final sweep", $run)
+    end
+  end
+  print("Supervisor " .. $case.mode .. ": pass (exit " .. $run.exit_code .. ")")
+end

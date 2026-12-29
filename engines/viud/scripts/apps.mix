@@ -372,8 +372,21 @@ fn open_local_file($request)
   if $id == nil then
     $candidates = sort(map(filter($apps, fn($entry) = contains($entry.mime_types ?? [], $mime)), fn($entry) = $entry.id))
     $usable = $a.resolve_handler($apps, $mime, $a.mimeapps_paths(), false, true)
-    $line = $mime .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
-    $r = file_open_error("no_default", "No usable default application is configured for " .. $mime .. ".", "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
+    -- A kind of text opens with what opens plain text, so that default will do.
+    $wanted = $mime
+    if $usable == nil and $type.text then
+      $usable = $a.resolve_handler($apps, "text/plain", $a.mimeapps_paths(), false, true)
+      if $usable != nil then $wanted = "text/plain" end
+    end
+    $line = $wanted .. "=" .. ($usable ?? "your-handler") .. ".desktop;"
+    -- Name the application that would do: a person reads this, not the hint.
+    $message = "No usable default application is configured for " .. $mime .. "."
+    if $usable != nil then
+      $message = $a.find_app($apps, $usable).name .. " can open this, but no usable default application is set for " .. $wanted .. "."
+    elif len($candidates) == 0 then
+      $message = "No installed application can open this (" .. $mime .. ")."
+    end
+    $r = file_open_error("no_default", $message, "Set a suitable handler under [Default Applications] in mimeapps.list: " .. $line, 14)
     $r.body = merge($r.body, {mime: $mime, candidates: $candidates, mimeapps_line: $line})
     return $r
   end

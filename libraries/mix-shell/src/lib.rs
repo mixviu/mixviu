@@ -48,6 +48,13 @@ mod script_meta;
 pub mod script_worker;
 #[cfg(feature = "serve")]
 mod serve_runtime;
+#[cfg(all(
+    test,
+    feature = "serve",
+    feature = "service-builtins",
+    target_os = "linux"
+))]
+mod serve_workers_test;
 #[cfg(feature = "serve")]
 pub use serve_runtime::MixServeRuntime;
 mod session_execute;
@@ -454,6 +461,25 @@ pub(crate) fn build_runtime() -> tokio::runtime::Runtime {
 /// `mix-lib-daemon` crate; behaviour-parity with that crate's
 /// `shutdown_signal()`.
 async fn shutdown_signal() -> i32 {
+    #[cfg(all(unix, feature = "serve"))]
+    if SERVE_SIGNALS.load(std::sync::atomic::Ordering::Relaxed) {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::quit()) {
+            Ok(mut quit) => {
+                return tokio::select! {
+                    signal = term_or_interrupt() => signal,
+                    _ = quit.recv() => {
+                        tracing::info!(signal = libc::SIGQUIT, "shutdown signal received");
+                        libc::SIGQUIT
+                    }
+                };
+            }
+            Err(error) => eprintln!("mix: failed to register SIGQUIT handler: {error}"),
+        }
+    }
+    term_or_interrupt().await
+}
+
+async fn term_or_interrupt() -> i32 {
     #[cfg(unix)]
     let signal = {
         // Register both streams BEFORE reading the latches. A signal that
@@ -504,8 +530,13 @@ async fn shutdown_signal() -> i32 {
 /// Longest a non-interactive mix may outlive a SIGTERM before the backstop
 /// forces it out. Must exceed the slowest graceful path: `--serve` spends up
 /// to `DEREGISTER_GRACE` (5 s) + `CLASSC_DRAIN_GRACE` (5 s) + the owned-spawn
-/// `SWEEP_GRACE` (2 s). `MIX_SIGTERM_BACKSTOP_SECS` overrides it.
+/// `SWEEP_GRACE` (2 s), plus up to 5 s for native workers in the service
+/// profile. `MIX_SIGTERM_BACKSTOP_SECS` overrides the per-mode default.
 const SIGTERM_BACKSTOP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+#[cfg(all(unix, feature = "serve"))]
+static SERVE_SIGNALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(all(unix, feature = "serve"))]
+static SIGQUIT_RECEIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // The evaluator consumes its cooperative flag before returning an error.
 // Keep the actual CLI signal separate from both that flag and error prose.
@@ -529,6 +560,10 @@ fn latched_shutdown_signal() -> Option<i32> {
     } else if received_sigterm() {
         Some(libc::SIGTERM)
     } else {
+        #[cfg(all(unix, feature = "serve"))]
+        if SIGQUIT_RECEIVED.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(libc::SIGQUIT);
+        }
         None
     }
 }
@@ -604,7 +639,7 @@ fn finish_command_result(
 /// tokio's handler), gives the graceful path its grace, then sweeps owned
 /// children and exits 128+SIGTERM. A graceful exit inside the grace never
 /// reaches it. The REPL is not armed: an interactive shell ignores SIGTERM.
-fn arm_sigterm_backstop() {
+fn arm_sigterm_backstop(serve: bool) {
     static ARMED: std::sync::Once = std::sync::Once::new();
     ARMED.call_once(|| {
         // SAFETY: the handler only stores into a static atomic. Record arrival
@@ -627,12 +662,26 @@ fn arm_sigterm_backstop() {
         } {
             eprintln!("mix: failed to record SIGTERM: {error}");
         }
+        let mut watched = vec![libc::SIGTERM];
+        #[cfg(all(unix, feature = "serve"))]
+        if serve {
+            SERVE_SIGNALS.store(true, std::sync::atomic::Ordering::Relaxed);
+            // SAFETY: the handler only stores into a static atomic.
+            if let Err(error) = unsafe {
+                signal_hook::low_level::register(libc::SIGQUIT, || {
+                    SIGQUIT_RECEIVED.store(true, std::sync::atomic::Ordering::Relaxed);
+                })
+            } {
+                eprintln!("mix: failed to record SIGQUIT: {error}");
+            }
+            watched.push(libc::SIGQUIT);
+        }
         let grace = env::var("MIX_SIGTERM_BACKSTOP_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .map(std::time::Duration::from_secs)
-            .unwrap_or(SIGTERM_BACKSTOP_GRACE);
-        let mut signals = match signal_hook::iterator::Signals::new([libc::SIGTERM]) {
+            .unwrap_or(SIGTERM_BACKSTOP_GRACE + std::time::Duration::from_secs(if serve { 5 } else { 0 }));
+        let mut signals = match signal_hook::iterator::Signals::new(watched.drain(..)) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("mix: failed to arm SIGTERM backstop: {e}");
@@ -642,17 +691,18 @@ fn arm_sigterm_backstop() {
         let spawned = std::thread::Builder::new()
             .name("mix-sigterm-backstop".into())
             .spawn(move || {
-                if signals.forever().next().is_none() {
+                let Some(signal) = signals.forever().next() else {
                     return;
-                }
+                };
                 std::thread::sleep(grace);
+                let name = if signal == libc::SIGTERM { "SIGTERM" } else { "SIGQUIT" };
                 eprintln!(
-                    "mix: SIGTERM not honoured within {}s (evaluation blocked in a system call); forcing exit",
+                    "mix: {name} not honoured within {}s (evaluation blocked in a system call); forcing exit",
                     grace.as_secs()
                 );
                 owned_spawns_sweep();
                 session_task::sweep();
-                process::exit(128 + libc::SIGTERM);
+                process::exit(128 + signal);
             });
         if let Err(e) = spawned {
             eprintln!("mix: failed to arm SIGTERM backstop: {e}");
@@ -1141,7 +1191,7 @@ fn run_source(
     // Remember the source (keyed by the same filename the frames carry) so an
     // uncaught error can show its offending line.
     set_entry_source(filename.map(str::to_string), source);
-    arm_sigterm_backstop();
+    arm_sigterm_backstop(false);
     let rt = build_runtime();
 
     // SPEC 18 Phase 2 WS3-C.7d — wrap the whole `block_on` body in a
@@ -1285,7 +1335,7 @@ fn run_command_line(
     // `-c`/stdin has no file, so its frames carry `file: None`; store under
     // `None` to match, enabling the offending-line footer for `-c` too.
     set_entry_source(None, code);
-    arm_sigterm_backstop();
+    arm_sigterm_backstop(false);
     let rt = build_runtime();
     let local = tokio::task::LocalSet::new();
     let (exit_code, stats) = rt.block_on(local.run_until(async {
@@ -1807,7 +1857,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
     // subscriber guards + the live-reload handle. Dropping it on
     // `run_serve` return flushes pending log writes.
     let _log = init_serve_tracing();
-    arm_sigterm_backstop();
+    arm_sigterm_backstop(true);
 
     // Anchor the script path to an absolute one BEFORE any script code runs:
     // a citizen's init body may `chdir`, and RELOAD re-reads this path — a
@@ -1967,15 +2017,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // any prelude runs and share it across every evaluator generation.
         let interrupt_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         mix::interrupt::init(interrupt_flag.clone());
-        async fn build_serve_eval(
-            bus_handler: &std::rc::Rc<bus::MixServeHandler>,
-            supervised: &std::sync::Arc<::bus::native_client::SupervisedClient>,
-            identity: &std::rc::Rc<serve_runtime::ReloadIdentity>,
-            service_name: &str,
-            script_path: &str,
-            no_prelude: bool,
-            interrupt_flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-        ) -> Evaluator {
+        let build_serve_eval = async |reload_candidate| {
             let mut eval = Evaluator::new();
             eval.set_interrupt_flag(interrupt_flag.clone());
             // Same entry identity as a script run: resolved before the prelude
@@ -1991,6 +2033,9 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                     identity.clone(),
                 ).with_bus(supervised.clone()),
             ));
+            eval.set_reload_candidate(reload_candidate);
+            #[cfg(all(test, feature = "service-builtins", target_os = "linux"))]
+            serve_workers_test::register(&mut eval);
             repl::register_ai_extensions(&mut eval);
             if !no_prelude {
                 // The serve-evaluator builder returns an Evaluator, not a
@@ -2015,23 +2060,13 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             // `include` resolves relative to the serve script's directory.
             eval.set_file(script_path);
             eval
-        }
+        };
 
         // The prelude load is a startup await too; interrupt it the same way.
         // The registration is already live here. Exit without deregistering,
         // as a crash would, and leave the name to the broker's connection-close
         // teardown.
-        let mut eval = match until_shutdown(build_serve_eval(
-            &bus_handler,
-            &supervised,
-            &identity,
-            service_name,
-            script_path,
-            no_prelude,
-            &interrupt_flag,
-        ))
-        .await
-        {
+        let mut eval = match until_shutdown(build_serve_eval(false)).await {
             Ok(eval) => eval,
             Err(signal) => {
                 tracing::info!(
@@ -2053,15 +2088,14 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         //
         // SPEC 18 §3.5 (WS5) — the THREE shutdown triggers converge on
         // ONE graceful path:
-        //   * SIGTERM (the systemd stop signal) and Ctrl-C, both via
+        //   * SIGTERM (the systemd stop signal), SIGQUIT and Ctrl-C, via
         //     the inlined `shutdown_signal()`;
         //   * the Ch02 `QUIT` universal, via the WS4 `"quit"` pump break
         //     (`run_event_pump` returns `Ok` → `PumpEnded`).
-        // All three fall through to a deterministic three-step
-        // sequence: (1) the select! below stops accepting new inbound
-        // by completing the pump future; (2) the post-select deregister
-        // bounded by `DEREGISTER_GRACE` cleans the broker registry
-        // before any local cancellation; (3) Phase 2 WS3-C.7f
+        // The select! below stops accepting inbound by completing the pump
+        // future. The native worker drain then delivers terminal records
+        // before deregistration. The post-select deregister (bounded by
+        // `DEREGISTER_GRACE`) cleans the broker registry. Phase 2 WS3-C.7f
         // `Evaluator::drain_class_c_for_shutdown` joins/aborts
         // in-flight Class C tasks and synthesizes §3.4 shutdown
         // replies for any pending-request handles (when the socket is
@@ -2100,7 +2134,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 _ = &mut shutdown => {
                     tracing::info!(
                         service = %service_name,
-                        "serve: SIGTERM/Ctrl-C received; graceful shutdown (SPEC 18 §3.5)"
+                        "serve: shutdown signal received; graceful shutdown (SPEC 18 §3.5)"
                     );
                     ServeOutcome::Interrupted
                 }
@@ -2165,15 +2199,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             let mut new_eval = tokio::select! {
                 biased;
                 signal = &mut shutdown => break ServeOutcome::StartupSignal(signal),
-                new_eval = build_serve_eval(
-                    &bus_handler,
-                    &supervised,
-                    &identity,
-                    service_name,
-                    script_path,
-                    no_prelude,
-                    &interrupt_flag,
-                ) => {
+                new_eval = build_serve_eval(true) => {
                     // As at first boot, cooperative interruption can finish
                     // the prelude before the shutdown arm is polled again.
                     if let Some(signal) = latched_shutdown_signal() {
@@ -2184,7 +2210,8 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             };
             // The replacement's own record; the old evaluator keeps its own.
             new_eval.set_script_provenance(new_provenance);
-            // Mark the candidate so its init body can branch on
+            // The builder marked the candidate before loading the prelude
+            // so its init body can branch on
             // `is_reload_candidate()` (passive preparation: no starts, no
             // stopping old behaviour, no persisted writes). Cleared on
             // success before the swap; a failed candidate is discarded
@@ -2192,7 +2219,6 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             // `die_with_parent` registry for generation-specific sweeps:
             // the commit retires every OTHER owner's children (the old
             // generation's), a revert retires exactly this candidate's.
-            new_eval.set_reload_candidate(true);
             let candidate_owner = new_eval.native_owner_id();
 
             // NOTE: the old generation's legacy die_with_parent children are
@@ -2206,13 +2232,9 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
 
             // Execute the new init body RACED against shutdown: a new script
             // whose top-level sleeps/hangs must still yield to SIGTERM. A
-            // top-level `sleep()` dispatches events, so the new (not-yet-
-            // committed) evaluator can spawn Class C tasks during init — on
-            // ANY exit from here that does not commit the swap, its tasks
-            // MUST be cancelled or they outlive the discarded evaluator and
-            // reply on the shared connection after the old one resumes
-            // (codex arm MAJOR-6). `reload_drain` with synth replies answers
-            // anyone who got in rather than stranding them (MAJOR-5).
+            // top-level `sleep()` can dispatch native events, so a candidate
+            // can spawn Class C tasks during init. Cancel those tasks if the
+            // candidate is discarded so they cannot outlive its evaluator.
             let exec_res = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
@@ -2227,9 +2249,8 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             };
             match exec_res {
                 Ok(_) => {
-                    // The candidate's init completed: it is a committed
-                    // generation from here, never a candidate again.
-                    new_eval.set_reload_candidate(false);
+                    #[cfg(feature = "service-builtins")]
+                    eval.drain_native_workers().await;
                     // Old evaluator's in-flight Class C work is drained with
                     // synth replies BEFORE it drops — the connection is live,
                     // so a stranded caller gets a terminal reply, not silence.
@@ -2243,6 +2264,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                         stats_io::flush_batch(stats);
                     }
                     eval = new_eval;
+                    eval.set_reload_candidate(false);
                     // Bump the shared identity ONLY here, once the swap has
                     // committed — so a caller polling lifecycle.generation
                     // sees it advance exactly once per live swap, never on a
@@ -2303,6 +2325,9 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 }
             }
         };
+
+        #[cfg(feature = "service-builtins")]
+        eval.drain_native_workers().await;
 
         // Long-poll HTTP is cancellable process work, not a reason to spend
         // the reply-drain grace waiting for a remote server. Leave the

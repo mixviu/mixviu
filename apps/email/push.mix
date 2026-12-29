@@ -2,9 +2,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
+-- lint: globals push_chat_event push_chat_reconnected
 $email_protocol_transport={tokens:{},ambiguous:true}
 $push_protocol=require("protocol.mix")
-$push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false}
+$push_chat_wire=require("chat-wire.mix")
+$push_chat_live=require("chat-live.mix")
+$push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false,chat:false}
 fn push_state($state,$now)
   global $push
   if $push.state!=$state then $push.state=$state;$push.since=$now end
@@ -42,8 +45,10 @@ fn push_open($now)
   $push.short=filter($push.short,fn($at)=$now-$at<3600)
   if len($push.short)>=12 then push_stop("paused",$now);return end
   $push.short=concat($push.short,[$now]);$push.opened_at=nil
+  $push.chat=$push_chat_wire.support($s).read
   try
-    $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:"Mailbox,Email,EmailDelivery",closeafter:"no",ping:"30"})
+    $types=if $push.chat then "Mailbox,Email,EmailDelivery,Chat" else "Mailbox,Email,EmailDelivery" end
+    $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:$types,closeafter:"no",ping:"30"})
     $request=$push_protocol.request($e,$push_protocol.endpoint($e,$url),"GET","",$s.token)
   catch $error
     -- Endpoint/request validation failure is permanent; never retry a foreign origin.
@@ -63,6 +68,7 @@ fn push_sync($account,$enabled,$now)
     if $push.state!="off" or $push.phase!="idle" then push_reset($account,$now) end
     return
   end
+  if $push.id!=nil and $push.chat!=$push_chat_wire.support(push_session()).read then push_reset($account,$now) end
   if $push.state=="off" then push_open($now) end
 end
 fn push_rearm($now)
@@ -133,11 +139,15 @@ fn push_event($event,$now)
     else
       $push.refusals=0;$push.auth_wait=false
       $push.opened_at=$now;$push.last_error=nil;push_state("live",$now);push_catchup()
+      if $push.chat then push_chat_reconnected($push.account,$push.epoch) end
     end
   elif $event.kind=="closed" then push_backoff($now,$event.reason ?? "closed")
   elif $event.kind=="event" then
     if type($event.retry)=="number" and $event.retry>=0 then $push.retry=min(300000,$event.retry) end
-    if $event.event=="state" then
+    if $event.event=="chat" and $push.chat and $push.state=="live" then
+      $event_chat=$push_chat_live.event($event.data,(push_session() ?? {}).account)
+      if $event_chat!=nil then push_chat_event($push.account,$push.epoch,$event_chat) end
+    elif $event.event=="state" then
       try
         $change=json_parse($event.data)
         if type($change.changed)=="map" and contains(keys($change.changed),(push_session() ?? {}).account) then push_catchup() end

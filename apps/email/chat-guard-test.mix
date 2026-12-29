@@ -1,0 +1,111 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- Test the same scheduling and selection code as the window, with queued jobs.
+-- lint: ignore MIX-W2401
+include "wire.mix"
+include "selection.mix"
+$cap="https://mixviu.ai/jmap/chat"
+$entry={id:"a",url:"https://example.com",user:"person@example.com"}
+$entries=[$entry]
+$active="a";$box="inbox";$message={id:"previous-mail"};$total=3;$status="";$fixture=false;$reader_markdown=false
+$mail_selection=[];$mail_sort={column:"date",order:"descending"};$form=nil
+$receipts=[]
+$wire_sessions.a={account:"server",raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
+$wire_sessions.a.raw.capabilities[$cap]={version:1}
+$wire_sessions.a.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+$wire_running={w1:true,w2:true,w3:true,w4:true}
+$row_key='["a","chat"]'
+$wire_data.a={box:$box,message:$message,boxes:[{id:$box,role:"inbox"}],list_args:{query:"lunch"},chat_ids:{"loaded-line":true}}
+$wire_data.a.chat_ids=$wire_chat_view.remember($wire_data.a.chat_ids,"a",{chats:{"row-email":{id:"chat"}}})
+fn chat_owner_visible()
+  return true
+end
+fn chat_owner_close()
+end
+fn wire_receipt($step,$token,$answer)
+  global $receipts
+  push($receipts,[$step,$token,$answer])
+  return true
+end
+fn form_open($action,$ids,$account)
+  global $form
+  $form={action:$action,ids:$ids,account:$account}
+  return {rc:0,body:$form}
+end
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn last_job()
+  return $wire_pending[$wire_waiting[len($wire_waiting)-1]]
+end
+
+for $pair in [
+  ["email.delete",{destroy:true}],["email.move",{mailbox:"archive"}],["email.junk",{junk:true}],
+  ["email.mark",{read:true}],["email.mark",{flagged:false}],["email.reply",{}],["email.forward",{}],["email.print",{}],
+  ["email.open",{}]
+]
+  $cmd=$pair[0]
+  $batch=contains(["email.delete","email.move","email.junk","email.mark"],$cmd)
+  $field=if $batch then "ids" else "id" end
+  for $id in ["row-email","loaded-line",$row_key]
+    $args=$pair[1];$args[$field]=$id
+    $denied=wire_start($cmd,$args)
+    equal($denied.body.error_code,"CHAT_TARGET")
+    equal(contains($denied.body.hint,"email.chat.open"),true)
+  end
+  $args=$pair[1];$args[$field]="unseen-mail"
+  $accepted=wire_start($cmd,$args)
+  if $accepted.rc!=0 then raise("TEST",$cmd.." "..json_encode($accepted.body)) end
+  equal(last_job().args[$field],"unseen-mail")
+  if $cmd!="email.open" then
+    $mail_selection=[$row_key]
+    equal(wire_start($cmd,$pair[1]).body.error_code,"CHAT_TARGET")
+    $mail_selection=[$row_key,"chosen-mail","loaded-line"]
+    equal(wire_start($cmd,$pair[1]).rc,0)
+    equal(last_job().args[$field],if $batch then ["chosen-mail"] else "chosen-mail" end)
+    equal($status,"Chats were left alone.")
+  end
+end
+equal(wire_start("email.delete",{ids:["chosen-mail","loaded-line"]}).body.error_code,"CHAT_TARGET")
+equal(selection_rows("a",[{key:"chosen-mail"},{key:$row_key},{key:"loaded-line"}]),["chosen-mail"])
+$mail_selection=[$row_key,"chosen-mail"]
+for $action in ["move","delete"]
+  equal(selection_act($action).body.ids,["chosen-mail"])
+end
+for $action in ["flag","read","junk","not_junk"]
+  equal(selection_act($action).rc,0)
+  equal(last_job().args.ids,["chosen-mail"])
+end
+$mail_everything=true
+equal(selection_act("delete").rc,0)
+$page=last_job()
+equal($page.args.chat_show,"mail")
+equal($page.args.query,"lunch")
+selection_completed($page,{rc:0,body:{ids:["chosen-mail"],position:0,total:2,queryState:"old"}})
+$next=last_job()
+equal($next.args.offset,1)
+selection_completed($next,{rc:0,body:{ids:["new-mail"],position:1,total:2,queryState:"changed"}})
+equal($status,"The list changed. Select the emails again.")
+equal($form.ids,["chosen-mail"])
+$wire_data.a.select_state="selected"
+equal(wire_start("email.mark",{read:false},{headers:{"viu-call":"request-1"}}).rc,0)
+equal(map($receipts,fn($r)=$r[0]),["hold"])
+$ids_job=last_job()
+equal($ids_job.args.chat_show,"mail")
+selection_completed($ids_job,{rc:0,body:{ids:["loaded-line","chosen-mail"],position:0,total:2,queryState:"selected"}})
+equal(last_job().command,"email.mark")
+equal(last_job().args.ids,["chosen-mail"])
+equal(last_job().args.read,false)
+equal(last_job().token,"request-1")
+equal(map($receipts,fn($r)=$r[0]),["hold"])
+equal(wire_start("email.delete",{destroy:false},{headers:{"viu-call":"request-2"}}).rc,0)
+$changed=last_job()
+selection_completed($changed,{rc:0,body:{ids:["new-mail"],position:0,total:1,queryState:"another"}})
+equal(last_job(),$changed)
+equal($receipts[2][0],"finish")
+print("chat guard: mail commands, implicit selections and bulk paging pass")
+
+$wire_data.a.select_waiting=true
+$held=selection_folder("email.delete",nil,{},nil)
+if $held.body.error_code!="BUSY" or len(keys($bulk_fetches))>0 then raise("TEST","a list being read again must not be acted on") end
+print("chat guard: select all waits for the list")
