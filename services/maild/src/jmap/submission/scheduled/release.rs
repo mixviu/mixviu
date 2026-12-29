@@ -511,6 +511,30 @@ async fn idle_scheduler_waits_only_for_a_change() {
         .unwrap();
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn idle_scheduler_disarms_previous_kernel_deadline() {
+    use std::os::fd::AsRawFd;
+
+    let (_dir, built) = super::tests::fixture().await;
+    let state = built.app_state.clone();
+    drop(built);
+    let timer = RealtimeTimer::new().unwrap();
+    timer.arm(Some(Utc::now().timestamp_millis() + 60_000)).unwrap();
+    state.db.scheduled_wake.notify_one();
+    run_step(&state, &timer).await.unwrap();
+
+    let mut spec = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
+    // SAFETY: the descriptor is owned by timer and spec is writable.
+    assert_eq!(
+        unsafe { libc::timerfd_gettime(timer.0.get_ref().as_raw_fd(), spec.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: timerfd_gettime succeeded and filled spec.
+    let remaining = unsafe { spec.assume_init() }.it_value;
+    assert_eq!((remaining.tv_sec, remaining.tv_nsec), (0, 0));
+}
+
 #[cfg(not(target_os = "linux"))]
 struct RealtimeTimer;
 
