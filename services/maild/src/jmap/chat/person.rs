@@ -28,7 +28,7 @@ pub(super) async fn person(
     address: &str,
 ) -> Result<Option<Person>> {
     let address = aliases::canon(address);
-    if let Some(mailbox) = mailbox(db, address.clone()).await? {
+    if let Some(mailbox) = mailbox(db, vec![address.clone()]).await? {
         return Ok(Some(Person {
             address: mailbox.address.clone(),
             mailbox,
@@ -42,18 +42,23 @@ pub(super) async fn person(
         return Ok(None);
     };
     // A target must be a mailbox on this maild. This path has no remote delivery.
-    Ok(mailbox(db, target)
+    Ok(mailbox(db, crate::smtp::envelope::mailbox_addresses(&target))
         .await?
         .map(|mailbox| Person { address, mailbox }))
 }
 
-async fn mailbox(db: &Db, address: String) -> Result<Option<Member>> {
+async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        member(&conn, "email", address)
+        for address in addresses {
+            if let Some(mailbox) = member(&conn, "email", address)? {
+                return Ok(Some(mailbox));
+            }
+        }
+        Ok(None)
     })
     .await?
 }

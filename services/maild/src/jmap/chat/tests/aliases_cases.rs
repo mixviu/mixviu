@@ -100,7 +100,7 @@ async fn chat_aliases_can_both_start_the_same_standing_chat() {
     assert_eq!(f.send(f.alice, from_alice).await, alice);
     let own = f.refuse(f.alice, start(ALICE_ALIAS, "self")).await;
     assert_eq!(own["type"], "forbiddenToSend");
-    let mut borrowed = start(ALICE, "borrowed");
+    let mut borrowed = start(BOB, "borrowed");
     borrowed["from"] = json!(BOB_ALIAS);
     assert_eq!(f.refuse(f.alice, borrowed).await, own);
 }
@@ -386,6 +386,16 @@ async fn chat_person_requires_a_single_enabled_exact_local_target() {
     ] {
         assert!(person(&f.db, &f.domains, address).await.unwrap().is_none());
     }
+}
+
+#[tokio::test]
+async fn chat_alias_targets_accept_the_mailbox_domain_spelling() {
+    let f = Fixture::new().await;
+    let account = create_account(&f.db, "person@xn--bcher-kva.example.net");
+    alias(&f, BOB_ALIAS, &["person@bücher.example.net"], true).await;
+    let found = person(&f.db, &f.domains, BOB_ALIAS).await.unwrap().unwrap();
+    assert_eq!(found.address, BOB_ALIAS);
+    assert_eq!(found.mailbox.account, account);
 }
 
 #[tokio::test]
