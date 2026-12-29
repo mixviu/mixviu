@@ -25,7 +25,7 @@ fn aborted_tests($output)
     -- Another test can panic between the abort's own record and this line, so
     -- take that record; any panic at all only when there is none.
     $thread = "(?m)^thread '([^'\n]+)' (?:\\([0-9]+\\) )?panicked at "
-    $threads = re_find($parts[$i], $thread .. "[^\n]*\npanic in a ")
+    $threads = re_find($parts[$i], $thread .. "[^\n]*\npanic in a (?:destructor during cleanup|function that cannot unwind)$")
     if len($threads) == 0 then $threads = re_find($parts[$i], $thread) end
     if len($threads) > 0 then push($names, $threads[-1].groups[0]) end
   end
