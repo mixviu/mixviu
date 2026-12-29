@@ -19,6 +19,8 @@ const CHANGE: &str = "secret.changed";
 const PROPS: &str = "secret.props.changed";
 const DONE: &str = "secret.prompt.done";
 const REGISTRATION: &str = "noded.props.changed";
+/// How long a settled face trusts the notices before it looks for itself.
+const REST: Duration = Duration::from_secs(45);
 
 fn connect_options(unit: Option<BrokerUnit>) -> anyhow::Result<(UnixConnectOptions, String)> {
     use bus::client_helpers::{resolve_broker_account, resolve_noded_url, unix_connect_options};
@@ -79,6 +81,26 @@ struct Status {
     registration: Option<String>,
     snapshot: Option<(String, u64)>,
     queried: Option<Instant>,
+}
+
+impl Status {
+    /// The last pass finished, and recently enough to wait for a notice.
+    fn resting(&self) -> bool {
+        self.queried.is_some_and(|at| at.elapsed() < REST)
+    }
+}
+
+/// noded reports every property on one topic, its own traffic level included.
+/// Only the registry matters here. A body that can not be read counts.
+fn registry_changed(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|body| {
+            body["path"]
+                .as_str()
+                .map(|path| path.starts_with("services."))
+        })
+        .unwrap_or(true)
 }
 
 #[derive(Default)]
@@ -174,6 +196,8 @@ async fn refresh(
     compare: bool,
     invalidate: bool,
 ) -> Result<bool> {
+    #[cfg(test)]
+    face.checkpoint("pass").await;
     let (rc, reply) = face.broker("noded", "noded.list", "").await?;
     if rc != 0 {
         return Err(Error::unavailable());
@@ -200,13 +224,7 @@ async fn refresh(
     if status.registration.is_none() {
         return Err(Error::unavailable());
     }
-    if !compare
-        && !invalidate
-        && !*face.stalled.borrow()
-        && status
-            .queried
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
-    {
+    if !compare && !invalidate && !*face.stalled.borrow() && status.resting() {
         return Ok(status
             .snapshot
             .as_ref()
@@ -419,6 +437,19 @@ async fn close_conflict(face: &Face, id: u64) -> bool {
 }
 
 #[test]
+fn only_registry_notices_start_a_pass() {
+    assert!(registry_changed(
+        r#"{"path":"services.registered","old":["secret"],"new":["secret"]}"#
+    ));
+    assert!(!registry_changed(
+        r#"{"path":"bus.activity","old":{"level":"idle"},"new":{"level":"low"}}"#
+    ));
+    for unreadable in ["", "{}", "not json", r#"{"path":7}"#] {
+        assert!(registry_changed(unreadable));
+    }
+}
+
+#[test]
 fn a_failed_withdrawal_retries_after_a_minute() {
     let mut state = Conflicts::default();
     let now = Instant::now();
@@ -597,7 +628,14 @@ pub(super) async fn serve(
                 }
             } => dismiss(&face, &conn, |_, p| p.deadline <= Instant::now(), true).await,
             _ = tick.tick() => {
-                query = true;
+                // The topics announce changes, so a settled face only rests.
+                // Anything unsettled is tried again on every tick.
+                query |= link.is_none()
+                    || !face.owned.load(Ordering::Acquire)
+                    || compare
+                    || invalidate
+                    || *face.stalled.borrow()
+                    || !status.resting();
                 if !owner_known {
                     match tokio::time::timeout(TIMEOUT, dbus.get_name_owner(NAME.try_into().expect("valid bus name"))).await {
                         Ok(Ok(owner)) => {
@@ -698,7 +736,7 @@ pub(super) async fn serve(
                     let _ = tokio::time::timeout(TIMEOUT, client.respond(cmd, 0, &reply.to_string())).await;
                 } else if from_topic {
                     match (cmd.header("broker_service"), cmd.topic()) {
-                        (Some("noded"), Some(REGISTRATION)) => query = true,
+                        (Some("noded"), Some(REGISTRATION)) => query |= registry_changed(&cmd.body),
                         (Some("secret"), Some(PROPS)) => {
                             query = true;
                             compare = true;
