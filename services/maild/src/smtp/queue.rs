@@ -843,7 +843,20 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
         if days > 0 {
             let cutoff = format!("-{days} days");
             removed += tx.execute("DELETE FROM smtp_delivery WHERE status IN ('delivered','bounced') AND updated_at < datetime('now',?1) AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=smtp_delivery.queue_id) AND NOT EXISTS(SELECT 1 FROM smtp_delivery sibling WHERE sibling.submission_id=smtp_delivery.submission_id AND (sibling.status IN ('queued','deferred') OR sibling.updated_at >= datetime('now',?1)))",[&cutoff])?;
-            let expired = tx.prepare("SELECT id,account_id FROM email_submissions WHERE created_at < datetime('now',?1) AND undo_status='final' AND NOT EXISTS(SELECT 1 FROM smtp_delivery d WHERE d.submission_id=email_submissions.id) AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=email_submissions.queue_id)")?
+            removed += tx.execute(
+                "DELETE FROM scheduled_submission_history WHERE at_ms < unixepoch('now',?1)*1000",
+                [&cutoff],
+            )?;
+            let expired = tx.prepare(
+                "SELECT s.id,s.account_id FROM email_submissions s
+                 LEFT JOIN scheduled_submissions h USING(id)
+                 WHERE s.created_at < datetime('now',?1)
+                   AND (s.undo_status='final' OR (s.undo_status='canceled' AND h.phase='stopped'))
+                   AND COALESCE(h.filing_pending,0)=0
+                   AND NOT EXISTS(SELECT 1 FROM smtp_delivery d WHERE d.submission_id=s.id)
+                   AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=s.queue_id)
+                   AND NOT EXISTS(SELECT 1 FROM scheduled_submission_history a WHERE a.id=s.id)",
+            )?
                 .query_map([&cutoff], |row| Ok((row.get::<_,String>(0)?,row.get::<_,i32>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (id,account) in expired {
@@ -859,6 +872,50 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 #[cfg(test)]
 mod cleanup_regressions {
     use super::*;
+
+    #[tokio::test]
+    async fn receipt_sweep_expires_scheduled_history_and_terminal_stops() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let stopped = "00000000-0000-0000-0000-000000000001";
+        let filing = "00000000-0000-0000-0000-000000000002";
+        let recent = "00000000-0000-0000-0000-000000000003";
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.com','x')", [])?;
+            for (id, status, phase, pending) in [
+                (stopped, "canceled", "stopped", 0),
+                (filing, "final", "released", 1),
+                (recent, "canceled", "stopped", 0),
+            ] {
+                conn.execute(
+                    "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status,created_at)
+                     VALUES(?1,1,'draft','alice@example.com',?2,'2000-01-01')",
+                    params![id,status],
+                )?;
+                conn.execute(
+                    "INSERT INTO scheduled_submissions(id,account_id,due_ms,filing,parameters,thread_id,phase,filing_pending)
+                     VALUES(?1,1,1,'','{}','',?2,?3)",
+                    params![id,phase,pending],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms)
+                 VALUES(?1,'stopped',0,1),('orphan','stopped',0,1),(?2,'stopped',unixepoch()*1000,1)",
+                params![stopped,recent],
+            )?;
+        }
+        assert_eq!(sweep_receipts(&db.conn, 0).await?, 0);
+        assert_eq!(sweep_receipts(&db.conn, 7).await?, 3);
+        let conn = db.conn.lock().unwrap();
+        let ids = conn.prepare("SELECT id FROM email_submissions ORDER BY id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(ids, [filing, recent]);
+        assert_eq!(conn.query_row("SELECT id FROM scheduled_submission_history", [], |r| r.get::<_, String>(0))?, recent);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn scheduled_redirect_payload_retires_after_both_queue_entries() -> Result<()> {

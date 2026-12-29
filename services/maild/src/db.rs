@@ -768,6 +768,8 @@ CREATE TABLE IF NOT EXISTS scheduled_submission_history (
     due_ms INTEGER NOT NULL,
     reason TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_scheduled_history_age ON scheduled_submission_history(at_ms);
+CREATE INDEX IF NOT EXISTS idx_scheduled_history_submission ON scheduled_submission_history(id,at_ms);
 
 CREATE TRIGGER IF NOT EXISTS scheduled_account_deleted
 BEFORE DELETE ON accounts
