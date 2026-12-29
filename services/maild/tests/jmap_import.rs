@@ -612,10 +612,11 @@ async fn session_and_download_contract() {
         mail["emailQuerySortOptions"],
         json!(["receivedAt", "subject", "from"])
     );
-    assert_eq!(
-        caps["urn:ietf:params:jmap:submission"],
-        json!({"maxDelayedSend":0,"submissionExtensions":{}})
-    );
+    let submission = &caps["urn:ietf:params:jmap:submission"];
+    assert_eq!(submission["maxDelayedSend"], 31_536_000);
+    let future = &submission["submissionExtensions"]["FUTURERELEASE"];
+    assert_eq!(future[0], "31536000");
+    assert!(future[1].as_str().unwrap().ends_with('Z'));
     for level in [&s["capabilities"], caps] {
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
@@ -2047,6 +2048,53 @@ async fn email_import_concurrent_duplicate_and_standard_submission() {
         "envelope": {"mailFrom": {"email": "alice@example.com"}, "rcptTo": [{"email": "recipient@example.net"}]}
     }}})).await;
     assert!(submission["created"]["s"]["id"].is_string(), "{submission}");
+}
+
+#[tokio::test]
+async fn held_submission_wire_state_and_atomic_move() {
+    let f = Fixture::new().await;
+    let blob = f.upload("held").await;
+    let draft = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true},"keywords":{"$draft":true}}}})).await;
+    let email = &draft["created"]["a"]["id"];
+    let create = |parameters: Value| json!({"s":{"emailId":email,"identityId":"1","envelope":{
+        "mailFrom":{"email":"alice@example.com","parameters":parameters},
+        "rcptTo":[{"email":"alice@example.com"},{"email":"remote@example.net"}]}}});
+    let initial = f.call("EmailSubmission/set",json!({"create":create(json!({"HOLDFOR":"300"}))})).await;
+    let id = initial["created"]["s"]["id"].clone();
+    let due = initial["created"]["s"]["sendAt"].clone();
+    assert!(id.is_string(), "{initial}");
+    assert_eq!(initial["created"]["s"]["undoStatus"],"pending");
+    let fetched = f.call("EmailSubmission/get",json!({"ids":[id]})).await;
+    assert_eq!(fetched["list"][0]["sendAt"],due);
+    assert_eq!(fetched["list"][0]["envelope"]["mailFrom"]["parameters"]["HOLDFOR"],"300");
+    assert_eq!(fetched["list"][0]["deliveryStatus"],Value::Null);
+    let found = f.call("EmailSubmission/query",json!({"filter":{"undoStatus":"pending","after":due}})).await;
+    assert_eq!(found["ids"],json!([id]));
+    let before = f.call("EmailSubmission/query",json!({"filter":{"before":due}})).await;
+    assert_eq!(before["ids"],json!([]));
+    let key = id.as_str().unwrap();
+    let failed = f.call("EmailSubmission/set",json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDFOR":"31536001"}))})).await;
+    assert_eq!(failed["notCreated"]["s"]["type"],"invalidProperties");
+    assert!(failed["notUpdated"][key].is_object());
+    assert_eq!(failed["oldState"],failed["newState"]);
+    let mut push = f.built.app_state.state_tx.subscribe(1).unwrap();
+    let moved = f.call("EmailSubmission/set",json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDUNTIL":due}))})).await;
+    assert_eq!(moved["updated"][key]["undoStatus"],"canceled","{moved}");
+    let new_id = &moved["created"]["s"]["id"];
+    assert!(new_id.is_string());
+    assert_ne!(new_id,&id);
+    let event = tokio::time::timeout(Duration::from_secs(2),push.recv()).await.unwrap().unwrap();
+    assert_eq!(event.changed["EmailSubmission"],moved["newState"].as_str().unwrap());
+    let changes = f.call("EmailSubmission/changes",json!({"sinceState":initial["newState"]})).await;
+    assert_eq!(changes["created"],json!([new_id]));
+    assert_eq!(changes["updated"],json!([id]));
+    let canceled = f.call("EmailSubmission/set",json!({"update":{new_id.as_str().unwrap():{"undoStatus":"canceled"}}})).await;
+    assert_eq!(canceled["updated"][new_id.as_str().unwrap()]["undoStatus"],"canceled");
+    let conn = f.built.app_state.db.conn.lock().unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM smtp_queue",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
 #[tokio::test]

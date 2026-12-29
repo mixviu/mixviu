@@ -221,8 +221,13 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     account_caps.insert(
         CAPABILITY_SUBMISSION.into(),
         serde_json::json!({
-            "maxDelayedSend": 0,
-            "submissionExtensions": {},
+            "maxDelayedSend": submission::scheduled::MAX_DELAY,
+            "submissionExtensions": {"FUTURERELEASE": [
+                submission::scheduled::MAX_DELAY.to_string(),
+                submission::scheduled::utc_date(
+                    (datetime::Utc::now().timestamp() + submission::scheduled::MAX_DELAY) * 1000
+                ),
+            ]},
         }),
     );
     account_caps.insert(
@@ -484,6 +489,7 @@ async fn dispatch(
         "Thread/changes" => thread::changes(db, account_id, args).await,
 
         "EmailSubmission/get" => submission::get(db, account_id, args).await,
+        "EmailSubmission/query" => submission::scheduled::query(db, account_id, args).await,
         "EmailSubmission/changes" => submission::changes(db, account_id, args).await,
 
         "Identity/get" => {

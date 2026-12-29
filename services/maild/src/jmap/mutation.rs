@@ -95,6 +95,29 @@ pub(super) async fn call(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if method == "EmailSubmission/set"
+        && !updates.is_empty()
+        && creates.values().any(super::submission::scheduled::requests_hold)
+    {
+        let mut resolved = Map::new();
+        let mut filings = HashMap::new();
+        for (key, mut entry) in creates {
+            record_references(method, &mut entry, ids).map_err(invalid_reference)?;
+            filings.insert(key.clone(), submission_filing(&args, &key, ids)?);
+            resolved.insert(key, entry);
+        }
+        args["create"] = resolved.into();
+        let mut resolved = Map::new();
+        for (key, patch) in updates {
+            let id = resolve_id(&key, ids).ok_or_else(|| invalid_reference(key))?;
+            resolved.insert(id, patch);
+        }
+        args["update"] = resolved.into();
+        let result = super::submission::scheduled::set(
+            &state.db, &state.mailstore, &state.aliases_runtime, account, args, filings,
+        ).await?;
+        return Ok((result, None));
+    }
     let destroys = args
         .get("destroy")
         .and_then(Value::as_array)
@@ -180,10 +203,20 @@ pub(super) async fn call(
                 }
             }
         }
-        let result = invoke(state, account, method, call).await?;
+        let result = if method == "EmailSubmission/set"
+            && super::submission::scheduled::requests_hold(&entry)
+        {
+            let filing = submission_filing(&args, &key, ids)?;
+            super::submission::scheduled::set(
+                &state.db, &state.mailstore, &state.aliases_runtime, account,
+                call, HashMap::from([(key.clone(), filing)]),
+            ).await?
+        } else {
+            invoke(state, account, method, call).await?
+        };
         if let Some(id) = result["created"][&key]["id"].as_str() {
             ids.insert(key.clone(), id.to_owned());
-            if method == "EmailSubmission/set" {
+            if method == "EmailSubmission/set" && result["created"][&key]["undoStatus"] != "pending" {
                 submission_emails.insert(id.to_owned(), entry["emailId"].clone());
             }
         }
@@ -288,6 +321,26 @@ pub(super) async fn call(
         None
     };
     Ok((response, extra))
+}
+
+fn invalid_reference(property: String) -> JmapMethodError {
+    JmapMethodError {
+        error_type: "invalidArguments".into(),
+        description: Some(format!("Unresolved creation reference in {property}")),
+    }
+}
+
+fn submission_filing(
+    args: &Value,
+    key: &str,
+    ids: &HashMap<String, String>,
+) -> Result<super::submission::scheduled::Filing> {
+    use super::submission::scheduled::{Filing, filing};
+    let mut filing = filing(args, key);
+    if let Filing::Update(patch) = &mut filing {
+        record_references("Email/set", patch, ids).map_err(invalid_reference)?;
+    }
+    Ok(filing)
 }
 
 /// RFC 8620 §§3.6.2/5.3: malformed method arguments fail the whole call,

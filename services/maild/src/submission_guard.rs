@@ -77,6 +77,27 @@ pub(crate) fn reserve_on(
     now: i64,
     messages: usize,
 ) -> Result<()> {
+    check_on(tx, account, recipients, now, messages)?;
+    tx.execute(
+        "DELETE FROM submission_rate WHERE account_id=?1 AND reserved_at<=?2",
+        rusqlite::params![account, now - 3600],
+    )?;
+    for _ in 0..messages {
+        tx.execute(
+            "INSERT INTO submission_rate(account_id,reserved_at) VALUES (?1,?2)",
+            rusqlite::params![account, now],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_on(
+    tx: &rusqlite::Connection,
+    account: i32,
+    recipients: &[String],
+    now: i64,
+    messages: usize,
+) -> Result<()> {
     let messages = i64::try_from(messages)?;
     anyhow::ensure!(
         messages > 0,
@@ -97,25 +118,15 @@ pub(crate) fn reserve_on(
         }
     }
     // Keep future timestamps counted too (clock rollback fails closed).
-    tx.execute(
-        "DELETE FROM submission_rate WHERE account_id=?1 AND reserved_at<=?2",
-        rusqlite::params![account, now - 3600],
-    )?;
     if let Some(rate) = rate {
         let used: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
-            [account],
+            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1 AND reserved_at>?2",
+            rusqlite::params![account, now - 3600],
             |r| r.get(0),
         )?;
         if used.checked_add(messages).is_none_or(|total| total > rate) {
             return Err(Refusal::Rate.into());
         }
-    }
-    for _ in 0..messages {
-        tx.execute(
-            "INSERT INTO submission_rate(account_id,reserved_at) VALUES (?1,?2)",
-            rusqlite::params![account, now],
-        )?;
     }
     Ok(())
 }
