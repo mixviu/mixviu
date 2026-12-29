@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{ContentLine, split_escaped, unfold};
+use super::properties::outside_quotes;
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,12 +99,12 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
     for (key, param) in line.parameters() {
         if key.eq_ignore_ascii_case("TYPE") {
             let mut types = Vec::new();
-            for part in param.split(',') {
-                let part = part.trim_matches('"');
-                if version == Version::V4 && part.eq_ignore_ascii_case("pref") {
+            for part in outside_quotes(param, ',') {
+                let value = part.trim_matches('"');
+                if version == Version::V4 && value.eq_ignore_ascii_case("pref") {
                     preference = true;
                 } else {
-                    types.push(part);
+                    types.push(if value.contains([':', ';', ',']) { part } else { value });
                 }
             }
             if !types.is_empty() {

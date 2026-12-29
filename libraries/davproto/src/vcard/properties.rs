@@ -145,7 +145,7 @@ impl<'a> ContentLine<'a> {
     }
 }
 
-fn outside_quotes(value: &str, delimiter: char) -> impl Iterator<Item = &str> {
+pub(super) fn outside_quotes(value: &str, delimiter: char) -> impl Iterator<Item = &str> {
     let mut quoted = false;
     value.split(move |c| {
         if c == '"' {

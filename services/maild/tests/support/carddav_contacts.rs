@@ -357,6 +357,28 @@ async fn carddav_type_edits_use_the_clients_values() {
 }
 
 #[tokio::test]
+async fn type_parameters_keep_required_quotes_across_versions() {
+    use davproto::vcard::{Version, convert_version};
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "quoted-type");
+    let prefix = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:quoted-type\r\nFN:Example\r\nN:;;;;\r\n";
+    let old = "EMAIL;TYPE=\"a:b\":x@example.com";
+    let raw = format!("{prefix}{old}\r\nEND:VCARD\r\n");
+    let created = put(&f, &endpoint, raw.clone()).await;
+    assert_eq!(created.status(), 201);
+    let view = convert_version(&raw, Version::V4);
+    assert!(view.lines().any(|line| line == old), "{view}");
+    let edit = "EMAIL;TYPE=\"c;d\",\"e,f\",home:x@example.com";
+    let response = put_matched(&f, &endpoint, &created.headers()["etag"], view.replace(old, edit)).await;
+    assert_eq!(response.status(), 204);
+    assert_ne!(response.headers()["etag"], created.headers()["etag"]);
+    let saved = get(&f, &endpoint).await;
+    assert!(saved.lines().any(|line| line == edit), "{saved}");
+    assert_eq!(card(&f, "quoted-type").await["emails"]["default"]["address"], "x@example.com");
+}
+
+#[tokio::test]
 async fn alternate_name_keeps_hidden_fields_after_a_parameter_edit() {
     use davproto::vcard::{Version, convert_version};
     let f = Fixture::new().await;
