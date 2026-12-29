@@ -41,6 +41,31 @@ pub fn check_size(bytes: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_text(value: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(value.match_indices('\r').all(|(offset, _)| value.as_bytes().get(offset + 1) == Some(&b'\n')),
+        "calendar text contains a bare carriage return");
+    Ok(())
+}
+
+pub fn check_item_text(value: &serde_json::Value) -> anyhow::Result<()> {
+    match value {
+        serde_json::Value::String(value) => check_text(value)?,
+        serde_json::Value::Array(list) => {
+            for value in list {
+                check_item_text(value)?;
+            }
+        }
+        serde_json::Value::Object(object) => {
+            for (key, value) in object {
+                check_text(key)?;
+                check_item_text(value)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Key for the authoritative document, written by DAV PUT and JMAP set.
 pub const RAW_ICAL_KEY: &str = "mix:rawICalendar";
 /// Previous storage spelling, accepted by readers during the rename.
@@ -280,6 +305,7 @@ pub fn patch_ics_in(
     let zones = Zones::from_document(&doc, calendar_zone);
     let mut edits = Vec::new();
     if let Some(summary) = summary {
+        check_text(summary)?;
         edits.push(("SUMMARY", vec![format!("SUMMARY:{}", esc_text(summary))]));
     }
     for (name, instant) in [("DTSTART", start), ("DTEND", end)] {

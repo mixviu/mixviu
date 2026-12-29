@@ -37,7 +37,7 @@ impl Property {
             .skip(1)
             .map(|part| {
                 let (key, value) = part.split_once('=').unwrap_or((part, ""));
-                (key, value.trim_matches('"'))
+                (key, value.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(value))
             })
     }
 }
@@ -69,6 +69,7 @@ pub(super) struct Document<'a> {
 impl<'a> Document<'a> {
     pub fn parse(raw: &'a str) -> Result<Self> {
         check_size(raw.len())?;
+        super::check_text(raw)?;
         ensure!(
             raw.bytes()
                 .all(|byte| byte >= 32 || matches!(byte, b'\r' | b'\n' | b'\t')),
@@ -152,12 +153,19 @@ impl<'a> Document<'a> {
                         ensure!(dates <= MAX_RECURRENCE_DATES, ItemLimit("recurrence date"));
                     }
                     let index = *stack.last().context("property outside VCALENDAR")?;
-                    components[index].properties.push(Property {
+                    let property = Property {
                         name,
                         head: head.to_owned(),
                         value: value.to_owned(),
                         span,
-                    });
+                    };
+                    ensure!(
+                        (property.name != "TZID" || super::time::valid_tzid(&property.value))
+                        && property.parameters().filter(|(name, _)| name.eq_ignore_ascii_case("TZID"))
+                            .all(|(_, zone)| super::time::valid_tzid(zone)),
+                        "invalid calendar TZID"
+                    );
+                    components[index].properties.push(property);
                 }
             }
         }

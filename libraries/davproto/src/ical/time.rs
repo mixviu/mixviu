@@ -7,6 +7,11 @@ use super::document::Property;
 pub use jiff::Span;
 pub use jiff::civil::{Date as CivilDate, DateTime as CivilDateTime, Weekday};
 
+pub(super) fn valid_tzid(zone: &str) -> bool {
+    !zone.is_empty() && zone.chars().take(256).count() <= 255
+        && !zone.chars().any(|ch| ch == '"' || ch.is_control())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WrittenTime {
     Date(CivilDate),
@@ -21,6 +26,9 @@ impl WrittenTime {
     }
 
     pub fn from_ical(value: &str, zone: Option<&str>) -> Option<Self> {
+        if zone.is_some_and(|zone| !valid_tzid(zone)) {
+            return None;
+        }
         if value.len() == 8 {
             return CivilDate::strptime("%Y%m%d", value).ok().map(Self::Date);
         }
@@ -52,7 +60,7 @@ impl WrittenTime {
             Some(zone) if zone == "UTC" => Self::Utc(local),
             Some(zone) => {
                 let zone = zone.as_str()?;
-                if zone.is_empty() || zone.len() > 255 || zone.contains(['\r', '\n', '"', '\0']) {
+                if !valid_tzid(zone) {
                     return None;
                 }
                 Self::Local(local, zone.to_owned())

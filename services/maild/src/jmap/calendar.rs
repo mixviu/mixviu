@@ -557,6 +557,7 @@ pub async fn event_set(
 }
 
 fn check_item_size(value: &serde_json::Value) -> Result<()> {
+    ical::check_item_text(value)?;
     ical::check_size(serde_json::to_vec(value)?.len())
 }
 

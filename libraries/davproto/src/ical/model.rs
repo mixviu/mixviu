@@ -154,6 +154,14 @@ pub(super) fn duration_span(value: &str) -> Result<super::Span> {
     Ok(span)
 }
 
+fn span_seconds(span: super::Span) -> Option<i64> {
+    let days = i64::from(span.get_weeks()) * 7 + i64::from(span.get_days());
+    (days * 86_400)
+        .checked_add(i64::from(span.get_hours()) * 3600)?
+        .checked_add(span.get_minutes().checked_mul(60)?)?
+        .checked_add(span.get_seconds())
+}
+
 pub(super) fn validate_item(document: &Document<'_>, master: &Component) -> Result<()> {
     if master.kind == "VEVENT" {
         ensure!(
@@ -192,6 +200,40 @@ pub(super) fn preserve_end(
             .context("cannot preserve the event length from DTSTART and DTEND")?;
         edits.push(("DTEND", Vec::new()));
         edits.push(("DURATION", vec![format!("DURATION:{duration}")]));
+    }
+    Ok(())
+}
+
+fn date_length(
+    component: &Component,
+    patch: &Value,
+    zones: &Zones,
+    inherited: Option<String>,
+    edits: &mut Vec<(&'static str, Vec<String>)>,
+) -> Result<()> {
+    if component.kind != "VEVENT"
+        || !matches!(patch.get("start").and_then(WrittenTime::from_json), Some(WrittenTime::Date(_)))
+    {
+        return Ok(());
+    }
+    let current = patch.get("duration").and_then(Value::as_str).map(str::to_owned)
+        .or_else(|| duration(component, zones)).or(inherited);
+    let seconds = current.as_deref().map(duration_span).transpose()?
+        .map_or(Some(0), span_seconds).context("calendar duration is too long")?;
+    let days = (seconds / 86_400 + i64::from(seconds % 86_400 > 0)).max(1);
+    edits.retain(|(property, _)| !matches!(*property, "DTEND" | "DURATION"));
+    edits.push(("DTEND", Vec::new()));
+    edits.push(("DURATION", vec![format!("DURATION:P{days}D")]));
+    Ok(())
+}
+
+fn validate_patch(kind: &str, patch: &Value) -> Result<()> {
+    if kind == "VEVENT" {
+        ensure!(patch.get("start").is_none_or(|start| !start.is_null()), "an event requires a valid DTSTART");
+    }
+    if kind != "VTODO" {
+        ensure!(["due", "done"].into_iter().all(|field| patch.get(field).is_none_or(Value::is_null)),
+            "due and done are only valid on a to-do");
     }
     Ok(())
 }
@@ -598,8 +640,10 @@ pub fn patch_item(raw: &str, patch: &Value) -> Result<String> {
 }
 
 pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<String> {
+    super::check_item_text(patch)?;
     let doc = Document::parse(raw)?;
     let master = doc.master()?;
+    validate_patch(&master.kind, patch)?;
     if let Some(value) = patch.get("kind") {
         ensure!(value == kind(master), "calendar item kind cannot change");
     }
@@ -612,6 +656,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     let zones = Zones::from_document(&doc, zone);
     let mut edits = edit_fields(patch)?;
     preserve_end(master, &zones, &mut edits)?;
+    date_length(master, patch, &zones, None, &mut edits)?;
     let mut result = doc.patch(master, &edits);
     if let Some(alarms) = patch.get("alarms") {
         let alarms = alarms.as_array().context("expected calendar alarms")?;
@@ -658,8 +703,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
             result = patch_change(&result, key, change, zone)?;
         }
     }
-    let result_doc = Document::parse(&result)?;
-    validate_item(&result_doc, result_doc.master()?)?;
+    Document::parse(&result)?.master()?;
     Ok(result)
 }
 
@@ -668,6 +712,7 @@ pub fn create_item(
     item: &Value,
     now: datetime::DateTime<datetime::Utc>,
 ) -> Result<String> {
+    super::check_text(uid)?;
     let kind = dav_component(item.get("kind").and_then(Value::as_str).unwrap_or("event"))
         .context("unknown calendar item kind")?;
     let uid = esc_text(uid);
@@ -675,7 +720,9 @@ pub fn create_item(
     let blank = format!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MixViu//maild//EN\r\nBEGIN:{kind}\r\nUID:{uid}\r\nDTSTAMP:{stamp}\r\nEND:{kind}\r\nEND:VCALENDAR\r\n"
     );
-    patch_item(&blank, item)
+    let raw = patch_item(&blank, item)?;
+    super::validate_item(&raw)?;
+    Ok(raw)
 }
 
 fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Result<String> {
@@ -714,6 +761,10 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
                 .is_none(),
         "editing alarms on one occurrence is unsupported"
     );
+    if let Some(patch) = change.get("patch") {
+        ensure!(patch.get("start").is_none_or(|start| !start.is_null()), "an occurrence requires DTSTART");
+        validate_patch(&master.kind, patch)?;
+    }
     let stamp = master
         .value("DTSTAMP")
         .filter(|stamp| {
@@ -733,6 +784,9 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
     };
     if let Some(component) = existing {
         preserve_end(component, &zones, &mut edits)?;
+        if change["cancelled"] != true && let Some(patch) = change.get("patch") {
+            date_length(component, patch, &zones, duration(master, &zones), &mut edits)?;
+        }
         if change["cancelled"] == true {
             if time_property(component, "DTSTART").is_none() {
                 edits.push(("DTSTART", vec![original.line("DTSTART")]));
@@ -753,6 +807,9 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
         return Ok(doc.patch(component, &edits));
     }
     let uid = master.value("UID").context("recurrence requires UID")?;
+    if change["cancelled"] != true && let Some(patch) = change.get("patch") {
+        date_length(master, patch, &zones, None, &mut edits)?;
+    }
     let mut block = vec![
         format!("BEGIN:{}", master.kind),
         format!("UID:{uid}"),
@@ -875,5 +932,56 @@ mod tests {
             let error = patch_item(&series(""), &patch).unwrap_err();
             assert_eq!(error.downcast_ref::<ItemLimit>().unwrap().0, label);
         }
+    }
+
+    #[test]
+    fn calendar_refuses_bare_carriage_returns_in_documents_and_edits() {
+        let raw = series("");
+        let invalid = raw.replace("UID:a", "UID:a\rSUMMARY:injected");
+        assert!(Document::parse(&invalid).is_err());
+        assert!(patch_item(&raw, &json!({"title":"left\rright"})).is_err());
+        let patched = patch_item(&raw, &json!({"title":"left\r\nright"})).unwrap();
+        assert!(patched.contains("SUMMARY:left\\nright\r\n"));
+        assert_eq!(super::super::esc_text("a\rb"), "ab");
+    }
+
+    #[test]
+    fn calendar_tzid_has_equal_limits_in_ical_and_json() {
+        for zone in ["x".repeat(256), "x\ty".into(), "x\"y".into(), "x\u{0085}y".into()] {
+            let raw = series("").replace("Australia/Sydney", &format!("\"{zone}\""));
+            assert!(Document::parse(&raw).is_err());
+            let time = json!({"local":"2026-01-01T10:00:00","zone":zone});
+            assert!(WrittenTime::from_json(&time).is_none());
+        }
+        let legal = "é".repeat(255);
+        let raw = series("").replace("Australia/Sydney", &legal);
+        assert!(Document::parse(&raw).is_ok());
+        assert!(WrittenTime::from_json(&json!({"local":"2026-01-01T10:00:00","zone":legal})).is_some());
+    }
+
+    #[test]
+    fn calendar_override_start_cannot_be_removed() {
+        let patch = json!({"changes":{"2026-01-02T09:00:00":{"patch":{"start":null}}}});
+        let error = patch_item(&series(""), &patch).unwrap_err();
+        assert!(error.to_string().contains("occurrence requires DTSTART"));
+    }
+
+    #[test]
+    fn calendar_switching_to_date_writes_a_whole_day_duration() {
+        let patch = json!({
+            "start":{"local":"2026-01-01T09:00:00","zone":"Australia/Sydney"},
+            "duration":"PT25H",
+        });
+        let raw = patch_item(&series(""), &patch).unwrap();
+        let new = patch_item(&raw, &json!({"start":{"date":"2026-01-01"}})).unwrap();
+        let item = item_model(&new).unwrap();
+        assert_eq!(item["start"], json!({"date":"2026-01-01"}));
+        assert_eq!(item["duration"], "P2D");
+        let new = patch_item(&series(""), &json!({"start":{"date":"2026-01-01"}})).unwrap();
+        assert_eq!(item_model(&new).unwrap()["duration"], "P1D");
+        let moved = patch_item(&raw, &json!({"changes":{
+            "2026-01-02T09:00:00":{"patch":{"start":{"date":"2026-01-03"}}}
+        }})).unwrap();
+        assert_eq!(item_model(&moved).unwrap()["changes"]["2026-01-02T09:00:00"]["patch"]["duration"], "P2D");
     }
 }

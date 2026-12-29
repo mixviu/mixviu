@@ -142,6 +142,22 @@ async fn calendar_first_legacy_write_retains_the_dav_stamp() {
 }
 
 #[tokio::test]
+async fn calendar_legacy_row_without_start_accepts_a_title_edit() {
+    let (_dir, db, calendar) = setup().await;
+    let id = Uuid::new_v4();
+    db.conn.lock().unwrap().execute(
+        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title) VALUES(?1,?2,1,'legacy','{}','Old')",
+        [id.to_string(), calendar.to_string()],
+    ).unwrap();
+    let result = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}})).await.unwrap();
+    assert!(result["updated"].get(id.to_string()).is_some());
+    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "legacy").await.unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("New"));
+    assert!(row.start_dt.is_none());
+    assert!(row.document().unwrap().contains("SUMMARY:New"));
+}
+
+#[tokio::test]
 async fn calendar_query_ignores_unparseable_date_filters() {
     let (_dir, db, calendar) = setup().await;
     event_set(
