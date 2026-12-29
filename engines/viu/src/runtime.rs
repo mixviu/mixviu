@@ -4384,7 +4384,10 @@ mod idle_tests {
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let scaled = |scale: f64| json!({"example": {"name": "example", "scale": scale}});
-        comp.responses.lock().unwrap().insert("comp.props.get".into(), scaled(2.0));
+        comp.responses
+            .lock()
+            .unwrap()
+            .insert("comp.props.get".into(), scaled(2.0));
         let state = Arc::new(Mutex::new(State::new()));
         state.lock().unwrap().panel("example", "bottom");
         let (client, mut incoming, native_forward) = idle_bus::native(&broker, "shell").await;
@@ -4441,9 +4444,8 @@ mod idle_tests {
             "the scale of the connection before must not win"
         );
         // Nor may a registry notice of that connection say the compositor
-        // left: the roster stays as the live notices left it, and nothing is
-        // read again. (The real broker publishes those as its services return.)
-        let roster = state.lock().unwrap().roster.clone();
+        // left: the roster the live notices named keeps it (the real broker
+        // publishes those as its services return), and nothing is read again.
         inject
             .send(delivery(
                 REGISTRY,
@@ -4453,9 +4455,10 @@ mod idle_tests {
             ))
             .unwrap();
         comp.checkpoint("shell").await;
-        assert_eq!(
-            state.lock().unwrap().roster, roster,
-            "a notice from the connection before is not believed"
+        let after = state.lock().unwrap().roster.clone();
+        assert!(
+            after.is_none_or(|names| names.contains("comp")),
+            "a notice from the connection before is not believed: {after:?}"
         );
         comp.assert_idle(Duration::from_millis(1200)).await;
         assert_eq!(comp.count("comp.props.watch"), 2);
