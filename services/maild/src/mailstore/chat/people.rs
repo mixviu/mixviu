@@ -29,7 +29,7 @@ fn mail_contacts(db:&rusqlite::Connection,own:&HashSet<String>)->mds::Result<Has
     while let Some(row)=rows.next().map_err(sql)? {
         let email:String=row.get(0).map_err(sql)?;
         let latest=name.query_row([&email],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(sql)?;
-        contacts.insert(email,Contact{newest:row.get(1).map_err(sql)?,unread:row.get(2).map_err(sql)?,
+        contacts.insert(email,Contact{newest:row.get(1).map_err(sql)?,unread:row.get::<_,i64>(2).map_err(sql)? as u64,
             included:row.get::<_,Option<bool>>(3).map_err(sql)?.unwrap_or(false),name:latest});
     }
     Ok(contacts)
