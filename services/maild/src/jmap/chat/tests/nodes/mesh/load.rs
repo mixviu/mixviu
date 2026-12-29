@@ -40,6 +40,64 @@ async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn paged_notice_acknowledges_a_list_installed_while_it_waited() -> Result<()> {
+    let (mut a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    c.mail.stop();
+    let greeting = c.connect("maild").await?;
+    let sid = greet(&greeting, ALPHA).await?;
+    drop(greeting);
+
+    let group = group(&a, &id);
+    let chat = id.as_str().unwrap();
+    let record: String = a.db().query_row(
+        "SELECT record FROM chat_mesh_log WHERE chat_id=?1",
+        [chat],
+        |r| r.get(0),
+    )?;
+    let mut record: Value = serde_json::from_str(&record)?;
+    let cursor = record["at"]["tag"].clone();
+    let tag = Uuid::new_v4().to_string();
+    let at = json!({"revision":2,"tag":tag});
+    let mut next = snapshot(&a, &id);
+    next["at"] = at.clone();
+
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    fs::write(b.root.join("before-paged-fetch"), "")?;
+    let held = b.root.join("before-paged-fetch.held");
+    let notice = json!({"v":1,"kind":"group","group":group,"mine":sid,"at":at,
+        "update":{"since":{"revision":0,"tag":""},"snapshot":next,"log":[record],"next":cursor}});
+    let (reply, installed) = tokio::join!(peer.client().call(BETA, GROUP, notice), async {
+        until(async || Ok(held.exists())).await?;
+        // Publish the other fetch's final page while the notice holds its
+        // earlier snapshot and has yet to reserve a fetch.
+        {
+            let mut db = b.db();
+            let tx = db.transaction()?;
+            record["at"] = at.clone();
+            record["event"] = Value::Null;
+            record["line"] = json!(Uuid::new_v4());
+            tx.execute(
+                "INSERT INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,2,?3)",
+                rusqlite::params![chat, tag, record.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE chat_mesh SET revision=2,tag=?2,snapshot=?3 WHERE chat_id=?1",
+                rusqlite::params![chat, tag, next.to_string()],
+            )?;
+            tx.commit()?;
+        }
+        fs::remove_file(held)?;
+        Ok::<_, anyhow::Error>(())
+    });
+    installed?;
+    assert_eq!(reply?["at"], at);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn six_people_sixty_line_ids_and_cost_of_one_hundred() -> Result<()> {
     let (a, b, c, _tmp) = trio().await?;
     let mut v = first();

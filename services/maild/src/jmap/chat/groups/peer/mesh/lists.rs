@@ -334,7 +334,11 @@ impl Home {
         if u.next.is_some() {
             u.validate(g, local)?;
             if &a != mine {
-                self.want(g, &a, caller);
+                #[cfg(test)]
+                hold_once("before-paged-fetch");
+                if let Some(installed) = self.queue_list(g, &a, caller, None, true) {
+                    return Ok(json!({"at":installed}));
+                }
             }
             return Ok(json!({"at":mine}));
         }
@@ -353,9 +357,30 @@ impl Home {
         caller: &str,
         waiting: Option<(i32, delivery::Note, Value)>,
     ) {
+        let _ = self.queue_list(g, seen, caller, waiting, false);
+    }
+    fn queue_list(
+        &self,
+        g: &Group,
+        seen: &At,
+        caller: &str,
+        waiting: Option<(i32, delivery::Note, Value)>,
+        check_tip: bool,
+    ) -> Option<At> {
         let name = format!("fetch:{}", g.id());
         if !self.process().busy.insert(name.clone()) {
-            return;
+            return None;
+        }
+        if check_tip {
+            // The previous fetch can finish after the notice reads the list
+            // and before this reservation. Read the installed tip again.
+            let current = self.conn().and_then(|db| Snapshot::read(&db, &g.id()));
+            if let Ok(Some(snapshot)) = current
+                && &snapshot.at == seen
+            {
+                self.process().busy.remove(&name);
+                return Some(snapshot.at);
+            }
         }
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -372,6 +397,7 @@ impl Home {
                 home.hello(&caller)
             }
         });
+        None
     }
     pub(super) fn local_node(&self) -> Result<String> {
         let session = self
