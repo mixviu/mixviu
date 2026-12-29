@@ -27,7 +27,7 @@ fn compact_date($stamp)
   return $stamp
 end
 fn gold_rows($mail)
-  return map($mail,fn($row)={key:$row.id,cells:[$row.subject]})
+  return map($mail,fn($row)={key:$wire_item_key.make($active,"mail",$row.id),cells:[$row.subject]})
 end
 fn push_session()
   return $wire_sessions.local
@@ -85,7 +85,7 @@ fn populate($page_size)
   $wire_data.local={message:$message,box:"inbox",boxes:$boxes,total:$total,emails:$mail_emails,
     mixed:{ids:$ids,chats:$chats,position:0,total:$total,queryState:"page"},
     list_args:{mailbox:"inbox",chat_show:"all",sort:"receivedAt",ascending:false,limit:$page_size}}
-  $rows=$policy.rows("local",$wire_data.local.mixed,gold_rows($mail_emails),fn($x)=$x)
+  $rows=require("item-list.mix").rows("local",$wire_data.local.mixed,gold_rows($mail_emails),fn($x)=$x)
   $wire_pending={};$wire_waiting=[]
   $chat_state=$chat.new()
   $key=$chat.key("local","chat-1")

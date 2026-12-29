@@ -3,7 +3,7 @@
 -- Why a line waits, when the other person's mail server is another machine's.
 $chat=require("chat.mix")
 $scene=require("chat-scene.mix")
-$view=require("chat-view.mix")
+$view=require("item-kinds.mix")
 $wire=require("chat-wire.mix")
 $cap=$wire.capability()
 $now=1798329602000
@@ -55,7 +55,8 @@ fn event($line)
   answer({chatId:"c",pages:[{chatId:"c",lines:[$line],lastSeq:$line.seq,more:false}]})
 end
 fn marks($stuck)
-  return $view.chat_row("a",merge(row(2),{stuck:$stuck}),"").markers[0]
+  $data=merge(row(2),{stuck:$stuck})
+  return $view.row("a","chat",{id:$data.id,data:$data,date:""}).markers[0]
 end
 fn say($id,$text)
   go({kind:"submit",text:$text,lineId:$id})

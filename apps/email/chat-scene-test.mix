@@ -39,9 +39,9 @@ fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
 end
 -- Keep the drawing paths shared even when a host lays out a control differently.
-for $path in ["surface.mix","chat-view.mix","chat-scene.mix","composer.mix"]
-  $shared=if $path=="composer.mix" then "composer_view" else "message_view" end
-  $uses=if $path=="surface.mix" then ["row","reader_head"] elif $path=="chat-view.mix" then ["row"]
+for $path in ["surface.mix","kind-mail.mix","kind-chat.mix","chat-scene.mix","composer.mix"]
+  $shared=if $path=="composer.mix" then "composer_view" elif starts_with($path,"kind-") then "view" else "message_view" end
+  $uses=if $path=="surface.mix" then ["reader_head"] elif starts_with($path,"kind-") then ["row"]
     elif $path=="chat-scene.mix" then ["reader_head","recipient_field","send_row"] else ["recipient_field","send_row"] end
   $drawing=read_file(path_join($dir,$path))
   check(contains($drawing,'require("message-view.mix")'),$path.." needs the common message view")

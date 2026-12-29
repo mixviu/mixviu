@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active wire_data wire_start wire_refuse chat_owner_open chat_owner_pane wire_chat_owner message
+$owner_kinds=require("item-kinds.mix")
+$owner_key=require("item-key.mix")
+$owner_chat_view=require("chat-view.mix")
+fn item_open($key)
+  $route=$owner_kinds.open($key)
+  if $route==nil or $route.args.account!=$active then return wire_refuse("STALE","Select an item on this account.") end
+  if $route.command=="email.chat.open" then
+    $row=$owner_chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$key)
+    return chat_owner_open($route.args.id,($row ?? {}).matchSeq)
+  end
+  return wire_start($route.command,$route.args,nil,"open")
+end
+fn item_open_key()
+  $chat=if $wire_chat_owner then chat_owner_pane() else nil end
+  if ($chat ?? {}).id!=nil then return $owner_key.make($chat.account,"chat",$chat.id) end
+  if $message==nil then return nil end
+  return ($wire_data[$active] ?? {}).open_key ?? $owner_key.make($active,"mail",$message.id)
+end
+fn mail_reader_actions($enabled)
+  $by={}
+  for $a in $owner_kinds.catalogue("mail")
+    $by[$a.id]={id:$a.id,label:$a.label,icon:$a.icon,enabled:$enabled}
+  end
+  $options=map(["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],
+    fn($id)={id:$id,label:replace($by[$id].label," Quote"," quote"),enabled:$enabled})
+  return [$by["mail.reply"],{id:"reply-options",label:"",icon:"chevron-down",enabled:$enabled,children:$options},
+    $by["mail.reply_all"],$by["mail.forward"],{separator:true},$by["mail.delete"]]
+end

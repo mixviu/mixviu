@@ -47,7 +47,7 @@ fn chat_owner_session($account)
       $wire_data[$account].mixed=$kept
       $wire_data[$account].total=$kept.total
       if $account==$active then
-        $rows=$owned_chat_view.rows($account,$kept,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
+        $rows=require("item-list.mix").rows($account,$kept,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
         $total=$kept.total
         $revision=$revision+1
       end
@@ -261,7 +261,7 @@ fn push_chat_event($account,$epoch,$event)
   chat_live_scope($account,$epoch)
   $pane=$chat_state.panes[$chat_state.active ?? ""] ?? {}
   -- Also behind the Calendar or the New Chat form, or a line would be missing later.
-  if $pane.id==$event.chatId and $pane.account==$account then
+  if $pane.id!=nil and $owned_chat.key($pane.account,$pane.id)==require("item-kinds.mix").affected("chat",merge($event,{account:$account})).open then
     chat_owner_update(merge($event,{kind:"event",account:$account}))
   end
   if $owned_chat_view.availability($wire_sessions[$account]).people then people_read($account,time()) end
@@ -326,7 +326,7 @@ fn chat_live_finished($request,$answer,$sequence)
         $wire_data[$active].mixed=$next.page
         -- Changed here, so the server knows this list under another state now.
         $wire_data[$active].mixed.stale=true
-        $rows=$owned_chat_view.rows($active,$next.page,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
+        $rows=require("item-list.mix").rows($active,$next.page,gold_rows($mail_emails),fn($stamp)=compact_date($stamp))
         $total=$next.page.total
         $wire_data[$active].total=$total
         $revision=$revision+1

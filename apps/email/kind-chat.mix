@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$view=require("message-view.mix")
+$groups=require("chat-groups.mix")
+$shape=require("chat-shape.mix")
+$key=require("item-key.mix")
+
+fn row($summary)
+  $r=$summary.data
+  $topic=$groups.clean($r.topic)
+  if $topic=="" then $topic="Chat" end
+  $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
+  -- maild names nobody to a person who has left.
+  $peer=if $r.left==true then "You’re out" elif $r.kind=="group" then $groups.names($r.members) else $groups.clean($peer) end
+  $markers=["message-square"]
+  if $r.stuck!=nil and (not $shape.waits($r.stuck) or $r.stuck.reason.code=="notAllowed") then push($markers,"circle-alert") end
+  return $view.row($summary.key,substr($topic,0,1023),substr($peer,0,1023),$summary.date,$r.unread>0,$markers)
+end
+fn open($item)
+  return {reader:"chat",command:"email.chat.open",args:{account:$item.account,id:$item.id}}
+end
+fn actions($keys)
+  if len($keys)!=1 then return [] end
+  return [
+    {id:"email.chat.add",label:"Add somebody",icon:"user-plus",undo:false,when:"add"},
+    {id:"email.chat.remove",label:"Take somebody out",icon:"user-minus",undo:false,when:"change"},
+    {id:"email.chat.leave",label:"Leave chat",icon:"log-out",undo:false,when:"change"},
+    {id:"email.chat.send",label:"Send Chat Line",icon:"send",undo:false,when:"compose"},
+    {id:"email.chat.retry",label:"Retry Chat Line",icon:"rotate-cw",undo:false,when:"retry"},
+    {id:"email.chat.discard",label:"Discard Chat Line",icon:"trash",undo:false,when:"discard"},
+    {id:"email.chat.attach",label:"Add Files to a Chat Line",icon:"paperclip",undo:false,when:"files"},
+    {id:"email.chat.detach",label:"Remove a File from a Chat Line",icon:"x",undo:false,when:"detach"},
+    {id:"email.chat.file.open",label:"Open a File from a Chat",icon:"file",undo:false,when:"files"},
+    {id:"email.chat.file.save",label:"Save a File from a Chat",icon:"download",undo:false,when:"files"}
+  ]
+end
+fn affected($change)
+  if $change.chatId==nil then return nil end
+  $item=$key.make($change.account,"chat",$change.chatId)
+  return {rows:[$item],open:$item}
+end

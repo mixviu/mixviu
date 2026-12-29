@@ -1,9 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Registry data adapted from the pinned gold actions/theme catalogue.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
+$kinds=require("item-kinds.mix")
 fn registry($s)
   $out=[]
+  $mail={}
+  for $action in $kinds.catalogue("mail") $mail[$action.id]=$action end
   for $a in $base
+    if $mail[$a.id]!=nil then $a.label=$mail[$a.id].label end
     if $s.bindings[$a.id]!=nil then $a.shortcut=$s.bindings[$a.id].shortcut end
     -- The initial flags are a gold no-account readback. Connection-dependent
     -- command policy is refined alongside the full feature port.
@@ -50,20 +54,14 @@ fn registry($s)
     push($out,{id:"mail.chat",label:"Chat",enabled:$s.reading==true and $s.dialog==nil and $s.form==nil,palette:false,class:"intent"})
   end
   if $chat.read or $chat.offered then
-    for $command in [
-      ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],
-      ["email.chat.add","Add somebody","add"],["email.chat.remove","Take somebody out","change"],
-      ["email.chat.leave","Leave chat","change"],
-      ["email.chat.send","Send Chat Line","compose"],["email.chat.retry","Retry Chat Line","retry"],
-      ["email.chat.discard","Discard Chat Line","discard"],["email.chat.attach","Add Files to a Chat Line","files"],
-      ["email.chat.detach","Remove a File from a Chat Line","detach"],["email.chat.file.open","Open a File from a Chat","files"],
-      ["email.chat.file.save","Save a File from a Chat","files"],["email.list.show","Choose Inbox View","list"]
-    ]
-      if contains(["add","change"],$command[2]) and not $chat.groups then continue end
-      $allowed=$chat[$command[2]]==true and $s.dialog==nil and $s.form==nil
-      $new=$command[0]=="email.chat.new"
-      push($out,{id:$command[0],label:$command[1],enabled:$allowed,shortcut:nil,palette:$new,class:"intent",menu:if $new then "File" else nil end,
-        reason:if $allowed then nil elif $command[2]=="send" and not $chat.send then "The selected account can’t send chats." else "This chat command is unavailable." end})
+    $commands=concat([{id:"email.chat.open",label:"Open Chat",when:"read"},{id:"email.chat.new",label:"New Chat",when:"send"}],
+      $kinds.catalogue("chat"),[{id:"email.list.show",label:"Choose Inbox View",when:"list"}])
+    for $command in $commands
+      if contains(["add","change"],$command.when) and not $chat.groups then continue end
+      $allowed=$chat[$command.when]==true and $s.dialog==nil and $s.form==nil
+      $new=$command.id=="email.chat.new"
+      push($out,{id:$command.id,label:$command.label,enabled:$allowed,shortcut:nil,palette:$new,class:"intent",menu:if $new then "File" else nil end,
+        reason:if $allowed then nil elif $command.when=="send" and not $chat.send then "The selected account can’t send chats." else "This chat command is unavailable." end})
     end
   end
   return $out

@@ -3,7 +3,7 @@
 -- lint: ignore MIX-W2401
 include "chat-group-fixture.mix"
 $shape=require("chat-shape.mix")
-$view=require("chat-view.mix")
+$view=require("item-list.mix")
 $scene=require("chat-scene.mix")
 fn accepted($row,$line)
   try

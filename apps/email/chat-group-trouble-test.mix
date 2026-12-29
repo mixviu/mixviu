@@ -5,7 +5,7 @@
 include "chat-group-owner-fixture.mix"
 $pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
 $shape=require("chat-shape.mix")
-$view=require("chat-view.mix")
+$view=require("item-list.mix")
 fn texts()
   return map(show_chat().lines.initial,fn($row)=$row.text)
 end

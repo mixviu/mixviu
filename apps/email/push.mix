@@ -9,6 +9,7 @@ $push_contact_cache=require("contact-cache.mix")
 $push_protocol=require("protocol.mix")
 $push_chat_wire=require("chat-wire.mix")
 $push_chat_live=require("chat-live.mix")
+$push_kinds=require("item-kinds.mix")
 $push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false,chat:false}
 $push_initial=$push
 fn push_deadline($kind,$delay,$args)
@@ -174,7 +175,7 @@ fn push_event($event,$now)
               if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
             end
           end
-          if len(keys($state))==0 or any(keys($state),fn($kind)=contains(["Email","Mailbox","EmailDelivery"],$kind)) then
+          if $push_kinds.affected("mail",{state:$state})!=nil then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
             push_catchup()
           end

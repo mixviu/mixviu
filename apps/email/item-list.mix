@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$kinds=require("item-kinds.mix")
+$key=require("item-key.mix")
+
+-- The current query orders Email IDs, some of which have a Chat summary.
+-- This adapter translates that wire format into explicit kinds.
+fn rows($account,$mixed,$mail,$date)
+  if $mixed==nil then return $mail end
+  $by_key={}
+  for $row in $mail $by_key[$row.key]=$row end
+  $out=[]
+  for $id in $mixed.ids
+    $chat=$mixed.chats[$id]
+    if $chat!=nil then
+      push($out,$kinds.row($account,"chat",{id:$chat.id,data:$chat,date:$date($chat.startedAt ?? $chat.newestAt)}))
+    else
+      $mail_row=$by_key[$key.make($account,"mail",$id)]
+      if $mail_row!=nil then push($out,$mail_row) end
+    end
+  end
+  return $out
+end
+fn focus_index($rows,$key)
+  if $key==nil then return nil end
+  $index=index_of(map($rows,fn($r)=$r.key),$key)
+  return if $index<0 then nil else $index end
+end

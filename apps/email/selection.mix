@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
--- lint: globals wire_sessions chat_owner_visible wire_start form_open
+-- lint: globals wire_sessions item_open_key wire_start form_open
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
@@ -37,11 +37,8 @@ fn selection_targets($account)
     return {ids:$wanted,skipped:len($keys)-len($wanted)}
   end
   if len($keys)==0 then
-    if $account==$active and $selection_chat.availability($wire_sessions[$account]).read and chat_owner_visible() then
-      return {ids:[],skipped:1}
-    end
-    $opened=if $account==$active then $message else $d.message end
-    if $opened!=nil then return {ids:[$opened.id],skipped:0} end
+    $opened=if $account==$active then item_open_key() else $d.open_key end
+    if $opened!=nil then $keys=[$opened];$ids=$selection_key.ids($account,"mail",$keys) end
   end
   return {ids:$ids,skipped:len($keys)-len($ids)}
 end
@@ -49,7 +46,7 @@ fn selection_notice($count)
   global $status
   if $count>0 then $status="Chats were left alone." end
 end
-fn selection_mail_id($account,$targets)
+fn selection_primary_id($account,$targets)
   $opened=($selection_key.read(($wire_data[$account] ?? {}).open_key) ?? {}).id
   return if contains($targets.ids,$opened) then $opened else $targets.ids[0] end
 end

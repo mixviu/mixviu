@@ -7,7 +7,7 @@
 -- lint: globals config_migration compose_quoting compose_suggest mode surface_account surface_mode selection_cancel selection_completed
 -- lint: globals chat_owner_close chat_owner_session chat_owner_answer chat_owner_forget preview_completed config_migrate_start config_migrate_finish composer_reconcile
 -- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
--- lint: globals selection_targets selection_notice selection_mail_id selection_rows selection_folder chat_owner_read_current
+-- lint: globals selection_targets selection_notice selection_primary_id selection_rows selection_folder chat_owner_read_current
 -- lint: globals people_read people_unavailable contacts_available
 -- lint: globals group_verified chat_contacts_saved
 -- lint: globals contacts_disconnect contacts_written
@@ -18,6 +18,7 @@ $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
 $wire_chat_view=require("chat-view.mix")
 $wire_item_key=require("item-key.mix")
+include "item-owner.mix"
 $wire_chat_owner=false
 $wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={};$wire_gone=nil
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
@@ -97,7 +98,7 @@ fn wire_schedule($command,$args,$event,$purpose)
       if $target.skipped>0 and len($target.ids)==0 then return $wire_chat_view.refusal() end
       $args._left_chats=$target.skipped>0
       if contains(["email.reply","email.forward","email.print"],$command) then
-        $args.id=selection_mail_id($id,$target)
+        $args.id=selection_primary_id($id,$target)
       else $args.ids=$target.ids end
     end
     if $command=="email.print" then
@@ -625,7 +626,7 @@ fn wire_apply_completed($d)
       return
     end
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
-    $rows=$wire_chat_view.rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp))
+    $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp))
     $wire_data[$job.account].mixed=$answer.body.mixed
     if $wire_data[$job.account].select_waiting==true then
       $wire_data[$job.account].select_waiting=false
