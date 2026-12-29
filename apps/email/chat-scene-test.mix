@@ -117,6 +117,13 @@ fn verify_value($control,$value,$where)
     if has_key($p,"max_rows") or $p.submit_chord=="Shift+Enter" then
       check($p.read_only!=true and $p.native_document!=true,$where.." needs an editable text buffer")
     end
+  elif $kind=="header-form" then
+    -- Only the file requester of this control is used in a chat.
+    check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester")
+    for $key in ["attachment_label","attach_label","remove_label"]
+      check(bounded_text($value[$key],4096),$where.." needs a valid "..$key)
+    end
+    check(type($value.chooser.open)=="bool" and bounded_text($value.chooser.title,4096) and bounded_text($value.chooser.directory,4096),$where.." needs a requester")
   else
     check(contains(["label","field","button","separator"],$kind),$where.." needs validation for its kind")
     check(bounded_text($value,$p.max_bytes ?? 4096),$where.." needs bounded text")
@@ -186,12 +193,33 @@ verify_scene("chat in trouble")
 $chat_state.files_enabled=true
 $chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
 verify_scene("open chat, files on")
+-- A block list scrolls unless it says not to.
 for $n in [1,3,4,10]
   $many=$chat_state
   $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})
   $props=$chat_scene.model($many).draft_files.properties
-  check(if $n<=3 then $props.scroll==false else $props.max_height==200 end,to_string($n).." draft files: "..json_encode($props))
+  check(if $n<=3 then $props.scroll==false else $props.max_height==200 and $props.scroll!=false end,to_string($n).." draft files: "..json_encode($props))
 end
+$one_file=$chat_state
+$chat_state.panes[$slot].files=[{id:1,path:"/tmp/film.mp4",state:"adding"},{id:2,path:"/tmp/film.mp4",state:"adding",percent:26,size:2000000000},
+  {id:3,path:"/tmp/film.mp4",state:"adding",percent:100,size:2000000000},{id:4,path:"/tmp/film.mp4",state:"failed",error:repeat("word ",60)}]
+verify_scene("four files in a draft")
+$texts=map(filter($chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
+check(deep_eq(slice($texts,0,3),["film.mp4 · Adding file…","film.mp4 · 1.9 GB · Adding 26%","film.mp4 · 1.9 GB · Finishing…"]),"how far each file is: "..json_encode($texts))
+check(ends_with($texts[3],"word…") and grapheme_count($texts[3])<=11+120,"a long refusal is cut: "..$texts[3])
+$chat_state=$one_file
+$closed_requester=$chat_state
+$chat_state=$chat.update_pane($chat_state,{kind:"pick_files"},0).state
+verify_scene("choosing files")
+$requester=$chat_scene.model($chat_state).chooser
+check($requester.initial.chooser.open and $chat_scene.model($chat_state).choosing,"the requester should be open")
+$picked=$chat_scene.intent($chat_state,{id:"chat-chooser",context:$requester.properties.context,action:"picked",value:["/tmp/a","/tmp/b"]})
+check($picked.kind=="add_files" and len($picked.paths)==2,"picked files should be added")
+check(not $chat_scene.model($chat.update_pane($chat_state,$picked,0).state).choosing,"picking closes the requester")
+check(not $chat_scene.model($chat.update_pane($chat_state,{kind:"open",account:"a",chatId:"other"},0).state).choosing,"another chat closes the requester")
+check($chat_scene.intent($closed_requester,{id:"chat-chooser",context:$requester.properties.context,action:"picked",value:["/tmp/a"]})==nil,
+  "a closed requester must not add files")
+$chat_state=$closed_requester
 $pane_a=$chat_state
 $view_a=$chat_scene.model($pane_a)
 $context_a=$view_a.editor.properties.context
@@ -258,7 +286,7 @@ fn stamped($id,$at,$mine=false)
 end
 $rows=$chat_scene.line_rows([stamped("old",$old),stamped("eve",$noon-86400),stamped("early",$noon-86340),
   stamped("now",$noon),{lineId:"mine",mine:true,state:"waiting",text:"Hi",at_ms:($noon+60)*1000},{lineId:"odd",mine:false,state:"delivered",text:"?",at:"soon"}],
-  "Sam",false,nil,$noon)
+  "Sam",false,nil,{},$noon)
 $days=filter($rows,fn($row)=starts_with($row.id,"day:"))
 check(deep_eq(map($days,fn($row)=$row.text),[date_format($old,"%A %-d %B 2024"),"Yesterday","Today"]),"each day is named once: "..json_encode($days))
 $times=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside)

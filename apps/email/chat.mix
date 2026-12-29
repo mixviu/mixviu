@@ -2,7 +2,7 @@
 $shape=require("chat-shape.mix")
 
 fn new($files_enabled=false)
-  return {active:nil,focused:false,files_enabled:$files_enabled,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
+  return {active:nil,focused:false,files_enabled:$files_enabled,picking:nil,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
 end
 fn key($account,$id)
   return json_encode([$account,$id])
@@ -187,6 +187,7 @@ fn blocked($p,$enabled,$text)
   if $p.sendable==false then return "This account can’t send chats." end
   if not $p.available then return "You can’t reach this person by chat." end
   if $p.pending!=nil then return "Wait for the previous line." end
+  if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
   if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
   if $enabled and any($p.files,fn($f)=$f.state=="failed") then return "Retry or remove the file." end
   if $enabled and any($p.files,fn($f)=$f.state=="adding") then return "Wait for the files to finish adding." end
@@ -564,6 +565,7 @@ fn bind_pane($s,$slot,$p)
     $front.draft=join(filter([$front.draft,$back.draft],fn($text)=$text!=""),"\n")
     $front.files=concat($front.files,$back.files)
     $front.events=merge($front.events,$back.events)
+    $front.transfers=merge($back.transfers ?? {},$front.transfers ?? {})
     $front.recoveries=concat($front.recoveries ?? [],$back.recoveries ?? [])
     $front.running=$p.running ?? $other.running
     -- Lines the other pane asked for don't fit what this one shows.
@@ -601,6 +603,10 @@ fn file_index($files,$id)
   end
   return nil
 end
+-- Which file of which line: the other person may give a line the ID of one of mine.
+fn transfer_key($line,$index)
+  return json_encode([$line.mine,$line.lineId,$index])
+end
 fn attachment($p,$e,$ticket,$slot,$effects)
   $index=if $e.id==nil then nil else file_index($p.files,$e.id) end
   $file=nil
@@ -608,15 +614,17 @@ fn attachment($p,$e,$ticket,$slot,$effects)
     $file={id:$ticket,ticket:$ticket,path:$e.path,state:"adding"}
     $p.files=concat($p.files,[$file])
   elif $e.kind=="retry_file" and $index!=nil and $p.files[$index].state=="failed" then
-    $file=merge($p.files[$index],{ticket:$ticket,state:"adding"})
+    $file=merge($p.files[$index],{ticket:$ticket,state:"adding",error:nil,percent:nil,size:nil})
     $p.files[$index]=$file
   elif $e.kind=="remove_file" and $index!=nil then
+    if $p.files[$index].state=="adding" then push($effects,{kind:"cancel-file",slot:$slot,ticket:$p.files[$index].ticket}) end
     $p.files=filter($p.files,fn($file)=$file.id!=$e.id)
   elif $e.kind=="attached" and $index!=nil and $p.files[$index].ticket==$e.ticket and $p.files[$index].state=="adding" then
     if ($e.result ?? {}).rc==0 and $shape.file_ok($e.result.body) then
       $p.files[$index]=merge($p.files[$index],{state:"ready",file:$shape.file_fields($e.result.body)})
     else
       $p.files[$index].state="failed"
+      $p.files[$index].error=(($e.result ?? {}).body ?? {}).message
     end
   end
   if $file!=nil then
@@ -624,9 +632,41 @@ fn attachment($p,$e,$ticket,$slot,$effects)
   end
   return {pane:$p,effects:$effects}
 end
-fn message($p,$id)
-  if $p.pending!=nil and $p.pending.lineId==$id then return $p.pending end
-  return filter($p.lines,fn($line)=$line.lineId==$id)[0]
+-- How far a running transfer is. An older one's news changes nothing.
+fn moved($p,$e)
+  if $e.key!=nil then
+    if (($p.transfers ?? {})[$e.key] ?? {}).ticket==$e.ticket then $p.transfers[$e.key].percent=$e.percent end
+    return $p
+  end
+  $index=file_index($p.files,$e.id)
+  if $index!=nil and $p.files[$index].ticket==$e.ticket and $p.files[$index].state=="adding" then
+    $p.files[$index]=merge($p.files[$index],{percent:$e.percent,size:$e.size})
+  end
+  return $p
+end
+-- Several files at once, from the requester, a drop or the Bus.
+fn add_files($s,$slot,$paths,$effects)
+  $left=0
+  for $path in $paths
+    $p=$s.panes[$slot]
+    if any($p.files,fn($file)=$file.path==$path) then continue end
+    if len($p.files)>=10 then
+      $left=$left+1
+      continue
+    end
+    $next=attachment($p,{kind:"add_file",path:$path},$s.serial+1,$slot,$effects)
+    $s.serial=$s.serial+1
+    $s.panes[$slot]=$next.pane
+    $effects=$next.effects
+  end
+  $limit="A line can have up to 10 files."
+  if $left>0 then $s.panes[$slot].note=$limit
+  elif $s.panes[$slot].note==$limit then $s.panes[$slot].note="" end
+  return {state:$s,effects:$effects}
+end
+fn message($p,$id,$mine=nil)
+  if $p.pending!=nil and $p.pending.lineId==$id and $mine!=false then return $p.pending end
+  return filter($p.lines,fn($line)=$line.lineId==$id and ($mine==nil or $line.mine==$mine))[0]
 end
 fn interact($p,$e,$enabled,$now)
   if $e.kind=="draft" and type($e.text)=="string" then
@@ -682,6 +722,21 @@ fn update_pane($s,$e,$now)
     if $e.focused and $s.panes[$slot ?? ""]!=nil then $s.panes[$slot].read_tried=0 end
   elif $kind=="files_enabled" then
     $s.files_enabled=$e.enabled==true
+    if not $s.files_enabled then $s.picking=nil end
+  elif $kind=="pick_files" then
+    if $s.files_enabled and $slot==$s.active and $s.panes[$slot ?? ""]!=nil then
+      $s.serial=$s.serial+1
+      $s.picking={slot:$slot,instance:$s.serial}
+    end
+  elif $kind=="pick_cancel" then
+    $s.picking=nil
+  elif $kind=="add_files" then
+    $s.picking=nil
+    if $s.files_enabled and $slot==$s.active and $s.panes[$slot ?? ""]!=nil and type($e.paths)=="list" then
+      $next=add_files($s,$slot,$e.paths,$effects)
+      $s=$next.state
+      $effects=$next.effects
+    end
   elif $kind=="write_email" and $s.form!=nil then
     push($effects,{kind:"request",op:"write-email",account:$s.form.account,to:trim($s.form.to),topic:$s.form.topic,text:""})
   elif contains(["new","new_input","new_submit"],$kind) or ($kind=="answer" and $e.slot==nil) then
@@ -733,18 +788,40 @@ fn update_pane($s,$e,$now)
         $p.capable=false
       end
       $p.sendable=$e.send==true
-    elif $kind=="attached" or ($s.files_enabled and $slot==$s.active and contains(["add_file","retry_file","remove_file"],$kind)) then
+    elif $kind=="moved" then
+      $p=moved($p,$e)
+    elif $kind=="transferred" then
+      if (($p.transfers ?? {})[$e.key] ?? {}).ticket==$e.ticket then
+        $r=$e.result ?? {}
+        $opened=$p.transfers[$e.key].state=="opening"
+        $p.transfers[$e.key]=if $r.rc==0 then {state:if $opened then "opened" else "saved" end,path:$r.body.path}
+          else {state:"failed",error:($r.body ?? {}).message ?? "Couldn’t get this file."} end
+      end
+    elif $kind=="attached" or ($slot==$s.active and ($kind=="remove_file" or ($s.files_enabled and contains(["add_file","retry_file"],$kind)))) then
       $next=attachment($p,$e,$s.serial+1,$slot,$effects)
       $p=$next.pane
       $effects=$next.effects
       if len($effects)>0 then $s.serial=$s.serial+1 end
-    elif $slot==$s.active and contains(["file_open","file_save","write_email"],$kind) then
+    elif $slot==$s.active and contains(["file_open","file_save","file_stop","write_email"],$kind) then
       if $kind=="write_email" then
         push($effects,{kind:"request",op:"write-email",account:$p.account,to:$p.to,topic:$p.topic,text:$p.draft})
       else
-        $line=message($p,$e.lineId)
-        if $s.files_enabled and $line!=nil and $shape.seq_ok($e.index) and $e.index<len($line.files ?? []) then
-          push($effects,{kind:$kind,account:$p.account,file:$line.files[$e.index]})
+        $line=message($p,$e.lineId,$e.mine)
+        if $kind=="file_stop" and $line!=nil then
+          $key=transfer_key($line,$e.index)
+          $transfer=($p.transfers ?? {})[$key] ?? {}
+          if contains(["saving","opening"],$transfer.state) then
+            push($effects,{kind:"cancel-file",slot:$slot,ticket:$transfer.ticket})
+            $p.transfers=delete($p.transfers,$key)
+          end
+        elif $s.files_enabled and $line!=nil and $shape.seq_ok($e.index) and $e.index<len($line.files ?? []) then
+          $key=transfer_key($line,$e.index)
+          if not contains(["saving","opening"],(($p.transfers ?? {})[$key] ?? {}).state) then
+            $s.serial=$s.serial+1
+            $p.transfers=$p.transfers ?? {}
+            $p.transfers[$key]={ticket:$s.serial,state:if $kind=="file_open" then "opening" else "saving" end}
+            push($effects,{kind:$kind,slot:$slot,account:$p.account,key:$key,ticket:$s.serial,file:$line.files[$e.index],dir:$e.dir})
+          end
         end
       end
     elif $slot==$s.active or $kind=="timer" then
@@ -767,6 +844,7 @@ fn update_pane($s,$e,$now)
     $s=$next.state
     $effects=$next.effects
   end
+  if $s.picking!=nil and $s.picking.slot!=$s.active then $s.picking=nil end
   if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
     $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
   end

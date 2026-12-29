@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
 $dates=require("dates.mix")
+-- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
 $draft_natural=3
 
@@ -16,15 +17,44 @@ end
 fn heading($id,$text)
   return control($id,"label","",$text,{wrap:true})
 end
+-- As on disk: the last part of a path, without control or direction marks.
 fn file_name($name)
   $clean=re_replace($name,"[\\p{Cc}\\p{Bidi_Control}]","")
+  $parts=filter(split(replace($clean,"\\","/"),"/"),fn($part)=trim($part)!="")
+  $clean=if len($parts)>0 then $parts[len($parts)-1] else "" end
   if trim($clean)=="" then return "File" end
   if grapheme_count($clean)<=64 then return $clean end
   return grapheme_substr($clean,0,31).."…"..grapheme_substr($clean,grapheme_count($clean)-32,32)
 end
+-- A server's own words can be long, and a draft row is not the place for them.
+fn brief($text)
+  if grapheme_count($text)<=120 then return $text end
+  return trim(grapheme_substr($text,0,119)).."…"
+end
+fn size_text($bytes)
+  if $bytes<1024 then return to_string($bytes).." B" end
+  $n=$bytes/1024
+  $i=0
+  $units=["KB","MB","GB","TB"]
+  while $n>=1024 and $i<3
+    $n=$n/1024
+    $i=$i+1
+  end
+  return fmt(if $n<10 then "%.1f" else "%.0f" end,$n).." "..$units[$i]
+end
 fn file_label($file)
-  $type=re_replace($file.type,"[\\p{Cc}\\p{Bidi_Control}]","")
-  return file_name($file.name).." · "..$type.." · "..to_string($file.size).." B"
+  return file_name($file.name).." · "..size_text($file.size)
+end
+-- "Saving 26%"; when all of it has moved, it still has to be checked and stored.
+fn moving($first,$word,$percent)
+  if $percent==nil then return $first end
+  return if $percent>=100 then "Finishing…" else $word.." "..to_string($percent).."%" end
+end
+fn transfer_text($transfer)
+  if $transfer==nil then return "" end
+  $words={saving:moving("Saving…","Saving",$transfer.percent),opening:moving("Opening…","Opening",$transfer.percent),opened:"Opened"}
+  if $transfer.state=="saved" then return " · Saved as "..file_name(basename($transfer.path)).." in "..file_name(basename(dirname($transfer.path))) end
+  return " · "..($words[$transfer.state] ?? $transfer.error)
 end
 fn choice($id,$label,$value)
   return {id:$id,label:$label,value:$value}
@@ -45,7 +75,7 @@ fn day_name($at,$now)
   return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
 end
 -- Every line with its time at the right, and a row that names each new day.
-fn line_rows($lines,$name,$enabled,$match,$now)
+fn line_rows($lines,$name,$enabled,$match,$transfers,$now)
   $rows=[]
   $day=""
   for $line in $lines
@@ -55,40 +85,42 @@ fn line_rows($lines,$name,$enabled,$match,$now)
       push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
-    $rows=concat($rows,message_rows($line,$name,$enabled,$match,if $at==nil then "" else date_format($at,"%H:%M") end))
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end))
   end
   return $rows
 end
-fn message_rows($line,$name,$enabled,$match,$time)
+fn message_rows($line,$name,$enabled,$match,$transfers,$time)
   $id=$line.lineId
   $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
   $title=if $line.mine then "You · "..$status[$line.state] else $name end
-  $rows=[
-    {id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time},
-    {id:"text:"..$row,kind:"text",text:$line.text}
-  ]
+  $rows=[{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time}]
+  if $line.text!="" then push($rows,{id:"text:"..$row,kind:"text",text:$line.text}) end
   $i=0
   for $file in $line.files ?? []
     $key=to_string($i)..":"..$row
-    push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)})
-    if $enabled then
-      $value={lineId:$id,index:$i}
+    $transfer=$transfers[$chat.transfer_key($line,$i)]
+    push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)..transfer_text($transfer)})
+    $value={lineId:$id,mine:$line.mine,index:$i}
+    if contains(["saving","opening"],($transfer ?? {}).state) then
+      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_stop","Stop",$value)]})
+    elif $enabled then
       push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
     end
     $i=$i+1
   end
   return $rows
 end
-fn draft_rows($files)
+-- An account that stops offering files keeps Remove, or the line could never go.
+fn draft_rows($files,$enabled)
   $rows=[]
   for $item in $files
     $id="chat-draft-file-"..to_string($item.id)
-    $title=if $item.file!=nil then file_label($item.file) else file_name(basename($item.path)) end
-    $suffix=if $item.state=="adding" then " · Adding file…" elif $item.state=="failed" then " · Couldn’t add this file." else "" end
+    $title=if $item.file!=nil then file_label($item.file) elif $item.size!=nil then file_label({name:basename($item.path),size:$item.size}) else file_name(basename($item.path)) end
+    $suffix=if $item.state=="adding" then " · "..moving("Adding file…","Adding",$item.percent) elif $item.state=="failed" then " · "..brief($item.error ?? "Couldn’t add this file.") else "" end
     push($rows,{id:$id,kind:"text",text:$title..$suffix})
     $choices=[choice("remove_file","Remove",{id:$item.id})]
-    if $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end
+    if $enabled and $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end
     push($rows,{id:$id.."-actions",kind:"choices",choices:$choices})
   end
   return $rows
@@ -119,7 +151,7 @@ fn model($state)
   $pending=$p.pending ?? {}
   $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
   if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
-  $rows=line_rows($lines,$name,$enabled,$p.match,time())
+  $rows=line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time())
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
     elif $pending.state=="failed" then "The line couldn’t be sent."
@@ -135,11 +167,11 @@ fn model($state)
   -- A few files take the room they need; more than that scroll.
   $draft_view=if $file_count>$draft_natural then {max_height:$draft_max} else {scroll:false} end
   $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
-  $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
+  $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file.","This account can’t use files in chats. Remove them first."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
   $generation=pane_context($state)
-  $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
+  $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
@@ -160,6 +192,10 @@ fn model($state)
     discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
     email:button("chat-email","Write an email"),show_email:$email,show_actions:$trouble or $email,
     add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:len($draft_blocks)>0,
+    choosing:$state.picking!=nil and $has_pane and not $has_form,
+    chooser:control("chat-chooser","header-form","Add files",{enabled:true,chooser_only:true,identity:"chat-files",fields:[],attachments:[],
+      attachment_label:"Files",attach_label:"Add",remove_label:"Remove",
+      chooser:{open:$state.picking!=nil,title:"Add files",confirm:"Add",directory:env("HOME") ?? "/",instance:($state.picking ?? {}).instance ?? 0}}),
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
     address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
@@ -167,7 +203,7 @@ fn model($state)
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
     new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat."
   }
-  for $item in ["route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files"]
+  for $item in ["route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
@@ -204,13 +240,16 @@ fn intent($state,$input,$line_id=nil)
     if $action=="submit" and byte_length($p.draft)<=65536 then
       return {kind:"submit",slot:$slot,text:$value,lineId:$line_id}
     end
+  elif $id=="chat-chooser" and $state.files_enabled and $state.picking!=nil then
+    if $action=="cancel" then return {kind:"pick_cancel",slot:$slot} end
+    if $action=="picked" and type($value)=="list" then return {kind:"add_files",slot:$slot,paths:$value} end
   elif $id=="chat-lines" and $action=="scroll" and type($value)=="map" then
     return {kind:"scroll",slot:$slot,at_bottom:$value.at_bottom,at_top:$value.at_top}
   elif $action=="choose" and type($value)=="map" and type($value.value)=="map" then
-    $choices=if $id=="chat-lines" then ["file_open","file_save"]
+    $choices=if $id=="chat-lines" then ["file_open","file_save","file_stop"]
       elif $id=="chat-draft-files" then ["remove_file","retry_file"]
       else [] end
-    if contains($choices,$value.choice) and $state.files_enabled then
+    if contains($choices,$value.choice) and ($state.files_enabled or contains(["remove_file","file_stop"],$value.choice)) then
       return merge($value.value,{kind:$value.choice,slot:$slot})
     end
   elif $action=="activate" then
@@ -233,7 +272,8 @@ fn nodes()
     "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
     "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
-    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic"]},
+    -- The requester is not in the foot: that part is measured, which draws it twice.
+    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-chooser"]},
     "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
@@ -243,7 +283,7 @@ fn nodes()
     "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
     "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true),"chat-blocked":node("blocked",false,"show_blocked"),
-    "chat-send":node("send",true),"chat-add":node("add",true,"attach_enabled"),
+    "chat-send":node("send",true),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
     "chat-address":node("address",true),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")

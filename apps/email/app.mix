@@ -349,6 +349,11 @@ on viu.timer
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
   if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
   if $a.kind=="chat-events" then chat_live_timer($a);return end
+  if $a.kind=="chat-files" then chat_moves_pump();publish_email();return end
+  if $a.kind=="chat-moves" then
+    if chat_moves_look() then publish_email() end
+    return
+  end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
@@ -387,7 +392,10 @@ on chat.intent
   reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
-  if $event.args.window==nil and chat_owner_visible() then return end
+  if $event.args.window==nil and chat_owner_visible() then
+    if chat_owner_pane()!=nil then chat_owner_update({kind:"add_files",paths:$event.args.paths ?? []});publish_email() end
+    return
+  end
   mail_drop($event.args);publish_email()
 end
 on viu.window.close
@@ -411,6 +419,7 @@ on email.dialog.intent
 end
 on viu.job.completed
   $d=$event.args
+  if $d.tag.owner.chat_file!=nil then chat_moves_completed($d);wire_pump();publish_email();return end
   if $d.tag.owner.drop!=nil then mail_drop_completed($d.tag.owner.drop,$d.rc,$d.body);publish_email();return end
   if $d.tag.owner.prefs==true then
     if $d.rc!=0 then $status=$d.body.message;publish_email() end
@@ -419,7 +428,7 @@ on viu.job.completed
   if $d.tag.owner.composer_document!=nil then composer_document_completed($d.tag.owner.composer_document,$d.rc,$d.body);publish_email();return end
   if $d.tag.owner.desktop!=nil then viu_reply("finish",$d.tag.owner.desktop,{rc:$d.rc,body:$d.body});return end
   if $d.tag.owner.id!=nil then wire_completed($d);publish_email();return end
-  wire_pump()
+  wire_pump();chat_moves_pump()
   if $busy and $d.tag.owner==$serial then
     $busy=false
     if $d.rc==0 then
@@ -620,6 +629,18 @@ on email.chat.retry
 end
 on email.chat.discard
   chat_bus("email.chat.discard",$event.args)
+end
+on email.chat.attach
+  chat_bus("email.chat.attach",$event.args)
+end
+on email.chat.detach
+  chat_bus("email.chat.detach",$event.args)
+end
+on email.chat.file.open
+  chat_bus("email.chat.file.open",$event.args)
+end
+on email.chat.file.save
+  chat_bus("email.chat.file.save",$event.args)
 end
 on email.list.show
   chat_bus("email.list.show",$event.args)

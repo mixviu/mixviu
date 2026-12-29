@@ -14,7 +14,7 @@ $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
 $wire_chat_view=require("chat-view.mix")
 $wire_chat_owner=false
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={};$wire_gone=nil
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -297,12 +297,20 @@ end
 -- screen, or the one kept for an account that is not. `$before` is the old list.
 -- Returns true when the folder on screen went, as the inbox is then on its way.
 fn wire_leave_missing($id,$before)
-  global $status
+  global $status,$wire_gone
+  -- One that is back, perhaps under a new ID, is not missing any more.
+  if $wire_gone!=nil and $wire_gone.account==$id and any($wire_data[$id].boxes,fn($b)=$b.name==$wire_gone.name) then
+    if $status==$wire_gone.said then $status="" end
+    $wire_gone=nil
+  end
   $shown=if $id==$active then $box else $wire_data[$id].box ?? "" end
   if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return false end
   $was=filter($before,fn($b)=$b.id==$shown)[0]
   if not wire_leave_mailbox($id,$shown) then return false end
+  -- Made again under another ID between two lists: it is there, so nothing to say.
+  if $was!=nil and any($wire_data[$id].boxes,fn($b)=$b.name==$was.name) then return true end
   $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server"
+  $wire_gone=if $was!=nil then {account:$id,name:$was.name,said:$status} else nil end
   return true
 end
 -- A live-update catch-up waits for two requests. One that is refused, or not

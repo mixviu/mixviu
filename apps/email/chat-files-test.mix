@@ -1,0 +1,444 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- Files in a chat: the job against a small file server, with the real child
+-- process and real transfers, then the owner's queue. Under five seconds.
+if args()[0]=="serve" then
+  -- The slow account stops half way until the job has said how far it is.
+  fn keep_progress($path)
+    $dir=path_join(env("XDG_RUNTIME_DIR"),"email-transfer")
+    for $wait=1 to 50
+      $seen=filter(ls($dir),fn($name)=ends_with($name,".at"))
+      if len($seen)>0 then
+        write_file($path,$seen[0].."\n"..read_file(path_join($dir,$seen[0])))
+        return
+      end
+      sleep(0.05)
+    end
+  end
+  $listener=tcp_listen("127.0.0.1",0)
+  write_atomic(args()[1],to_string(tcp_local_addr($listener).port))
+  $held={}
+  loop
+    $c=tcp_accept($listener,{timeout:20})
+    if $c==nil then exit(0) end
+    $line=split(tcp_recv_line($c,{timeout:3,max:8192}),"?")[0]
+    $length=0
+    $signed=false
+    loop
+      $header=tcp_recv_line($c,{timeout:3,max:8192})
+      if $header=="" then break end
+      if starts_with(lower($header),"content-length:") then $length=to_number(trim(split($header,":")[1])) end
+      if $header=="Authorization: Bearer example-token" then $signed=true end
+    end
+    $body=buffer()
+    $slow=contains($line," /files/slow")
+    while bytes_len($body)<$length
+      if $slow and bytes_len($body)>=$length/2 then
+        $slow=false
+        keep_progress(args()[1]..".put")
+      end
+      buffer_push($body,tcp_recv($c,{timeout:3,max:65536}))
+    end
+    $status="404 Gone";$answer=string_to_bytes("{\"description\":\"\"}")
+    if not $signed then $status="401 No"
+    elif starts_with($line,"POST /files/server") then
+      $hash=hash_blake3($body)
+      $held["b3:"..$hash]=$body
+      $status="201 Created"
+      $answer=string_to_bytes(json_encode({blob:"b3:"..$hash,name:"theirs.txt",type:"text/plain",size:$length,expires:"2026-12-28T00:00:00Z"}))
+    elif starts_with($line,"POST /files/slow") then
+      $hash=hash_blake3($body)
+      $held["b3:"..$hash]=$body
+      $status="201 Created"
+      $answer=string_to_bytes(json_encode({blob:"b3:"..$hash,name:"slow",type:"text/plain",size:$length}))
+    elif starts_with($line,"POST /files/full") then
+      $status="413 Full";$answer=string_to_bytes("{\"description\":\"There’s 2 MB left of your\\n share.\"}")
+    elif starts_with($line,"POST /files/liar") then
+      $status="201 Created"
+      $answer=string_to_bytes(json_encode({blob:"b3:"..repeat("c",64),name:"x",type:"text/plain",size:$length}))
+    elif starts_with($line,"GET /files/slow/") then
+      $all=$held[url_decode(split(split($line," ")[1],"/")[3])]
+      tcp_send($c,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "..to_string(bytes_len($all)).."\r\n\r\n")
+      $half=floor(bytes_len($all)/2)
+      tcp_send($c,slice($all,0,$half))
+      keep_progress(args()[1]..".get")
+      tcp_send($c,slice($all,$half))
+      tcp_close($c)
+      continue
+    elif starts_with($line,"GET /files/server/") then
+      $blob=url_decode(split(split($line," ")[1],"/")[3])
+      if $held[$blob]!=nil then $status="200 OK";$answer=$held[$blob] end
+      if $blob=="b3:"..repeat("d",64) then $status="200 OK";$answer=string_to_bytes("not what it says") end
+    end
+    tcp_send($c,"HTTP/1.1 "..$status.."\r\nConnection: close\r\nContent-Length: "..to_string(bytes_len($answer)).."\r\n\r\n")
+    tcp_send($c,$answer)
+    tcp_close($c)
+  end
+end
+
+-- Off any real Bus: Open would ask the desktop to show the test's file.
+if args()[0]!="off-bus" then
+  $child=run_argv([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"off-bus"],{env:{MIX_NODED_URL:"unix:/nonexistent/no-bus.sock"}})
+  print_raw($child.stdout)
+  if not $child.ok then raise("TEST",$child.stderr) end
+  return
+end
+
+$tmp=env("TMPDIR") ?? ""
+$root=path_join(if starts_with($tmp,"/") then $tmp else "/tmp" end,"email-chat-files-"..uuid())
+mkdir($root,{parents:true})
+$opened=[]
+-- lint: ignore MIX-W2313
+fn viu_files($name,$a)
+  if $name=="stat" then return stat($a.path) end
+  if $name=="inspect" then return {name:basename($a.path),size:stat($a.path).size,type:"text/plain"} end
+  if $name=="user-directory" then return path_join($root,"Downloads") end
+  if $name=="remove-dir" then return remove_dir($a.path) end
+  if exists($a.target) then return false end
+  copy($a.source,$a.target)
+  return true
+end
+-- lint: ignore MIX-W2313
+fn viu_private_directory($path)
+  if not is_dir($path) then mkdir($path) end
+end
+-- lint: ignore MIX-W2313
+fn viu_context()
+  return {executable:"/nowhere/viu"}
+end
+-- lint: ignore MIX-W2313
+fn viu_app_dirs($name)
+  return {cache:path_join($root,"cache")}
+end
+$email_protocol_transport={tokens:{}}
+$files=require("chat-files.mix")
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+export XDG_RUNTIME_DIR=$root
+
+$server=spawn([which("mix"),script_path(),"serve",path_join($root,"port")],{die_with_parent:true})
+for $wait=1 to 100
+  if exists(path_join($root,"port")) then break end
+  sleep(0.05)
+end
+$port=read_file(path_join($root,"port"))
+try
+  $base="http://127.0.0.1:"..$port
+  $entry={id:"a",url:$base,user:"person@example.com"}
+  $session={account:"server",token:"example-token",raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
+  equal($files.support($session),nil)
+  equal($files.execute($entry,$session,"chat.file.add",{path:"/etc/hostname"}).body.error_code,"DISABLED")
+  $cap={uploadUrl:$base.."/files/{accountId}?name={name}",downloadUrl:$base.."/files/{accountId}/{blob}?name={name}",maxFiles:10}
+  $session.raw.accounts.server.accountCapabilities[$files.capability()]=$cap
+
+  -- There and back: my name for it, the server's hash, and no copy left behind.
+  $source=path_join($root,"plan & notes.txt")
+  write_file($source,repeat("Lunch on Friday. ",20000))
+  $added=$files.execute($entry,$session,"chat.file.add",{path:$source})
+  if $added.rc!=0 then print($added) end
+  equal([$added.rc,$added.body.name,$added.body.size],[0,"plan & notes.txt",340000])
+  equal($added.body.blob,"b3:"..hash_file($source,"blake3"))
+  for $want in ["plan & notes.txt","plan & notes (1).txt"]
+    $saved=$files.execute($entry,$session,"chat.file.save",{file:$added.body})
+    equal($saved,{rc:0,body:{path:$root.."/Downloads/"..$want}})
+    equal(hash_file($saved.body.path,"blake3"),hash_file($source,"blake3"))
+  end
+  equal(len(ls(path_join($root,"Downloads"))),2)
+  equal(ls(path_join($root,"email-transfer")),[])
+
+  -- A longer one says how far it is, both ways, and takes that note with it.
+  $long=path_join($root,"long.bin")
+  write_file($long,repeat("0123456789abcdef",1500000))
+  $slow=merge($session,{account:"slow",raw:{accounts:{slow:$session.raw.accounts.server}}})
+  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:"11111111-1111-4111-8111-111111111111"})
+  equal([$sent.rc,$sent.body.size],[0,24000000])
+  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:"22222222-2222-4222-8222-222222222222"}).rc,0)
+  for $case in [["put","11111111-1111-4111-8111-111111111111.at"],["get","22222222-2222-4222-8222-222222222222.at"]]
+    $kept=split(read_file(path_join($root,"port."..$case[0])),"\n")
+    equal($kept[0],$case[1])
+    $note=json_parse($kept[1])
+    equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
+  end
+  equal(ls(path_join($root,"email-transfer")),[])
+  -- A part that is no UUID names no note: nothing is written or removed for it, and
+  -- the file goes all the same.
+  $victim=path_join($root,"victim-of-a-path-with-36-letters.at")
+  write_file($victim,"")
+  for $odd_part in [7,nil,"../victim-of-a-path-with-36-letters",repeat("a",35).."/",repeat("a",36),repeat("-",36),repeat("a",200000)]
+    equal($files.progress_path($odd_part),nil)
+    $files.forget_progress($odd_part)
+    equal($files.execute($entry,$session,"chat.file.add",{path:$source,part:$odd_part}).rc,0)
+  end
+  equal([exists($victim),ls(path_join($root,"email-transfer"))],[true,[]])
+  $part=uuid()
+  equal($files.progress($part),nil)
+  write_file($files.progress_path($part),json_encode({at:520000001,size:2000000000}))
+  equal($files.progress($part),{percent:26,size:2000000000})
+  write_file($files.progress_path($part),"{")
+  equal($files.progress($part),nil)
+  write_file($files.progress_path($part)..".part","{")
+  $files.forget_progress($part)
+  $files.forget_progress($part)
+  equal(ls(path_join($root,"email-transfer")),[])
+
+  -- Names chosen by the other person stay in the folder and show their type.
+  $evil=repeat("a",300)
+  for $case in [["../../escape.txt","escape.txt"],["/etc/passwd","passwd"],[".hidden","hidden"],["\t\n","attachment-1.txt"],
+      ["photo\u{202e}gpj.exe","photogpj.exe"],["..","attachment-1.txt"],[$evil..".txt",repeat("a",196)..".txt"]]
+    $saved=$files.execute($entry,$session,"chat.file.save",{file:merge($added.body,{name:$case[0],type:"text/plain"}),dir:$root.."/cache-of-names"})
+    equal($saved.rc,10)
+    $dir=path_join($root,"names")
+    if not is_dir($dir) then mkdir($dir) end
+    $saved=$files.execute($entry,$session,"chat.file.save",{file:merge($added.body,{name:$case[0],type:"text/plain"}),dir:$dir})
+    equal([$saved.rc,dirname($saved.body.path),starts_with(basename($saved.body.path),split($case[1],".")[0])],[0,$dir,true])
+  end
+  equal(exists(path_join($root,"escape.txt")),false)
+  equal($files.execute($entry,$session,"chat.file.open",{file:merge($added.body,{name:"photo\u{202e}gpj.exe"})}).body.error_code,"REFUSED")
+
+  -- Damaged, gone, refused, a folder, missing, and a server that isn't there.
+  $damaged={blob:"b3:"..repeat("d",64),name:"x.txt",type:"text/plain",size:16}
+  equal($files.execute($entry,$session,"chat.file.save",{file:$damaged}).body.message,"The file arrived damaged. Try again.")
+  equal($files.execute($entry,$session,"chat.file.save",{file:merge($damaged,{blob:"b3:"..repeat("e",64)})}).body.message,"This file is no longer available.")
+  equal($files.execute($entry,merge($session,{account:"full",raw:{accounts:{full:$session.raw.accounts.server}}}),"chat.file.add",{path:$source}).body.message,
+    "There’s 2 MB left of your  share.")
+  equal($files.execute($entry,$session,"chat.file.add",{path:$root}).body.message,"Only files can be added, not folders.")
+  equal($files.execute($entry,$session,"chat.file.add",{path:$root.."/none"}).body.message,"This file is no longer there.")
+  -- An answer that names other bytes, a size that isn’t so, and a full disk.
+  equal($files.execute($entry,merge($session,{account:"liar",raw:{accounts:{liar:$session.raw.accounts.server}}}),"chat.file.add",{path:$source}).body.message,
+    "Couldn’t add this file.")
+  equal($files.execute($entry,$session,"chat.file.save",{file:merge($added.body,{size:$added.body.size+1})}).body.message,"The file arrived damaged. Try again.")
+  equal($files.execute($entry,$session,"chat.file.save",{file:merge($added.body,{size:9000000000000000})}).body.message,"There isn’t enough room on the disk for this file.")
+  $odd=path_join($root,"photo\u{202e}gpj.txt")
+  copy($source,$odd)
+  equal($files.execute($entry,$session,"chat.file.add",{path:$odd}).body.name,"photogpj.txt")
+  $gone=$session
+  $gone.raw.accounts.server.accountCapabilities[$files.capability()].uploadUrl="http://127.0.0.1:1/files"
+  equal($files.execute(merge($entry,{url:"http://127.0.0.1:1"}),$gone,"chat.file.add",{path:$source}).body.message,"Couldn’t add this file.")
+  -- The sign-in only ever goes to the account's own server.
+  $gone.raw.accounts.server.accountCapabilities[$files.capability()].uploadUrl=replace($cap.uploadUrl,"127.0.0.1","localhost")
+  $elsewhere=$files.execute($entry,$gone,"chat.file.add",{path:$source})
+  equal([$elsewhere.rc,contains($elsewhere.body.message..($elsewhere.body.detail ?? ""),"not the account's origin")],[10,true])
+  equal(any(ls(path_join($root,"Downloads")),fn($name)=starts_with($name,".")),false)
+
+  -- What a stopped download left goes with the next one; a running one stays.
+  mkdir($root.."/Downloads/.email-file-999999999-old")
+  mkdir($root.."/Downloads/.email-file-"..to_string($server).."-live")
+  equal($files.execute($entry,$session,"chat.file.save",{file:$added.body}).rc,0)
+  equal(filter(ls(path_join($root,"Downloads")),fn($name)=starts_with($name,".")),[".email-file-"..to_string($server).."-live"])
+  -- What the window tidies after it stops a Save or an Open.
+  mkdir($root.."/Downloads/.email-file-"..to_string(pid()).."-stopped")
+  $files.tidy({kind:"file_save",file:$added.body,part:"stopped"})
+  $files.tidy({kind:"file_save",file:$added.body,part:"stopped"})
+  $cached=$root.."/cache/chat-files/"..slice($added.body.blob,3)
+  mkdir($cached.."/.email-file-"..to_string(pid()).."-stopped",{parents:true})
+  $files.tidy({kind:"file_open",file:$added.body,part:"stopped"})
+  equal([len(ls($cached)),len(filter(ls(path_join($root,"Downloads")),fn($name)=ends_with($name,"-stopped")))],[0,0])
+  -- No application service answers here: Open says so, and the copy is kept for the next try.
+  $r=$files.execute($entry,$session,"chat.file.open",{file:$added.body})
+  equal([$r.rc,$r.body.error_code,$r.body.message,len(ls($cached))],[10,"UNAVAILABLE",
+    "No answer from the application service, so it may not have opened. You can save it instead.",1])
+finally
+  $stopped=kill($server)
+  remove_dir($root)
+end
+-- Shown as saved: no folders, control or direction marks.
+$shown=require("chat-scene.mix")
+equal(map(["../../plan.pdf","/etc/passwd","C:\\tmp\\x.txt","a\u{202e}b.txt","///"],fn($name)=$shown.file_name($name)),["plan.pdf","passwd","x.txt","ab.txt","File"])
+print("chat files: transfers, names, refusals and leftovers pass")
+
+-- The owner's queue.
+-- lint: ignore MIX-W2401
+include "chat-owner.mix"
+$active="local";$mode="mail";$wire_open_targets={};$mail_selection=[];$mail_focus=nil;$mail_everything=false
+$wire_data={local:{boxes:[]}};$box="inbox";$ctx={pid:1};$status=""
+$cap="https://mixviu.ai/jmap/chat"
+$wire_sessions={local:{account:"server",raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}}
+$wire_sessions.local.raw.capabilities[$cap]={version:1}
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+$started=[];$stopped=[];$calls=[];$room=true
+fn wire_entry($id)
+  return {id:$id}
+end
+fn wire_refuse($code,$message)
+  return {rc:10,body:{error_code:$code,message:$message}}
+end
+fn wire_start($command,$args,$event,$purpose)
+  global $calls
+  push($calls,$args.request)
+  return {rc:0,body:{}}
+end
+fn selection_cancel($account)
+end
+fn chat_moves_start($id,$args)
+  global $started
+  if not $room then return "busy" end
+  push($started,{id:$id,args:$args})
+  return "started"
+end
+$timers=[]
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  push($timers,$value.kind)
+end
+fn chat_moves_stop($id)
+  global $stopped
+  push($stopped,$id)
+end
+fn finish($id,$result)
+  chat_moves_completed({tag:{owner:{chat_file:$id}},rc:0,body:$result})
+end
+fn pane()
+  return $chat_state.panes[$chat_state.active]
+end
+fn states()
+  return map(pane().files,fn($file)=$file.state)
+end
+$file={blob:"b3:"..repeat("a",64),name:"plan.pdf",type:"application/pdf",size:48213}
+chat_owner_command("email.chat.open",{id:"chat-1"})
+equal(chat_owner_command("email.chat.attach",{paths:["/tmp/a"]}).body.error_code,"DISABLED")
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$owned_chat_files.capability()]={uploadUrl:"x",downloadUrl:"y"}
+chat_owner_session("local")
+equal(chat_owner_actions().files,true)
+equal(chat_owner_command("email.chat.attach",{paths:["relative"]}).rc,10)
+equal(chat_owner_command("email.chat.attach",{paths:map([1,2,3,4,5,6,7,8,9,10,11],fn($n)="/tmp/"..to_string($n))}).rc,10)
+equal(chat_owner_actions().detach,false)
+equal(chat_owner_command("email.chat.attach",{paths:["/tmp/a","/tmp/b","/tmp/c","/tmp/a"]}).rc,0)
+equal(chat_owner_actions().detach,true)
+-- Two at a time, each job told a path and never the content.
+equal(map($started,fn($job)=delete($job.args.args,"part")),[{path:"/tmp/a",file:nil,dir:nil},{path:"/tmp/b",file:nil,dir:nil}])
+equal(states(),["adding","adding","adding"])
+-- How far each is: shown when it changes, looked at only while one runs.
+$far={};$forgotten=[]
+$owned_chat_files.forget_progress=fn($part)=push($forgotten,$part)
+$owned_chat_files.progress=fn($part)=$far[$part]
+$parts=map($started,fn($job)=$job.args.args.part)
+fn draft_texts()
+  return map(filter($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
+end
+equal(contains($timers,"chat-moves"),true)
+$timers=[]
+equal([chat_moves_look(),$timers],[false,["chat-moves"]])
+$far[$parts[1]]={percent:26,size:2000000000}
+equal([chat_moves_look(),chat_moves_look()],[true,false])
+equal(draft_texts(),["a · Adding file…","b · 1.9 GB · Adding 26%","c · Adding file…"])
+equal(chat_owner_info().percent.files,[nil,26,nil])
+$far[$parts[1]].percent=100
+equal([chat_moves_look(),draft_texts()[1]],[true,"b · 1.9 GB · Finishing…"])
+-- Another chat is on screen: kept for later, nothing to publish.
+chat_owner_command("email.chat.open",{id:"chat-2"})
+$far[$parts[0]]={percent:7,size:1024}
+equal(chat_moves_look(),false)
+chat_owner_command("email.chat.open",{id:"chat-1"})
+equal(draft_texts()[0],"a · 1.0 KB · Adding 7%")
+$far={}
+equal(chat_owner_info().files,["adding","adding","adding"])
+finish($started[1].id,{rc:0,body:$file})
+finish($started[0].id,{rc:10,body:{message:"There’s no room for this file."}})
+equal(len($started),3)
+equal(states(),["failed","ready","adding"])
+equal(any($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.text=="a · 1.0 KB · There’s no room for this file."),true)
+-- Remove stops a running one, and its late answer changes nothing.
+equal(chat_owner_command("email.chat.detach",{index:2}).rc,0)
+equal([$stopped,$forgotten],[[$started[2].id],[$started[2].args.args.part]])
+finish($started[2].id,{rc:0,body:$file})
+equal(states(),["failed","ready"])
+equal(chat_owner_command("email.chat.detach",{index:5}).rc,10)
+-- No free place: it asks again shortly.
+$room=false
+chat_owner_update({kind:"retry_file",id:pane().files[0].id})
+equal([len($chat_moves.waiting),states()],[1,["adding","ready"]])
+equal(draft_texts()[0],"a · Adding file…")
+equal(contains($timers,"chat-files"),true)
+$room=true
+chat_moves_pump()
+equal([len($chat_moves.waiting),len($started)],[0,4])
+-- The chat is closed when the answer comes: the draft still gets it.
+chat_owner_close()
+finish($started[3].id,{rc:0,body:$file})
+chat_owner_command("email.chat.open",{id:"chat-1"})
+equal(states(),["ready","ready"])
+
+-- Save and open a file in a line.
+$chat_state.panes[$chat_state.active]=merge(pane(),{available:true,loaded:true,running:nil,
+  lines:[{seq:1,id:"e",lineId:"same",mine:true,state:"delivered",text:"",files:[merge($file,{name:"mine.pdf"})]},
+    {seq:2,id:"f",lineId:"same",mine:false,state:"delivered",text:"",files:[merge($file,{name:"theirs.pdf"})]}]})
+equal(chat_owner_command("email.chat.file.save",{seq:9,index:0}).rc,10)
+equal(chat_owner_command("email.chat.file.save",{seq:2,index:0,dir:"here"}).rc,10)
+equal(chat_owner_command("email.chat.file.save",{seq:2,index:0,dir:"/tmp"}).rc,0)
+equal(chat_owner_command("email.chat.file.save",{seq:2,index:0,dir:"/tmp"}).rc,0)
+equal(len($started),5)
+equal([$started[4].args.command,$started[4].args.args.file.name,$started[4].args.args.dir],["chat.file.save","theirs.pdf","/tmp"])
+fn row_of($name)
+  return filter($owned_chat_scene.model($chat_state).lines.initial,fn($row)=starts_with($row.text ?? "",$name))[0].text
+end
+equal([row_of("mine"),row_of("theirs")],["mine.pdf · 47 KB","theirs.pdf · 47 KB · Saving…"])
+$far[$started[4].args.args.part]={percent:40,size:48213}
+equal([chat_moves_look(),row_of("mine"),row_of("theirs")],[true,"mine.pdf · 47 KB","theirs.pdf · 47 KB · Saving 40%"])
+$far={}
+-- Stop ends it, tidies its folder, and offers Save again.
+$tidied=[]
+$owned_chat_files.tidy=fn($effect)=$effect
+$stop=filter($owned_chat_scene.model($chat_state).lines.initial,fn($row)=$row.kind=="choices" and $row.choices[0].id=="file_stop")
+equal(len($stop),1)
+chat_owner_update(merge($stop[0].choices[0].value,{kind:"file_stop"}))
+equal([$stopped[len($stopped)-1],row_of("theirs")],[$started[4].id,"theirs.pdf · 47 KB"])
+finish($started[4].id,{rc:0,body:{path:"/tmp/late.pdf"}})
+equal(row_of("theirs"),"theirs.pdf · 47 KB")
+equal(chat_owner_command("email.chat.file.save",{seq:2,index:0,dir:"/tmp"}).rc,0)
+finish($started[5].id,{rc:0,body:{path:"/home/user/Downloads/theirs (1).pdf"}})
+equal(row_of("theirs"),"theirs.pdf · 47 KB · Saved as theirs (1).pdf in Downloads")
+equal(chat_owner_info().transfers,["saved"])
+-- The account stops offering files: the line stays here until they are removed.
+$before=$chat_state
+$offer=$wire_sessions.local
+$wire_sessions.local.raw.accounts.server.accountCapabilities=delete($offer.raw.accounts.server.accountCapabilities,$owned_chat_files.capability())
+chat_owner_session("local")
+equal([chat_owner_actions().files,chat_owner_actions().detach],[false,true])
+equal([chat_owner_info().files,chat_owner_info().transfers],[["ready","ready"],["saved"]])
+equal(chat_owner_command("email.chat.send",{text:"See these"}).body.message,"This account can’t use files in chats. Remove them first.")
+chat_owner_update({kind:"submit",text:"See these",lineId:"without"})
+equal(pane().pending,nil)
+$draft=$owned_chat_scene.model($chat_state).draft_files.initial
+equal(map(filter($draft,fn($row)=$row.kind=="choices"),fn($row)=len($row.choices)),[1,1])
+equal(chat_owner_command("email.chat.detach",{index:0}).rc,0)
+equal(chat_owner_command("email.chat.detach",{index:0}).rc,0)
+equal($owned_chat.blocked(pane(),false,"See these"),"")
+$wire_sessions.local=$offer
+$chat_state=$before
+-- Files alone make a line, and the account's transfers stop when it goes.
+equal(chat_owner_command("email.chat.send",{text:""}).rc,0)
+equal(len($chat_state.panes[$chat_state.active].pending.files),2)
+chat_owner_command("email.chat.attach",{paths:["/tmp/later"]})
+chat_owner_forget("local")
+equal($stopped[len($stopped)-1],$started[6].id)
+equal([$chat_moves.running,$chat_moves.waiting],[{},[]])
+$timers=[]
+equal([chat_moves_look(),$timers],[false,[]])
+-- One file opened from two lines: the second waits and finds it in the cache.
+$from=len($started)
+for $n=1 to 2
+  $chat_moves.waiting=push($chat_moves.waiting,{kind:"file_open",account:"local",ticket:"same"..to_string($n),file:$file})
+end
+chat_moves_pump()
+equal([len($started)-$from,len($chat_moves.waiting)],[1,1])
+finish($started[$from].id,{rc:0,body:{path:"/tmp/x"}})
+equal([len($started)-$from,len($chat_moves.waiting)],[2,0])
+finish($started[$from+1].id,{rc:0,body:{path:"/tmp/x"}})
+-- Two for each account and four in all; one account’s big files hold up nobody.
+$wire_sessions.other=$offer;$wire_sessions.third=$offer
+$from=len($started)
+for $account in ["local","other","third"]
+  for $n=1 to 3
+    $chat_moves.waiting=push($chat_moves.waiting,{kind:"file_save",account:$account,ticket:$account..to_string($n),file:$file})
+  end
+end
+chat_moves_pump()
+fn accounts()
+  return map(values($chat_moves.running),fn($effect)=$effect.account)
+end
+equal([accounts(),len($chat_moves.waiting)],[["local","local","other","other"],5])
+finish($started[$from].id,{rc:0,body:{path:"/tmp/x"}})
+equal(accounts(),["local","other","other","local"])
+print("chat files: queue, late answers, cancel and Bus commands pass")

@@ -6,6 +6,7 @@ $email_protocol_transport={tokens:{},ambiguous:true}
 $arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$suggest=require("suggest.mix");$printing=require("printing.mix")
 $chat_view=require("chat-view.mix")
 $chat_wire=require("chat-wire.mix")
+$chat_files=require("chat-files.mix")
 on job.run
   $a=$event.args
   try
@@ -34,6 +35,9 @@ on job.run
       end
       $r=$chat_wire.execute($e,$s,$p.request.op,$p.request.args)
       reply(0,json_encode(merge($r,{session:$protocol.session($s)})));return
+    end
+    if starts_with($command,"chat.file.") then
+      reply(0,json_encode($chat_files.execute($e,$s,$command,$p)));return
     end
     if $command=="email.send" then
       $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.session($s)})));return
