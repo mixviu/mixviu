@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What the chat pane's tests share: a pane, its events and the server's answers.
+$shape_test=require("chat-shape.mix")
+$chat=require("chat.mix")
+$scene=require("chat-scene.mix")
+$epoch=1798329600000
+$file={blob:"b3:"..repeat("a",64),name:"plan.pdf",type:"application/pdf",size:48213}
+
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn line($seq,$state="delivered",$mine=false)
+  return {seq:$seq,lineId:"line-"..to_string($seq),id:"email-"..to_string($seq),state:$state,mine:$mine,
+    at:"2026-12-27T00:00:00Z",text:"Line "..to_string($seq)}
+end
+fn row($id,$last,$count,$available=true)
+  return {id:$id,kind:"pair",topic:"Lunch",lastSeq:$last,newestSeq:$last,newestAt:"2026-12-27T00:00:00Z",
+    unread:1,archived:false,muted:false,starred:false,matchSeq:nil,stuck:nil,lines:$count,
+    peer:{email:"person@example.com",name:"Sam",available:$available}}
+end
+fn ok($body)
+  return {rc:0,body:$body}
+end
+fn start($enabled=false)
+  global $s,$effects,$now
+  $s=$chat.new($enabled)
+  $effects=[]
+  $now=$epoch+2000
+end
+fn go($e)
+  global $s,$effects
+  $change=$chat.update_pane($s,$e,$now)
+  $s=$change.state
+  $effects=$change.effects
+end
+fn current()
+  return $s.panes[$s.active]
+end
+fn running()
+  return current().running
+end
+fn chat_last()
+  return $chat.last(current())
+end
+fn answer_to($q,$result)
+  go({kind:"answer",slot:$q.slot,ticket:$q.ticket,result:$result})
+end
+fn answer_ok($body)
+  answer_to(running(),ok($body))
+end
+fn shown()
+  return $scene.model($s)
+end
+fn notice($seq,$what="line",$account="a",$id="c")
+  go({kind:"event",account:$account,chatId:$id,seq:$seq,what:$what})
+end
+fn page($id,$rows,$last,$more=false)
+  return {chatId:$id,lines:$rows,lastSeq:$last,more:$more}
+end
+fn open_chat($rows,$last,$more=false,$available=true)
+  go({kind:"open",account:"a",chatId:"c"})
+  equal(running().args,{ids:["c"]})
+  answer_ok({list:[row("c",$last,len($rows),$available)]})
+  equal(running().args,{chatId:"c",limit:100})
+  answer_ok(page("c",$rows,$last,$more))
+end
+fn fail()
+  answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
+end
