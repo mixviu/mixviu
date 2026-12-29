@@ -78,6 +78,15 @@ fn patch(base: &Values, path: &str, value: Value) -> Values {
 }
 
 #[test]
+fn whole_float_timer_obeys_the_minimum() {
+    let key = "scouts.disk-low.schedule.every_s";
+    for seconds in [30.0, 59.0] {
+        refused(&disk(), Values::from([(key.into(), json!(seconds))]), key);
+    }
+    assert_eq!(patch(&disk(), key, json!(60.0))[key], 60);
+}
+
+#[test]
 fn shared_records_defaults_patch_and_reset() {
     let mut both = disk();
     both.extend(mail("new-mail"));

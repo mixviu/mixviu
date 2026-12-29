@@ -178,6 +178,7 @@ fn definition($id, $leaves)
   if len($errors) > 0 then return {definition: nil, errors: $errors} end
   $d = {title: $v.title, enabled: $v.enabled, schedule: {every_s: $every}, subscriptions: $v.subscriptions,
     check: $v.check, cooldown_s: $v.cooldown_s, goal: $v.goal, actions: {read: $reads, approve: $approve}, model: $v.model}
+  -- As in settings, measure the filled, nested record before adding its id.
   if byte_length(json_encode($d)) > 6144 then return {definition: nil, errors: ["definition exceeds 6144 bytes"]} end
   $d.scout = $id
   return {definition: $d, errors: []}
@@ -234,6 +235,7 @@ end
 -- Revision is a canonical decimal u64 string. Prefix equal-length strings
 -- to prevent Mix converting them to numbers for the comparison.
 fn freshness($held, $incoming)
+  if type($incoming.revision) != "string" then return "ignore" end
   if $held.incarnation != $incoming.incarnation then return "read again" end
   $a = $held.revision
   $b = $incoming.revision
@@ -316,9 +318,8 @@ fn _token($v)
   return type($v) == "string" and byte_length($v) <= 128 and re_match($v, '^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$')
 end
 
--- Only public metadata belongs in history. Never copy an entire payload, and
--- no text a person or a model wrote: a caller that passes a finding's text for
--- its id, or a reply for a result, leaves the field out.
+-- Callers must supply public metadata only. The allowlist limits names and
+-- shapes, but cannot distinguish an id from free text shaped like one.
 fn history_row($ts_utc, $node, $seq, $kind, $class, $ref, $data)
   $public = {}
   for $key in ["scout", "run", "cause", "finding", "pending", "verb", "expires_at",
