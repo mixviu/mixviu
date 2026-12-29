@@ -914,8 +914,9 @@ end
 // leave this margin for desk scheduling, rather than merely avoiding a timeout.
 const STARTUP_CALL_BOUND_US: u64 = 750_000;
 // GitHub's shared runners are slower than this bound allows, so a hosted run
-// checks liveness only: two calls started within this time are answered, and a
-// call may fail only by running into its own deadline. The bound stays on our workers.
+// checks liveness only: two calls are answered, and a call may fail only by
+// running into its own deadline. New calls start for this long; a first answer
+// near the end still gets its 1.5 s window. The bound stays on our workers.
 // Owner: the build-flow plan. This exception ends when the gate itself moves
 // to GitHub: a start-up limit that doesn't depend on the machine must exist
 // by then, or nothing checks start-up time any more.
