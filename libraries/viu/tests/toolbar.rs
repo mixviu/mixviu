@@ -221,6 +221,10 @@ band:{widget:"band",children:["actions"],groups:{actions:{preferred:"content",mi
 actions:{widget:"control",on_intent:"probe.action",definition:{id:"actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
   {id:"previous",label:"Previous",enabled:true},
   {id:"next",label:"Next",enabled:true},
+  {id:"fit",label:"Fit",enabled:true},
+  {id:"actual",label:"1:1",enabled:true},
+  {id:"zoom.in",label:"In",enabled:true},
+  {id:"zoom.out",label:"Out",enabled:true},
   {id:"search",label:"Search",enabled:true,icon:"search"},
   {id:"fullscreen",label:"Fullscreen",enabled:true}]}},
 content:{widget:"text",text:"Content"}}
@@ -239,6 +243,10 @@ content:{widget:"text",text:"Content"}}
     for (label, id) in [
         ("Previous", "previous"),
         ("Next", "next"),
+        ("Fit", "fit"),
+        ("1:1", "actual"),
+        ("In", "zoom.in"),
+        ("Out", "zoom.out"),
         ("Search", "search"),
         ("Fullscreen", "fullscreen"),
     ] {
