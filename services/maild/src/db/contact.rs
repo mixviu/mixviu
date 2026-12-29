@@ -13,8 +13,131 @@ use uuid::Uuid;
 pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
 
+/// ContactCard change IDs that leave the CardDAV resource unchanged. Row 0
+/// marks the one-time projection upgrade and is outside the changelog range.
+pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
+    use davproto::{etag, vcard};
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS dav_contact_jmap_only(change_id INTEGER PRIMARY KEY)",
+    )?;
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=0)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+    let mut last = 0;
+    let mut query = c.prepare("SELECT rowid,id,account_id,uid,full_name,email,company,data FROM contacts WHERE rowid>?1 ORDER BY rowid LIMIT 256")?;
+    loop {
+        let rows = query
+            .query_map([last], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            break;
+        }
+        for (rowid, id, account, uid, name, email, company, raw_data) in rows {
+            last = rowid;
+            let Ok(mut data) = serde_json::from_str::<serde_json::Value>(&raw_data) else {
+                continue;
+            };
+            if !data.is_object() || davproto::validate_raw_keys(&data).is_err() {
+                continue;
+            }
+            let meta = (name.as_deref(), email.as_deref(), company.as_deref());
+            let old = vcard::legacy_contact_to_vcf(&uid, meta.0, meta.1, meta.2, &data)?;
+            let mut enriched = data.clone();
+            if vcard::raw_vcard(&data)?.is_some()
+                && let Ok(mut parsed) = vcard::parse_vcf(&old)
+            {
+                resolve_dav_members(c, account, &mut parsed.data)?;
+                for (key, value) in parsed.data.as_object().unwrap() {
+                    enriched
+                        .as_object_mut()
+                        .unwrap()
+                        .entry(key)
+                        .or_insert_with(|| value.clone());
+                }
+                // Leave the verbatim storage spelling as it was during migration.
+                if data.get(vcard::RAW_VCARD_KEY).is_none() {
+                    enriched
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(vcard::RAW_VCARD_KEY);
+                }
+            }
+            let rendered = vcard::contact_to_vcf(&uid, meta.0, meta.1, meta.2, &enriched)?;
+            if vcard::convert_version(&rendered, vcard::Version::V4).as_ref() == old {
+                let previous = etag::legacy_for_contact(&uid, meta.0, meta.1, meta.2, &data);
+                enriched[etag::PREVIOUS_CONTACT_ETAG] = serde_json::json!({"tag":previous,"fingerprint":etag::strong(rendered.as_bytes())});
+                if data != enriched {
+                    data[etag::PREVIOUS_CONTACT_ETAG] =
+                        enriched[etag::PREVIOUS_CONTACT_ETAG].clone();
+                    if data != enriched {
+                        record_card_change(c, account, id.parse()?, "updated", false)?;
+                    }
+                }
+            } else {
+                record_card_change(c, account, id.parse()?, "updated", true)?;
+            }
+            c.execute(
+                "UPDATE contacts SET data=?2 WHERE id=?1",
+                params![id, enriched.to_string()],
+            )?;
+        }
+    }
+    c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(0)", [])?;
+    Ok(())
+}
+
+pub(crate) fn record_card_change(
+    c: &Connection,
+    account: i32,
+    id: Uuid,
+    kind: &str,
+    dav_visible: bool,
+) -> Result<i64> {
+    let change_id = crate::db::changelog::record_tx(c, account, "ContactCard", id, kind)?;
+    if !dav_visible {
+        c.execute(
+            "INSERT INTO dav_contact_jmap_only(change_id) VALUES(?1)",
+            [change_id],
+        )?;
+    }
+    Ok(change_id)
+}
+
+pub(crate) async fn dav_state(conn: &Arc<Mutex<Connection>>, account: i32) -> Result<String> {
+    let conn = conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|error| anyhow::anyhow!("{error}"))?;
+        let state: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(id),0) FROM changelog WHERE account_id=?1 AND object_type='ContactCard'
+             AND NOT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=changelog.id)",
+            [account], |r| r.get(0),
+        )?;
+        Ok(state.to_string())
+    }).await?
+}
+
 fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Value) -> Result<()> {
-    let Some(members) = data["members"].as_object_mut() else { return Ok(()) };
+    let Some(members) = data
+        .get_mut("members")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(());
+    };
     let mut pending = serde_json::Map::new();
     let mut query = c.prepare_cached("SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (?2,?3) ORDER BY uid=?2 DESC LIMIT 1")?;
     for (uri, value) in std::mem::take(members) {
@@ -24,13 +147,19 @@ fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Valu
         };
         let mut rows = query.query(params![account, local, uri])?;
         if let Some(found) = rows.next()? {
-            members.insert(found.get(0)?, value);
+            let found: String = found.get(0)?;
+            if found == uri {
+                pending.insert(uri, local.into());
+            }
+            members.insert(found, value);
         } else {
             pending.insert(uri.clone(), local.into());
             members.insert(uri, value);
         }
     }
-    if !pending.is_empty() { data[PENDING_MEMBERS] = pending.into(); }
+    if !pending.is_empty() {
+        data[PENDING_MEMBERS] = pending.into();
+    }
     Ok(())
 }
 
@@ -40,7 +169,7 @@ pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -
     let path = format!("$.{PENDING_MEMBERS}");
     let mut query = c.prepare_cached(
         "SELECT id, data FROM contacts WHERE account_id=?1 AND json_valid(data)
-         AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3 OR key=?3)",
+         AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3)",
     )?;
     let mut rows = query.query(params![account, path, uid])?;
     let mut updates = Vec::new();
@@ -48,22 +177,32 @@ pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -
         let id: String = row.get(0)?;
         let raw: String = row.get(1)?;
         let mut data: serde_json::Value = serde_json::from_str(&raw)?;
-        let mut pending = data.as_object_mut().unwrap().remove(PENDING_MEMBERS).unwrap();
+        let mut pending = data
+            .as_object_mut()
+            .unwrap()
+            .remove(PENDING_MEMBERS)
+            .unwrap();
         let pending = pending.as_object_mut().unwrap();
         if let Some(members) = data["members"].as_object_mut() {
             pending.retain(|uri, local| {
-                if uri == uid || *local == uid {
-                    if let Some(value) = members.remove(uri) { members.insert(uid.into(), value); }
+                if *local == uid {
+                    if let Some(value) = members.remove(uri) {
+                        members.insert(uid.into(), value);
+                    }
                     false
-                } else { true }
+                } else {
+                    true
+                }
             });
         }
-        if !pending.is_empty() { data[PENDING_MEMBERS] = serde_json::json!(pending); }
+        if !pending.is_empty() {
+            data[PENDING_MEMBERS] = serde_json::json!(pending);
+        }
         updates.push((id, data.to_string()));
     }
     for (id, data) in updates {
         c.execute("UPDATE contacts SET data=?2 WHERE id=?1", params![id, data])?;
-        crate::db::changelog::record_tx(c, account, "ContactCard", id.parse()?, "updated")?;
+        record_card_change(c, account, id.parse()?, "updated", false)?;
     }
     Ok(())
 }
@@ -577,7 +716,7 @@ pub async fn conditional_upsert_contact_by_uid(
                 } else { Version::V4 };
                 let previous_view = vcard::convert_version(&previous, version);
                 if incoming == previous_view {
-                    return Ok(UpsertOutcome::Updated(id));
+                    return Ok(UpsertOutcome::Unchanged);
                 }
                 if let Some(mut pending) = data.as_object_mut().unwrap().remove(PENDING_MEMBERS) {
                     pending.as_object_mut().unwrap().retain(|uri, local| {
@@ -592,17 +731,26 @@ pub async fn conditional_upsert_contact_by_uid(
                         data[PENDING_MEMBERS] = pending;
                     }
                 }
-                vcard::merge_dav_edit(&mut stored, &previous_view, &data)?;
-                if version == Version::V3 && previous_view.as_ref() != previous {
+                // A first blind replacement of a generated card, or a PUT of
+                // a downgraded view, may omit properties the client never used.
+                let complete = previous_view.as_ref() == previous && data["uid"].is_string()
+                    && (vcard::raw_vcard(&stored)?.is_some() || matches!(precond.if_match, Some(crate::db::IfClause::Tags(_))));
+                vcard::merge_dav_edit(&mut stored, &previous_view, &data, complete)?;
+                if !complete {
                     let prior: serde_json::Value = serde_json::from_str(&old)?;
                     stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
                     stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
-                    stored[vcard::RAW_VCARD_KEY] = vcard::patch_card(&previous, &prior, &stored)?.into();
+                    let patched = vcard::patch_card(&previous, &prior, &stored)?;
+                    stored[vcard::RAW_VCARD_KEY] = vcard::preserve_unmapped(&incoming, &patched).into();
                 }
                 if let Some(pending) = data.get(PENDING_MEMBERS) {
                     stored[PENDING_MEMBERS] = pending.clone();
                 } else {
                     stored.as_object_mut().unwrap().remove(PENDING_MEMBERS);
+                }
+                let rendered = vcard::contact_to_vcf(&uid, full_name.as_deref(), email.as_deref(), company.as_deref(), &stored)?;
+                if rendered != previous {
+                    stored.as_object_mut().unwrap().remove(davproto::etag::PREVIOUS_CONTACT_ETAG);
                 }
                 let stored = stored.to_string();
                 if stored.len() > MAX_CARD_BYTES {
@@ -613,7 +761,8 @@ pub async fn conditional_upsert_contact_by_uid(
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
                     params![account_id, ab, uid, stored, full_name, email, company, now],
                 )?;
-                crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "updated")?;
+                if old == stored { return Ok(UpsertOutcome::Unchanged); }
+                record_card_change(&tx, account_id, id, "updated", rendered != previous)?;
                 UpsertOutcome::Updated(id)
             }
             None => {

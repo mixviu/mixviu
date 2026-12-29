@@ -4,11 +4,12 @@
 //! Strong content-hash ETags.
 //!
 //! A resource's ETag is a quoted blake3 digest of its canonical content
-//! bytes. The DAV server hashes the canonical-serialized JSCalendar /
-//! JSContact `data` blob (not the emitted iCal/vCard, whose formatting
-//! could drift across `icalendar` versions), so the ETag is stable across
-//! reads and changes iff the stored content changes — the precondition
-//! that protects `If-Match` updates from lost writes.
+//! bytes. Calendar tags hash their source tuple. Contact tags follow the
+//! vCard representation clients can retrieve.
+
+use crate::vcard;
+
+pub const PREVIOUS_CONTACT_ETAG: &str = "mix:davPreviousETag";
 
 /// Strong ETag over `bytes`: `"<blake3-hex>"` (quoted, per RFC 7232 §2.3).
 pub fn strong(bytes: &[u8]) -> String {
@@ -42,6 +43,30 @@ pub fn for_event(
 /// ETag for a contact, covering every field its vCard representation is
 /// built from (UID, FN source, EMAIL, ORG, and the JSContact `data`).
 pub fn for_contact(
+    uid: &str,
+    full_name: Option<&str>,
+    email: Option<&str>,
+    company: Option<&str>,
+    data: &serde_json::Value,
+) -> String {
+    match vcard::contact_to_vcf(uid, full_name, email, company, data) {
+        Ok(vcf) => for_vcard(&vcf, data),
+        Err(_) => legacy_for_contact(uid, full_name, email, company, data),
+    }
+}
+
+pub fn for_vcard(vcf: &str, data: &serde_json::Value) -> String {
+    let etag = strong(vcf.as_bytes());
+    let previous = &data[PREVIOUS_CONTACT_ETAG];
+    if previous["fingerprint"] == etag
+        && let Some(tag) = previous["tag"].as_str()
+    {
+        return tag.to_owned();
+    }
+    etag
+}
+
+pub fn legacy_for_contact(
     uid: &str,
     full_name: Option<&str>,
     email: Option<&str>,

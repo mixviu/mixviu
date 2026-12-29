@@ -1,26 +1,57 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{ContentLine, MAPS, RAW_VCARD_KEY, contact_to_vcf, map_property, parse_item, parse_vcf, property_lines, unfold};
+use super::{
+    ContentLine, MAPS, RAW_VCARD_KEY, contact_to_vcf, map_property, parse_item, parse_vcf,
+    property_lines, unfold,
+};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Match repeatable properties by value first so reordering or deleting an
 /// item does not change its JSContact key. Match remaining edits in wire order.
-fn match_items(old: &[&Value], new: &[&Value], field: &str) -> Vec<Option<usize>> {
+fn match_items(
+    old: &[&Value],
+    new: &[&Value],
+    field: &str,
+    match_by_order: bool,
+) -> Vec<Option<usize>> {
     let mut used = vec![false; old.len()];
     let mut matched = vec![None; new.len()];
-    for compare in [true, false] {
-        for (index, value) in new.iter().enumerate().filter(|(index, _)| matched[*index].is_none()).collect::<Vec<_>>() {
-            if let Some(slot) = old.iter().enumerate().position(|(i, item)| {
-                !used[i] && if compare { item == value } else { !value[field].is_null() && item[field] == value[field] }
-            }) {
+    for exact in [true, false] {
+        let key = |value: &Value| {
+            let value = if exact { value } else { &value[field] };
+            (!value.is_null()).then(|| value.to_string())
+        };
+        let mut previous: HashMap<_, VecDeque<_>> = HashMap::new();
+        for (i, value) in old.iter().enumerate() {
+            if !used[i]
+                && let Some(key) = key(value)
+            {
+                previous.entry(key).or_default().push_back(i);
+            }
+        }
+        for (value, matched) in new.iter().zip(&mut matched) {
+            if matched.is_none()
+                && let Some(slot) = key(value).and_then(|key| previous.get_mut(&key)?.pop_front())
+            {
                 used[slot] = true;
-                matched[index] = Some(slot);
+                *matched = Some(slot);
             }
         }
     }
-    let remaining = used.iter().enumerate().filter_map(|(i, used)| (!used).then_some(i));
-    for (slot, i) in matched.iter_mut().filter(|slot| slot.is_none()).zip(remaining) { *slot = Some(i); }
+    if match_by_order {
+        let remaining = used
+            .iter()
+            .enumerate()
+            .filter_map(|(i, used)| (!used).then_some(i));
+        for (slot, i) in matched
+            .iter_mut()
+            .filter(|slot| slot.is_none())
+            .zip(remaining)
+        {
+            *slot = Some(i);
+        }
+    }
     matched
 }
 
@@ -29,13 +60,26 @@ fn projection(prop: &str, item: &Value, field: &str) -> Option<Value> {
     Some(parse_item(&ContentLine::parse(&line)?, field))
 }
 
-fn apply_delta(old: &Value, new: &Value, target: &mut Value) {
-    if old == new { return; }
+fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
+    if old == new {
+        return;
+    }
     match (old.as_object(), new.as_object(), target.as_object_mut()) {
         (Some(old), Some(new), Some(target)) => {
-            for key in old.keys() { if !new.contains_key(key) { target.remove(key); } }
+            if complete {
+                for key in old.keys() {
+                    if !new.contains_key(key) {
+                        target.remove(key);
+                    }
+                }
+            }
             for (key, value) in new {
-                apply_delta(old.get(key).unwrap_or(&Value::Null), value, target.entry(key).or_default());
+                apply_delta(
+                    old.get(key).unwrap_or(&Value::Null),
+                    value,
+                    target.entry(key).or_insert(Value::Null),
+                    complete,
+                );
             }
         }
         _ => *target = new.clone(),
@@ -44,75 +88,160 @@ fn apply_delta(old: &Value, new: &Value, target: &mut Value) {
 
 /// Apply a DAV edit to the JSContact projection, retaining IDs and fields
 /// outside that projection. The caller supplies the card previously served.
-pub fn merge_dav_edit(stored: &mut Value, previous: &str, incoming: &Value) -> anyhow::Result<()> {
+pub fn merge_dav_edit(
+    stored: &mut Value,
+    previous: &str,
+    incoming: &Value,
+    complete: bool,
+) -> anyhow::Result<()> {
     let old = parse_vcf(previous)?.data;
-    let target = stored.as_object_mut().ok_or_else(|| anyhow::anyhow!("invalid stored card"))?;
-    for key in ["name", "kind", "members", "prodId", "language", "keywords"] {
-        if key == "members" && incoming["kind"] != "group" {
+    let target = stored
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("invalid stored card"))?;
+    for key in [
+        "name", "kind", "members", "prodId", "language", "keywords", "created", "updated",
+    ] {
+        if key == "members"
+            && incoming["kind"] != "group"
+            && (complete || incoming.get("kind").is_some())
+        {
             target.remove(key);
         } else if let Some(value) = incoming.get(key) {
             if key == "members" {
                 target.insert(key.into(), value.clone());
             } else if old[key] != *value {
-                apply_delta(&old[key], value, target.entry(key).or_default());
+                apply_delta(
+                    &old[key],
+                    value,
+                    target.entry(key).or_insert(Value::Null),
+                    complete,
+                );
             }
-        } else if !old[key].is_null() {
+        } else if complete && !old[key].is_null() {
             target.remove(key);
         }
     }
     for &(key, prop, field) in MAPS {
-        let original = target.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
-        let old_items: Vec<_> = old[key].as_object().into_iter().flat_map(|m| m.values()).collect();
-        let new_items: Vec<_> = incoming[key].as_object().into_iter().flat_map(|m| m.values()).collect();
-        if old_items.is_empty() && new_items.is_empty() { continue; }
-        let originals: Vec<_> = original.iter().filter_map(|(key, item)| {
-            projection(prop, item, field).map(|parsed| (key, parsed))
-        }).collect();
+        let original = target
+            .get(key)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let old_items: Vec<_> = old[key]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .collect();
+        let new_items: Vec<_> = incoming[key]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .collect();
+        if old_items.is_empty() && new_items.is_empty() {
+            continue;
+        }
+        let originals: Vec<_> = original
+            .iter()
+            .filter_map(|(key, item)| projection(prop, item, field).map(|parsed| (key, parsed)))
+            .collect();
         let projected: Vec<_> = originals.iter().map(|(_, item)| item).collect();
-        let old_keys = match_items(&projected, &old_items, field);
-        let matched = match_items(&old_items, &new_items, field);
+        let old_keys = match_items(&projected, &old_items, field, true);
+        let matched = match_items(
+            &old_items,
+            &new_items,
+            field,
+            complete || incoming["uid"].is_string(),
+        );
         let mut items = original.clone();
-        for i in old_keys.iter().flatten() { items.remove(originals[*i].0); }
+        if complete {
+            for i in old_keys.iter().flatten() {
+                items.remove(originals[*i].0);
+            }
+        }
         let mut serial = 0;
         for (item, slot) in new_items.into_iter().zip(matched) {
-            if let Some((prior, i)) = slot.and_then(|slot| Some((old_items[slot], old_keys[slot]?))) {
+            if let Some((prior, i)) = slot.and_then(|slot| Some((old_items[slot], old_keys[slot]?)))
+            {
                 let key = originals[i].0;
                 let mut value = original[key].clone();
-                apply_delta(prior, item, &mut value);
+                apply_delta(prior, item, &mut value, complete);
                 items.insert(key.clone(), value);
             } else {
                 let key = loop {
-                    let key = if serial == 0 { "default".into() } else { format!("p{serial:07}") };
+                    let key = if serial == 0 {
+                        "default".into()
+                    } else {
+                        format!("p{serial:07}")
+                    };
                     serial += 1;
-                    if !items.contains_key(&key) && !original.contains_key(&key) { break key; }
+                    if !items.contains_key(&key) && !original.contains_key(&key) {
+                        break key;
+                    }
                 };
                 items.insert(key, item.clone());
             }
         }
-        if items.is_empty() { target.remove(key); } else { target.insert(key.into(), items.into()); }
+        if items.is_empty() {
+            target.remove(key);
+        } else {
+            target.insert(key.into(), items.into());
+        }
     }
     let incoming = incoming[RAW_VCARD_KEY].as_str().unwrap_or_default();
-    let rewritten = preserve_unmapped(previous, incoming);
+    let rewritten = if complete {
+        preserve_unmapped(previous, incoming)
+    } else {
+        incoming.to_owned()
+    };
     target.insert(RAW_VCARD_KEY.into(), rewritten.into());
     Ok(())
 }
 
-fn preserve_unmapped(previous: &str, incoming: &str) -> String {
+pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
     let old = unfold(previous);
     let new = unfold(incoming);
-    let names: HashSet<_> = new.lines().filter_map(ContentLine::parse).map(|line| line.name).collect();
-    let extra: Vec<_> = old.lines().filter(|line| {
-        ContentLine::parse(line).is_some_and(|line| {
-            map_property(&line.name).is_none() && !names.contains(&line.name)
-                && !matches!(line.name.as_str(), "BEGIN" | "END" | "VERSION" | "UID" | "FN" | "N" | "KIND" | "MEMBER"
-                    | "X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER" | "CATEGORIES" | "LANGUAGE" | "PRODID")
+    let names: HashSet<_> = new
+        .lines()
+        .filter_map(ContentLine::parse)
+        .map(|line| line.name)
+        .collect();
+    let extra: Vec<_> = old
+        .lines()
+        .filter(|line| {
+            ContentLine::parse(line).is_some_and(|line| {
+                map_property(&line.name).is_none()
+                    && !names.contains(&line.name)
+                    && !matches!(
+                        line.name.as_str(),
+                        "BEGIN"
+                            | "END"
+                            | "VERSION"
+                            | "UID"
+                            | "FN"
+                            | "N"
+                            | "KIND"
+                            | "MEMBER"
+                            | "X-ADDRESSBOOKSERVER-KIND"
+                            | "X-ADDRESSBOOKSERVER-MEMBER"
+                            | "CATEGORIES"
+                            | "LANGUAGE"
+                            | "PRODID"
+                            | "CREATED"
+                            | "REV"
+                    )
+            })
         })
-    }).collect();
-    if extra.is_empty() { return incoming.into(); }
+        .collect();
+    if extra.is_empty() {
+        return incoming.into();
+    }
     let mut out = String::new();
     for line in new.lines() {
         if line.eq_ignore_ascii_case("END:VCARD") {
-            for line in &extra { out.push_str(line); out.push_str("\r\n"); }
+            for line in &extra {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
         }
         out.push_str(line);
         out.push_str("\r\n");
@@ -121,13 +250,39 @@ fn preserve_unmapped(previous: &str, incoming: &str) -> String {
 }
 
 fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
-    let Some(next) = ContentLine::parse(next) else { return next.into() };
+    let Some(next) = ContentLine::parse(next) else {
+        return next.into();
+    };
     let base = previous.header.split(';').next().unwrap_or_default();
     let group = base.rsplit_once('.').map_or("", |(group, _)| group);
-    let mut header = if group.is_empty() { next.header.to_owned() } else { format!("{group}.{}", next.header) };
+    let mut header = if group.is_empty() {
+        next.header.to_owned()
+    } else {
+        format!("{group}.{}", next.header)
+    };
     for (key, value) in previous.parameters() {
-        if !matches!(key.to_ascii_uppercase().as_str(), "TYPE" | "PREF" | "VALUE" | "LABEL" | "CC" | "GEO" | "TZ" | "MEDIATYPE")
-            && !next.parameters().any(|(param, _)| key.eq_ignore_ascii_case(param))
+        if !matches!(
+            key.to_ascii_uppercase().as_str(),
+            "TYPE"
+                | "PREF"
+                | "VALUE"
+                | "LABEL"
+                | "CC"
+                | "GEO"
+                | "TZ"
+                | "MEDIATYPE"
+                | "AUTHOR"
+                | "AUTHOR-NAME"
+                | "CREATED"
+                | "CALSCALE"
+                | "SERVICE-TYPE"
+                | "USERNAME"
+                | "LEVEL"
+                | "INDEX"
+                | "SORT-AS"
+        ) && !next
+            .parameters()
+            .any(|(param, _)| key.eq_ignore_ascii_case(param))
         {
             header.push_str(&format!(";{key}={value}"));
         }
@@ -142,28 +297,64 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     let mut append = Vec::new();
     let unfolded = unfold(raw);
     for &(key, prop, field) in MAPS {
-        if old[key] == new[key] { continue; }
-        let old_items: Vec<_> = old[key].as_object().into_iter().flatten()
-            .filter_map(|(key, item)| projection(prop, item, field).map(|value| (key, value))).collect();
-        let raw_items: Vec<_> = unfolded.lines().enumerate().filter_map(|(i, line)| {
-            let line = ContentLine::parse(line)?;
-            (map_property(&line.name)?.0 == key).then(|| (i, parse_item(&line, field)))
-        }).collect();
+        if old[key] == new[key] {
+            continue;
+        }
+        let old_items: Vec<_> = old[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, item)| projection(prop, item, field).map(|value| (key, value)))
+            .collect();
+        let raw_items: Vec<_> = unfolded
+            .lines()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let line = ContentLine::parse(line)?;
+                if map_property(&line.name)?.0 != key {
+                    return None;
+                }
+                let value = parse_item(&line, field);
+                (!value.is_null()).then_some((i, value))
+            })
+            .collect();
         let before: Vec<_> = old_items.iter().map(|(_, v)| v).collect();
         let on_wire: Vec<_> = raw_items.iter().map(|(_, v)| v).collect();
-        let mut added: BTreeSet<_> = new[key].as_object().into_iter().flat_map(|items| items.keys()).collect();
-        for ((index, _), matched) in raw_items.iter().zip(match_items(&before, &on_wire, field)) {
+        let mut added: BTreeSet<_> = new[key]
+            .as_object()
+            .into_iter()
+            .flat_map(|items| items.keys())
+            .collect();
+        for ((index, _), matched) in raw_items
+            .iter()
+            .zip(match_items(&before, &on_wire, field, true))
+        {
             let Some(slot) = matched else { continue };
             let id = old_items[slot].0;
             added.remove(id);
             if old[key][id] != new[key][id] {
-                changes.insert(index.to_string(), property_lines(prop, &new[key][id]).filter(|_| !new[key][id].is_null()).into());
+                changes.insert(
+                    index.to_string(),
+                    property_lines(prop, &new[key][id])
+                        .filter(|_| !new[key][id].is_null())
+                        .into(),
+                );
             }
         }
-        append.extend(added.into_iter().filter_map(|id| property_lines(prop, &new[key][id])));
+        append.extend(
+            added
+                .into_iter()
+                .filter_map(|id| property_lines(prop, &new[key][id])),
+        );
     }
 
-    let generated = contact_to_vcf(new["uid"].as_str().unwrap_or_default(), None, None, None, new)?;
+    let generated = contact_to_vcf(
+        new["uid"].as_str().unwrap_or_default(),
+        None,
+        None,
+        None,
+        new,
+    )?;
     let changed = |name: &str| match name {
         "FN" => old["name"]["full"] != new["name"]["full"],
         "N" => old["name"]["components"] != new["name"]["components"],
@@ -171,29 +362,60 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => old["members"] != new["members"],
         "PRODID" => old["prodId"] != new["prodId"],
         "LANGUAGE" => old["language"] != new["language"],
+        "CREATED" => old["created"] != new["created"],
+        "REV" => old["updated"] != new["updated"],
         "CATEGORIES" => old["keywords"] != new["keywords"],
         _ => false,
     };
-    let legacy = unfolded.lines().any(|line| line.eq_ignore_ascii_case("VERSION:3.0"));
-    let mut scalar: Vec<_> = generated.lines().filter_map(|line| {
-        let parsed = ContentLine::parse(line)?;
-        if !changed(&parsed.name) { return None; }
-        let rendered = match parsed.name.as_str() {
-            "MEMBER" | "KIND" if legacy => format!("X-ADDRESSBOOKSERVER-{line}"),
-            _ => line.to_owned(),
-        };
-        Some((parsed.name, rendered))
-    }).collect();
+    let legacy = unfolded
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case("VERSION:3.0"));
+    let mut scalar: Vec<_> = generated
+        .lines()
+        .filter_map(|line| {
+            let parsed = ContentLine::parse(line)?;
+            if !changed(&parsed.name) {
+                return None;
+            }
+            let rendered = match parsed.name.as_str() {
+                "MEMBER" | "KIND" if legacy => format!("X-ADDRESSBOOKSERVER-{line}"),
+                _ => line.to_owned(),
+            };
+            Some((parsed.name, rendered))
+        })
+        .collect();
     for (index, raw_line) in unfolded.lines().enumerate() {
-        let Some(line) = ContentLine::parse(raw_line) else { continue };
-        if !changed(&line.name) { continue; }
-        let name = line.name.strip_prefix("X-ADDRESSBOOKSERVER-").unwrap_or(&line.name);
-        let replacement = scalar.iter().position(|(prop, rendered)| {
-            prop == name && (name != "MEMBER" || ContentLine::parse(rendered).is_some_and(|next| next.value == line.value))
-        }).map(|slot| scalar.remove(slot).1);
-        changes.insert(index.to_string(), replacement.map(|value| {
-            if name == "MEMBER" { raw_line.to_owned() } else { merge_header(&line, &value) }
-        }).into());
+        let Some(line) = ContentLine::parse(raw_line) else {
+            continue;
+        };
+        if !changed(&line.name) {
+            continue;
+        }
+        let name = line
+            .name
+            .strip_prefix("X-ADDRESSBOOKSERVER-")
+            .unwrap_or(&line.name);
+        let replacement = scalar
+            .iter()
+            .position(|(prop, rendered)| {
+                prop == name
+                    && (name != "MEMBER"
+                        || ContentLine::parse(rendered)
+                            .is_some_and(|next| next.value == line.value))
+            })
+            .map(|slot| scalar.remove(slot).1);
+        changes.insert(
+            index.to_string(),
+            replacement
+                .map(|value| {
+                    if name == "MEMBER" {
+                        raw_line.to_owned()
+                    } else {
+                        merge_header(&line, &value)
+                    }
+                })
+                .into(),
+        );
     }
     append.extend(scalar.into_iter().map(|(_, rendered)| rendered));
     if changes.is_empty() && append.is_empty() {
@@ -203,11 +425,17 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     for (i, line) in unfolded.lines().enumerate() {
         if let Some(prop) = ContentLine::parse(line) {
             if prop.name == "END" {
-                for value in &append { out.push_str(value); out.push_str("\r\n"); }
+                for value in &append {
+                    out.push_str(value);
+                    out.push_str("\r\n");
+                }
             } else if let Some(change) = changes.get(&i.to_string()) {
                 if let Some(change) = change.as_str() {
-                    if changed(&prop.name) { out.push_str(change); }
-                    else { out.push_str(&merge_header(&prop, change)); }
+                    if changed(&prop.name) {
+                        out.push_str(change);
+                    } else {
+                        out.push_str(&merge_header(&prop, change));
+                    }
                     out.push_str("\r\n");
                 }
                 continue;

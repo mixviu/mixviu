@@ -154,13 +154,11 @@ fn parse(body: &[u8]) -> Parsed {
                 }
             }
             // `<C:time-range start=… end=…/>` is self-closing in practice.
-            Ok(Event::Empty(e)) => {
-                match local_name(e.name().as_ref()).as_str() {
-                    "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
-                    "address-data" => address_data = Some(address_data_version(&e)),
-                    _ => {}
-                }
-            }
+            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()).as_str() {
+                "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
+                "address-data" => address_data = Some(address_data_version(&e)),
+                _ => {}
+            },
             Ok(Event::Text(t)) => {
                 if let Ok(s) = t.decode() {
                     if in_href {
@@ -227,7 +225,11 @@ fn parse(body: &[u8]) -> Parsed {
 }
 
 fn address_data_version(element: &quick_xml::events::BytesStart<'_>) -> vcard::Version {
-    if element.attributes().flatten().any(|attr| attr.key.as_ref() == b"version" && attr.value.as_ref() == b"3.0") {
+    if element
+        .attributes()
+        .flatten()
+        .any(|attr| attr.key.as_ref() == b"version" && attr.value.as_ref() == b"3.0")
+    {
         vcard::Version::V3
     } else {
         vcard::Version::V4
@@ -413,13 +415,7 @@ fn contact_vcf_etag(c: &Contact) -> anyhow::Result<(String, String)> {
         c.company.as_deref(),
         &c.data,
     )?;
-    let etag = etag::for_contact(
-        &c.uid,
-        c.full_name.as_deref(),
-        c.email.as_deref(),
-        c.company.as_deref(),
-        &c.data,
-    );
+    let etag = etag::for_vcard(&vcf, &c.data);
     Ok((vcf, etag))
 }
 
@@ -608,10 +604,9 @@ async fn addressbook_sync(
         }
     }
 
-    let changes = match crate::db::changelog::changes_since(
+    let changes = match crate::db::changelog::dav_contact_changes_since(
         &state.db.conn,
         account,
-        "ContactCard",
         since,
         SYNC_BATCH,
     )
@@ -640,12 +635,21 @@ async fn addressbook_sync(
         if c.addressbook_id != book_id {
             continue;
         }
-        let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
+        let href = href::card_href(account, book_id, &c.uid);
         let (vcf, etag) = contact_vcf_etag(c)?;
         if let Some(version) = parsed.address_data {
-            out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
+            out.push_str(&xml::object_with_data(
+                &href,
+                &etag,
+                ADDR_DATA,
+                &vcard::convert_version(&vcf, version),
+            ));
         } else {
-            out.push_str(&xml::object_listing(&href, &etag, "text/vcard; charset=utf-8"));
+            out.push_str(&xml::object_listing(
+                &href,
+                &etag,
+                "text/vcard; charset=utf-8",
+            ));
         }
         live_hrefs.insert(href);
     }
@@ -675,7 +679,7 @@ async fn addressbook_sync(
             }
         }
         for uid in removed {
-            let href = format!("/dav/addressbooks/{account}/{book_id}/{uid}.vcf");
+            let href = href::card_href(account, book_id, &uid);
             if !live_hrefs.contains(&href) {
                 out.push_str(&xml::object_not_found(&href));
             }
@@ -823,7 +827,12 @@ async fn addressbook_report(
                     {
                         Ok(Some(c)) => {
                             let (vcf, etag) = contact_vcf_etag(&c)?;
-                            out.push_str(&xml::object_with_data(h, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
+                            out.push_str(&xml::object_with_data(
+                                h,
+                                &etag,
+                                ADDR_DATA,
+                                &vcard::convert_version(&vcf, version),
+                            ));
                         }
                         Ok(None) => out.push_str(&xml::object_not_found(h)),
                         Err(error) => return Err(error),
@@ -844,9 +853,14 @@ async fn addressbook_report(
             Ok(contacts) => {
                 super::warn_if_capped(contacts.len(), "addressbook-query REPORT");
                 for c in &contacts {
-                    let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
+                    let href = href::card_href(account, book_id, &c.uid);
                     let (vcf, etag) = contact_vcf_etag(c)?;
-                    out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
+                    out.push_str(&xml::object_with_data(
+                        &href,
+                        &etag,
+                        ADDR_DATA,
+                        &vcard::convert_version(&vcf, version),
+                    ));
                 }
             }
             Err(e) => {

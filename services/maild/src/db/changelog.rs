@@ -132,17 +132,59 @@ pub async fn changes_since(
     since_state: i64,
     max_changes: i64,
 ) -> Result<ChangesResult> {
+    changes_since_filtered(
+        conn,
+        account_id,
+        object_type,
+        since_state,
+        max_changes,
+        false,
+    )
+    .await
+}
+
+pub async fn dav_contact_changes_since(
+    conn: &Arc<Mutex<Connection>>,
+    account_id: i32,
+    since_state: i64,
+    max_changes: i64,
+) -> Result<ChangesResult> {
+    changes_since_filtered(
+        conn,
+        account_id,
+        "ContactCard",
+        since_state,
+        max_changes,
+        true,
+    )
+    .await
+}
+
+async fn changes_since_filtered(
+    conn: &Arc<Mutex<Connection>>,
+    account_id: i32,
+    object_type: &str,
+    since_state: i64,
+    max_changes: i64,
+    dav_only: bool,
+) -> Result<ChangesResult> {
     let conn = conn.clone();
     let object_type = object_type.to_string();
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let mut stmt = conn.prepare(
+        let sql = if dav_only {
+            "SELECT object_id, change_type, id FROM changelog
+             WHERE account_id = ?1 AND object_type = ?2 AND id > ?3
+             AND NOT EXISTS (SELECT 1 FROM dav_contact_jmap_only WHERE change_id = changelog.id)
+             ORDER BY id LIMIT ?4"
+        } else {
             "SELECT object_id, change_type, id FROM changelog \
              WHERE account_id = ?1 AND object_type = ?2 AND id > ?3 \
-             ORDER BY id LIMIT ?4",
-        )?;
+             ORDER BY id LIMIT ?4"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(
             params![account_id, object_type, since_state, max_changes + 1],
             |row| {

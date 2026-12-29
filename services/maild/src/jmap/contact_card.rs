@@ -17,8 +17,8 @@ mod shapes;
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
             CASE WHEN NOT json_valid(data) THEN '{}'
-                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7)
-                 ELSE json_remove(data,?4,?5,?6,?7,'$.media') END
+                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7,?8)
+                 ELSE json_remove(data,?4,?5,?6,?7,?8,'$.media') END
      FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
      ORDER BY id";
 
@@ -36,6 +36,7 @@ fn contact_rows_query<'stmt>(
         format!("$.{}", davproto::vcard::RETIRED_VCARD_KEY),
         format!("$.{}", davproto::vcard::LEGACY_VCARD_KEY),
         format!("$.{}", db::contact::PENDING_MEMBERS),
+        format!("$.{}", davproto::etag::PREVIOUS_CONTACT_ETAG),
     ])
 }
 
@@ -559,6 +560,14 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
     let allowed = if books { BOOK } else { CARD };
     let m = v.as_object().ok_or("object")?;
     for k in m.keys() {
+        if !books
+            && matches!(
+                k.as_str(),
+                db::contact::PENDING_MEMBERS | davproto::etag::PREVIOUS_CONTACT_ETAG
+            )
+        {
+            return Err(k.clone());
+        }
         if !allowed.contains(&k.as_str()) && !(!books && k.contains(':')) {
             return Err(k.clone());
         }
@@ -920,6 +929,7 @@ fn set(
                         continue;
                     }
                 }
+                let mut dav_visible = true;
                 let result = if books {
                     if op == "create" {
                         let default = !has_default_book;
@@ -962,10 +972,14 @@ fn set(
                     }
                     let mut data = v.clone();
                     if op == "update" {
-                        let raw: String = c.query_row(
-                            "SELECT data FROM contacts WHERE account_id=?1 AND id=?2",
+                        if current == Some(&v) {
+                            r[bucket][key] = Value::Null;
+                            continue;
+                        }
+                        let (raw, old_name, old_email, old_company): (String, Option<String>, Option<String>, Option<String>) = c.query_row(
+                            "SELECT data,full_name,email,company FROM contacts WHERE account_id=?1 AND id=?2",
                             params![a, id],
-                            |r| r.get(0),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                         )?;
                         let old: Value = serde_json::from_str(&raw)?;
                         if let Some(raw) = davproto::vcard::raw_vcard(&old)? {
@@ -973,10 +987,37 @@ fn set(
                             data[davproto::vcard::RAW_VCARD_KEY] = patched.into();
                         }
                         if let Some(pending) = old[db::contact::PENDING_MEMBERS].as_object() {
-                            let pending: serde_json::Map<_,_> = pending.iter()
+                            let pending: serde_json::Map<_, _> = pending
+                                .iter()
                                 .filter(|(uri, _)| v["members"][*uri] == true)
-                                .map(|(uri, uid)| (uri.clone(), uid.clone())).collect();
-                            if !pending.is_empty() { data[db::contact::PENDING_MEMBERS] = pending.into(); }
+                                .map(|(uri, uid)| (uri.clone(), uid.clone()))
+                                .collect();
+                            if !pending.is_empty() {
+                                data[db::contact::PENDING_MEMBERS] = pending.into();
+                            }
+                        }
+                        use davproto::vcard;
+                        let previous = vcard::contact_to_vcf(
+                            uid,
+                            old_name.as_deref(),
+                            old_email.as_deref(),
+                            old_company.as_deref(),
+                            &old,
+                        )?;
+                        let next = vcard::contact_to_vcf(
+                            uid,
+                            v["name"]["full"].as_str(),
+                            primary(&v, "emails", "address"),
+                            primary(&v, "organizations", "name"),
+                            &data,
+                        )?;
+                        dav_visible = previous != next
+                            || current
+                                .is_some_and(|old| old["addressBookIds"] != v["addressBookIds"]);
+                        if previous == next
+                            && let Some(tag) = old.get(davproto::etag::PREVIOUS_CONTACT_ETAG)
+                        {
+                            data[davproto::etag::PREVIOUS_CONTACT_ETAG] = tag.clone();
                         }
                     }
                     data.as_object_mut().unwrap().remove("id");
@@ -988,13 +1029,12 @@ fn set(
                         if !books && op == "create" {
                             db::contact::resolve_arriving_member(c, a, v["uid"].as_str().unwrap())?;
                         }
-                        let change_id = record(
-                            c,
-                            a,
-                            kind,
-                            &id,
-                            if op == "create" { "created" } else { "updated" },
-                        )?;
+                        let change = if op == "create" { "created" } else { "updated" };
+                        let change_id = if books {
+                            record(c, a, kind, &id, change)?
+                        } else {
+                            db::contact::record_card_change(c, a, id.parse()?, change, dav_visible)?
+                        };
                         if !books
                             && let Some(before) =
                                 current.and_then(|card| card["addressBookIds"].as_object())

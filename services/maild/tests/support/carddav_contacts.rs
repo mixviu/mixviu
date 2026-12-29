@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 
 async fn book(f: &Fixture) -> String {
     f.call("AddressBook/set", json!({"create":{"b":{"name":"People"}}}))
-        .await["created"]["b"]["id"].as_str().unwrap().to_owned()
+        .await["created"]["b"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn url(f: &Fixture, book: &str, uid: &str) -> String {
@@ -13,17 +16,33 @@ fn url(f: &Fixture, book: &str, uid: &str) -> String {
 }
 
 async fn put(f: &Fixture, url: &str, body: impl Into<reqwest::Body>) -> reqwest::Response {
-    f.client.put(url).basic_auth("alice@example.com", Some("password"))
-        .body(body).send().await.unwrap()
+    f.client
+        .put(url)
+        .basic_auth("alice@example.com", Some("password"))
+        .body(body)
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn get(f: &Fixture, url: &str) -> String {
-    f.client.get(url).basic_auth("alice@example.com", Some("password"))
-        .send().await.unwrap().error_for_status().unwrap().text().await.unwrap()
+    f.client
+        .get(url)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
 }
 
 async fn card(f: &Fixture, uid: &str) -> Value {
-    let ids = f.call("ContactCard/query", json!({"filter":{"uid":uid}})).await;
+    let ids = f
+        .call("ContactCard/query", json!({"filter":{"uid":uid}}))
+        .await;
     let got = f.call("ContactCard/get", json!({"ids":ids["ids"]})).await;
     got["list"][0].clone()
 }
@@ -32,24 +51,70 @@ async fn card(f: &Fixture, uid: &str) -> Value {
 async fn group_before_contacts_resolves_text_uuid_and_uri_members() {
     let f = Fixture::new().await;
     let b = book(&f).await;
-    let keys = ["a", "a b", "a%20b", "é", "ABCDEF12-3456-7890-ABCD-EF1234567890",
-        "urn:uuid:fedcba98-7654-3210-fedc-ba9876543210", "https://example.com/a%20b"];
-    let members: serde_json::Map<_, _> = keys.iter().map(|key| ((*key).into(), json!(true))).collect();
-    let created = f.call("ContactCard/set", json!({"create":{"g":{
-        "uid":"outbound","kind":"group","members":members,"addressBookIds":{&b:true}
-    }}})).await;
+    let keys = [
+        "a",
+        "a b",
+        "a%20b",
+        "é",
+        "ABCDEF12-3456-7890-ABCD-EF1234567890",
+        "urn:uuid:fedcba98-7654-3210-fedc-ba9876543210",
+        "https://example.com/a%20b",
+    ];
+    let members: serde_json::Map<_, _> = keys
+        .iter()
+        .map(|key| ((*key).into(), json!(true)))
+        .collect();
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"g":{
+                "uid":"outbound","kind":"group","members":members,"addressBookIds":{&b:true}
+            }}}),
+        )
+        .await;
     assert!(created["created"]["g"]["id"].is_string(), "{created}");
-    let raw = get(&f, &url(&f, &b, "outbound")).await.replace("UID:outbound", "UID:inbound");
+    let raw = get(&f, &url(&f, &b, "outbound"))
+        .await
+        .replace("UID:outbound", "UID:inbound");
     assert_eq!(put(&f, &url(&f, &b, "inbound"), raw).await.status(), 201);
     assert_eq!(card(&f, "inbound").await["members"]["urn:uuid:a%20b"], true);
     for key in keys {
-        let created = f.call("ContactCard/set", json!({"create":{"p":{
-            "uid":key,"addressBookIds":{&b:true}
-        }}})).await;
-        assert!(created["created"]["p"]["id"].is_string(), "{key}: {created}");
+        let mut endpoint =
+            reqwest::Url::parse(&format!("{}/dav/addressbooks/1/{b}/", f.url)).unwrap();
+        endpoint
+            .path_segments_mut()
+            .unwrap()
+            .pop_if_empty()
+            .push(&format!("{key}.vcf"));
+        if matches!(key, "a b" | "é") {
+            let body =
+                format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{key}\r\nFN:Person\r\nEND:VCARD\r\n");
+            assert_eq!(put(&f, endpoint.as_str(), body).await.status(), 201);
+        } else {
+            let created = f
+                .call(
+                    "ContactCard/set",
+                    json!({"create":{"p":{
+                        "uid":key,"addressBookIds":{&b:true}
+                    }}}),
+                )
+                .await;
+            assert!(
+                created["created"]["p"]["id"].is_string(),
+                "{key}: {created}"
+            );
+        }
+        assert!(
+            get(&f, endpoint.as_str())
+                .await
+                .lines()
+                .any(|line| line.strip_prefix("UID:") == Some(key))
+        );
     }
     assert_eq!(card(&f, "inbound").await["members"], json!(members));
-    let matched = f.call("ContactCard/query", json!({"filter":{"hasMember":"a"}})).await;
+    let matched = f
+        .call("ContactCard/query", json!({"filter":{"hasMember":"a"}}))
+        .await;
     assert_eq!(matched["ids"].as_array().unwrap().len(), 2);
 }
 
@@ -57,38 +122,70 @@ async fn group_before_contacts_resolves_text_uuid_and_uri_members() {
 async fn three_emails_two_phones_round_trip_from_either_protocol() {
     let f = Fixture::new().await;
     let b = book(&f).await;
-    let created = f.call("ContactCard/set", json!({"create":{"p":{
-        "uid":"jmap","addressBookIds":{&b:true},"name":{"full":"Zoë"},
-        "emails":{"first":{"address":"a@example.com","pref":1},
-            "middle":{"address":"b@example.com","contexts":{"work":true}},
-            "last":{"address":"c@example.com","contexts":{"private":true}}},
-        "phones":{"mobile":{"number":"111","features":{"mobile":true}},
-            "work":{"number":"222","contexts":{"work":true},"pref":1}}
-    }}})).await;
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"p":{
+                "uid":"jmap","addressBookIds":{&b:true},"name":{"full":"Zoë"},
+                "emails":{"first":{"address":"a@example.com","pref":1},
+                    "middle":{"address":"b@example.com","contexts":{"work":true}},
+                    "last":{"address":"c@example.com","contexts":{"private":true}}},
+                "phones":{"mobile":{"number":"111","features":{"mobile":true}},
+                    "work":{"number":"222","contexts":{"work":true},"pref":1}}
+            }}}),
+        )
+        .await;
     assert!(created["created"]["p"]["id"].is_string(), "{created}");
     let from_phone = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:dav\r\nFN:Zoë\r\nN:山田;Zoë;;;\r\n\
         EMAIL;PREF=1:a@example.com\r\nEMAIL;TYPE=work;X-EXAMPLE=\"a:b;c\":b@example.com\r\n\
         EMAIL;TYPE=home:c@example.com\r\nTEL;TYPE=cell:111\r\nTEL;TYPE=work;PREF=1:222\r\nX-KEEP:yes\r\nEND:VCARD\r\n";
     assert_eq!(put(&f, &url(&f, &b, "dav"), from_phone).await.status(), 201);
-    assert_eq!(card(&f, "dav").await["name"]["components"][1]["value"], "Zoë");
+    assert_eq!(
+        card(&f, "dav").await["name"]["components"][1]["value"],
+        "Zoë"
+    );
     for uid in ["jmap", "dav"] {
         let mut expected = card(&f, uid).await;
         let endpoint = url(&f, &b, uid);
         let raw = get(&f, &endpoint).await;
-        assert!(raw.contains("a@example.com") && raw.contains("c@example.com") && raw.contains(":222"));
-        assert_eq!(put(&f, &endpoint, raw.replace("b@example.com", "edited@example.com")).await.status(), 204);
+        assert!(
+            raw.contains("a@example.com") && raw.contains("c@example.com") && raw.contains(":222")
+        );
+        assert_eq!(
+            put(
+                &f,
+                &endpoint,
+                raw.replace("b@example.com", "edited@example.com")
+            )
+            .await
+            .status(),
+            204
+        );
         let email = if uid == "jmap" { "middle" } else { "p0000001" };
         expected["emails"][email]["address"] = json!("edited@example.com");
         assert_eq!(card(&f, uid).await, expected);
     }
     let before = card(&f, "dav").await;
     let id = before["id"].as_str().unwrap();
-    let edit = f.call("ContactCard/set", json!({"update":{id:{
-        "emails/default/address":"jmap@example.com", "phones/p0000001/number":"333"
-    }}})).await;
+    let edit = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{id:{
+                "emails/default/address":"jmap@example.com", "phones/p0000001/number":"333"
+            }}}),
+        )
+        .await;
     assert!(edit["updated"].get(id).is_some(), "{edit}");
     let raw = get(&f, &url(&f, &b, "dav")).await;
-    for value in ["jmap@example.com", "edited@example.com", "c@example.com", ":111", ":333", "X-KEEP:yes", "X-EXAMPLE=\"a:b;c\""] {
+    for value in [
+        "jmap@example.com",
+        "edited@example.com",
+        "c@example.com",
+        ":111",
+        ":333",
+        "X-KEEP:yes",
+        "X-EXAMPLE=\"a:b;c\"",
+    ] {
         assert!(raw.contains(value), "{value}: {raw}");
     }
 }
@@ -110,15 +207,29 @@ async fn group_edits_keep_missing_and_nested_members_and_allow_empty_groups() {
     f.call("ContactCard/set", json!({"destroy":[gone]})).await;
     let endpoint = url(&f, &b, "group");
     let raw = get(&f, &endpoint).await;
-    assert_eq!(raw.lines().filter(|line| line.starts_with("MEMBER:")).count(), 5);
-    let raw = raw.replace("MEMBER:urn:uuid:remove\r\n", "").replace("END:VCARD", "X-KEEP:yes\r\nEND:VCARD");
+    assert_eq!(
+        raw.lines()
+            .filter(|line| line.starts_with("MEMBER:"))
+            .count(),
+        5
+    );
+    let raw = raw
+        .replace("MEMBER:urn:uuid:remove\r\n", "")
+        .replace("END:VCARD", "X-KEEP:yes\r\nEND:VCARD");
     assert_eq!(put(&f, &endpoint, raw).await.status(), 204);
     let group = card(&f, "group").await;
-    assert_eq!(group["members"], json!({"nested":true,"gone":true,"mailto:absent@example.com":true,"https://example.com/m":true}));
+    assert_eq!(
+        group["members"],
+        json!({"nested":true,"gone":true,"mailto:absent@example.com":true,"https://example.com/m":true})
+    );
     let id = group["id"].as_str().unwrap();
-    f.call("ContactCard/set", json!({"update":{id:{"members":{}}}})).await;
+    f.call("ContactCard/set", json!({"update":{id:{"members":{}}}}))
+        .await;
     let raw = get(&f, &endpoint).await;
-    assert!(raw.contains("KIND:group") && raw.contains("X-KEEP:yes") && !raw.contains("MEMBER:"), "{raw}");
+    assert!(
+        raw.contains("KIND:group") && raw.contains("X-KEEP:yes") && !raw.contains("MEMBER:"),
+        "{raw}"
+    );
     assert_eq!(card(&f, "group").await["members"], json!({}));
 }
 
@@ -130,35 +241,212 @@ async fn negotiated_vcard_three_group_round_trip() {
     let endpoint = url(&f, &b, "group3");
     let members = json!({"mailto:a@example.com":true,"mailto:b@example.com":true,
         "mailto:c@example.com":true,"mailto:d@example.com":true,"mailto:e@example.com":true});
-    f.call("ContactCard/set", json!({"create":{"g":{
-        "uid":"group3","kind":"group","members":members,"addressBookIds":{&b:true}
-    }}})).await;
-    let advertised = f.client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &collection)
-        .header("Depth", "0").basic_auth("alice@example.com", Some("password"))
-        .send().await.unwrap().text().await.unwrap();
-    assert!(advertised.contains("version=\"3.0\"") && advertised.contains("version=\"4.0\""), "{advertised}");
-    let report = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &collection)
+    f.call(
+        "ContactCard/set",
+        json!({"create":{"g":{
+            "uid":"group3","kind":"group","members":members,"addressBookIds":{&b:true}
+        }}}),
+    )
+    .await;
+    let advertised = f
+        .client
+        .request(
+            reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+            &collection,
+        )
+        .header("Depth", "0")
         .basic_auth("alice@example.com", Some("password"))
-        .body(format!(r#"<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:">
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        advertised.contains("version=\"3.0\"") && advertised.contains("version=\"4.0\""),
+        "{advertised}"
+    );
+    let report = f
+        .client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &collection)
+        .basic_auth("alice@example.com", Some("password"))
+        .body(format!(
+            r#"<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:">
             <D:prop><D:getetag/><C:address-data content-type="text/vcard" version="3.0"/></D:prop>
-            <D:href>/dav/addressbooks/1/{b}/group3.vcf</D:href></C:addressbook-multiget>"#))
-        .send().await.unwrap();
+            <D:href>/dav/addressbooks/1/{b}/group3.vcf</D:href></C:addressbook-multiget>"#
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(report.status(), 207);
     let xml = report.text().await.unwrap();
     let start = xml.find("BEGIN:VCARD").unwrap();
     let end = start + xml[start..].find("</CR:address-data>").unwrap();
     let wire = &xml[start..end];
-    assert!(wire.contains("VERSION:3.0\r\n") && wire.contains("X-ADDRESSBOOKSERVER-KIND:group"), "{wire}");
-    assert_eq!(wire.lines().filter(|line| line.starts_with("X-ADDRESSBOOKSERVER-MEMBER:")).count(), 5);
+    assert!(
+        wire.contains("VERSION:3.0\r\n") && wire.contains("X-ADDRESSBOOKSERVER-KIND:group"),
+        "{wire}"
+    );
+    assert_eq!(
+        wire.lines()
+            .filter(|line| line.starts_with("X-ADDRESSBOOKSERVER-MEMBER:"))
+            .count(),
+        5
+    );
     let edit = wire.replace("X-ADDRESSBOOKSERVER-MEMBER:mailto:c@example.com\r\n", "");
     assert_eq!(put(&f, &endpoint, edit.clone()).await.status(), 204);
-    assert_eq!(put(&f, &url(&f,&b,"import3"), edit.replace("UID:group3", "UID:import3")).await.status(), 201);
+    assert_eq!(
+        put(
+            &f,
+            &url(&f, &b, "import3"),
+            edit.replace("UID:group3", "UID:import3")
+        )
+        .await
+        .status(),
+        201
+    );
     let mut expected = members;
-    expected.as_object_mut().unwrap().remove("mailto:c@example.com");
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("mailto:c@example.com");
     for uid in ["group3", "import3"] {
         let card = card(&f, uid).await;
         assert_eq!(card["members"], expected);
         let v4 = get(&f, &url(&f, &b, uid)).await;
-        assert!(v4.contains("VERSION:4.0") && v4.contains("\r\nMEMBER:mailto:a@example.com"), "{v4}");
+        assert!(
+            v4.contains("VERSION:4.0") && v4.contains("\r\nMEMBER:mailto:a@example.com"),
+            "{v4}"
+        );
     }
+}
+
+async fn sync(f: &Fixture, b: &str, state: &str) -> String {
+    let response = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(),
+        format!("{}/dav/addressbooks/1/{b}/", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .body(format!(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>https://mix.invalid/ns/sync/{state}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#))
+        .send().await.unwrap();
+    assert_eq!(response.status(), 207);
+    response.text().await.unwrap()
+}
+
+#[tokio::test]
+async fn projection_upgrade_and_noop_put_keep_state_and_etags_in_step() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let a = uuid::Uuid::new_v4();
+    let plain = uuid::Uuid::new_v4();
+    let before;
+    let plain_etag;
+    let rich = json!({"name":{"full":"Rich"},"emails":{"a":{"address":"a@example.com"},"b":{"address":"b@example.com"}}});
+    let db = &f.built.app_state.db;
+    {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", [])
+            .unwrap();
+        let simple = json!({"name":{"full":"Simple"}});
+        for (id, uid, data, name, email) in [
+            (a, "rich", &rich, "Rich", Some("a@example.com")),
+            (plain, "simple", &simple, "Simple", None),
+        ] {
+            c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email) VALUES (?1,1,?2,?3,?4,?5,?6)",
+                rusqlite::params![id.to_string(), b, uid, data.to_string(), name, email]).unwrap();
+            maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap();
+        }
+        before = c.last_insert_rowid().to_string();
+        plain_etag =
+            davproto::etag::legacy_for_contact("simple", Some("Simple"), None, None, &simple);
+    }
+    db.migrate().await.unwrap();
+    let delta = sync(&f, &b, &before).await;
+    assert!(
+        delta.contains("rich.vcf") && !delta.contains("simple.vcf"),
+        "{delta}"
+    );
+    let tag = |uid| {
+        f.client
+            .get(url(&f, &b, uid))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+    };
+    assert_eq!(tag("simple").await.unwrap().headers()["etag"], plain_etag);
+    let rich_url = url(&f, &b, "rich");
+    let response = tag("rich").await.unwrap();
+    let etag = response.headers()["etag"].clone();
+    assert_ne!(
+        etag,
+        davproto::etag::legacy_for_contact(
+            "rich",
+            Some("Rich"),
+            Some("a@example.com"),
+            None,
+            &rich
+        )
+    );
+    let raw = response.text().await.unwrap();
+    assert!(raw.contains("b@example.com"));
+    let read_state = || f.call("ContactCard/get", json!({"ids":[]}));
+    let state = read_state().await["state"].as_str().unwrap().to_owned();
+    db.migrate().await.unwrap();
+    let same = put(&f, &rich_url, raw.clone()).await;
+    assert_eq!(same.status(), 204);
+    assert_eq!(same.headers()["etag"], etag);
+    assert_eq!(read_state().await["state"], state);
+    let edit = put(
+        &f,
+        &rich_url,
+        raw.replace("b@example.com", "changed@example.com"),
+    )
+    .await;
+    assert_eq!(edit.status(), 204);
+    assert_ne!(edit.headers()["etag"], etag);
+    assert_ne!(read_state().await["state"], state);
+    assert!(sync(&f, &b, &state).await.contains("rich.vcf"));
+}
+
+#[tokio::test]
+async fn large_group_and_card_size_limit() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let members: serde_json::Map<_, _> = (0..1000)
+        .map(|i| (format!("mailto:{i}@example.com"), json!(true)))
+        .collect();
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"large":{
+                "uid":"large","kind":"group","members":members,"addressBookIds":{&b:true}
+            }}}),
+        )
+        .await;
+    assert!(created["created"]["large"]["id"].is_string(), "{created}");
+    let raw = get(&f, &url(&f, &b, "large")).await;
+    assert_eq!(
+        raw.lines()
+            .filter(|line| line.starts_with("MEMBER:"))
+            .count(),
+        1000
+    );
+    assert_eq!(
+        put(
+            &f,
+            &url(&f, &b, "large-copy"),
+            raw.replace("UID:large", "UID:large-copy")
+        )
+        .await
+        .status(),
+        201
+    );
+    assert_eq!(card(&f, "large-copy").await["members"], json!(members));
+    let limit = 2 * 1024 * 1024;
+    let frame = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Over limit\r\nX-PADDING:";
+    let end = "\r\nEND:VCARD\r\n";
+    let oversized = format!(
+        "{frame}{}{end}",
+        "x".repeat(limit + 1 - frame.len() - end.len())
+    );
+    assert_eq!(oversized.len(), limit + 1);
+    assert_eq!(put(&f, &url(&f, &b, "size"), oversized).await.status(), 413);
+    assert!(card(&f, "size").await.is_null());
 }

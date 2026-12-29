@@ -121,6 +121,9 @@ async fn put_event(
             let etag = event_etag(state, account, cal_uuid, uid).await;
             write_ok(false, &etag)
         }
+        Ok(UpsertOutcome::Unchanged) => {
+            write_ok(false, &event_etag(state, account, cal_uuid, uid).await)
+        }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
         Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
@@ -179,6 +182,9 @@ async fn put_contact(
             notify_state(state, account, "ContactCard").await;
             let etag = contact_etag(state, account, book_uuid, uid).await;
             write_ok(false, &etag)
+        }
+        Ok(UpsertOutcome::Unchanged) => {
+            write_ok(false, &contact_etag(state, account, book_uuid, uid).await)
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),

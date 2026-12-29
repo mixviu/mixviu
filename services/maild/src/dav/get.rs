@@ -94,15 +94,11 @@ async fn addressbook_object(
                 c.company.as_deref(),
                 &c.data,
             )?;
-            let etag = etag::for_contact(
-                &c.uid,
-                c.full_name.as_deref(),
-                c.email.as_deref(),
-                c.company.as_deref(),
-                &c.data,
-            );
+            let etag = etag::for_vcard(&vcf, &c.data);
             Ok(body_response(
-                vcard::convert_version(&vcf, vcard::Version::V4).as_bytes().to_vec(),
+                vcard::convert_version(&vcf, vcard::Version::V4)
+                    .as_bytes()
+                    .to_vec(),
                 "text/vcard; charset=utf-8",
                 &etag,
             ))

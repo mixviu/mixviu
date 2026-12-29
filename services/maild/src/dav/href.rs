@@ -9,6 +9,21 @@
 //! `acct`), so the binding check downstream is integer equality — see
 //!  §4.
 
+use std::fmt::Write;
+
+pub(super) fn card_href(account: i32, book: &str, uid: &str) -> String {
+    let mut path = format!("/dav/addressbooks/{account}/{book}/");
+    for byte in uid.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
+            path.push(char::from(byte));
+        } else {
+            let _ = write!(path, "%{byte:02X}");
+        }
+    }
+    path.push_str(".vcf");
+    path
+}
+
 /// A parsed DAV resource path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
@@ -101,7 +116,7 @@ pub fn parse(path: &str) -> Option<Resource> {
         ["dav", "addressbooks", acct, book, obj] => Some(Resource::AddressbookObject {
             account: safe(acct)?.parse().ok()?,
             book_id: safe(book)?.to_string(),
-            uid: strip_ext(obj, ".vcf")?.to_string(),
+            uid: davproto::vcard::decode_uri_component(strip_ext(obj, ".vcf")?)?,
         }),
         _ => None,
     }
