@@ -346,27 +346,13 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                let font = toolkit::fonts::bound(
-                    ui.ctx(),
-                    toolkit::fonts::medium(chrome.style.push_label_size as f32),
-                );
                 return Ok(items
                     .iter()
                     .map(|item| {
                         if item["separator"] == true {
                             9.0
-                        } else if item["icon"].is_string() && item["primary"] != true {
-                            chrome.style.icon_button as f32
                         } else {
-                            ui.painter()
-                                .layout_no_wrap(
-                                    item["label"].as_str().unwrap_or("").into(),
-                                    font.clone(),
-                                    egui::Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x
-                                + chrome.style.button_push_padding as f32
+                            command_width(ui, &chrome, item)
                         }
                     })
                     .sum::<f32>()
@@ -375,15 +361,19 @@ impl Widget {
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);
             }
-            let n = model["values"]
+            let items = model["values"]
                 .get(&self.id)
                 .unwrap_or(&self.initial)
                 .as_array()
-                .ok_or("command bar list required")?
-                .len() as f32;
+                .ok_or("command bar list required")?;
             let c = toolkit::chrome::Chrome::of(ui.ctx());
             return Ok(
-                n * (c.style.icon_button as f32 + c.style.title_control_spacing as f32)
+                items
+                    .iter()
+                    .map(|item| {
+                        command_width(ui, &c, item) + c.style.title_control_spacing as f32
+                    })
+                    .sum::<f32>()
                     + if c.band.actions.alignment() == design::title_band::Alignment::Center {
                         0.0
                     } else if crate::window_frame::client_of(ui.ctx())
@@ -2881,6 +2871,28 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         ));
     }
     text
+}
+
+/// The width a gold command bar draws `item` at: an icon button, or a push
+/// button around its label.
+fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) -> f32 {
+    let icon = item["icon"].is_string() && item["primary"] != true;
+    if icon || item["separator"] == true {
+        return chrome.style.icon_button as f32;
+    }
+    let font = toolkit::fonts::bound(
+        ui.ctx(),
+        toolkit::fonts::medium(chrome.style.push_label_size as f32),
+    );
+    ui.painter()
+        .layout_no_wrap(
+            item["label"].as_str().unwrap_or("").into(),
+            font,
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + chrome.style.button_push_padding as f32
 }
 
 #[test]
