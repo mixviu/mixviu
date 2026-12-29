@@ -4402,9 +4402,15 @@ mod idle_tests {
         // The broker leaves and comes back: the shell reconnects, on its
         // second connection, and reads the compositor again there.
         broker.stop();
-        state_ready(&state, "shell disconnected", |state| state.bus_connected == Some(false)).await;
+        state_ready(&state, "shell disconnected", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
         broker.bounce();
-        state_ready(&state, "shell reconnected", |state| state.bus_connected == Some(true)).await;
+        state_ready(&state, "shell reconnected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
         comp.wait("comp.props.watch", 2).await;
         comp.checkpoint("shell").await;
         let live = before + 1;
