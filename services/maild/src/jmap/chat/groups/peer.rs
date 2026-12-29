@@ -10,6 +10,7 @@ use ::bus::{
 use std::sync::{RwLock, Weak};
 use tokio::sync::OnceCell;
 
+mod mesh;
 mod retry;
 mod send;
 mod status;
@@ -94,6 +95,7 @@ impl People {
 
 #[derive(Default)]
 pub(crate) struct Peers {
+    process: Mutex<mesh::Process>,
     people: Mutex<People>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
@@ -282,9 +284,10 @@ impl Session {
         if command == "maild.peer.person" {
             tokio::time::sleep_until(deadline).await;
         }
-        let rc = if answer.get("error").is_some() { 10 } else { 0 };
+        let rc = if answer.get("error").is_some() && answer["error"]!="session" { 10 } else { 0 };
         if answer["error"] != "rate"
             && (rc != 0
+                || answer["error"]=="session"
                 || answer["to"][0]["state"]
                     .as_str()
                     .is_some_and(|s| s != "filed"))
@@ -392,10 +395,14 @@ impl Session {
             if !rule.neighbours.contains(&node) {
                 return Err("notNeighbour");
             }
+            if let Ok(b)=&body && b["v"]==1 && let Some(reply)=home.stale(&command,b){return Ok(reply)}
             home.contact(&node, Some(incoming), None);
             home.online(&node);
             // Whatever it asks, the node is back.
             let body = body?;
+            if body["v"]==1 && body["kind"]=="group" {
+                return home.mesh_handle(&command,body,&node,&local).map_err(|e|match e.to_string().as_str(){"bounds"=>"bounds","differentRequest"=>"differentRequest",_=>"invalid"});
+            }
             if body["v"] != 1 || body["kind"] != "pair" {
                 return Err("update");
             }

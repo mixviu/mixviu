@@ -344,6 +344,8 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             "Check chat admission",
             false,
         ),
+        CommandDescriptor::new("maild.peer.change",&["v","kind","group"],"Group change",false),
+        CommandDescriptor::new("maild.peer.consent",&["v","kind","group"],"Group consent",false),
         CommandDescriptor::new(
             "maild.peer.withdraw",
             &["v", "kind", "chat", "line", "to"],

@@ -65,6 +65,8 @@ impl Home {
                     }))
                     .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
                     "maild.peer.hello" => value["allowed"] == true,
+                    "maild.peer.consent"=>value["yes"].is_boolean(),
+                    "maild.peer.change"=>value.is_object(),
                     _ => false,
                 };
                 if valid { Ok(value) } else { Err("update") }
@@ -130,7 +132,7 @@ impl Home {
             .upgrade()
             .ok_or("away")?;
         body["v"] = json!(1);
-        body["kind"] = json!("pair");
+        if body.get("kind").is_none(){body["kind"] = json!("pair");}
         tokio::time::timeout(Duration::from_secs(2), async {
             let _permit = if command == "maild.peer.person" {
                 Some(self.peer_slot(node).await)
