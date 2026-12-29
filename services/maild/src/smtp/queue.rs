@@ -844,7 +844,9 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
             let cutoff = format!("-{days} days");
             removed += tx.execute("DELETE FROM smtp_delivery WHERE status IN ('delivered','bounced') AND updated_at < datetime('now',?1) AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=smtp_delivery.queue_id) AND NOT EXISTS(SELECT 1 FROM smtp_delivery sibling WHERE sibling.submission_id=smtp_delivery.submission_id AND (sibling.status IN ('queued','deferred') OR sibling.updated_at >= datetime('now',?1)))",[&cutoff])?;
             removed += tx.execute(
-                "DELETE FROM scheduled_submission_history WHERE at_ms < unixepoch('now',?1)*1000",
+                "DELETE FROM scheduled_submission_history WHERE at_ms < unixepoch('now',?1)*1000
+                 AND NOT EXISTS(SELECT 1 FROM scheduled_submissions h
+                     WHERE h.id=scheduled_submission_history.id AND h.phase='held')",
                 [&cutoff],
             )?;
             let expired = tx.prepare(

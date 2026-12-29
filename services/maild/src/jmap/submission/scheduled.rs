@@ -24,6 +24,7 @@ mod tests;
 const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
 const MAX_HELD: i64 = 200;
+const MAX_STOPPED: i64 = 200;
 const MAX_RECIPIENTS: usize = 1000;
 const MAX_SCHEDULED_BYTES: i64 = 250 * 1024 * 1024;
 const MAX_FILTER_TERMS: usize = 64;
@@ -590,7 +591,30 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<i64> {
         [&key],
     )?;
     history(tx, &key, "stopped", now, due, None)?;
+    drop_old_stops(tx, account)?;
+    // Last, so that the returned state covers the removals as well.
     change(tx, account, id, "updated")
+}
+
+/// A stop frees a place among the held submissions but leaves its envelope.
+/// Keep only the newest ones, so that holding and stopping can't grow without
+/// end between two retention sweeps.
+fn drop_old_stops(tx: &Connection, account: i32) -> Result<()> {
+    let old = tx
+        .prepare_cached(
+            "SELECT h.id FROM scheduled_submissions h
+             WHERE h.account_id=?1 AND h.phase='stopped'
+             ORDER BY (SELECT MAX(a.seq) FROM scheduled_submission_history a WHERE a.id=h.id) DESC
+             LIMIT -1 OFFSET ?2",
+        )?
+        .query_map(params![account, MAX_STOPPED], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in old {
+        change(tx, account, id.parse()?, "destroyed")?;
+        tx.execute("DELETE FROM scheduled_submission_history WHERE id=?1", [&id])?;
+        tx.execute("DELETE FROM email_submissions WHERE id=?1", [&id])?;
+    }
+    Ok(())
 }
 
 fn insert(

@@ -736,6 +736,61 @@ async fn stopping_an_already_stopped_hold_does_not_wake_the_timer() {
 }
 
 #[tokio::test]
+async fn holding_and_stopping_keeps_only_the_newest_stops() {
+    let (_dir, built) = fixture().await;
+    let state = &*built.app_state;
+    let source = draft(state);
+    let mut ids = Vec::new();
+    let mut last = Value::Null;
+    for _ in 0..MAX_STOPPED + 2 {
+        let (id, _) = hold(state, request(source, "300", &["bob@example.com"])).await;
+        last = apply(
+            state,
+            json!({"update":{&id:{"undoStatus":"canceled"}}}),
+        )
+        .await;
+        assert_eq!(last["updated"][&id]["undoStatus"], "canceled");
+        ids.push(id);
+    }
+    let (kept, _) = hold(state, request(source, "300", &["bob@example.com"])).await;
+    let got = super::super::get(&state.db, 1, json!({"ids":[ids[0],ids[1],ids[2],kept]}))
+        .await
+        .unwrap();
+    assert_eq!(got["notFound"], json!([ids[0], ids[1]]));
+    assert_eq!(got["list"].as_array().unwrap().len(), 2);
+    for (sql, rows) in [
+        ("SELECT count(*) FROM email_submissions", MAX_STOPPED + 1),
+        ("SELECT count(*) FROM scheduled_submissions", MAX_STOPPED + 1),
+        ("SELECT count(*) FROM scheduled_submission_history", 2 * MAX_STOPPED + 1),
+    ] {
+        assert_eq!(count(state, sql), rows, "{sql}");
+    }
+    // The state of the last stop comes after the removal it caused.
+    let conn = state.db.conn.lock().unwrap();
+    let removed: i64 = conn
+        .query_row(
+            "SELECT MAX(id) FROM changelog WHERE object_id=?1",
+            [&ids[1]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(removed < last["newState"].as_str().unwrap().parse().unwrap());
+}
+
+#[tokio::test]
+async fn submission_get_limits_its_ids() {
+    let (_dir, built) = fixture().await;
+    let ids = vec![Uuid::nil().to_string(); crate::jmap::MAX_OBJECTS_PER_CALL + 1];
+    let error = super::super::get(&built.app_state.db, 1, json!({"ids":ids}))
+        .await
+        .unwrap_err();
+    let error = error
+        .downcast_ref::<crate::jmap::types::JmapMethodError>()
+        .unwrap();
+    assert_eq!(error.error_type, "requestTooLarge");
+}
+
+#[tokio::test]
 async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
     use rusqlite::ffi;
     use std::{

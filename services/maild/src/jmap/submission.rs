@@ -384,6 +384,16 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
     let ids: Option<Vec<String>> = args
         .get("ids")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    if ids
+        .as_ref()
+        .is_some_and(|ids| ids.len() > super::MAX_OBJECTS_PER_CALL)
+    {
+        return Err(super::types::JmapMethodError {
+            error_type: "requestTooLarge".into(),
+            description: Some("Too many submission IDs".into()),
+        }
+        .into());
+    }
 
     let conn = db.conn.clone();
     let (submissions, not_found, state) = tokio::task::spawn_blocking(move || {
