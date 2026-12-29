@@ -188,7 +188,8 @@ for $case in [
   ["Mix HELP lacks flag", $mix_help.name, [$mix_help], "unknown"],
   ["non-boolean", $query.name, [merge($query, {read_only: "true"})], "unknown"],
   ["duplicate", $query.name, [$query, $query], "unknown"],
-  ["person", $query.name, [merge($query, {person: true})], "mutating"]
+  ["person", $query.name, [merge($query, {person: true})], "mutating"],
+  ["row without a name", $query.name, [$query, $query.name], "unknown"]
 ]
   $name = $case[1]
   $help = {}

@@ -24,7 +24,9 @@ fn classify($verb, $descriptors)
   if type($descriptors) != "list" then return "unknown" end
   $found = nil
   for $d in $descriptors
-    if type($d) != "map" or type($d.name) != "string" or $d.name != $verb then continue end
+    -- A row that is no descriptor makes the whole answer doubtful.
+    if type($d) != "map" or type($d.name) != "string" then return "unknown" end
+    if $d.name != $verb then continue end
     if $found != nil then return "unknown" end
     $found = $d
   end
