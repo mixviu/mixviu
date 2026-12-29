@@ -9,7 +9,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
-$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: []}
 $tabs = ["mixviu", "craft", "other"]
@@ -25,12 +25,32 @@ fn running_ids()
   return $ids
 end
 
+fn drop_icons()
+  $state.icons = {}
+  $state.icon_run = $state.icon_run + 1
+end
+
+-- What was lost before a gap can be a new icon theme, a program or the opening
+-- of the panel, and the mark comes with whichever event is next.
+fn heard($event)
+  if $event.headers.gap != "true" then return false end
+  drop_icons()
+  if $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  schedule()
+  return true
+end
+
 fn icon_path($name, $theme = "")
   if $name == nil or $name == "" then return "" end
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
+    $run = $state.icon_run
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
-    $state.icons[$key] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    $path = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+    -- No such icon (14) is an answer to keep. A failed call, an answer without
+    -- a path, or one asked for before the icons were dropped is not.
+    if ($path != "" or $hit.rc == 14) and $run == $state.icon_run then $state.icons[$key] = $path end
+    return $path
   end
   return $state.icons[$key]
 end
@@ -150,8 +170,17 @@ fn publish_view()
   return $r.publish_model($ctx, model())
 end
 
+-- Any caller can be the first to find the loader ready, and the panel can be
+-- open already: nothing announces that again.
+fn ready_now()
+  if $state.ready then return true end
+  $state.ready = $r.ensure_ready($ctx, false)
+  if $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  return $state.ready
+end
+
 fn schedule()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  ready_now()
   $state.sequence = $state.sequence + 1
   if $state.ready and not $state.queued then
     $state.queued = true
@@ -165,8 +194,7 @@ fn schedule()
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not ready_now() then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
@@ -516,6 +544,7 @@ on launcher async
   $r.respond($r.popup($ctx, "toggle"))
 end
 on scenes.changed
+  heard($event)
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
   if $open and not $state.open then
@@ -524,12 +553,14 @@ on scenes.changed
   $state.open = $open
 end
 on releases.changed
+  heard($event)
   -- Somebody else may have settled what the last check missed, so ask again.
   -- A check announces nothing itself, so this can't go round.
   if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
   schedule()
 end
 on releases.progress
+  heard($event)
   $a = $r.event_args($event)
   if type($a.app) == "string" and $a.app == $state.busy then
     $state.phase = to_string($a.phase ?? "")
@@ -537,6 +568,7 @@ on releases.progress
   end
 end
 on apps.exited
+  heard($event)
   $a = $r.event_args($event)
   if $a.reason == "exit" and ($a.exit_code ?? 0) != 0 then
     $state.result = "Could not run " .. to_string($a.id ?? "application") .. " (exit " .. to_string($a.exit_code) .. ")"
@@ -547,7 +579,9 @@ on apps.exited
   end
 end
 on apps.changed
-  $state.icons = {}
+  if heard($event) then return end
+  -- Hiding an entry changes no artwork, and each icon is a call of its own.
+  if $r.event_args($event).reason != "hidden_entries" then drop_icons() end
   schedule()
 end
 on props.changed
@@ -555,20 +589,22 @@ on props.changed
   -- A gap can hide any registration, whatever path it came with.
   $gap = $event.headers.gap == "true" or $a.gap == true
   if not $gap and $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
-  $state.icons = {}
-  if not $state.ready and ($gap or $a.path == "services.registered") then
-    $state.ready = $r.ready($ctx).ok
-    if not $state.ready then return end
-    $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  end
+  -- Equal lists: a service left and came back, and the names cannot say which.
+  $apps = $gap or $r.arrived($a, $APPS) or ($a.path == "services.registered" and deep_eq($a.old, $a.new))
+  -- Every program that connects or leaves is announced here. A closed panel
+  -- needs only the two that the list comes from, as opening it reads both
+  -- again. An open one looks each time: another name can hide a quick restart.
+  if $state.ready and not $state.open and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
+  if $apps then drop_icons() end
+  -- It can also hide that the panel opened or closed.
+  if $gap and $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
   schedule()
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
+  -- What changed while the Bus was away was never announced here.
+  drop_icons()
   schedule()
 end
 subscribe($APPS .. ".changed")
@@ -578,6 +614,4 @@ subscribe($APPS .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($REL .. ".changed")
 subscribe($REL .. ".progress")
-$ready = $r.ready($ctx)
-$state.ready = $ready.ok
-if $state.ready then schedule() end
+schedule()

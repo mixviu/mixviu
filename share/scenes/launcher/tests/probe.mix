@@ -4,7 +4,7 @@ fn handler($source, $name)
   $tail = after($source, "on " .. $name .. "\n")
   if $tail == nil then $tail = after($source, "on " .. $name .. " async\n") end
   if $tail == nil then raise("APPLICATIONS_TEST", "Missing handler " .. $name) end
-  return "fn ui_" .. replace($name, ".", "_") .. "($event)\n" .. before($tail, "\nend\n") .. "\nend\n"
+  return "fn ui_" .. replace($name, ".", "_") .. "($event)\n  -- The Bus always sends headers.\n  if $event.headers == nil then $event.headers = {} end\n" .. before($tail, "\nend\n") .. "\nend\n"
 end
 
 fn probe_source($root)
@@ -13,7 +13,7 @@ fn probe_source($root)
   $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = replace($body, "  send $REL releases.check body=json_encode($payload) timeout=600", "  $sent = release_call($REL, \"releases.check\", $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
-  for $h in ["pick", "details", "filter", "primary", "update", "update_all", "launcher.update_all", "remove", "releases.progress", "releases.changed", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands"]
+  for $h in ["pick", "details", "filter", "primary", "update", "update_all", "launcher.update_all", "remove", "releases.progress", "releases.changed", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands", "apps.changed", "props.changed", "bus.connected"]
     $body = $body .. handler($s, $h)
   end
   $body = replace($body, "reply(", "record_reply(")
@@ -72,7 +72,8 @@ fn release_call($target,$command,$payload)
   end
   return {rc:$calls.release_rc,body:{message:"fixture failure"}}
 end
-$r = {call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
+$runtime = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
+$r = {arrived:fn($a,$n)=$runtime.arrived($a,$n),ready:fn($c)={ok:true},popup_snapshot:fn($c)=nil,call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
   failure:fn($c,$m)={ok:false,rc:10,value:{error_code:$c,message:$m}},
   ensure_ready:fn($c,$r)=false,popup:fn($c,$op)=closed($c,$op),respond:fn($out)=response($out),
   event_args:fn($event)=$event.args ?? {},item_id:fn($event)=$event.args.item.id}
