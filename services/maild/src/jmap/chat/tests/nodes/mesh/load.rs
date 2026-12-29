@@ -93,8 +93,8 @@ async fn a_removal_report_ends_before_its_list_fetch() -> Result<()> {
         "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_removed WHERE chat_id=?1) AND EXISTS(
          SELECT 1 FROM chat_mesh,json_each(snapshot,'$.reportedRemovals')
          WHERE chat_id=?1 AND value=?2)",
-        [chat,key],
-        |r| r.get::<_,bool>(0)
+        [chat, key],
+        |r| r.get::<_, bool>(0)
     )?);
     fs::remove_file(held)?;
     until(async || Ok(snapshot(&b, &id)["at"]["revision"] == 136)).await?;

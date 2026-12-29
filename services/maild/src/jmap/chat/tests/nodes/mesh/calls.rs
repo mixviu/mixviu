@@ -25,7 +25,10 @@ async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
     let mut held = Vec::new();
     for index in 0..3 {
         let nonce = Uuid::new_v4();
-        let chat = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("alpha.example.com:{nonce}").as_bytes());
+        let chat = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("alpha.example.com:{nonce}").as_bytes(),
+        );
         let point = b.root.join(format!("before-fetch-{chat}"));
         fs::write(&point, "")?;
         let at = json!({"revision":1,"tag":Uuid::new_v4()});
@@ -37,7 +40,10 @@ async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
             let reply = peer.client().call(BETA, GROUP, notice).await;
             assert_eq!(reply.unwrap_err().to_string(), "later");
         } else {
-            assert_eq!(peer.client().call(BETA, GROUP, notice).await?["at"]["revision"], 0);
+            assert_eq!(
+                peer.client().call(BETA, GROUP, notice).await?["at"]["revision"],
+                0
+            );
             let pause = point.with_extension("held");
             until(async || Ok(pause.exists())).await?;
             held.push(pause);
@@ -79,7 +85,10 @@ async fn a_change_for_an_absent_group_leaves_no_decision() -> Result<()> {
     b.mail.stop();
     let peer = b.connect("maild").await?;
     let sid = greet(&peer, ALPHA).await?;
-    for (home, reason) in [("alpha.example.com", "ended"), ("gamma.example.com", "actor")] {
+    for (home, reason) in [
+        ("alpha.example.com", "ended"),
+        ("gamma.example.com", "actor"),
+    ] {
         let group = json!({"home":home,"nonce":Uuid::new_v4()});
         let body = json!({"v":1,"kind":"group","for":sid,"group":group,"request":{"group":group,
             "actor":who(&b,B),"line":Uuid::new_v4(),"seen":{"revision":0,"tag":""},
@@ -87,10 +96,18 @@ async fn a_change_for_an_absent_group_leaves_no_decision() -> Result<()> {
         if reason == "actor" {
             reject(&peer, CHANGE, body, reason).await;
         } else {
-            assert_eq!(peer.client().call(ALPHA, CHANGE, body).await?["reason"], reason);
+            assert_eq!(
+                peer.client().call(ALPHA, CHANGE, body).await?["reason"],
+                reason
+            );
         }
     }
-    assert_eq!(a.db().query_row("SELECT count(*) FROM chat_mesh_decisions", [], |r| r.get::<_, i64>(0))?, 0);
+    assert_eq!(
+        a.db()
+            .query_row("SELECT count(*) FROM chat_mesh_decisions", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 

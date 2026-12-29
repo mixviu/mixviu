@@ -209,7 +209,8 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     fs::write(a.root.join("capture"), "")?;
     a.start("").await?;
     let answer = format!("{HELLO}.answer");
-    until(async || Ok(captured(&a, "beta", &answer).is_some_and(|v| v["session"].is_string()))).await?;
+    until(async || Ok(captured(&a, "beta", &answer).is_some_and(|v| v["session"].is_string())))
+        .await?;
     let session = captured(&a, "beta", &answer).unwrap()["session"].clone();
     fs::remove_file(a.root.join(format!("beta-{answer}")))?;
     // Only the greeting can restore the owed notice. A retry of the
