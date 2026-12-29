@@ -9,6 +9,7 @@ use serde::Serialize;
 pub(super) mod addresses;
 mod mixed;
 mod people;
+mod recovery;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]
@@ -80,6 +81,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)?;
     db.execute_batch(STANDING_INDEX).map_err(sql)?;
+    db.execute_batch(recovery::INDEX).map_err(sql)?;
     db.execute_batch(GROUP_SCHEMA).map_err(sql)
 }
 
@@ -620,6 +622,7 @@ impl SqliteMailStore {
             }
             if !has_start_date(db)?
                 || !has_pair_addresses(db)?
+                || !recovery::indexed(db)?
                 || !db
                     .query_row(
                         "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
@@ -644,6 +647,7 @@ impl SqliteMailStore {
         }
         self.mds.with_set_tx(set, |tx| {
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
+            tx.tx().execute_batch(recovery::INDEX).map_err(sql)?;
             if !has_pair_addresses(tx.tx())? {
                 tx.tx()
                     .execute_batch(
@@ -725,45 +729,6 @@ impl SqliteMailStore {
             .optional()
             .map_err(sql)
         })?)
-    }
-
-    // With the address form, a repeated first send of a topic must find the
-    // chat even when the first response was lost. Different lines start
-    // separate chats, including when their topics match.
-    pub(crate) fn chat_for_first_line(
-        &self,
-        account: AccountId,
-        peer_key: Option<&str>,
-        topic: &str,
-        line_id: &str,
-        sent_to: &str,
-        sent_from: Option<&str>,
-    ) -> Result<Option<String>> {
-        let spellings = crate::smtp::envelope::mailbox_addresses;
-        let sent_to = serde_json::to_string(&spellings(sent_to))?;
-        let sent_from = sent_from
-            .map(|from| serde_json::to_string(&spellings(from)))
-            .transpose()?;
-        let ids = self.read_chat(account, |db| {
-            let mut stmt = db.prepare(
-                "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
-                 WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
-                   AND (c.my_address IN (SELECT value FROM json_each(?5))
-                        OR (c.my_address IS NULL AND ?5 IS NULL))
-                   AND (c.peer_address IN (SELECT value FROM json_each(?4)) OR (c.peer_address IS NULL AND (
-                       c.peer_key IN (?1,'alias:'||?1) OR EXISTS(
-                       SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
-                         AND lower(json_extract(e.to_addrs,'$[0]')) IN (SELECT value FROM json_each(?4))
-                   )))) LIMIT 2",
-            ).map_err(sql)?;
-            stmt.query_map(params![peer_key, topic, line_id, sent_to, sent_from], |row| row.get::<_, String>(0))
-                .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
-        })?;
-        match ids.as_slice() {
-            [] => Ok(None),
-            [id] => Ok(Some(id.clone())),
-            _ => Err(Refusal::AmbiguousLine.into()),
-        }
     }
 
     pub(crate) fn chat_retry(

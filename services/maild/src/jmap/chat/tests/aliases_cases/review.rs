@@ -161,7 +161,8 @@ async fn chat_uses_the_server_spelling_for_mailboxes_aliases_and_domains() {
 #[tokio::test]
 async fn chat_malformed_aliases_take_the_unknown_address_path() {
     let f = Fixture::new().await;
-    f.set_group("example.net", "example.com").await.unwrap();
+    f.set_group("example.com", "shared").await.unwrap();
+    f.set_group("example.net", "shared").await.unwrap();
     let absent = f.refuse(f.alice, start(BOB_ALIAS, "unknown")).await;
     assert_eq!(absent["type"], "forbiddenToSend");
     let cases = [
