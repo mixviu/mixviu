@@ -44376,7 +44376,7 @@ mod run_argv_thread_start_tests {
             "--ignored",
             "--nocapture",
         ])
-        .env("MIX_STUCK_LIVE_PID_FILE", &child_pid_file)
+        .env("STUCK_LIVE_PID_FILE", &child_pid_file)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -44461,8 +44461,8 @@ mod run_argv_thread_start_tests {
         crate::interrupt::_test_clear();
 
         let pid_file = PathBuf::from(
-            std::env::var_os("MIX_STUCK_LIVE_PID_FILE")
-                .expect("MIX_STUCK_LIVE_PID_FILE must be set"),
+            std::env::var_os("STUCK_LIVE_PID_FILE")
+                .expect("STUCK_LIVE_PID_FILE must be set"),
         );
         // Shrink this dedicated subprocess's stdout pipe to two pages: the
         // test harness banner ("running 1 test\n") occupies slot 0, so a two-
