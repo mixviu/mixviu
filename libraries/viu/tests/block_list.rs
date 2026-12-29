@@ -74,7 +74,10 @@ fn icon_choices_stand_left_of_the_aside() {
     sent.extend(list.frame(vec![press(false)]));
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].action, "choose");
-    assert_eq!(sent[0].value, json!({"item":"file","choice":"save","value":{"file":3}}));
+    assert_eq!(
+        sent[0].value,
+        json!({"item":"file","choice":"save","value":{"file":3}})
+    );
 }
 
 #[test]
@@ -90,7 +93,10 @@ fn the_aside_and_the_icons_have_tooltips() {
     }
     let shows = |list: &List, tip: &str| list.painted.iter().any(|text| text == tip);
     for (part, tip) in [("aside", full), ("save", "Save plan.pdf")] {
-        assert!(!shows(&list, tip), "{tip} shows before the pointer is there");
+        assert!(
+            !shows(&list, tip),
+            "{tip} shows before the pointer is there"
+        );
         let at = list.widgets.geometry[&format!("blocks.file.{part}")].center();
         // A tooltip waits 0.6 s, which is 36 frames here.
         for _ in 0..45 {
@@ -140,24 +146,24 @@ impl List {
         let model = json!({"values":{"blocks":self.rows}});
         let mut intents = Vec::new();
         let mut output = self.ctx.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
-                    time: Some(self.time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let mut scope = egui::UiBuilder::new();
-                    if self.measuring {
-                        scope = scope.sizing_pass();
-                    }
-                    self.widgets.begin_frame();
-                    ui.scope_builder(scope, |ui| {
-                        intents.extend(self.widgets.widget(ui, &self.widget, &model));
-                    });
-                    self.widgets.finish_frame().unwrap();
-                },
-            );
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut scope = egui::UiBuilder::new();
+                if self.measuring {
+                    scope = scope.sizing_pass();
+                }
+                self.widgets.begin_frame();
+                ui.scope_builder(scope, |ui| {
+                    intents.extend(self.widgets.widget(ui, &self.widget, &model));
+                });
+                self.widgets.finish_frame().unwrap();
+            },
+        );
         self.painted = std::mem::take(&mut output.shapes)
             .iter()
             .filter_map(|clipped| match &clipped.shape {

@@ -861,9 +861,8 @@ fn panes_keep_their_shares_when_the_window_changes() {
         observed
     };
     // Where the list and the reader start, as shares of the window.
-    let starts = |view: &SceneView, width: f32| {
-        ["b", "c"].map(|id| view.geometry[id].left() / width)
-    };
+    let starts =
+        |view: &SceneView, width: f32| ["b", "c"].map(|id| view.geometry[id].left() / width);
     let near = |got: [f32; 2], want: [f32; 2]| {
         assert!(
             (0..2).all(|i| (got[i] - want[i]).abs() < 0.03),
