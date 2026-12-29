@@ -510,6 +510,7 @@ for each $name in ["launcher", "calendar", "notes", "network", "volume", "settin
   $source = read_file($directory .. "/scene.mix")
   $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
   check($nodes.root.widget == "column", "strict static document: " .. $name)
+  if $name == "notes" then check($nodes.root.scroll and $nodes.root.scroll_key == "= $model.place", "the notes scroll with their place") end
   if $name == "calendar" then
     $cells = 0
     for each $id in keys($nodes)
@@ -1494,6 +1495,7 @@ check(contains(before(after($net_behaviour, "on net.scan async\n"), "\nend\n"), 
 check(contains(before(after($net_behaviour, "fn typed($event, $field)\n"), "\nend\n"), "$state.edit[$TYPED[$field]] = $v"), "typed text is stored from every caller")
 check($net_nodes.n_newwg.on_click == "net_wg_new" and $net_nodes.f_list.on_click == "net_wifi_pick" and $net_nodes.f_scan.on_click == "net_wifi_scan" and $net_nodes.w_hs.on_click == "net_wg_handshake", "tunnel and Wi-Fi controls are wired")
 check($net_nodes.n_cards.scroll and deep_eq($net_nodes.n_cards.children, ["n_edit", "n_empty", "n_list"]) and $net_nodes.f_list.scroll == false, "editor and Wi-Fi results use the card viewport")
+check($net_nodes.n_cards.scroll_key == "= $model.edit.title", "opening an editor shows it from its top")
 -- Review round 1 (sol): the fixes, pinned.
 check($hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3601"}).error == "net_bad_keepalive" and $hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3600"}).request != nil, "keepalive is 1 to 3600, as hostd takes it")
 $last = $models.wg_form({wg_addresses: "10.77.0.1/32", wg_port: "51820", peer_key: "P=", peer_endpoint: "127.0.0.1:51821", peer_allowed: "10.77.1.1/32", peer_keepalive: "", handshake: true})
