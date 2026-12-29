@@ -1042,7 +1042,7 @@ impl Home {
                 break;
             }
             #[cfg(test)]
-            hold_once("before-group-notice");
+            hold_once(&format!("before-group-notice-{n}"));
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
