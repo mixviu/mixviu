@@ -441,7 +441,10 @@ fn delete_one_arg_points_to_remove_and_two_arg_is_unchanged() {
     let wrong_type = mix(&home, &["--no-lint", "-c", "delete(\"not-a-map\", \"a\")"]);
     let wrong_err = String::from_utf8_lossy(&wrong_type.stderr);
     assert!(!wrong_type.status.success(), "{wrong_type:?}");
-    assert!(wrong_err.contains("TYPE_MISMATCH"), "{wrong_err}");
+    assert!(
+        wrong_err.contains("argument 1 (map) must be map, got string"),
+        "{wrong_err}"
+    );
     assert!(
         !wrong_err.contains("remove(path)"),
         "2-arg delete error should be unchanged: {wrong_err}"
