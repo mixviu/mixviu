@@ -17195,7 +17195,7 @@ impl Evaluator {
                 "{name}: {n} argument(s) not accepted (contract: {})",
                 info.signature()
             );
-            if let Some(hint) = builtins::range_arity_hint(name, n) {
+            if let Some(hint) = builtins::arity_hint(name, n) {
                 msg.push_str(" — ");
                 msg.push_str(hint);
             }

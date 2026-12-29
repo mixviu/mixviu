@@ -870,7 +870,7 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
             if args.len() < 2 {
                 eprintln!("mix what: requires a name argument");
             } else {
-                cmd_what(args[1]);
+                cmd_what(&args[1..].join(" "));
             }
         }
         "apropos" => {
@@ -3135,6 +3135,32 @@ fn cmd_explain_code(code: &str) {
     }
 }
 
+fn apropos_terms(needle: &str) -> Vec<&str> {
+    const STOP_WORDS: &[&str] = &["a", "an", "the", "of", "to", "in", "on", "for", "with"];
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    if words.len() <= 1 {
+        return words;
+    }
+    let significant: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !STOP_WORDS.contains(w))
+        .collect();
+    if significant.is_empty() {
+        words
+    } else {
+        significant
+    }
+}
+
+fn matches_apropos_terms(terms: &[&str], primary: &str, secondary: &str) -> bool {
+    let primary_lc = primary.to_lowercase();
+    let secondary_lc = secondary.to_lowercase();
+    terms
+        .iter()
+        .all(|t| primary_lc.contains(t) || secondary_lc.contains(t))
+}
+
 /// `mix apropos TERM` — one case-folding substring search across builtins
 /// (name OR description), keywords, and the manual's section headings. The
 /// discovery win the backlog framed as "the lpad lesson made structural":
@@ -3146,13 +3172,12 @@ fn cmd_apropos(term: &str) {
         eprintln!("mix apropos: empty search term");
         return;
     }
+    let terms = apropos_terms(&needle);
     let mut hits = 0;
 
     // 1. Builtins — name or description.
     let mut builtin_matches: Vec<(&str, &str, &str)> = all_builtin_entries()
-        .filter(|(name, _cat, desc)| {
-            name.to_lowercase().contains(&needle) || desc.to_lowercase().contains(&needle)
-        })
+        .filter(|(name, _cat, desc)| matches_apropos_terms(&terms, name, desc))
         .collect();
     builtin_matches.sort_by_key(|(name, _, _)| *name);
     if !builtin_matches.is_empty() {
@@ -3166,9 +3191,7 @@ fn cmd_apropos(term: &str) {
     // 2. Keywords — name or description.
     let kw_matches: Vec<&(&str, &str)> = KEYWORD_DESCRIPTIONS
         .iter()
-        .filter(|(name, desc)| {
-            name.to_lowercase().contains(&needle) || desc.to_lowercase().contains(&needle)
-        })
+        .filter(|(name, desc)| matches_apropos_terms(&terms, name, desc))
         .collect();
     if !kw_matches.is_empty() {
         println!("\nKEYWORDS");
@@ -3242,7 +3265,7 @@ fn cmd_apropos(term: &str) {
                 continue;
             }
             let heading = trimmed[hashes..].trim();
-            if !heading.is_empty() && heading.to_lowercase().contains(&needle) {
+            if !heading.is_empty() && matches_apropos_terms(&terms, heading, "") {
                 section_hits.push((topic.clone(), heading.to_string()));
             }
         }

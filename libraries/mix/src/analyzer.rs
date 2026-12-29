@@ -2167,7 +2167,7 @@ fn check_expr(
                 // a known reflex shape gets the Mix form named — the
                 // reflex-call table, so a Python/JS/bash hand learns the
                 // Mix spelling at the exact site it guessed wrong.
-                let reflex = builtins::range_arity_hint(name, args.len()).or_else(|| {
+                let reflex = builtins::arity_hint(name, args.len()).or_else(|| {
                     REFLEX_SURPLUS_HINTS
                         .iter()
                         .find(|(n, count, _)| *n == name.as_str() && args.len() == *count)
@@ -6115,6 +6115,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6181,6 +6182,13 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("uppercase", "upper", ""),
     ("getenv", "env", ""),
     ("file_exists", "exists", ""),
+    ("remove_file", "remove", ""),
+    ("delete_file", "remove", ""),
+    ("unlink", "remove", ""),
+    ("rm", "remove", ""),
+    ("rmdir", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("rmtree", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("remove_tree", "remove_dir", REMOVE_DIR_CAVEAT),
     // Host-injected scoped DB is db_query only (db_open/db_close are NOT
     // builtins); db_open/db_close point at the SQLite-file API — the
     // 09-25 SHA512-CRYPT session called db_open for a secrets.db file.

@@ -24,6 +24,9 @@ and system categories). Read a function's full contract with `mix builtins len`.
 | `"$@"`, `sys.argv[1:]`, `process.argv.slice(2)` | `print(args())` shows all script arguments. `print($1)` shows the first. |
 | `cat file`, `open(path).read()`, `readFile(path)` | `read_file("data.txt")` returns text or raises. Check first with `is_file("data.txt")`. |
 | `os.listdir(path)` | `ls(".")` returns names. Use `glob("*.txt")` for matching paths. |
+| `rm FILE`, `os.remove(path)`, `fs.unlinkSync(path)` | `remove("missing.txt")` deletes a file or symlink. It is a no-op when missing (guard with `if not exists("data.txt") then raise("E_MISSING", "missing") end` to fail on a missing path) and raises on a directory. |
+| `rm -f FILE` | `remove("missing.txt")` is a no-op when missing and raises if the path is a directory. |
+| `rm -r DIR`, `rm -rf DIR`, `shutil.rmtree(path)` | `remove_dir("missing_dir")` deletes a directory and its contents recursively. It is a no-op when missing and raises if the path is a regular file. |
 | `awk '…' file`, `sed 's/a/b/g' file` | `split("a,b", ",")` for fields, `re_replace("a cat", "cat", "dog")` for substitutions. To invoke the tools, use `run_argv(["awk", "BEGIN { print 1 }"]).stdout` or `run_argv(["sed", "s/cat/dog/g"], {stdin: "a cat\n"}).stdout`. |
 | `subprocess.run(["cat", "data.txt"])`, `cat data.txt` | `print(run_argv(["cat"], {stdin: "hi"}).stdout)` shows captured output from supplied input. `print(run_argv(["cat", "data.txt"]).exit_code)` shows the exit status. `print(run("cat data.txt"))` shows text returned by a shell command. |
 | Shell pipeline as a value or a line starting with a pipe | For Mix data, pass values to functions such as `filter([1, 2, 3], fn($x) = $x > 1)`. To capture shell output, use the example below. |
