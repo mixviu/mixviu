@@ -736,6 +736,25 @@ impl SqliteMailStore {
         chat: &Chat,
         line_id: &str,
     ) -> Result<Option<StoredLine>> {
+        self.stored_line(account, chat, line_id, true)
+    }
+
+    pub(crate) fn chat_replay(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        line_id: &str,
+    ) -> Result<Option<StoredLine>> {
+        self.stored_line(account, chat, line_id, false)
+    }
+
+    fn stored_line(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        line_id: &str,
+        retry: bool,
+    ) -> Result<Option<StoredLine>> {
         let row = self.read_chat(account, |db| {
             db.query_row(
                 "SELECT l.seq, l.item_id, l.state, i.blob_hash, NOT EXISTS (
@@ -773,8 +792,12 @@ impl SqliteMailStore {
         let Some((files, (seq, id, state, hash, newest))) = row else {
             return Ok(None);
         };
-        let id = id.ok_or(Refusal::Discarded)?;
-        if !newest {
+        let id = match id {
+            Some(id) => id,
+            None if retry => return Err(Refusal::Discarded.into()),
+            None => return Ok(None),
+        };
+        if retry && !newest {
             return Err(Refusal::OlderLine.into());
         }
         let blob = hash

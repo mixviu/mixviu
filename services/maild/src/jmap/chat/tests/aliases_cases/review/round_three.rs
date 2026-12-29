@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+
+async fn remove_alias(f: &Fixture, address: &str) {
+    f.domains
+        .store()
+        .commit_delete(::props::store::DeleteCommit {
+            key: RecordKey::collection(aliases::namespace_name(), address),
+            expected_version: None,
+            actor: Actor::service("chat-tests").unwrap(),
+            cause: None,
+            ts_ms: 0,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn chat_first_line_replays_after_alias_moves_or_disappears() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let carol_address = "carol@example.com";
+    let carol = create_account(&f.db, carol_address);
+    let mut request = start(BOB_ALIAS, "first line");
+    request["from"] = json!(ALICE_ALIAS);
+    let original = f.send(f.alice, request.clone()).await;
+    f.send(
+        f.alice,
+        json!({"id":original["chatId"],"lineId":Uuid::new_v4(),"text":"later line"}),
+    )
+    .await;
+    let mut pending = start(BOB_ALIAS, "pending");
+    pending["topic"] = json!("Pending");
+    f.update_quota(f.bob, 1);
+    assert_eq!(f.send(f.alice, pending.clone()).await["state"], "failed");
+    f.update_quota(f.bob, 0);
+
+    alias(&f, BOB_ALIAS, &[carol_address], true).await;
+    assert_eq!(f.send(f.alice, request.clone()).await, original);
+    assert_eq!(f.refuse(f.alice, pending.clone()).await["type"], "forbiddenToSend");
+    remove_alias(&f, ALICE_ALIAS).await;
+    remove_alias(&f, BOB_ALIAS).await;
+    assert_eq!(f.send(f.alice, request.clone()).await, original);
+    assert_eq!(f.refuse(f.alice, pending).await["type"], "forbiddenToSend");
+    request["text"] = json!("different");
+    assert_eq!(
+        f.refuse(f.alice, request).await["description"],
+        Refusal::DifferentText.to_string()
+    );
+    assert_eq!(f.copies(f.alice).len(), 3);
+    assert_eq!(f.copies(f.bob).len(), 2);
+    assert!(f.copies(carol).is_empty());
+}
+
+#[tokio::test]
+async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let sender = f.account(f.alice);
+    let peer = f.account(f.bob);
+    let addresses = PairAddresses { mine: None, theirs: Some(BOB_ALIAS.into()) };
+    let chat = Chat {
+        id: standing_pair_id(&sender, &peer, &addresses),
+        peer_key: peer.key.clone(),
+        topic: String::new(),
+        addresses,
+    };
+    let request = start(BOB_ALIAS, "received");
+    let line_id = request["lineId"].as_str().unwrap();
+    let (line, message) = store_sender(
+        &f.db.conn,
+        &f.store,
+        &sender,
+        &peer,
+        &chat,
+        line_id,
+        "received",
+        &[],
+    )
+    .unwrap();
+    f.store
+        .file_chat_copy(f.bob, 0, &chat.for_peer(&sender.key), line_id, &message.unwrap(), &[], false)
+        .unwrap()
+        .unwrap();
+    remove_alias(&f, BOB_ALIAS).await;
+    assert_eq!(f.send(f.alice, request).await, json!(line));
+    assert_eq!(f.copies(f.bob).len(), 1);
+}

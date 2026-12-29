@@ -31,6 +31,7 @@ pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query, people};
 mod person;
+mod replay;
 use person::{
     AliasUnavailable, address_spellings, admitted_addresses, check_binding, from_address,
     owns_address, person,
@@ -420,30 +421,39 @@ async fn send(
 ) -> Result<Line> {
     let conn = db.conn.clone();
     let ms = store.clone();
-    let (request, existing, sender, peer) = tokio::task::spawn_blocking(move || {
+    let (request, existing, sender, peer, line_id, named, replayed) = tokio::task::spawn_blocking(move || {
         let existing = match &request {
             Request::Existing(args) => ms.chat(account, &args.id.to_string())?,
             Request::Start(_) => None,
         };
-        let db = conn
-            .lock()
-            .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let sender = member(&db, "id", account)?;
-        let peer = match &request {
-            Request::Start(_) => None,
-            Request::Existing(_) => member(
-                &db,
-                "chat_key",
-                existing.as_ref().map(|chat| &chat.peer_key),
-            )?,
+        let (sender, peer) = {
+            let db = conn
+                .lock()
+                .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
+            let peer = match &request {
+                Request::Start(_) => None,
+                Request::Existing(_) => member(
+                    &db,
+                    "chat_key",
+                    existing.as_ref().map(|chat| &chat.peer_key),
+                )?,
+            };
+            (sender, peer)
         };
-        Ok::<_, anyhow::Error>((request, existing, sender, peer))
+        let replayed = match &request {
+            Request::Start(args) => replay::first_line(&conn, &ms, &sender, args, &line_id, &named)?,
+            Request::Existing(_) => None,
+        };
+        Ok::<_, anyhow::Error>((request, existing, sender, peer, line_id, named, replayed))
     })
     .await??;
+    if let Some(line) = replayed {
+        return Ok(line);
+    }
 
     // On the address path both group lookups and the allowlist check use
     // the requested address even when there was no matching account.
-    let sender = sender.ok_or(Refusal::Recipient)?;
     let (to, from, peer) = match &request {
         Request::Start(args) => {
             let resolved = person(db, domains, &args.to).await?;
@@ -696,13 +706,7 @@ fn store_sender(
     let now = datetime::Utc::now();
     if let Some(stored) = store.chat_retry(sender.account, chat, line_id)? {
         let raw = store.mds().get_blob(&stored.blob)?;
-        let parsed = parse(&raw)?;
-        let original = parsed
-            .body_text(0)
-            .ok_or_else(|| anyhow!("chat copy has no text body"))?;
-        if original != text {
-            return Err(Refusal::DifferentText.into());
-        }
+        let parsed = replay::check_text(&raw, text)?;
         if !same_files(
             &stored.files,
             files.iter().map(|file| (&file.hash, &file.name)),

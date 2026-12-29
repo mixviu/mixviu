@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod round_three;
+
 #[tokio::test]
 async fn chat_alias_reassignment_opens_a_new_standing_chat() {
     let f = Fixture::new().await;
