@@ -184,9 +184,9 @@ fn decode_parameter(value: &str) -> String {
     out
 }
 
-fn phone_type(value: &str) -> Option<&str> {
+pub(super) fn phone_type(value: &str) -> Option<&str> {
     match value {
-        "cell" => Some("mobile"),
+        "cell" | "mobile" => Some("mobile"),
         "fax" | "main-number" | "pager" | "text" | "textphone" | "video" | "voice" => Some(value),
         _ => None,
     }

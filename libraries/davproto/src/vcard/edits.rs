@@ -7,6 +7,8 @@ use super::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+use super::properties::{parameter, phone_type};
+
 /// Match repeatable properties by value first so reordering or deleting an
 /// item does not change its JSContact key. Match remaining edits in wire order.
 fn match_items(
@@ -322,10 +324,23 @@ fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
         format!("{group}.{}", next.header)
     };
     for (key, value) in previous.parameters() {
+        if key.eq_ignore_ascii_case("TYPE") {
+            let additional: Vec<_> = value.split(',').map(|part| part.trim_matches('"')).filter(|part| {
+                let kind = part.to_ascii_lowercase();
+                !matches!(kind.as_str(), "home" | "work" | "pref")
+                    && (previous.name != "TEL" || phone_type(&kind).is_none())
+                    && !next.parameters().filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
+                        .flat_map(|(_, values)| values.split(','))
+                        .any(|supplied| supplied.trim_matches('"').eq_ignore_ascii_case(part))
+            }).collect();
+            if !additional.is_empty() {
+                header.push_str(&format!(";TYPE={}", parameter(&additional.join(","))));
+            }
+            continue;
+        }
         if !matches!(
             key.to_ascii_uppercase().as_str(),
-            "TYPE"
-                | "PREF"
+            "PREF"
                 | "VALUE"
                 | "LABEL"
                 | "CC"
@@ -532,5 +547,17 @@ mod tests {
         ]}});
         let result = patch_card(raw,&old,&new).unwrap();
         assert_eq!(result, raw.replace(":Old\r\n",":New\r\n").replace(";Old;;;", ";New;;;"));
+    }
+
+    #[test]
+    fn edits_preserve_unknown_type_and_recognise_mobile() {
+        let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Test\r\nTEL;TYPE=work,mobile,X-Desk:111\r\nEND:VCARD\r\n";
+        let old = parse_vcf(raw).unwrap().data;
+        assert_eq!(old["phones"]["default"]["features"]["mobile"], true);
+        let mut new = old.clone();
+        new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
+        new["phones"]["default"]["number"] = json!("222");
+        let result = patch_card(raw,&old,&new).unwrap();
+        assert!(result.lines().any(|line| line == "TEL;TYPE=work,cell;TYPE=\"X-Desk\":222"), "{result}");
     }
 }
