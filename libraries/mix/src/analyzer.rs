@@ -6154,6 +6154,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
 const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 const TIME_CAVEAT: &str = " (seconds as a number; now_iso() gives text)";
+const KEY_ORDER_CAVEAT: &str = " (map first, then the key)";
 const HAS_KEY_CAVEAT: &str = " (map, key; contains(list, value) for a list)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
@@ -6235,11 +6236,11 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     (
         "now_ms",
         "time",
-        " (seconds; time() * 1000 for milliseconds, monotonic() to measure)",
+        " (seconds; use time() * 1000 for milliseconds)",
     ),
     ("has", "has_key", HAS_KEY_CAVEAT),
-    ("contains_key", "has_key", ""),
-    ("key_exists", "has_key", " (map first, then the key)"),
+    ("contains_key", "has_key", KEY_ORDER_CAVEAT),
+    ("key_exists", "has_key", KEY_ORDER_CAVEAT),
     // Host-injected scoped DB is db_query only (db_open/db_close are NOT
     // builtins); db_open/db_close point at the SQLite-file API — the
     // 09-25 SHA512-CRYPT session called db_open for a secrets.db file.
@@ -8512,7 +8513,7 @@ mod instructional_error_tests {
             ("timestamp", "time", "seconds"),
             ("unixtime", "time", "seconds"),
             ("has", "has_key", "contains(list, value)"),
-            ("contains_key", "has_key", ""),
+            ("contains_key", "has_key", "map first"),
             ("key_exists", "has_key", "map first"),
         ] {
             let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
