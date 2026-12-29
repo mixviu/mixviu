@@ -19,7 +19,7 @@ use toolkit::scrollbar;
 #[derive(Clone, Default)]
 struct PaneTargets {
     pass: u64,
-    panes: Vec<(egui::Id, Rect)>,
+    panes: Vec<(egui::Id, Rect, egui::LayerId)>,
 }
 
 fn targets_id(viewport: egui::ViewportId) -> egui::Id {
@@ -39,7 +39,9 @@ pub(crate) fn pane_target(
         && targets
             .panes
             .iter()
-            .any(|(id, rect)| pointer.map_or(Some(*id) == focus, |pos| rect.contains(pos)))
+            .any(|(id, rect, layer)| pointer.map_or(Some(*id) == focus, |pos| {
+                rect.contains(pos) && ctx.layer_id_at(pos) == Some(*layer)
+            }))
 }
 
 struct Surface {
@@ -1614,6 +1616,22 @@ mod pointer_order_tests {
         ctrl_v(&mut term, &mut clipboard);
         assert_eq!(read(&term.receiver), [22]);
         assert!(requests.try_recv().is_err());
+
+        // Shift+Insert is a paste in the very same pane.
+        let mut raw = egui::RawInput::default();
+        raw.events.extend([Event::ModifiersChanged(Modifiers::SHIFT), Event::Key {
+            key: egui::Key::Insert, physical_key: None, pressed:true, repeat:false, modifiers:Modifiers::SHIFT,
+        }]);
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true,raw.events);
+        let Ok(Request::Read { id, .. }) = requests.try_recv() else {panic!("missing Shift+Insert read")};
+        answers.send(Answer {id, result:Ok(Event::Paste("pane".into()))}).unwrap();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(Event::ModifiersChanged(Modifiers::NONE));
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true,raw.events);
+        assert!(term.intents.iter().any(|i| i.action == "clipboard" && i.value["text"] == "pane"));
+
         term.ctx
             .memory_mut(|m| m.request_focus(egui::Id::unique("find")));
         term.frame(true, vec![]);
@@ -2301,7 +2319,7 @@ impl Views {
                 targets.pass = pass;
                 targets.panes.clear();
             }
-            targets.panes.push((id, response.interact_rect));
+            targets.panes.push((id, response.interact_rect, response.layer_id));
         });
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
         let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;

@@ -154,13 +154,6 @@ impl Clipboard {
 
     fn collect(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        if let Some((_, pane, _)) = self
-            .pending
-            .take_if(|(_, _, deadline)| std::time::Instant::now() >= *deadline)
-        {
-            eprintln!("viu: clipboard read timed out waiting for worker");
-            self.completed.push((pane, Err(ReadError::TimedOut)));
-        }
         loop {
             let answer = match self.rx.try_recv() {
                 Ok(answer) => answer,
@@ -200,6 +193,14 @@ impl Clipboard {
                 // never counted): nothing to paste.
                 _ => {}
             }
+        }
+        // A frame can start late even though the worker answered in time.
+        if let Some((_, pane, _)) = self
+            .pending
+            .take_if(|(_, _, deadline)| std::time::Instant::now() >= *deadline)
+        {
+            eprintln!("viu: clipboard read timed out waiting for worker");
+            self.completed.push((pane, Err(ReadError::TimedOut)));
         }
     }
 }

@@ -47,6 +47,7 @@ impl Window {
             fields: Default::default(),
             image: None,
         };
+        Clipboard::install(&window.ctx);
         window.frame(vec![]);
         window.focus(0);
         window.frame(vec![]);
@@ -68,6 +69,10 @@ impl Window {
 
     fn frame_input(&mut self, mut input: RawInput) {
         eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
+        self.draw(input);
+    }
+
+    fn draw(&mut self, input: RawInput) {
         for event in &input.events {
             if let Event::PasteImage(image) = event {
                 self.image = Some(image.clone());
@@ -483,10 +488,15 @@ fn unanswered_child_repaint_cannot_block_root() {
     let child = egui::ViewportId::from_hash_of("child");
     let mut raw = RawInput {
         viewport_id: child,
-        events: vec![key(Key::Paste, Modifiers::NONE)],
         ..Default::default()
     };
     raw.viewports.insert(child, Default::default());
+    // Give the child a real keyboard target before it is minimised.
+    let mut field = String::new();
+    w.ctx.run_ui(raw.clone(), |ui| {
+        ui.text_edit_singleline(&mut field).request_focus();
+    }).drop_without_applying_deltas();
+    raw.events.push(key(Key::Paste, Modifiers::NONE));
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     w.answer(w.read(), Ok("child"));
     raw.viewport_id = egui::ViewportId::ROOT;
@@ -622,7 +632,7 @@ fn deferred_input_expires_on_hide_or_blur_but_releases_survive() {
         assert!(raw.events.contains(&release(Key::K)));
         assert!(raw.events.contains(&Event::ModifiersChanged(Modifiers::NONE)));
         assert!(!raw.events.iter().any(|e| matches!(e,Event::Text(_) | Event::Key { pressed:true,.. })));
-        w.frame_input(raw);
+        w.draw(raw);
         w.frame(vec![Event::WindowFocused(true)]);
         assert_eq!(w.fields, ["ab",""]);
         assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
