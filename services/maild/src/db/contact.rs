@@ -441,7 +441,7 @@ mod recovery_tests {
     #[test]
     fn metadata_repair_keeps_a_card_with_stray_blanks() {
         let raw = "\u{feff}BEGIN:VCARD \r\nVERSION:3.0\r\nFN:Example\r\nEND:VCARD \r\n \r\n";
-        for key in ["mix:rawVCard", "cosmix:rawVCard"] {
+        for key in ["mix:rawVCard", "mixos:rawVCard"] {
             let card = json!({ key: raw });
             let mut cleaned = card.as_object().unwrap().clone();
             clean_contact_metadata(&mut cleaned);
