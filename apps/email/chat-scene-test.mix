@@ -181,7 +181,7 @@ $wire_data.a={box:$box,boxes:$boxes}
 $wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
 $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
-$rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
+$rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail")
 $add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
 check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")

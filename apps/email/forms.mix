@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- lint: globals active wire_data wire_generations mail_selection message mail_settings box
 -- lint: globals wire_start wire_entry wire_refuse
--- lint: globals contacts_home contact_command form_addresses
+-- lint: globals contacts_home contact_command form_addresses selection_targets
 -- Gold form policy lives with the Email runtime, including connection fences.
 $form_addresses=require("addresses.mix")
+$form_item_key=require("item-key.mix")
 $mail_form=nil;$form_serial=0;$form_pim=require("pim.mix")
 fn form_info()
   if $mail_form==nil then return nil end
@@ -26,7 +27,7 @@ fn form_open($kind,$ids=nil,$account=nil,$contact=nil)
     $f.name=($contact ?? {}).name ?? "";$f.email=join(($contact ?? {}).emails ?? [],", ");$f.phone="";$f.organization=""
   else
     $f.from=$d.box
-    $f.ids=$ids ?? (if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end)
+    $f.ids=$ids ?? selection_targets($account).ids
     if len($f.ids)==0 then return wire_refuse("DISABLED","That command cannot run now") end
   end
   $mail_form=$f
@@ -53,8 +54,10 @@ fn form_submit($choice)
       $a=merge($a,{name:trim($f.name),emails:$emails,key:$f.contact})
       if $f.contact==nil then $a.phones=[trim($f.phone)];$a.org=trim($f.organization) end
       $command=if $f.contact==nil then "email.contact.create" else "email.contact.update" end
-    elif $f.kind=="delete" then $a.ids=$f.ids;$a.from=$f.from;$command="email.delete"
-    elif $f.kind=="move" then $a.ids=$f.ids;$a.from=$f.from;$a.mailbox=$choice;$command="email.move"
+    elif contains(["delete","move"],$f.kind) then
+      $a.keys=map($f.ids,fn($id)=$form_item_key.make($f.account,"mail",$id));$a.from=$f.from
+      if $f.kind=="move" then $a.mailbox=$choice end
+      $command="email."..$f.kind
     end
     $r=if $f.kind=="contact" then contact_command($command,$a,nil,"form") else wire_start($command,$a,nil,"form") end
     if $r.rc==0 then

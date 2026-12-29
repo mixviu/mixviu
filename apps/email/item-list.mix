@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $kinds=require("item-kinds.mix")
 $key=require("item-key.mix")
+$chat_view=require("chat-view.mix")
 
 -- The current query orders Email IDs, some of which have a Chat summary.
 -- This adapter translates that wire format into explicit kinds.
@@ -39,6 +40,40 @@ fn blended_rows($account,$items,$mail,$date)
 end
 fn summary($account,$items,$item_key)
   return filter($items ?? [],fn($item)=$key.make($account,$item.kind,$item.id,$item.occurrence)==$item_key)[0]
+end
+fn public_page($account,$page)
+  $mail=map($page.emails ?? [],fn($item)=public_item($account,"mail",$item))
+  $mail_by_id={}
+  for $item in $mail $mail_by_id[$item.id]=$item end
+  $mixed=$page.mixed
+  $chats=$chat_view.public_rows($account,$mixed)
+  $items=$page.items
+  if $items!=nil then
+    $rows=[]
+    $chats=[]
+    for $item in $items
+      if $item.kind=="mail" then $row=$mail_by_id[$item.id]
+      elif $item.kind=="chat" then
+        $row=$chat_view.public_row($account,$item.data)
+        push($chats,$row)
+      elif $kinds.supported($item.kind) then $row=public_item($account,$item.kind,$item)
+      else continue end
+      if $row!=nil then push($rows,$row) end
+    end
+  elif $mixed!=nil then
+    $rows=[]
+    for $id in $mixed.ids
+      $chat=$mixed.chats[$id]
+      $row=if $chat!=nil then $chat_view.public_row($account,$chat) else $mail_by_id[$id] end
+      if $row!=nil then push($rows,$row) end
+    end
+  else $rows=$mail end
+  $out=merge(delete(delete($page,"mixed"),"items"),{emails:$mail,rows:$rows})
+  if $mixed!=nil or len($chats)>0 then $out.chats=$chats end
+  return $out
+end
+fn public_item($account,$kind,$item)
+  return merge($item,{kind:$kind,key:$key.make($account,$kind,$item.id,$item.occurrence)})
 end
 fn focus_index($rows,$key)
   if $key==nil then return nil end

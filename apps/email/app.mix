@@ -204,7 +204,7 @@ end
 
 include "action-owner.mix"
 on email.actions
-  reply(0,json_encode({actions:$actions.registry(action_context())}))
+  reply(0,json_encode({actions:$actions.for_agents(action_context())}))
 end
 on email.execute
   if $event.args.id!=nil and type($event.args.id)!="string" then reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:"id must be a string"}));return end
@@ -450,7 +450,7 @@ on email.attachment.save
   $r=wire_start("email.attachment.save",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 on email.open
-  $r=wire_start("email.open",$event.args,$event,"open");reply($r.rc,json_encode($r.body))
+  item_bus_open($event)
 end
 on email.mark
   $r=wire_start("email.mark",$event.args,$event);reply($r.rc,json_encode($r.body))

@@ -76,6 +76,15 @@ fn choice_label($action,$session)
   end
   return $action.label
 end
+fn for_agents($s)
+  $info={}
+  for $kind in ["mail","chat"]
+    for $action in $kinds.catalogue($kind)
+      $info[$action.id]={kind:$kind,icon:$action.icon,undo:$action.undo}
+    end
+  end
+  return map(registry($s),fn($action)=merge($action,$info[$action.id] ?? {}))
+end
 fn palette($s)
   return map(filter(registry($s),fn($a)=$a.palette!=false),fn($a)={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled and $a.id!="view.search"})
 end

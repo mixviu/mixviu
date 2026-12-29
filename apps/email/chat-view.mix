@@ -36,10 +36,6 @@ fn mail_targets($known,$ids)
   $mail=filter($ids,fn($id)=$known[$id]!=true)
   return {ids:$mail,skipped:len($ids)-len($mail)}
 end
-fn guarded($command)
-  return contains(["email.open","email.get","email.attachments","email.attachment.save","email.attachment.open",
-    "email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command)
-end
 fn refusal()
   return {rc:10,body:{error_code:"CHAT_TARGET",message:"That ID belongs to a chat.",hint:"Use email.chat.open to open the chat."}}
 end
@@ -115,14 +111,15 @@ fn public_rows($account,$mixed)
   $rows=[]
   for $id in $mixed.ids
     $r=$mixed.chats[$id]
-    if $r!=nil then
-      $public={key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
-        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
-      if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
-      push($rows,$public)
-    end
+    if $r!=nil then push($rows,public_row($account,$r)) end
   end
   return $rows
+end
+fn public_row($account,$r)
+  $public={kind:"chat",key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+    newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
+  if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
+  return $public
 end
 fn email_refs($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)

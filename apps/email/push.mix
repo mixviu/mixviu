@@ -175,7 +175,7 @@ fn push_event($event,$now)
               if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
             end
           end
-          if $push_kinds.affected("mail",{state:$state})!=nil then
+          if ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
             push_catchup()
           end

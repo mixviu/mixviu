@@ -67,9 +67,9 @@ fn selection_read_only_notice($scope)
   if ($scope.counts.chat ?? 0)>0 then $text=$text.." Chats were left alone." end
   return $text
 end
-fn selection_targets($account)
+fn selection_targets($account,$keys=nil)
   $d=$wire_data[$account] ?? {}
-  $keys=selection_keys($account)
+  $keys=$keys ?? selection_keys($account)
   $ids=$selection_key.ids($account,"mail",$keys)
   if $d.person!=nil then
     $visible=map($d.emails ?? [],fn($m)=$m.id)
@@ -93,15 +93,15 @@ fn selection_mail_row($account,$key)
   $item=$selection_key.read($key) ?? {}
   return $item.account==$account and $item.kind=="mail"
 end
-fn selection_act($action)
+fn selection_act($action,$keys=nil)
   global $status
   if $bulk_fetches[$active]!=nil then return {rc:0,body:{}} end
-  if not $mail_everything then
-    $scope=selection_scope($active)
+  if not $mail_everything or $keys!=nil then
+    $scope=selection_scope($active,$keys)
     $id=if $action=="read" then "mail.mark_unread" else "mail."..$action end
     $check=selection_check($scope,$id)
     if $check.rc!=0 then return $check end
-    $target=selection_targets($active)
+    $target=selection_targets($active,$keys)
     if $check.body.notice!=nil then
       $status=$check.body.notice
       if len($target.ids)==0 then return {rc:10,body:{error_code:"READ_ONLY",message:$status.." Select an email to delete."}} end
@@ -177,11 +177,11 @@ fn selection_completed($job,$answer)
     return
   end
   $bulk_fetches=delete($bulk_fetches,$job.account)
+  $targets=$selection_chat.mail_targets(($wire_data[$job.account] ?? {}).chat_ids ?? {},$f.ids)
+  selection_notice($targets.skipped)
   if $f.command==nil then
-    selection_apply($job.account,$f.ids,$f.action)
+    selection_apply($job.account,$targets.ids,$f.action)
   else
-    $targets=$selection_chat.mail_targets(($wire_data[$job.account] ?? {}).chat_ids ?? {},$f.ids)
-    selection_notice($targets.skipped)
     if len($targets.ids)==0 then
       selection_receipt($f,{rc:0,body:{ids:[],done:[],failed:[],partial:false}})
       return
@@ -192,12 +192,9 @@ fn selection_completed($job,$answer)
   end
 end
 fn selection_apply($account,$ids,$action)
-  $targets=$selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},$ids)
-  selection_notice($targets.skipped)
-  $ids=$targets.ids
   if len($ids)==0 then return {rc:0,body:{}} end
   if contains(["delete","move"],$action) then return form_open($action,$ids,$account) end
-  $a={account:$account,ids:$ids}
+  $a={account:$account,keys:map($ids,fn($id)=$selection_key.make($account,"mail",$id))}
   if contains(["junk","not_junk"],$action) then $a.from=($wire_data[$account] ?? {}).box;$a.junk=$action=="junk";return wire_start("email.junk",$a,nil,"mutation") end
   $flag=$action=="flag";$keyword=if $flag then "$flagged" else "$seen" end
   $items=filter(($wire_data[$account] ?? {}).emails ?? [],fn($m)=contains($ids,$m.id))

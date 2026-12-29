@@ -9,7 +9,7 @@ end
 fn row($account,$kind,$summary)
   $item=$key.make($account,$kind,$summary.id,$summary.occurrence)
   $adapter=$kinds[$kind]
-  return $adapter.row(merge($summary,{key:$item}))
+  return merge($adapter.row(merge($summary,{key:$item})),{kind:$kind})
 end
 fn open($item_key)
   $item=$key.read($item_key)
