@@ -11,7 +11,7 @@ $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
-  op: "", batch: nil, catalogue: [], checking: false, check_due: 0}
+  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: []}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -139,7 +139,8 @@ fn model()
     $state.op .. " " .. $state.busy .. ($phase != "" ? ": " .. $phase : "") .. "…"
   elif $state.checking then "Checking for updates…"
   elif $state.note != "" then $state.note
-  else $state.result end
+  elif $state.result != "" then $state.result
+  else unchecked_text() end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
   return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
@@ -171,6 +172,9 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   if not $got.ok then return $got end
   $state.entries = $got.value.entries
+  -- An app that is gone was not missed, also when it is installed again.
+  $here = checkable()
+  $state.unchecked = filter($state.unchecked, fn($app) = contains($here, $app))
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
@@ -179,6 +183,15 @@ end
 
 fn checkable()
   return map(filter($state.entries, fn($e) = $e.app != nil and $e.installed and not ($e.system ?? false)), fn($e) = $e.app)
+end
+
+-- What the last check missed, of the apps that are still installed.
+fn unchecked_text()
+  $apps = checkable()
+  $missed = filter($apps, fn($app) = contains($state.unchecked, $app))
+  if len($missed) == 0 then return "" end
+  if len($missed) == len($apps) then return "Could not check for updates" end
+  return "Could not check " .. len($missed) .. " of " .. len($apps) .. " apps for updates"
 end
 
 fn check_wanted()
@@ -197,8 +210,11 @@ fn check_updates()
   $body = $result
   $state.checking = false
   -- Every app asked about needs a readable row; anything else retries soon.
-  $clean = $code == 0 and all($payload.apps, fn($app) = release_row($body, $app, "status") != nil and not starts_with(release_row($body, $app, "status").status, "error:"))
-  $state.check_due = monotonic() + ($clean ? 21600 : 600)
+  $missed = filter($payload.apps, fn($app) = $code != 0 or release_row($body, $app, "status") == nil or starts_with(release_row($body, $app, "status").status, "error:"))
+  $state.unchecked = $missed
+  $state.check_due = monotonic() + (len($missed) == 0 ? 21600 : 600)
+  -- A list that got no answer while the check ran was no outage.
+  if $code == 0 then $state.note = "" end
   schedule()
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
 end
@@ -242,6 +258,8 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   end
   $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
   $state.errors[$app] = $code == 0 ? nil : $state.result
+  -- An app just installed or updated has its latest release, and a removed one has nothing to check.
+  if $code == 0 then $state.unchecked = filter($state.unchecked, fn($a) = $a != $app) end
   schedule()
   if $code == 0 and $launch != nil then
     $out = $r.call($APPS, "apps.reload", {})
@@ -506,6 +524,9 @@ on scenes.changed
   $state.open = $open
 end
 on releases.changed
+  -- Somebody else may have settled what the last check missed, so ask again.
+  -- A check announces nothing itself, so this can't go round.
+  if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
   schedule()
 end
 on releases.progress
