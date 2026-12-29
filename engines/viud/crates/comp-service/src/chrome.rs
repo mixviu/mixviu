@@ -18,6 +18,19 @@ static TARGETS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTree
 /// order: `TARGETS`, then this.
 static ARRIVED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 static TARGETS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// A topic delivery found the worker's queue full and was dropped. The broker
+/// did deliver it, so no gap marker follows: the worker has to look for itself.
+static LOST: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Hand a topic delivery to the worker without waiting for it.
+pub(crate) fn deliver(
+    worker: &tokio::sync::mpsc::Sender<IncomingCommand>,
+    event: IncomingCommand,
+) {
+    if let Err(tokio::sync::mpsc::error::TrySendError::Full(event)) = worker.try_send(event) {
+        tracing::debug!(topic = ?event.topic(), "chrome worker busy; a delivery was dropped");
+        LOST.notify_one();
+    }
+}
 pub fn targets(targets: BTreeSet<String>) {
     let mut current = TARGETS.lock().unwrap();
     if *current != targets {
@@ -200,9 +213,26 @@ pub(crate) async fn run(
         ARRIVED.lock().unwrap().clear();
         current.clone()
     };
+    // After a dropped delivery: how many older ones are still queued.
+    let mut lost: Option<usize> = None;
     #[cfg(test)]
     let mut checkpoints: Vec<IncomingCommand> = Vec::new();
     loop {
+        if lost == Some(0) {
+            // Whatever was dropped, a notice or a title bar change, is newer
+            // than all that was queued before it. Those are taken now, so
+            // none of them can undo this read.
+            lost = None;
+            bars_dirty.extend(TARGETS.lock().unwrap().iter().cloned());
+            presentation_retry = None;
+            presentation_delay = std::time::Duration::from_secs(1);
+            // A read that is owed already keeps its own retry time.
+            if !registry_dirty {
+                registry_dirty = true;
+                registry_retry = None;
+                registry_delay = std::time::Duration::from_secs(1);
+            }
+        }
         if let Some(now) = settings::native::live_generation(client) {
             if generation != Some(now) {
                 generation = Some(now);
@@ -408,6 +438,7 @@ pub(crate) async fn run(
             .min();
         #[cfg(test)]
         if !registry_dirty
+            && lost.is_none()
             && bars_dirty.is_empty()
             && deadline.is_none()
             && consumer.pending().is_none()
@@ -461,9 +492,11 @@ pub(crate) async fn run(
                     watched_targets = current;
                 }
             }
+            _ = LOST.notified(), if lost.is_none() => { lost = Some(events.len()); }
             changed = states.changed() => { if changed.is_err() { break; } states.borrow_and_update(); }
             event = events.recv() => {
                 let Some(event) = event else { break; };
+                lost = lost.map(|older| older.saturating_sub(1));
                 #[cfg(test)]
                 if event.command == "test.checkpoint" {
                     checkpoints.push(event);
@@ -1399,6 +1432,55 @@ mod tests {
             2,
             "a target that returned is read once"
         );
+    }
+    #[tokio::test]
+    async fn a_notice_that_finds_the_queue_full_is_made_up_for() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        desk.notice(&DESK, &[]).await;
+        desk.settle().await;
+        desk.assert_calls(1, 1).await;
+        // The target leaves, and the worker is behind. No await from here on,
+        // so it takes nothing in between.
+        let without: Vec<_> = DESK.into_iter().filter(|n| *n != "example-app").collect();
+        let left = json!({"path":"services.registered","old":[],"new":without,"reregistered":[]});
+        while desk.hints.capacity() > 0 {
+            deliver(&desk.hints, hint(left.clone(), false));
+        }
+        // The notice of its return is dropped, and no later one names it.
+        deliver(
+            &desk.hints,
+            hint(
+                json!({"path":"services.registered","old":[],"new":DESK,"reregistered":["example-app"]}),
+                false,
+            ),
+        );
+        desk.noded.wait("noded.list", 2).await;
+        desk.settle().await;
+        desk.noded.assert_idle(SETTLED).await;
+        desk.assert_calls(2, 2).await;
+        assert_eq!(desk.app.count("example-app.ui.titlebar.form"), 2);
+        assert!(has_bar("example-app"), "an older notice undid the read");
+    }
+    #[tokio::test]
+    async fn a_title_bar_change_that_finds_the_queue_full_is_made_up_for() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
+        while desk.hints.capacity() > 0 {
+            deliver(&desk.hints, hint(unrelated.clone(), false));
+        }
+        let mut change = hint(json!({}), false);
+        change.headers = BTreeMap::from([
+            ("topic".into(), "example-app.ui.titlebar.changed".into()),
+            ("broker_service".into(), "example-app".into()),
+            ("broker_origin".into(), "local".into()),
+        ]);
+        deliver(&desk.hints, change);
+        desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        desk.settle().await;
+        desk.assert_calls(2, 2).await;
+        assert_eq!(desk.app.count("example-app.ui.titlebar.form"), 2);
     }
     #[tokio::test]
     async fn arrivals_hold_no_name_that_is_no_target() {
