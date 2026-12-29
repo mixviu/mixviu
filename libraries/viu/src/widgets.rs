@@ -1352,35 +1352,35 @@ impl TextEdits {
             .unwrap_or(&self.owner)
     }
 
-    fn accept(&mut self, owner: &str, replies: &[Value]) -> bool {
-        let outstanding = self.submits.len();
+    /// Takes the owner's value while submits wait for a reply. Until the last
+    /// one has it, that value can be an echo from before a submit, so the box
+    /// shows the local draft. Returns the refused submit and whether the owner
+    /// needs the restored text.
+    fn answer(&mut self, owner: &str, replies: &[Value]) -> (Option<EditorSubmit>, bool) {
+        self.owner = owner.into();
         self.submits
             .retain(|submit| accepted(replies, submit) != Some(true));
-        // With every submit answered and nothing typed since, the owner's value
-        // is current, also when it put the accepted line straight back.
-        if self.submits.is_empty()
-            && outstanding > 0
-            && self.next_draft.as_deref() == Some("")
-            && self.pending.back().is_none_or(|text| !text.is_empty())
+        // `pending` holds the edits since the last submit. An empty value is
+        // that submit's result, or an echo that the next value settles.
+        let answered = self
+            .submits
+            .iter()
+            .all(|submit| accepted(replies, submit).is_some());
+        if answered
+            && !owner.is_empty()
+            && let Some(at) = self.pending.iter().position(|text| text == owner)
         {
+            self.pending.drain(..=at);
+        }
+        let restored = self.restore(replies);
+        if answered {
             self.next_draft = None;
-            self.pending.clear();
         }
+        restored.map_or((None, false), |(submit, publish)| (Some(submit), publish))
+    }
+
+    fn accept(&mut self, owner: &str) -> bool {
         if self.owner == owner {
-            return false;
-        }
-        // A clear from an older submit can arrive before the owner echoes a
-        // newer, already submitted draft. Keep showing the local draft. After
-        // the reply the same text is the owner's own, and is shown.
-        if !owner.is_empty()
-            && !self.pending.iter().any(|text| text == owner)
-            && self.submits.iter().any(|submit| submit.text == owner)
-            && self.text() != owner
-        {
-            if self.next_draft.is_none() {
-                self.next_draft = Some(self.text().into());
-            }
-            self.owner = owner.into();
             return false;
         }
         self.owner = owner.into();
@@ -1420,11 +1420,15 @@ impl TextEdits {
             }
         });
         let draft = self.text();
-        let (earlier, front) = match &self.restored {
-            Some((id, front)) if draft.starts_with(front.as_str()) => (id.as_str(), front.as_str()),
-            _ => ("", ""),
+        let (earlier, front, rest) = match &self.restored {
+            Some((id, front)) => match draft.strip_prefix(front.as_str()) {
+                Some(rest) => (id.as_str(), front.as_str(), rest.to_owned()),
+                // The earlier lines were edited: they are the person's text now.
+                None if draft.is_empty() => ("", "", String::new()),
+                None => ("", "", format!("\n{draft}")),
+            },
+            None => ("", "", draft.to_owned()),
         };
-        let rest = &draft[front.len()..];
         // Submit IDs are UUIDv7, so they sort in the order of the submits.
         let (last, front) = if earlier < oldest.id.as_str() {
             (last, join_lines(front, &lines))
@@ -1434,9 +1438,10 @@ impl TextEdits {
         let restored = format!("{front}{rest}");
         oldest.text.clone_from(&front);
         self.restored = Some((last, front));
-        let publish = restored != self.owner;
-        // A later submit can still clear the owner's value after this reply.
-        self.next_draft = (first < self.submits.len()).then(|| restored.clone());
+        // The owner's value still changes if a submit or an edit is on its way.
+        let publish = restored != self.owner
+            || !self.submits.is_empty()
+            || self.pending.back().is_some_and(|text| *text != restored);
         if publish {
             self.push(&restored);
         } else {
@@ -1458,6 +1463,7 @@ impl TextEdits {
         }
         let id = uuid::Uuid::now_v7().to_string();
         let value = json!({"text":text,"submit_id":id});
+        self.pending.clear();
         self.submits.push_back(Arc::new(EditorSubmit {
             id,
             text: text.into(),
@@ -2389,11 +2395,11 @@ impl Widgets {
                 let mut restore_draft = false;
                 let mut refused = None;
                 if let Some(edits) = edits {
-                    let replies = submit_replies.map_or(&[][..], Vec::as_slice);
-                    restore_draft = edits.accept(owner, replies);
-                    if let Some((submit, publish)) = edits.restore(replies) {
-                        refused = Some(submit);
-                        restore_draft = publish;
+                    if edits.submits.is_empty() {
+                        restore_draft = edits.accept(owner);
+                    } else {
+                        let replies = submit_replies.map_or(&[][..], Vec::as_slice);
+                        (refused, restore_draft) = edits.answer(owner, replies);
                     }
                     if !sizing
                         && edits.pending.is_empty()

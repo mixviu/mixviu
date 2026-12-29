@@ -134,6 +134,27 @@ impl Editor {
         self.reply(submit_id, false);
     }
 
+    /// An empty box paints no text of its own, so look for any draft instead.
+    fn expect_draft_or_empty(&mut self, expected: &str) -> Vec<Intent> {
+        if !expected.is_empty() {
+            return self.expect_draft(expected);
+        }
+        let (intents, output) = self.show(vec![]);
+        let drafts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if !t.galley.job.text.is_empty() => {
+                    Some(t.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        assert!(drafts.is_empty(), "expected an empty box, got {drafts:?}");
+        intents
+    }
+
     fn expect_draft(&mut self, expected: &str) -> Vec<Intent> {
         let (intents, output) = self.show(vec![]);
         assert!(
@@ -209,6 +230,54 @@ fn editor_refuses_first_and_accepts_second_across_frames() {
 #[test]
 fn editor_refuses_first_and_accepts_second_in_one_frame() {
     refused_then_accepted(true);
+}
+
+#[test]
+fn editor_ignores_echoes_from_before_a_submit_until_every_reply() {
+    for (accept_first, accept_second, after_first, expected) in [
+        (true, true, "", ""),
+        (true, false, "", "two"),
+        (false, true, "one", "one"),
+        (false, false, "one", "one\ntwo"),
+    ] {
+        let mut editor = Editor::new("one", tracked_submit(), 3);
+        let first = editor.submit("one");
+        for key in ["t", "w", "o"] {
+            editor.tick(vec![Event::Text(key.into())]);
+        }
+        let second = editor.submit("two");
+        // The owner is behind: it answers the first submit, then takes each key.
+        editor.owner = if accept_first { "" } else { "one" }.into();
+        editor.reply(first, accept_first);
+        let mut on_the_way = values(&editor.tick(vec![]), "set");
+        for echo in ["t", "tw", "two"] {
+            editor.owner = echo.into();
+            on_the_way.extend(values(&editor.expect_draft_or_empty(after_first), "set"));
+        }
+        editor.owner = if accept_second { "" } else { "two" }.into();
+        editor.reply(second, accept_second);
+        on_the_way.extend(values(&editor.expect_draft_or_empty(expected), "set"));
+        assert_eq!(editor.caret(), expected.chars().count());
+        for text in on_the_way {
+            editor.owner = text.as_str().unwrap().into();
+            assert!(editor.expect_draft_or_empty(expected).is_empty());
+        }
+        assert_eq!(editor.owner, expected);
+    }
+}
+
+#[test]
+fn editor_puts_a_refused_line_before_an_edited_earlier_one() {
+    let (mut editor, first, second) = two_submits();
+    editor.refuse(first);
+    editor.expect_draft("one");
+    editor.tick(tap("Backspace", Modifiers::NONE));
+    editor.owner = "two".into();
+    editor.refuse(second);
+    assert_eq!(
+        values(&editor.expect_draft("two\non"), "set"),
+        [json!("two\non")]
+    );
 }
 
 #[test]
