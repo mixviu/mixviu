@@ -429,9 +429,12 @@ impl RealtimeTimer {
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Self(tokio::io::unix::AsyncFd::new(unsafe {
-            std::os::fd::OwnedFd::from_raw_fd(fd)
-        })?))
+        // SAFETY: fd is open and unowned. AsyncFd owns it until deregistration.
+        let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+        // SAFETY: the private timer only borrows this descriptor for timer I/O.
+        unsafe { tokio::io::unix::AsyncFd::register(owned) }
+            .map(Self)
+            .map_err(std::io::Error::from)
     }
 
     fn arm(&self, due: Option<i64>) -> std::io::Result<()> {
@@ -443,8 +446,8 @@ impl RealtimeTimer {
                 tv_nsec: 0,
             },
             it_value: libc::timespec {
-                tv_sec: due / 1000,
-                tv_nsec: (due % 1000) * 1_000_000,
+                tv_sec: (due / 1000) as libc::time_t,
+                tv_nsec: ((due % 1000) * 1_000_000) as libc::c_long,
             },
         };
         // SAFETY: time is initialised and the descriptor belongs to self.

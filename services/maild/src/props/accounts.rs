@@ -1465,6 +1465,7 @@ mod tests {
             overrides_rt,
             Arc::new(OnceLock::new()),
             VtokenStore::for_tests(),
+            Default::default(),
         );
 
         let ctx = HookCtx {

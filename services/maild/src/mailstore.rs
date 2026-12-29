@@ -1757,7 +1757,7 @@ impl SqliteMailStore {
                         uid INTEGER NOT NULL, validity INTEGER NOT NULL
                     )",
                 ).map_err(|e| mds::Error::Other(e.to_string()))?;
-                let previous: Option<(String, String, u64, u64)> = conn.query_row(
+                let previous: Option<(String, String, i64, i64)> = conn.query_row(
                     "SELECT item,mailbox,uid,validity FROM mail_scheduled_filings WHERE key=?1",
                     [key.to_string()],
                     |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
@@ -1765,7 +1765,9 @@ impl SqliteMailStore {
                 if let Some((item, mailbox, uid, uid_validity)) = previous {
                     let parse = |value: &str| Uuid::parse_str(value).map_err(|e| mds::Error::Other(e.to_string()));
                     return Ok(vec![(ItemId(parse(&item)?), MembershipUid {
-                        container_id: ContainerId(parse(&mailbox)?), uid, uid_validity,
+                        container_id: ContainerId(parse(&mailbox)?),
+                        uid: uid as u64,
+                        uid_validity: uid_validity as u64,
                     })]);
                 }
             }
@@ -1956,7 +1958,8 @@ impl SqliteMailStore {
                 if let Some(key) = key {
                     tx.tx().execute(
                         "INSERT INTO mail_scheduled_filings(key,item,mailbox,uid,validity) VALUES(?1,?2,?3,?4,?5)",
-                        params![key.to_string(),item_id.0.to_string(),mailbox.0.to_string(),uid.uid,uid.uid_validity],
+                        params![key.to_string(),item_id.0.to_string(),mailbox.0.to_string(),
+                            i64::from(placement.seq.0),uid_validity as i64],
                     ).map_err(|e| mds::Error::Other(e.to_string()))?;
                 }
                 results.push((item_id, uid));
