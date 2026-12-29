@@ -51,7 +51,18 @@ fn chat_owner_session($account)
     end
   end
   if $account==$active then
-    $chat_state.groups=$owned_chat_view.availability($wire_sessions[$account]).groups==true
+    $support=$owned_chat_view.availability($wire_sessions[$account])
+    if ($chat_state.form ?? {}).key!=nil and $chat_state.form.chat!=$support.send then
+      $chat_state.form.chat=$support.send
+      $chat_state.form.ticket=nil
+      $chat_state.form.route=nil
+      $chat_state.form.checking=false
+      $chat_state.form.deferred=$support.send
+      if not $support.send then
+        $chat_state.form.note="Chat is unavailable."
+      end
+    end
+    $chat_state.groups=$support.groups==true
     if not $chat_state.groups then
       if ($chat_state.panes[$chat_state.active ?? ""] ?? {}).group then chat_owner_close() end
       if ($chat_state.form ?? {}).parentId!=nil then $chat_state.form=nil end
@@ -248,6 +259,7 @@ fn push_chat_event($account,$epoch,$event)
   if $pane.id==$event.chatId and $pane.account==$account then
     chat_owner_update(merge($event,{kind:"event",account:$account}))
   end
+  if $owned_chat_view.availability($wire_sessions[$account]).people then people_read($account,time()) end
   $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,$event)
   chat_live_ready()
 end
@@ -266,7 +278,7 @@ fn chat_live_timer($event)
   if $wire_pending[$wire_list_targets[$active] ?? ""]!=nil or $chat_live.running!=nil then return end
   $session=$wire_sessions[$active]
   if not $owned_chat_view.availability($session).read then return end
-  if $chat_live.refresh then
+  if $chat_live.refresh or ($wire_data[$active] ?? {}).person!=nil then
     $chat_live.refresh=false
     $chat_live.queued={}
     wire_refresh_list($active)
@@ -325,6 +337,7 @@ fn chat_live_finished($request,$answer,$sequence)
   chat_live_ready()
 end
 fn chat_owner_answer($request,$result)
+  if $request.purpose=="people" then people_answer($request,$result);return end
   if $request.purpose=="message" then
     if ($chat_state.form ?? {}).ticket==$request.ticket then message_route($result) end
     return
@@ -498,6 +511,11 @@ fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
   if $args.account!=nil and (type($args.account)!="string" or $args.account!=$active) then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
+  if $command=="email.people" then return people_snapshot($active) end
+  if $command=="email.person.show" then
+    if not contains(keys($args),"email") then return wire_refuse("INVALID_ARGUMENT","Supply an address or null for Inbox.") end
+    return person_show($active,$args.email)
+  end
   if $command=="email.message.new" then return message_new($args) end
   if $command=="email.list.show" then return surface_list_show($args.show) end
   if $command=="email.chat.new" then return chat_owner_new($args) end
