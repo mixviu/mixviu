@@ -182,7 +182,7 @@ impl SqliteMailStore {
                                 Some(group) => group["left"] == false &&
                                     group["members"].as_array().is_some_and(|members| members.iter().any(|m|
                                         m["me"] == false && m["email"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(person)))),
-                                None => sender == *person,
+                                None => sender.to_lowercase() == *person,
                             };
                             if !included { continue; }
                         }
@@ -192,14 +192,11 @@ impl SqliteMailStore {
                 }
             }
 
-            let mut scope = inbox;
-            let (mail_source,mut mail_where) = if let Some(person) = &query.person {
-                if query.mode != MixedMode::Chats {
-                    scope = Some(self.person_ids(&db,person)?);
-                }
-                ("(SELECT value item_id FROM json_each(?1)) m",String::from("1"))
+            let (scope,mail_source,mut mail_where) = if let Some(person) = &query.person {
+                let address = addresses::available(&db)?.then_some(person.as_str());
+                (address,"mail_addresses m",String::from("m.email=?1 AND m.visible"))
             } else {
-                ("membership m",String::from("m.container_id=?1"))
+                (inbox.as_deref(),"membership m",String::from("m.container_id=?1"))
             };
             if marked { mail_where.push_str(" AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"); }
             match term.as_deref() {
@@ -210,7 +207,7 @@ impl SqliteMailStore {
             let mail_total: i64 = if query.mode == MixedMode::Chats || scope.is_none() { 0 } else {
                 db.prepare_cached(&format!("SELECT COUNT(*) FROM {mail_source} WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
-                        rusqlite::params_from_iter([scope.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
+                        rusqlite::params_from_iter([scope,term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
                         |r| r.get(0),
                     ).map_err(sql)?
             };

@@ -1829,6 +1829,7 @@ impl SqliteMailStore {
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
         let (result, before, after, chat) = self.mds.with_set_tx(set, |tx| {
+            chat::addresses::ensure(tx.tx())?;
             chat::watch_mutations(tx.tx())?;
             let before = match Self::mail_states(tx) {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
@@ -2859,6 +2860,10 @@ impl SqliteMailStore {
             );
             Vec::new()
         });
+        if threaded {
+            chat::addresses::index(tx.tx(), &item_id.0.to_string(), received_at, &raw_body,
+                &envelope.from, &envelope.to, &envelope.cc)?;
+        }
         let projection = build_search_projection(envelope, &raw_body);
         let inserted = tx
             .tx()
@@ -6381,6 +6386,8 @@ impl SqliteMailStore {
                 );
                 Vec::new()
             });
+            chat::addresses::index(tx.tx(), &item_id.0.to_string(), received_at, &raw_body,
+                &envelope.from, &envelope.to, &envelope.cc)?;
             let projection = build_search_projection(&envelope, &raw_body);
             let inserted = tx
                 .tx()

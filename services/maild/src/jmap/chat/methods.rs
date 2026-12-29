@@ -30,7 +30,7 @@ pub(in crate::jmap) async fn people(
     let store = store.clone();
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
-        let mut people = store.people(account,&own,|key| {
+        let mut people = store.people(account,&own,limit,|key| {
             let conn = conn.lock().map_err(|_|anyhow!("account DB lock poisoned"))?;
             Ok(member(&conn,"chat_key",key)?.map(|p|(p.address,p.name)))
         })?;
@@ -499,10 +499,9 @@ pub(in crate::jmap) async fn mixed_query(
     let store = store.clone();
     let conn = db.conn.clone();
     let person = args[PROPERTY].get("person").map(|value| {
-        let invalid = || arguments("person must be one email address.");
-        let address = value.as_str().ok_or_else(invalid)?;
-        email::single_addr_spec(address, "person").map_err(|_| invalid())?;
-        Ok::<_, anyhow::Error>(address.to_ascii_lowercase())
+        value.as_str().filter(|s|crate::smtp::envelope::valid_address(s,false))
+            .map(str::to_lowercase)
+            .ok_or_else(|| arguments("person must be one email address."))
     }).transpose()?;
     let position = opts.offset;
     let page = tokio::task::spawn_blocking(move || {

@@ -5,6 +5,69 @@ use super::*;
 const ANN: &str = "ann@example.com";
 
 #[tokio::test]
+async fn people_old_store() {
+    let f=Fixture::new().await;
+    assert!(f.store.people_ready(f.alice));
+    let inbox=f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let sent=f.mailbox(f.alice,"Sent",Some("\\Sent"));
+    let set=account_id_to_setid(f.alice);
+    let id=f.letter(f.alice,sent,"From: alice@example.com\r\nTo: Ann <ann@example.com>",1);
+    f.letter(f.alice,inbox,"From: bob@example.com, ann@example.com\r\nTo: alice@example.com",2);
+    for chats in [false,true] {
+        if chats {
+            f.send(f.alice,start(BOB,"hello")).await;
+        }
+        f.store.mds().with_set_tx(&set,|tx|{
+            tx.tx().execute_batch("DROP TRIGGER mail_address_change;
+                DROP TRIGGER mail_address_role;
+                DROP TABLE mail_addresses;
+                DELETE FROM schema_meta WHERE key='mail_addresses_ready';").unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(!f.store.people_ready(f.alice));
+        assert_eq!(email::query(&f.db,&f.store,f.alice,json!({(PROPERTY):{"show":"mail"}})).await.unwrap()["total"],1);
+        f.store.backfill_addresses(&set).unwrap();
+        assert!(f.store.people_ready(f.alice));
+        f.store.backfill_addresses(&set).unwrap();
+        let page=f.person(f.alice,ANN).await;
+        assert_eq!(page["total"],2);
+        assert_eq!(page["ids"][1],id);
+        assert_eq!(f.person(f.alice,BOB).await["total"],if chats {2}else{1});
+        let people=f.people(f.alice,20).await;
+        let ann=people["people"].as_array().unwrap().iter().find(|p|p["email"]==ANN).unwrap();
+        assert_eq!(ann["name"],"Ann");
+        assert_eq!(ann["unread"],1);
+    }
+}
+
+#[tokio::test]
+async fn people_moves_and_deletion() {
+    let f=Fixture::new().await;
+    let archive=f.mailbox(f.alice,"Archive",Some("\\Archive"));
+    let drafts=f.mailbox(f.alice,"Drafts",Some("\\Drafts"));
+    let sent=f.mailbox(f.alice,"Sent",Some("\\Sent"));
+    let raw=b"From: other@example.com\r\nTo: ann@example.com\r\n\r\nhello";
+    let blob=f.store.put_blob(raw).unwrap();
+    let envelope=email::build_envelope(&parse(raw).unwrap());
+    let (id,_)=f.store.create_with_memberships(f.alice,&[drafts],blob,envelope,&[],Flags(0),Tags::new(),1,false,0).unwrap();
+    let draft=f.person(f.alice,ANN).await;
+    assert_eq!(draft["total"],0);
+    assert_eq!(f.people(f.alice,20).await["people"],json!([]));
+    f.store.move_email(f.alice,id,sent).unwrap();
+    let posted=f.person(f.alice,ANN).await;
+    assert_ne!(draft["queryState"],posted["queryState"]);
+    assert_eq!(posted["ids"],json!([id.0.to_string()]));
+    assert_eq!(f.people(f.alice,20).await["people"][0]["email"],ANN);
+    f.store.move_email(f.alice,id,archive).unwrap();
+    assert_eq!(f.people(f.alice,20).await["people"],json!([]));
+    assert_eq!(f.person(f.alice,ANN).await["total"],1);
+    f.store.delete_email(f.alice,id).unwrap();
+    let gone=f.person(f.alice,ANN).await;
+    assert_eq!(gone["total"],0);
+    assert_ne!(posted["queryState"],gone["queryState"]);
+}
+
+#[tokio::test]
 #[ignore = "release timing on 100,000 messages, 5,000 people and 200 chats"]
 async fn people_timings() {
     use std::time::Instant;
@@ -108,6 +171,8 @@ async fn people_eligibility_names_and_aliases() {
     assert_eq!(top["people"][0]["name"],"A".repeat(200));
     assert_eq!(top["people"][0]["unread"],2);
     assert_eq!(f.people(f.alice,100).await["people"][1]["email"],BOB);
+    f.store.set_keywords(f.alice,item(&json!(id)),Flags(Flags::SEEN),Tags::new()).unwrap();
+    assert_eq!(f.people(f.alice,20).await["people"][0]["unread"],1);
 }
 
 #[tokio::test]
@@ -197,6 +262,8 @@ async fn person_pages_and_moved_line() {
     let first = f.letter(f.alice,inbox,"From: bob@example.com",1);
     let other = f.letter(f.alice,archive,"From: alice@example.com\r\nTo: bob@example.com",1);
     let unrelated = f.letter(f.alice,inbox,"From: ann@example.com",2);
+    create_account(&f.db,ANN);
+    f.send(f.alice,start(ANN,"lunch")).await;
     let line = f.send(f.alice,start(BOB,"lunch")).await;
     let latest = f.send(f.alice,start(BOB,"later")).await;
     f.store.move_email(f.alice,item(&line["id"]),archive).unwrap();
@@ -228,6 +295,10 @@ async fn person_pages_and_moved_line() {
             }
         }
     }
+    let matches=email::query(&f.db,&f.store,f.alice,json!({"filter":{"text":"later"},
+        (PROPERTY):{"show":"all","person":BOB}})).await.unwrap();
+    assert_eq!(matches["total"],1);
+    assert_eq!(matches["ids"],json!([latest["id"]]));
     let old = f.person(f.alice,BOB).await;
     let id = latest["chatId"].as_str().unwrap();
     f.chat_call(f.alice,"Chat/set",json!({"update":{(id):{"archivedTo":2}}})).await.unwrap();
@@ -241,6 +312,7 @@ async fn person_current_group_only() {
     let f = Fixture::new().await;
     create_account(&f.db,ANN);
     let line = f.send(f.alice,json!({"to":[BOB,ANN],"lineId":Uuid::new_v4(),"text":"hello"})).await;
+    assert_eq!(f.people(f.alice,20).await["people"],json!([]));
     let before = f.person(f.alice,BOB).await;
     assert_eq!(before["ids"],json!([line["id"]]));
     assert_eq!(f.person(f.bob,ALICE).await["total"],1);
