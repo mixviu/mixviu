@@ -830,7 +830,7 @@ mod tests {
 
     /// An authored command with a doc-string and no `kind`, as the pump
     /// hands it to HELP.
-    fn cmd(name: &str, doc: Option<&str>) -> HelpCommand<'_> {
+    fn cmd<'a>(name: &'a str, doc: Option<&'a str>) -> HelpCommand<'a> {
         HelpCommand {
             name,
             doc,
