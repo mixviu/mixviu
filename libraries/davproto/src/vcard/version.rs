@@ -35,10 +35,7 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
         let Some(line) = ContentLine::parse(raw_line) else {
             continue;
         };
-        let mut header = line.header.split(';').next().unwrap_or_default().to_owned();
-        let mut value = line.value;
         match line.name.as_str() {
-            "VERSION" => value = version.as_str(),
             "BEGIN"
                 if !raw.lines().any(|line| {
                     line.get(..8)
@@ -47,12 +44,6 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
             {
                 out.push_str(&format!("BEGIN:VCARD\r\nVERSION:{}\r\n", version.as_str()));
                 continue;
-            }
-            "KIND" | "MEMBER" if version == Version::V3 => {
-                header = format!("X-ADDRESSBOOKSERVER-{}", line.name)
-            }
-            "X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER" if version == Version::V4 => {
-                header = line.name["X-ADDRESSBOOKSERVER-".len()..].into();
             }
             "N" => n = true,
             "FN" => name = true,
@@ -66,6 +57,20 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
             }
             _ => {}
         }
+        out.push_str(&project_property(&line, version));
+        out.push_str("\r\n");
+    }
+    Cow::Owned(out)
+}
+
+pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> String {
+    let original = line.header.split(';').next().unwrap_or_default();
+    let mut header = match (line.name.as_str(), version) {
+        ("KIND" | "MEMBER", Version::V3) => format!("X-ADDRESSBOOKSERVER-{}", line.name),
+        ("X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER", Version::V4) => line.name["X-ADDRESSBOOKSERVER-".len()..].into(),
+        _ => original.to_owned(),
+    };
+    let value = if line.name == "VERSION" { version.as_str() } else { line.value };
         let mut preference = false;
         for (key, param) in line.parameters() {
             if key.eq_ignore_ascii_case("TYPE") {
@@ -93,20 +98,18 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
                 Version::V4 => header.push_str(";PREF=1"),
             }
         }
-        let fields;
-        if version == Version::V3 && matches!(line.name.as_str(), "N" | "ADR") {
-            let count = if line.name == "N" { 5 } else { 7 };
-            fields = split_escaped(value, ';')
-                .into_iter()
-                .take(count)
-                .collect::<Vec<_>>()
-                .join(";");
-            value = &fields;
+    match (line.name.as_str(), version) {
+        ("ADR", Version::V3) => {
+            let parts = split_escaped(value, ';');
+            let mut fields: Vec<_> = parts.iter().take(7).map(|part| (*part).to_owned()).collect();
+            fields.resize(7, String::new());
+            if let Some(streets) = parts.get(10).filter(|street| !street.is_empty()) {
+                fields[2] = parts.get(11).filter(|number| !number.is_empty())
+                    .map_or_else(|| (*streets).to_owned(), |number| format!("{number} {streets}"));
+            }
+            format!("{header}:{}", fields.join(";"))
         }
-        out.push_str(&header);
-        out.push(':');
-        out.push_str(value);
-        out.push_str("\r\n");
+        ("N", Version::V3) => format!("{header}:{}", split_escaped(value, ';').into_iter().take(5).collect::<Vec<_>>().join(";")),
+        _ => format!("{header}:{value}"),
     }
-    Cow::Owned(out)
 }

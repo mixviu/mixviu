@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::properties::{parameter, phone_type, photo_has_link};
+use super::{Version, version::project_property};
 
 /// Match repeatable properties by value first so reordering or deleting an
 /// item does not change its JSContact key. Match remaining edits in wire order.
@@ -372,6 +373,11 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     let mut changes = Map::new();
     let mut append = Vec::new();
     let unfolded = unfold(raw);
+    let legacy = unfolded.lines().any(|line| line.eq_ignore_ascii_case("VERSION:3.0"));
+    let render_item = |prop, item: &Value| {
+        let line = property_lines(prop, item)?;
+        Some(if legacy { project_property(&ContentLine::parse(&line)?, Version::V3) } else { line })
+    };
     for &(key, prop, field) in MAPS {
         if old[key] == new[key] {
             continue;
@@ -416,7 +422,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             if old[key][id] != new[key][id] {
                 changes.insert(
                     index.to_string(),
-                    property_lines(prop, &new[key][id])
+                    render_item(prop, &new[key][id])
                         .filter(|_| !new[key][id].is_null())
                         .into(),
                 );
@@ -425,7 +431,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         append.extend(
             added
                 .into_iter()
-                .filter_map(|id| property_lines(prop, &new[key][id])),
+                .filter_map(|id| render_item(prop, &new[key][id])),
         );
     }
 
@@ -448,9 +454,6 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         "CATEGORIES" => old["keywords"] != new["keywords"],
         _ => false,
     };
-    let legacy = unfolded
-        .lines()
-        .any(|line| line.eq_ignore_ascii_case("VERSION:3.0"));
     let mut scalar: Vec<_> = generated
         .lines()
         .filter_map(|line| {
@@ -458,10 +461,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             if !changed(&parsed.name) {
                 return None;
             }
-            let rendered = match parsed.name.as_str() {
-                "MEMBER" | "KIND" if legacy => format!("X-ADDRESSBOOKSERVER-{line}"),
-                _ => line.to_owned(),
-            };
+            let rendered = if legacy { project_property(&parsed, Version::V3) } else { line.to_owned() };
             Some((parsed.name, rendered))
         })
         .collect();
@@ -564,5 +564,28 @@ mod tests {
         new["phones"]["default"]["number"] = json!("222");
         let result = patch_card(raw,&old,&new).unwrap();
         assert!(result.lines().any(|line| line == "TEL;TYPE=work,cell;TYPE=\"X-Desk\":222"), "{result}");
+    }
+
+    #[test]
+    fn vcard_three_edits_keep_plain_preferences_and_seven_address_components() {
+        use crate::vcard::{convert_version, split_escaped};
+
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Test\r\nN:;;;;\r\nADR;TYPE=PREF:;;First Street,Second Street;Old Town;;;\r\nTEL;TYPE=PREF:111\r\nEND:VCARD\r\n";
+        let old = parse_vcf(raw).unwrap().data;
+        let mut new = old.clone();
+        new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
+        new["phones"]["default"]["number"] = json!("222");
+        new["addresses"]["default"]["components"][2]["value"] = json!("New Town");
+        let patched = patch_card(raw,&old,&new).unwrap();
+        let v4 = contact_to_vcf("a",None,None,None,&new).unwrap();
+        let converted = convert_version(&v4,Version::V3);
+        for vcard in [patched.as_str(), converted.as_ref()] {
+            assert!(vcard.contains("TEL;TYPE=PREF:222"), "{vcard}");
+            assert!(!vcard.contains("PREF="), "{vcard}");
+            let address = vcard.lines().filter_map(ContentLine::parse).find(|line| line.name == "ADR").unwrap();
+            assert_eq!(split_escaped(address.value,';'), ["", "", "First Street,Second Street", "New Town", "", "", ""]);
+        }
+        let address = v4.lines().filter_map(ContentLine::parse).find(|line| line.name == "ADR").unwrap();
+        assert_eq!(split_escaped(address.value,';').len(),18);
     }
 }
