@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! JSCalendar (RFC 8984) → iCalendar VEVENT (RFC 5545) emit.
-//!
-//! v1 maps the core fields needed for client interop: UID, SUMMARY
-//! (`title`), DTSTART/DTEND (the indexed UTC instants — no VTIMEZONE in
-//! v1), DESCRIPTION, LOCATION, LAST-MODIFIED. Recurrence / alarms /
-//! participants are a later refinement; the JSCalendar payload is the
-//! authority and is preserved verbatim in storage regardless.
+//! iCalendar documents, scoped edits and projections for CalDAV and JMAP.
 
 use datetime::{DateTime, Utc};
 use icalendar::{Calendar, Component, Event, EventLike};
@@ -17,9 +11,12 @@ mod model;
 mod time;
 mod zones;
 
-pub use model::{create_item, item_model, item_model_in, patch_item, patch_item_in};
+pub use model::{
+    Change, Schedule, component_kind, create_item, dav_component, item_addresses, item_model,
+    item_model_in, patch_item, patch_item_in, read_kind,
+};
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
-pub use zones::{Zones, utc_time, validate_calendar_zone, weekday, zone_data_version};
+pub use zones::{Zones, utc_time, weekday, zone_data_version};
 
 pub const MAX_ITEM_BYTES: usize = 1024 * 1024;
 pub const MAX_COMPONENTS: usize = 256;
@@ -43,13 +40,8 @@ pub fn check_size(bytes: usize) -> anyhow::Result<()> {
     anyhow::ensure!(bytes <= MAX_ITEM_BYTES, ItemLimit("size"));
     Ok(())
 }
-pub use model::{Change, Schedule, component_kind, dav_component, item_addresses, read_kind};
 
-/// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
-/// in the stored JSCalendar `data`. GET/REPORT return it unchanged for a
-/// lossless round-trip (alarms, RRULE, X-props the v1 mapper doesn't
-/// model survive); JSCalendar objects created via JMAP have no such key
-/// and are emitted from their fields.
+/// Key for the authoritative document, written by DAV PUT and JMAP set.
 pub const RAW_ICAL_KEY: &str = "mix:rawICalendar";
 /// Previous storage spelling, accepted by readers during the rename.
 pub const LEGACY_ICAL_KEY: &str = "mixos:rawICalendar";
@@ -68,10 +60,7 @@ pub fn raw_ical(data: &serde_json::Value) -> anyhow::Result<Option<&str>> {
         .and_then(|v| v.as_str()))
 }
 
-/// Build a single-VEVENT `VCALENDAR` string from an event's indexed
-/// fields plus its JSCalendar `data` (for DESCRIPTION / LOCATION). If the
-/// `data` carries a verbatim iCal under [`RAW_ICAL_KEY`] (a DAV-written
-/// object), that is returned unchanged.
+/// Read the authoritative document or render a legacy row that predates it.
 pub fn event_to_ics(
     uid: &str,
     title: Option<&str>,
@@ -122,10 +111,7 @@ pub fn event_to_ics(
     Ok(cal.done().to_string())
 }
 
-/// The fields a DAV PUT extracts from an incoming iCalendar VEVENT: the
-/// indexed columns for querying, plus a JSCalendar `data` object that
-/// carries the **verbatim** iCal under [`RAW_ICAL_KEY`] for a lossless
-/// round-trip.
+/// Document kind, identity, compatibility fields, and indexed instants.
 pub struct ParsedEvent {
     pub kind: &'static str,
     pub uid: Option<String>,

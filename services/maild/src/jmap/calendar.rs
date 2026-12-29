@@ -281,46 +281,23 @@ pub async fn event_query(
     let after = event_date(filter.and_then(|f| f.get("after")));
     let before = event_date(filter.and_then(|f| f.get("before")));
     let person = filter.and_then(|f| f.get("person")).and_then(|p| p.as_str()).map(str::to_owned);
-    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0).min(10_000) as i64;
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50)
-        .min(crate::calendar_occurrence::MAX_OCCURRENCES as u64) as i64;
-    if after.is_some() || before.is_some() || person.is_some() {
-        let filter = db::calendar::Filter {
-            after: after.map(|time| time.timestamp()),
-            before: before.map(|time| time.timestamp()),
-            person,
-            calendar: calendar_id.map(|id| id.to_string()),
-        };
-        let cursor = args.get("cursor").map(|v| serde_json::from_value(v.clone())).transpose()?;
-        let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit as usize).await?;
-        return Ok(serde_json::json!({
-            "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
-            "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
-            "occurrences": page.occurrences, "indexPending": page.pending,
-            "occurrenceWindow": {"after": page.after, "before": page.before}
-        }));
-    }
-
-    let (ids, total) = db::calendar::query_event_ids(
-        &db.conn,
-        account_id,
-        calendar_id,
-        after,
-        before,
-        position,
-        limit,
-    )
-    .await?;
-    let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
-    let resp = QueryResponse {
-        account_id: acct,
-        query_state: state,
-        can_calculate_changes: false,
-        position: position as u64,
-        ids: ids.into_iter().map(|u| u.to_string()).collect(),
-        total: total as u64,
+        .min(crate::calendar_occurrence::MAX_OCCURRENCES as u64) as usize;
+    let filter = db::calendar::Filter {
+        after: after.map(|time| time.timestamp()),
+        before: before.map(|time| time.timestamp()),
+        person,
+        calendar: calendar_id.map(|id| id.to_string()),
     };
-    Ok(serde_json::to_value(resp)?)
+    let cursor = args.get("cursor").filter(|value| !value.is_null())
+        .map(|v| serde_json::from_value(v.clone())).transpose()?;
+    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit).await?;
+    Ok(serde_json::json!({
+        "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
+        "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
+        "occurrences": page.occurrences, "indexPending": page.pending,
+        "occurrenceWindow": {"after": page.after, "before": page.before}
+    }))
 }
 
 /// CalendarEvent/set

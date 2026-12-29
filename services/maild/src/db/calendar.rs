@@ -73,7 +73,7 @@ pub struct CalendarEvent {
     #[allow(dead_code)]
     pub account_id: i32,
     pub uid: String,
-    /// Full JSCalendar Event object
+    /// The authoritative iCalendar document plus legacy client fields.
     pub data: serde_json::Value,
     pub title: Option<String>,
     #[serde(rename = "start")]
@@ -402,25 +402,22 @@ pub async fn list_events_in_calendar(
 /// precondition against the current row's ETag, and insert-or-update the
 /// event by its DAV identity `(account, calendar, uid)`. Folding the
 /// read-check-write into a single lock closes the TOCTOU window two
-/// concurrent conditional PUTs would otherwise have. Indexed columns come
-/// from `meta` (derived from the same parse as `data`).
+/// concurrent conditional PUTs would otherwise have. The document supplies
+/// the indexed fields.
 pub async fn conditional_upsert_event_by_uid(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     calendar_id: Uuid,
     uid: &str,
     data: &serde_json::Value,
-    meta: EventMetadata<'_>,
     precond: &crate::db::DavPrecondition,
 ) -> Result<crate::db::UpsertOutcome> {
     use crate::db::UpsertOutcome;
-    let title = meta.title;
     let conn = conn.clone();
     let cal = calendar_id.to_string();
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
     let data_json = serde_json::to_string(data)?;
-    let title = title.map(|s| s.to_string());
     let raw = davproto::ical::raw_ical(data)?.context("missing iCalendar document")?.to_owned();
     let now = datetime::Utc::now().to_rfc3339();
     let precond = precond.clone();
@@ -439,14 +436,18 @@ pub async fn conditional_upsert_event_by_uid(
         //    the same tuple GET hashes, so the precondition compares like
         //    for like.
         let existing = read_event_etag_row(&conn, account_id, &cal, &uid)?;
-        let current_etag = existing.as_ref().map(|(_, e)| e.clone());
+        let current_etag = existing.as_ref().map(|(_, etag, _)| etag.as_str());
 
         // 3. Precondition (inside the lock).
-        if !precond.allows(current_etag.as_deref(), existing.is_some()) {
+        if !precond.allows(current_etag, existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
         check_kind(&conn, &cal, parsed.kind)?;
+        if existing.as_ref().is_some_and(|(_, _, kind)| *kind != parsed.kind) {
+            return Err(KindNotAllowed.into());
+        }
+        let title = parsed.title;
         let start = parsed.start.map(|d| d.to_rfc3339());
         let end = parsed.end.map(|d| d.to_rfc3339());
 
@@ -454,7 +455,7 @@ pub async fn conditional_upsert_event_by_uid(
         //    never sync-invisible.
         let tx = conn.unchecked_transaction()?;
         let outcome = match existing {
-            Some((id_str, _)) => {
+            Some((id_str, _, _)) => {
                 let id = id_str.parse::<Uuid>()?;
                 tx.execute(
                     "UPDATE calendar_events SET data = ?4, title = ?5, start_dt = ?6, \
@@ -512,7 +513,7 @@ pub async fn conditional_delete_event_by_uid(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let existing = read_event_etag_row(&conn, account_id, &cal, &uid)?;
-        let Some((id_str, current_etag)) = existing else {
+        let Some((id_str, current_etag, _)) = existing else {
             // Absent: an If-Match guard still applies (RFC 7232 → 412, not
             // 404), so evaluate it against the empty state first.
             return Ok(if precond.allows(None, false) {
@@ -541,7 +542,7 @@ pub async fn conditional_delete_event_by_uid(
     .await?
 }
 
-/// Read `(id, strong_etag)` for one event under the lock, computing the
+/// Read `(id, strong_etag, kind)` for one event under the lock, computing the
 /// ETag from the same field tuple GET hashes so preconditions compare
 /// like for like. `None` if the row is absent.
 fn read_event_etag_row(
@@ -549,7 +550,7 @@ fn read_event_etag_row(
     account_id: i32,
     calendar_id: &str,
     uid: &str,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<(String, String, &'static str)>> {
     let mut stmt = conn.prepare(
         "SELECT id, title, start_dt, end_dt, updated_at, data FROM calendar_events \
          WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3",
@@ -578,7 +579,10 @@ fn read_event_etag_row(
                 updated.as_deref(),
                 &data,
             );
-            Ok(Some((id, etag)))
+            let kind = davproto::ical::raw_ical(&data)?
+                .and_then(|raw| davproto::ical::read_kind(raw).ok())
+                .unwrap_or("event");
+            Ok(Some((id, etag, kind)))
         }
         None => Ok(None),
     }
@@ -645,74 +649,6 @@ pub async fn get_all_events(
     }).await?
 }
 
-pub async fn query_event_ids(
-    conn: &Arc<Mutex<Connection>>,
-    account_id: i32,
-    calendar_id: Option<Uuid>,
-    after: Option<datetime::DateTime<datetime::Utc>>,
-    before: Option<datetime::DateTime<datetime::Utc>>,
-    position: i64,
-    limit: i64,
-) -> Result<(Vec<Uuid>, i64)> {
-    let conn = conn.clone();
-    let calendar_id = calendar_id.map(|u| u.to_string());
-    let after = after.map(|d| d.to_rfc3339());
-    let before = before.map(|d| d.to_rfc3339());
-    tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-
-        let mut where_parts = vec!["account_id = ?1".to_string()];
-        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-        param_values.push(Box::new(account_id));
-
-        if let Some(ref cal_id) = calendar_id {
-            where_parts.push(format!("calendar_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(cal_id.clone()));
-        }
-        if let Some(ref a) = after {
-            where_parts.push(format!("end_dt >= ?{}", param_values.len() + 1));
-            param_values.push(Box::new(a.clone()));
-        }
-        if let Some(ref b) = before {
-            where_parts.push(format!("start_dt < ?{}", param_values.len() + 1));
-            param_values.push(Box::new(b.clone()));
-        }
-
-        let where_clause = where_parts.join(" AND ");
-
-        // Count query first (uses same base params)
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM calendar_events WHERE {where_clause}"
-        );
-        let count_refs: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|b| &**b as &dyn rusqlite::types::ToSql).collect();
-        let total: i64 = conn.query_row(&count_sql, count_refs.as_slice(), |row| row.get(0))?;
-
-        // Select query with limit/offset. SQLite syntax requires LIMIT before
-        // OFFSET (`LIMIT x OFFSET y`); the reverse is a syntax error — matches
-        // query_contact_ids. The placeholder indices stay bound to their pushed
-        // params (offset=position, limit), so only the clause order changes.
-        let offset_idx = param_values.len() + 1;
-        let limit_idx = param_values.len() + 2;
-        let select_sql = format!(
-            "SELECT id FROM calendar_events WHERE {where_clause} ORDER BY start_dt LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
-        );
-        param_values.push(Box::new(position));
-        param_values.push(Box::new(limit));
-        let select_refs: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|b| &**b as &dyn rusqlite::types::ToSql).collect();
-
-        let mut stmt = conn.prepare(&select_sql)?;
-        let rows = stmt.query_map(select_refs.as_slice(), |row| {
-            let id_str: String = row.get(0)?;
-            Ok(id_str)
-        })?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(row?.parse::<Uuid>()?);
-        }
-
-        Ok((ids, total))
-    }).await?
-}
 
 /// Indexed event metadata (extracted from JSCalendar payload).
 pub struct EventMetadata<'a> {

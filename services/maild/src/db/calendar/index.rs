@@ -75,6 +75,13 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
          VALUES (?1, 1, ?2, ?3, ?4)",
         params![account, zone_data_version(), after, before],
     )?;
+    let range = read_window(conn, account)?;
+    if range.zone_data == zone_data_version() {
+        return Ok(range);
+    }
+    invalidate(conn, account)?;
+    conn.execute("UPDATE calendar_item_window SET zone_data = ?2 WHERE account_id = ?1",
+        params![account, zone_data_version()])?;
     read_window(conn, account)
 }
 
@@ -156,17 +163,20 @@ fn write_window(
 fn ensure_window(tx: &Connection, account: i32, filter: &Filter) -> Result<Window> {
     let mut range = window(tx, account)?;
     let (default_after, default_before) = standard_window();
-    let expired = range.zone_data != zone_data_version();
     let out_of_range = filter.after.is_some_and(|after| after < range.after || after >= range.before)
         || filter.before.is_some_and(|before| before <= range.after || before > range.before);
-    let stale_default = filter.after.is_none() && filter.before.is_none()
-        && (range.after > default_after + 30 * DAY || range.before < default_before - 30 * DAY);
-    if expired || out_of_range || stale_default {
-        let (after, before) = match (filter.after, filter.before) {
-            (Some(after), Some(before)) => (after, before),
-            (Some(after), None) => (after, after.saturating_add(545 * DAY)),
-            (None, Some(before)) => (before.saturating_sub(545 * DAY), before),
-            (None, None) => (default_after, default_before),
+    if out_of_range {
+        let (after, before) = if filter.after.is_none_or(|after| (default_after..default_before).contains(&after))
+            && filter.before.is_none_or(|before| before > default_after && before <= default_before)
+        {
+            (default_after, default_before)
+        } else {
+            match (filter.after, filter.before) {
+                (Some(after), Some(before)) => (after, before),
+                (Some(after), None) => (after, after.saturating_add(545 * DAY)),
+                (None, Some(before)) => (before.saturating_sub(545 * DAY), before),
+                (None, None) => (default_after, default_before),
+            }
         };
         ensure!(after < before && before.saturating_sub(after) <= MAX_WINDOW, "calendar window must be within 732 days");
         invalidate(tx, account)?;
@@ -220,6 +230,7 @@ pub async fn query_index(
         ensure!(after < before && before.saturating_sub(after) <= MAX_WINDOW, "calendar window must be within 732 days");
     }
     let conn = Arc::clone(conn);
+    let needs_index = filter.after.is_some() || filter.before.is_some() || filter.person.is_some();
     tokio::task::spawn_blocking(move || {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -227,7 +238,7 @@ pub async fn query_index(
                 let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
                 let tx = conn.unchecked_transaction()?;
                 let range = ensure_window(&tx, account, &filter)?;
-                if range.ready || Instant::now() >= deadline {
+                if !needs_index || range.ready || Instant::now() >= deadline {
                     let page = read_page(&tx, account, &range, &filter, cursor.as_ref(), limit)?;
                     tx.commit()?;
                     return Ok(page);
@@ -248,8 +259,9 @@ fn read_page(
     let events_state = super::super::changelog::current_state_conn(conn, account, "CalendarEvent")?;
     let cal_state = super::super::changelog::current_state_conn(conn, account, "Calendar")?;
     let state = format!("{events_state}/{cal_state}/{}", range.generation);
+    let indexed = filter.after.is_some() || filter.before.is_some() || filter.person.is_some();
     let mut page = Page {
-        ids: Vec::new(), total: 0, occurrences: Vec::new(), next: None, state, pending: !range.ready, after, before,
+        ids: Vec::new(), total: 0, occurrences: Vec::new(), next: None, state, pending: indexed && !range.ready, after, before,
     };
     if page.pending {
         return Ok(page);
@@ -259,24 +271,31 @@ fn read_page(
     let sql_limit = limit as i64 + 1;
     let calendar = filter.calendar.as_deref();
     let person = filter.person.as_deref().map(address);
-    if filter.after.is_none() && filter.before.is_none() && person.is_some() {
-        let where_clause = "p.account_id = ?1 AND p.address = ?2 AND (?3 IS NULL OR e.calendar_id = ?3)";
+    if filter.after.is_none() && filter.before.is_none() {
+        let source = if person.is_some() {
+            "calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
+             WHERE p.account_id = ?1 AND p.address = ?3 AND (?2 IS NULL OR e.calendar_id = ?2)"
+        } else {
+            "calendar_events e WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2) AND ?3 IS NULL"
+        };
         page.total = conn.query_row(
-            &format!("SELECT COUNT(*) FROM calendar_item_person p JOIN calendar_events e ON e.id = p.event_id WHERE {where_clause}"),
-            params![account, person, calendar], |row| row.get(0),
+            &format!("SELECT COUNT(*) FROM {source}"),
+            params![account, calendar, person], |row| row.get(0),
         )?;
         let mut statement = conn.prepare_cached(&format!(
-            "SELECT e.id FROM calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
-             WHERE {where_clause} AND p.event_id > ?4 ORDER BY p.event_id LIMIT ?5",
+            "SELECT e.id, COALESCE(unixepoch(e.start_dt), -9223372036854775808) AS instant FROM {source}
+             AND (COALESCE(unixepoch(e.start_dt), -9223372036854775808), e.id) > (?4, ?5)
+             ORDER BY instant, e.id LIMIT ?6",
         ))?;
-        page.ids = statement.query_map(params![account, person, calendar, cursor.map_or("", |c| c.id.as_str()), sql_limit],
-            |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-        if page.ids.len() > limit {
-            page.ids.truncate(limit);
-            if let Some(id) = page.ids.last() {
-                page.next = Some(Cursor { instant: 0, id: id.clone(), original_local_start: String::new(), state: page.state.clone() });
+        let rows = statement.query_map(params![account, calendar, person,
+            cursor.map_or(i64::MIN, |c| c.instant), cursor.map_or("", |c| c.id.as_str()), sql_limit],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.len() > limit {
+            if let Some((id, instant)) = rows.iter().take(limit).last() {
+                page.next = Some(Cursor { instant: *instant, id: id.clone(), original_local_start: String::new(), state: page.state.clone() });
             }
         }
+        page.ids = rows.into_iter().take(limit).map(|(id, _)| id).collect();
         return Ok(page);
     }
     ensure!(after < before, "calendar query start must precede end");

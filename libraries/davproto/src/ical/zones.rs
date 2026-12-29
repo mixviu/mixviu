@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use jiff::tz::{Offset, TimeZoneDatabase};
 
@@ -283,11 +283,6 @@ pub fn weekday(value: &str) -> Option<Weekday> {
 pub fn utc_time(seconds: i64) -> Result<WrittenTime> {
     let stamp = Timestamp::from_second(seconds).context("instant outside calendar range")?;
     Ok(WrittenTime::Utc(Offset::UTC.to_datetime(stamp)))
-}
-
-pub fn validate_calendar_zone(name: Option<&str>) -> Result<()> {
-    ensure!(name.is_none_or(known_zone), "unknown calendar time zone");
-    Ok(())
 }
 
 #[cfg(test)]

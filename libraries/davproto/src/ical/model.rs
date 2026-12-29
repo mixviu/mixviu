@@ -450,6 +450,11 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
         bail!("expected recurrence patch or cancellation");
     };
     if let Some(component) = existing {
+        if change["cancelled"] != true && cancelled(component)
+            && !edits.iter().any(|(name, _)| *name == "STATUS")
+        {
+            edits.push(("STATUS", Vec::new()));
+        }
         return Ok(doc.patch(component, &edits));
     }
     let uid = master.value("UID").context("recurrence requires UID")?;

@@ -131,9 +131,6 @@ async fn calendar_jmap_title_edit_preserves_dav_document() {
     let parsed = ical::parse_ics(raw).unwrap();
     let outcome = db::calendar::conditional_upsert_event_by_uid(
         &db.conn, 1, calendar, "test", &parsed.data,
-        db::calendar::EventMetadata {
-            title: parsed.title.as_deref(), start_dt: parsed.start, end_dt: parsed.end,
-        },
         &Default::default(),
     ).await.unwrap();
     let db::UpsertOutcome::Created(id) = outcome else { panic!("expected created event") };
@@ -190,6 +187,16 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
     let page = event_query(&db, 1, query.clone()).await.unwrap();
     assert_eq!(page["ids"], json!([id]));
     assert_eq!(page["occurrences"][0]["originalLocalStart"], "2027-01-06T09:00:00");
+    let mut paged = json!({"limit":1,"filter":{
+        "after":"2026-12-29T00:00:00Z","before":"2027-01-16T00:00:00Z"
+    }});
+    let first = event_query(&db, 1, paged.clone()).await.unwrap();
+    assert_eq!(first["occurrences"][0]["originalLocalStart"], "2026-12-30T09:00:00");
+    assert_eq!(first["total"], 1);
+    paged["cursor"] = first["cursor"].clone();
+    let second = event_query(&db, 1, paged.clone()).await.unwrap();
+    assert_eq!(second["occurrences"][0]["originalLocalStart"], "2027-01-06T09:00:00");
+    assert_eq!(second["queryState"], first["queryState"]);
     let by_organiser = event_query(&db, 1, json!({"filter":{"person":"ORGANISER@example.org"}})).await.unwrap();
     assert_eq!(by_organiser["ids"], json!([id]));
     {

@@ -18,7 +18,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
-use crate::db::calendar::EventMetadata;
 use crate::db::contact::{ContactMetadata, MAX_CARD_BYTES};
 use crate::db::{self, DavPrecondition, DeleteOutcome, IfClause, UpsertOutcome};
 use crate::jmap::{AppState, StateChange};
@@ -99,18 +98,12 @@ async fn put_event(
         }
     };
     let precond = parse_precondition(headers);
-    let meta = EventMetadata {
-        title: parsed.title.as_deref(),
-        start_dt: parsed.start,
-        end_dt: parsed.end,
-    };
     let outcome = db::calendar::conditional_upsert_event_by_uid(
         &state.db.conn,
         account,
         cal_uuid,
         uid,
         &parsed.data,
-        meta,
         &precond,
     )
     .await;
