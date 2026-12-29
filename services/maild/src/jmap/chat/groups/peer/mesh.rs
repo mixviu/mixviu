@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A home owns the snapshot. Only committed records can make dividers.
 use super::*;
+mod lists;
+use lists::*;
 use std::collections::{BTreeSet,HashMap,HashSet};
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -186,6 +188,7 @@ impl Home {
     tx.commit()?;
     drop(db);
     checkpoint("mesh-decided");
+    self.sync_work();
     return Ok(v)
    }
  }
@@ -221,6 +224,7 @@ impl Home{
        let ps:Vec<Person>=serde_json::from_value(b["people"].clone())?;
        Ok(json!({"yes":self.consent(local,&ps)?}))
      }
+     "maild.peer.group"|"maild.peer.list"=>self.list_call(cmd,b,&g,caller,local),
      _=>Ok(json!({"error":"update"}))
     }
  }

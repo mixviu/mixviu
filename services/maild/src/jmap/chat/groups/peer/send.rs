@@ -66,7 +66,7 @@ impl Home {
                     .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
                     "maild.peer.hello" => value["allowed"] == true,
                     "maild.peer.consent"=>value["yes"].is_boolean(),
-                    "maild.peer.change"=>value.is_object(),
+                    "maild.peer.change"|"maild.peer.group"|"maild.peer.list"=>value.is_object(),
                     _ => false,
                 };
                 if valid { Ok(value) } else { Err("update") }

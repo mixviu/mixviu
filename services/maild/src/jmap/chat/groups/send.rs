@@ -334,7 +334,7 @@ impl Home {
     }
 }
 
-fn message(
+pub(super) fn message(
     chat: &Chat,
     stamp: &Stamp<'_>,
     text: &str,
