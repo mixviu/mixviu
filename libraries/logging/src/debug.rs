@@ -134,6 +134,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "props",
     "protocols",
     "recorder",
+    "remote",
     "render_gles",
     "scene",
     "scene_host",
