@@ -716,30 +716,7 @@ impl WgpuWinitRunning<'_> {
             };
             let mut raw_input = egui_winit.take_egui_input(window);
 
-            // Clipboard commands produce input even without a surface paint.
-            viewport.actions_requested.retain(|action| {
-                if action.wants_paint() {
-                    return true;
-                }
-                match action {
-                    ActionRequested::Cut => raw_input.events.push(egui::Event::Cut),
-                    ActionRequested::Copy => raw_input.events.push(egui::Event::Copy),
-                    ActionRequested::Paste => {
-                        if let Some(contents) = egui_winit.clipboard_text() {
-                            let contents = contents.replace("\r\n", "\n");
-                            if !contents.is_empty() {
-                                raw_input.events.push(egui::Event::Paste(contents));
-                            }
-                        } else if let Some(image) = egui_winit.clipboard_image() {
-                            raw_input
-                                .events
-                                .push(egui::Event::PasteImage(Arc::new(image)));
-                        }
-                    }
-                    _ => return true,
-                }
-                false
-            });
+            clipboard_actions(&mut viewport.actions_requested, egui_winit, &mut raw_input);
 
             integration.pre_update();
             raw_input.viewports = viewports
@@ -1318,6 +1295,112 @@ fn descendant_visible(
             && child.ids.this != parent
             && (visible(child.ids.this) || descendant_visible(viewports, child.ids.this, visible))
     })
+}
+
+fn clipboard_actions(
+    actions: &mut Vec<ActionRequested>,
+    egui_winit: &mut egui_winit::State,
+    raw_input: &mut egui::RawInput,
+) {
+    // Clipboard commands produce input even without a surface paint.
+    actions.retain(|action| {
+        if action.wants_paint() {
+            return true;
+        }
+        match action {
+            ActionRequested::Cut => raw_input.events.push(egui::Event::Cut),
+            ActionRequested::Copy => raw_input.events.push(egui::Event::Copy),
+            ActionRequested::Paste if !egui_winit.clipboard_shortcuts() => {
+                // Requested last pass, before the new batch of typing.
+                raw_input.events.insert(
+                    0,
+                    egui::Event::Key {
+                        key: egui::Key::Paste,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                );
+            }
+            ActionRequested::Paste => {
+                if let Some(contents) = egui_winit.clipboard_text() {
+                    let contents = contents.replace("\r\n", "\n");
+                    if !contents.is_empty() {
+                        raw_input.events.push(egui::Event::Paste(contents));
+                    }
+                } else if let Some(image) = egui_winit.clipboard_image() {
+                    raw_input
+                        .events
+                        .push(egui::Event::PasteImage(Arc::new(image)));
+                }
+            }
+            _ => return true,
+        }
+        false
+    });
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton};
+    use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+
+    fn input(ctx: &egui::Context) -> egui_winit::State {
+        let display = crate::CreationContext::_new_kittest(ctx.clone());
+        let mut state =
+            egui_winit::State::new(ctx.clone(), ViewportId::ROOT, &display, None, None, None);
+        state.set_clipboard_shortcuts(false);
+        state
+    }
+
+    #[test]
+    fn middle_press_uses_queued_position_and_modifiers_without_reading_primary() {
+        let integration = EpiIntegration::for_test();
+        let mut state = input(&integration.egui_ctx);
+        let pos = egui::pos2(34.0, 12.0);
+        state.egui_input_mut().events.extend([
+            Event::PointerMoved(pos),
+            Event::ModifiersChanged(Modifiers::SHIFT),
+        ]);
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Middle,
+        };
+        let dispatch = |state: &mut egui_winit::State, button| {
+            integration.middle_press(state, ViewportId::ROOT, &mouse(button))
+        };
+        assert!(dispatch(&mut state, ElementState::Pressed).unwrap().repaint);
+        assert_eq!(
+            state.egui_input().events.last(),
+            Some(&Event::PointerButton {
+                pos,
+                button: PointerButton::Middle,
+                pressed: true,
+                modifiers: Modifiers::SHIFT,
+            })
+        );
+        assert!(dispatch(&mut state, ElementState::Released).is_none());
+        state.egui_input_mut().events.push(Event::PointerGone);
+        assert!(dispatch(&mut state, ElementState::Pressed).is_some());
+        assert_eq!(state.egui_input().events.last(), Some(&Event::PointerGone));
+    }
+
+    #[test]
+    fn requested_paste_precedes_new_keys_without_loading_the_clipboard() {
+        let mut state = input(&egui::Context::default());
+        let mut raw = egui::RawInput::default();
+        raw.events.push(Event::Text("after".into()));
+        let mut actions = vec![ActionRequested::Paste, ActionRequested::PaintWhileHidden];
+        clipboard_actions(&mut actions, &mut state, &mut raw);
+        assert!(matches!(
+            &raw.events[..],
+            [Event::Key { key: Key::Paste, pressed: true, .. }, Event::Text(s)] if s == "after"
+        ));
+        assert!(matches!(&actions[..], [ActionRequested::PaintWhileHidden]));
+    }
 }
 
 #[test]

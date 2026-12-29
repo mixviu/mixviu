@@ -111,7 +111,10 @@ empty heading.
 `backing:"none"` keeps the same text position as a visible backing.
 `osd.update` anchors the new backing in the first frame with the new text.
 Enter and exit scale about the backing's centre. The layout `rect` moves
-with the item and contains its `drawn_bounds`.
+with the item. For captions, titles and cards it contains `drawn_bounds`. For a
+highlight or an arrow it is the rectangle or the two points that the caller
+gave, and the ring, the stroke, the label and the scrim reach outside it. The
+circle of a step reaches 2 pixels outside its box.
 The canonical `fade` enter and exit duration is 1,000 ms; callers and tests
 must wait for the preset duration before expecting an exiting item to clear.
 

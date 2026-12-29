@@ -311,6 +311,7 @@ fn apply(
     } else {
         placement
     };
+    // A saved place is measured against today's area, so the record keeps it.
     let floating = spec.geometry.and_then(|g| {
         let bounds = super::geometry::usable_area(
             output,
@@ -322,19 +323,22 @@ fn apply(
         );
         let w = g.w.min(bounds.size.w).max(1);
         let h = g.h.min(bounds.size.h).max(1);
-        Some(Rectangle::new(
-            (
-                g.x.clamp(bounds.loc.x, bounds.loc.x + (bounds.size.w - w).max(0)),
-                g.y.clamp(bounds.loc.y, bounds.loc.y + (bounds.size.h - h).max(0)),
-            )
-                .into(),
-            (w, h).into(),
+        Some((
+            Rectangle::new(
+                (
+                    g.x.clamp(bounds.loc.x, bounds.loc.x + (bounds.size.w - w).max(0)),
+                    g.y.clamp(bounds.loc.y, bounds.loc.y + (bounds.size.h - h).max(0)),
+                )
+                    .into(),
+                (w, h).into(),
+            ),
+            bounds,
         ))
     });
     // Save the clamped rectangle: the saved display or scale may be gone after a
     // restart, and un-tile/un-maximise reuses this geometry unclamped.
     if placement.constrained()
-        && let Some(area) = floating
+        && let Some((area, bounds)) = floating
     {
         comp.save_float_geometry(
             id,
@@ -342,12 +346,13 @@ fn apply(
                 location: area.loc,
                 size: area.size,
                 output: output.name(),
+                usable: Some(bounds),
             },
         );
     }
     comp.set_placement(id, window, placement.clone());
     let area = if placement == Placement::Floating {
-        floating
+        floating.map(|(area, _)| area)
     } else {
         super::geometry::placement_area(comp, space, id, window)
     };

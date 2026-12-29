@@ -690,7 +690,7 @@ fn pending_client_fit_survives_a_fullscreen_buffer_on_exit() {
     for enabled in [true, false] {
         let host = &mut h.wire.inner;
         assert!(fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             &phone,
             enabled,
@@ -737,7 +737,7 @@ fn client_fit_survives_a_fullscreen_buffer_on_exit() {
     for enabled in [true, false] {
         let host = &mut h.wire.inner;
         assert!(fullscreen_set_in_space(
-            &host.comp,
+            &mut host.comp,
             &mut host.space.state,
             &phone,
             enabled,
@@ -2265,6 +2265,7 @@ fn square_corners_change_clip_ownership_only_on_transitions() {
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (123, 87).into(),
             restore_size: (640, 480).into(),
+            usable: None,
         }));
         check(&lp, true, true, 0.0);
         window.set_fullscreen(None);

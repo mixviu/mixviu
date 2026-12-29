@@ -11,3 +11,6 @@ Type=oneshot
 User=maild
 Group=maild
 ExecStart=/usr/bin/install -d -m 0750 @{var}/maild/%i @{run}/maild/%i
+# mkdir, not install: the new directory keeps the group bit of its parent.
+UMask=0027
+ExecStart=-/usr/bin/mkdir -p @{var}/maild-stage/%i

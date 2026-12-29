@@ -14,6 +14,29 @@ try
   if len(filter($errors, fn($d) = contains($d.message, "ratchet_missing_function"))) != 1 then
     raise("LINT_CONTROL", "undefined function escaped lint")
   end
+  -- The remote service's own names: known in its scripts, unknown elsewhere.
+  $service = is_file("libraries/mix-shell/src/remote_service.rs")
+  $name = if $service then "remote_submit" else "remote_absent" end
+  $refused = fn($files) = map(filter($context.report($mix, $files, $root).diagnostics, fn($d) = $d.code == "MIX-E1102"), fn($d) = $d.message)
+  $inside = $root .. "/services/remoted/scripts/state.mix"
+  $nested = $root .. "/docs/services/remoted/scripts/state.mix"
+  $outside = $root .. "/other.mix"
+  for $file in [$inside, $nested]
+    mkdir(dirname($file), {parents: true})
+  end
+  write_file($inside, $name .. "()\nratchet_missing_function()\n")
+  write_file($nested, $name .. "()\n")
+  write_file($outside, $name .. "()\n")
+  $errors = $refused([$inside])
+  if len(filter($errors, fn($m) = contains($m, "ratchet_missing_function"))) != 1 then
+    raise("LINT_CONTROL", "undefined function escaped lint in the remote service")
+  end
+  if len(filter($errors, fn($m) = contains($m, $name))) != (if $service then 0 else 1 end) then
+    raise("LINT_CONTROL", "the remote service's own functions: " .. json_encode($errors))
+  end
+  for $file in [$nested, $outside]
+    if len($refused([$file])) != 1 then raise("LINT_CONTROL", "remote function accepted outside the service: " .. $file) end
+  end
   print("lint context: host accepted; unknown, shell host call and remote host call refused")
 finally
   remove_dir($root)

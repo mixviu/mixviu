@@ -69,6 +69,55 @@ when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
 
+## Files in chats
+
+People can send each other files of any size in chats. This is off until the
+node's Mix config turns it on (standalone config has the same key at its top
+level):
+
+```mix
+maild: {
+    files: true
+}
+```
+
+The files themselves are in blobd, which must run on the same node and must have
+no lane. While it doesn't answer or has a lane, the session leaves out the
+account capability `https://mixviu.ai/jmap/files`, and the rest of maild works
+as before. Before you turn files on:
+
+- set blobd's limits for the store and for one owner. Each account is an owner
+  of its own, and those limits are all that bounds what it can keep;
+- maild must be able to read blobd's files through the group `blob`;
+- uploads land in `MAILD_STAGE_DIRECTORY` first, or else in `stage` beside the
+  database. blobd must be able to read it, and it belongs on the file system of
+  blobd's store, so that taking a file over costs no second copy. maild empties
+  it when it starts.
+
+Files are off by default because blobd trusts every program on the node's Bus:
+any of them can list these pins, take them away and so have files deleted. Leave
+files off on a node where other people can use the Bus, such as a shared or
+demonstration desk.
+
+maild pins each file for every account that has it in a chat line, and for 24
+hours after an upload. It gives the pin back when the last of these is gone, also
+after files are turned off again. A deleted account's files go the same way.
+
+The warning "an account with files is not in the accounts database" means that
+an account's mail store has files, but the accounts database neither has that
+account nor recorded its deletion. Most likely it is the wrong database, or an
+old copy. maild then gives back none of that account's files: they stay in blobd
+and count as that owner's. With the right database, the next start of maild goes
+on as usual. For an account that is gone for good there is no supported way yet
+to give them back.
+
+An account can have four uploads in progress, and they count against its share.
+Each may take ten minutes and the time its length needs at 256 KiB a second. A
+download may take ten minutes and the time that the bytes sent so far need at
+64 KiB a second, so one that the client doesn't read ends after about ten
+minutes. The client can go on with a range. Until a download ends, its file
+counts in the account's share, also when it has been deleted.
+
 ## Ingress authentication
 
 SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the

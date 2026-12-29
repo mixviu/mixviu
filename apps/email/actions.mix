@@ -17,7 +17,7 @@ fn registry($s)
     if $a.id=="calendar.new_event" then $a.enabled=$s.connected and ($s.calendars ?? 0)>0 and $s.dialog==nil and $s.form==nil end
     if $a.id=="contacts.new_contact" then $a.enabled=$s.connected and ($s.books ?? 0)>0 and $s.dialog==nil and $s.form==nil end
     if starts_with($a.id,"mail.reply") or $a.id=="mail.forward" then $a.enabled=$s.reading==true and $s.dialog==nil and $s.form==nil end
-    if $a.id=="mail.send_as_new" then $a.enabled=$s.reading==true and $s.dialog==nil and $s.form==nil end
+    if $a.id=="mail.send_as_new" then $a.enabled=$s.reading==true and ($s.send_as_new ?? true) and $s.dialog==nil and $s.form==nil end
     if $a.id=="mail.flag" then $a.label=if $s.all_flagged==true then "Remove Star" else "Star" end end
     if $a.id=="mail.mark_unread" then $a.label=if $s.some_unread==true then "Mark as Read" else "Mark as Unread" end end
     if $a.id=="mail.junk" then $a.enabled=$a.enabled and $s.in_junk!=true and $s.has_junk==true;$a.label=if $s.has_junk==false then "Junk (this account has no Junk folder)" else "Junk" end end
@@ -38,7 +38,34 @@ fn registry($s)
     end
     push($out,$a)
   end
+  $chat=$s.chat ?? {}
+  if $chat.read or $chat.offered then
+    for $command in [
+      ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],
+      ["email.chat.add","Add somebody","add"],["email.chat.remove","Take somebody out","change"],
+      ["email.chat.leave","Leave chat","change"],
+      ["email.chat.send","Send Chat Line","compose"],["email.chat.retry","Retry Chat Line","retry"],
+      ["email.chat.discard","Discard Chat Line","discard"],["email.chat.attach","Add Files to a Chat Line","files"],
+      ["email.chat.detach","Remove a File from a Chat Line","detach"],["email.chat.file.open","Open a File from a Chat","files"],
+      ["email.chat.file.save","Save a File from a Chat","files"],["email.list.show","Choose Inbox View","list"]
+    ]
+      if contains(["add","change"],$command[2]) and not $chat.groups then continue end
+      $allowed=$chat[$command[2]]==true and $s.dialog==nil and $s.form==nil
+      $new=$command[0]=="email.chat.new"
+      push($out,{id:$command[0],label:$command[1],enabled:$allowed,shortcut:nil,palette:$new,class:"intent",menu:if $new then "File" else nil end,
+        reason:if $allowed then nil elif $command[2]=="send" and not $chat.send then "The selected account can’t send chats." else "This chat command is unavailable." end})
+    end
+  end
   return $out
+end
+fn choice_label($action,$session)
+  if $action.id=="email.chat.new" and not ($session.chat ?? {}).send then
+    return "New Chat (this account can’t send chats)"
+  end
+  return $action.label
+end
+fn palette($s)
+  return map(filter(registry($s),fn($a)=$a.palette!=false),fn($a)={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled and $a.id!="view.search"})
 end
 $repeating=["view.next_account","view.previous_account","mail.delete","mail.junk","mail.not_junk"]
 fn binding_defaults() return $base end
@@ -53,7 +80,7 @@ fn shortcuts($s)
   return $out
 end
 fn menus($s)
-  $actions=registry($s);$by={};for $a in $actions $by[$a.id]={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut} end
+  $actions=registry($s);$by={};for $a in $actions $by[$a.id]={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut} end
   $theme=[];$last=nil
   for $a in $actions
     if not (starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode.") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.")) then continue end
@@ -70,6 +97,11 @@ fn menus($s)
     {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
+  if $by["email.chat.new"]!=nil then
+    $by["mail.compose"].label="New Email"
+    $groups[0].groups=concat([["mail.compose","email.chat.new"]],$groups[0].groups)
+    $groups=filter($groups,fn($menu)=$menu.name!="Mail")
+  end
   for $menu in $groups
     $children=[];$first=true
     for $group in $menu.groups
