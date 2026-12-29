@@ -55,9 +55,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, warn};
 
-use crate::citizen::{BusEvent, TOPIC_PINNED, domain_event};
+use crate::citizen::{BusEvent, TOPIC_PINNED, domain_event, pin_event};
 use crate::core::reference;
-use crate::core::store::Store;
+use crate::core::store::{PRIVATE_OWNER_PREFIX, Store};
 use crate::lane::{ChannelReader, Frame};
 use crate::props::{PropsInput, props_diff_events};
 
@@ -708,10 +708,22 @@ pub struct FetchGauges {
     pub failed: u64,
 }
 
+/// The owners an event may name: a private one's interest in a file isn't
+/// for every subscriber.
+fn named(owners: &[String]) -> Vec<&String> {
+    owners
+        .iter()
+        .filter(|owner| !owner.starts_with(PRIVATE_OWNER_PREFIX))
+        .collect()
+}
+
 struct Entry {
     /// Pin owners: the submitter plus every joiner.
     owners: Vec<String>,
     target: Option<FetchTarget>,
+    /// Another node has asked too, so a file held here but not offered to it
+    /// must be fetched as if it were not here.
+    away: bool,
     /// True until the task holds a concurrency slot.
     queued: bool,
     /// The slot taken at submit (m5), handed to the task; `None` for a
@@ -831,8 +843,9 @@ impl Fetcher {
         hash: BlobHash,
         target: Option<FetchTarget>,
         owner: String,
+        away: bool,
     ) -> SubmitOutcome {
-        let outcome = self.submit_inner(hash, target.as_ref(), &owner);
+        let outcome = self.submit_inner(hash, target.as_ref(), &owner, away);
         debug!(
             blob = reference::blob_id(&hash),
             origin = ?target.as_ref().map(|t| printable(&t.node)),
@@ -852,10 +865,12 @@ impl Fetcher {
         hash: BlobHash,
         target: Option<&FetchTarget>,
         owner: &str,
+        away: bool,
     ) -> SubmitOutcome {
         let mut state = self.0.state.lock().unwrap();
         if let Some(entry) = state.entries.get_mut(&hash) {
             entry.owners.push(owner.to_string());
+            entry.away |= away;
             return SubmitOutcome::Joined {
                 queued: entry.queued,
             };
@@ -876,6 +891,7 @@ impl Fetcher {
             Entry {
                 owners: vec![owner.to_string()],
                 target: target.cloned(),
+                away,
                 queued: !started,
                 permit,
             },
@@ -952,7 +968,7 @@ impl Inner {
                 Err(_) => return, // the semaphore is never closed
             },
         };
-        let (target, owner) = {
+        let (target, owner, mut away) = {
             let mut state = self.state.lock().unwrap();
             let Some(entry) = state.entries.get_mut(&hash) else {
                 return;
@@ -961,14 +977,16 @@ impl Inner {
             // a started one was counted at submit.
             let promoted = entry.queued;
             entry.queued = false;
-            let picked = (entry.target.clone(), entry.owners[0].clone());
+            let picked = (entry.target.clone(), entry.owners[0].clone(), entry.away);
             if promoted {
                 state.running += 1;
             }
             picked
         };
 
-        let attempt = self.execute(hash, target, owner).await;
+        let mut attempt = self
+            .execute(hash, target.clone(), owner.clone(), away)
+            .await;
 
         // Completion: take the entry (its owners froze at this point —
         // later fetches for the same hash start fresh) and release the
@@ -978,19 +996,36 @@ impl Inner {
         // `running` never exceeds `fetch_max_concurrent`. The download
         // is over; `complete()` pins and publishes outside the bound,
         // and its props diff sees the gauge already lowered.
-        let owners = {
-            let mut state = self.state.lock().unwrap();
-            let owners = state
-                .entries
-                .remove(&hash)
-                .map(|entry| entry.owners)
-                .unwrap_or_default();
-            state.running = state.running.saturating_sub(1);
-            drop(permit);
-            owners
+        let mut permit = Some(permit);
+        let (owners, away) = loop {
+            let asked = {
+                let mut state = self.state.lock().unwrap();
+                // Another node joined after this fetch had settled for the
+                // copy that is here: fetch again as if it were not.
+                let local = attempt.outcome == FetchOutcome::Ok && attempt.origin_used.is_none();
+                if local && !away && state.entries.get(&hash).is_some_and(|entry| entry.away) {
+                    None
+                } else {
+                    let asked = state
+                        .entries
+                        .remove(&hash)
+                        .map(|entry| (entry.owners, entry.away))
+                        .unwrap_or_default();
+                    state.running = state.running.saturating_sub(1);
+                    drop(permit.take());
+                    Some(asked)
+                }
+            };
+            if let Some(asked) = asked {
+                break asked;
+            }
+            away = true;
+            attempt = self
+                .execute(hash, target.clone(), owner.clone(), away)
+                .await;
         };
 
-        self.complete(hash, attempt, owners).await;
+        self.complete(hash, attempt, owners, away).await;
     }
 
     /// The resolution chain: origin first try, then the bounded
@@ -1000,10 +1035,15 @@ impl Inner {
         hash: BlobHash,
         target: Option<FetchTarget>,
         owner: String,
+        away: bool,
     ) -> Attempt {
         // The bytes may have landed while this fetch queued (a
-        // concurrent put or fetch): nothing to move.
-        if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true)) {
+        // concurrent put or fetch): nothing to move. Another node may not
+        // learn that way that a private file is here, so for one the store is
+        // asked first, whether the bytes are here or not.
+        if (!away || self.store.offered(&hash).unwrap_or(false))
+            && matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
+        {
             let size = blob::size(&self.store.blobs_root(), &hash).unwrap_or(0);
             return Attempt::ok(None, size, "application/octet-stream".to_string(), None);
         }
@@ -1347,7 +1387,13 @@ impl Inner {
     /// a short backoff (a transient db hiccup); a second failure turns
     /// the attempt into outcome `io` with the error, so every joined
     /// caller learns the truth instead of trusting an unpinned blob.
-    async fn complete(self: &Arc<Self>, hash: BlobHash, mut attempt: Attempt, owners: Vec<String>) {
+    async fn complete(
+        self: &Arc<Self>,
+        hash: BlobHash,
+        mut attempt: Attempt,
+        owners: Vec<String>,
+        away: bool,
+    ) {
         let id = reference::blob_id(&hash);
         let mut events = Vec::new();
         if attempt.outcome == FetchOutcome::Ok {
@@ -1400,7 +1446,7 @@ impl Inner {
                             "origin_used": Value::Null,
                             "error": "no owner's cap fits the fetched blob; nothing pinned",
                             "hint": FetchOutcome::Quota.hint(),
-                            "refused": pins.refused,
+                            "refused": named(&pins.refused),
                         }),
                     ));
                 }
@@ -1413,10 +1459,7 @@ impl Inner {
                         "fetch pinned"
                     );
                     for owner in &pins.pinned {
-                        events.push(domain_event(
-                            TOPIC_PINNED,
-                            json!({"blob": id, "owner": owner}),
-                        ));
+                        events.extend(pin_event(&self.store, TOPIC_PINNED, &hash, owner));
                     }
                     self.completed.fetch_add(1, Ordering::Relaxed);
                     let after = self.props_input();
@@ -1429,8 +1472,9 @@ impl Inner {
                     });
                     // R1: over-cap joiners are named; the owners that
                     // fit are pinned and the outcome stays ok for them.
-                    if !pins.refused.is_empty() {
-                        body["refused"] = json!(pins.refused);
+                    let refused = named(&pins.refused);
+                    if !refused.is_empty() {
+                        body["refused"] = json!(refused);
                     }
                     events.push(domain_event(TOPIC_FETCHED, body));
                 }
@@ -1468,6 +1512,16 @@ impl Inner {
                     "hint": attempt.outcome.hint(),
                 }),
             ));
+        }
+        // An event names the hash to every subscriber. A fetch that is private
+        // to all who asked has none, nor has one whose file is private by now;
+        // they see it land through `blob.stat`. When another node asked too, it
+        // was fetched as if it were not here, and the event says no more.
+        let hidden = !owners.is_empty()
+            && owners.iter().all(|o| o.starts_with(PRIVATE_OWNER_PREFIX))
+            || !away && self.store.private(&hash).unwrap_or(true);
+        if hidden {
+            events.retain(|event| event.topic != TOPIC_FETCHED);
         }
         for event in events {
             self.sink.publish(event).await;
@@ -1908,7 +1962,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::{ListPeers, MapResolver, TestSink};
     use super::*;
-    use crate::citizen::Citizen;
+    use crate::citizen::{CallerId, Citizen};
     use crate::core::store::{PutOptions, StoreOptions};
     use crate::lane::test_support::{counted_lane, options_for, pseudo_random};
     use bus::native_client::IncomingCommand;
@@ -2745,6 +2799,83 @@ mod tests {
             ),
             (0, 0, 0, 1)
         );
+
+        // Another node asking for a private file held here gets the same.
+        let kept = blob::hash_bytes(b"kept private");
+        blob::put(&store_b.blobs_root(), b"kept private").unwrap();
+        store_b.pin(&kept, "file:person").unwrap();
+        let away = CallerId::Remote {
+            node: "Z".into(),
+            account: Some("operator".into()),
+        };
+        let ask = json!({"blob": reference::blob_id(&kept), "from": "A"});
+        let (rc, reply, _) = citizen.dispatch_from(&command("blob.fetch", "x", ask), &away);
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(
+            (rc, &reply["accepted"], &reply["present"]),
+            (0, &json!(true), &json!(false))
+        );
+        let hidden = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == reference::blob_id(&kept).as_str(),
+                Duration::from_secs(30),
+            )
+            .await
+            .expect("blob.fetched");
+        for field in ["outcome", "origin_used", "error", "hint"] {
+            assert_eq!(hidden[field], event[field], "{field}");
+        }
+        assert_eq!(store_b.stat(&kept).unwrap().pins, ["file:person"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_turned_private_while_queued_stays_unseen() {
+        let (_dir, store) = bare_store("B");
+        let (_citizen, fetcher, sink) = fetch_setup(
+            Arc::clone(&store),
+            None,
+            MapResolver::default(),
+            ListPeers::default(),
+        )
+        .await;
+        let private = |bytes: &[u8]| {
+            blob::put(&store.blobs_root(), bytes).unwrap();
+            let hash = blob::hash_bytes(bytes);
+            store.pin(&hash, "file:person").unwrap();
+            hash
+        };
+        // One thread: neither fetch starts before the next await.
+        let alone = private(b"asked for here");
+        fetcher.submit(alone, None, "maild".into(), false);
+        let shared = private(b"asked for here and away");
+        fetcher.submit(shared, None, "maild".into(), false);
+        fetcher.submit(shared, None, "operator@Z".into(), true);
+
+        // With another node in it, the fetch goes as if the file were absent.
+        let id = reference::blob_id(&shared);
+        let event = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == id.as_str(),
+                Duration::from_secs(30),
+            )
+            .await
+            .expect("blob.fetched");
+        assert_eq!(event["outcome"], "origin_unreachable");
+        assert_eq!(store.stat(&shared).unwrap().pins, ["file:person"]);
+
+        // The local caller has its pin, and no event names the file.
+        let id = reference::blob_id(&alone);
+        let seen = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == id.as_str(),
+                Duration::from_millis(300),
+            )
+            .await;
+        assert!(seen.is_none(), "{seen:?}");
+        assert_eq!(store.stat(&alone).unwrap().pins, ["file:person", "maild"]);
     }
 
     // ---- Wrong bytes: verify_failed, terminal, no peer retry ----
@@ -3384,6 +3515,7 @@ mod tests {
                 instance: None,
             }),
             "maild".into(),
+            false,
         );
         let event = sink
             .wait(

@@ -79,16 +79,26 @@ fn empty_icons()
   return {themed: {}, plain: {}, windows: {}, names: {}}
 end
 
+-- The icon cache starts over, as when apps restarts or returns. A lookup
+-- still waiting for apps then answers to a cache that is gone: resolve_icons
+-- drops what it brings, by this count, and the rebuild the reset queued asks
+-- again.
+fn reset_icons()
+  $state.icons = empty_icons()
+  $state.icons_resets = $state.icons_resets + 1
+end
+
 $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
   net: {loading: true, up: false, wireless: false}, vol: {loading: true, ok: false, level: 0, muted: false},
   open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
-  icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
+  icons: empty_icons(), icons_resets: 0, services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
   model: nil, settings_watch: nil, clock: $r.PANEL_CLOCK,
-  registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false,
+  registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false, registry_noticed: 0,
+  bus_generation: nil,
   tray_rejected: false,
-  tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
+  tray_dirty: false, tray_retrying: false, tray_delay: 0.25, tray_read_no: 0,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
   comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
@@ -393,8 +403,12 @@ fn fetch_tray()
     return
   end
   $state.tray_dirty = true
+  $state.tray_read_no = $state.tray_read_no + 1
+  $read = $state.tray_read_no
   try
     $out = $r.call($TRAY, "tray.list", {})
+    -- The tray left, or a newer read began, while this reply was on the way.
+    if $read != $state.tray_read_no then return end
     if $out.absent == true then
       $state.tray_rejected = true
       $state.tray = []
@@ -559,24 +573,36 @@ fn tray_icon($name)
 end
 
 fn resolve_icons()
-  if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then $state.icons = empty_icons() end
+  if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then reset_icons() end
+  -- Each lookup waits for apps. A reset meanwhile (apps restarted, a
+  -- reconnect) emptied the cache, and what the lookup brings belongs to the
+  -- one that is gone: it is dropped here, and the rebuild the reset queued
+  -- asks again. Misses too: a miss of the old cache says nothing of the new.
+  $resets = $state.icons_resets
   if not has_key($state.icons.themed, "start-here") then
     $state.icons.themed = merge($STATUS_ICONS, {"start-here": "brand:cyclops"})
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
-    $state.icons.themed["start-here-kde"] = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    $kde = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    if $resets != $state.icons_resets then return end
+    $state.icons.themed["start-here-kde"] = $kde
   end
   for each $w in $t.panel_tasks($state.windows, $state.ws_current, $state.tasks_scope, $m.MAX_TASKS)
     $key = to_string($w.app_id)
     if not has_key($state.icons.windows, $key) then
       $entry = window_entry($w.app_id)
+      if $resets != $state.icons_resets then return end
       $state.icons.windows[$key] = $entry.icon
       if $entry.name != nil then $state.icons.names[$key] = $entry.name end
     end
   end
   for each $item in $state.tray
     $name = $item.icon_name ?? ""
-    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = tray_icon($name) end
+    if not has_key($state.icons.plain, $name) then
+      $icon = tray_icon($name)
+      if $resets != $state.icons_resets then return end
+      $state.icons.plain[$name] = $icon
+    end
   end
 end
 
@@ -709,8 +735,15 @@ fn refresh_registry()
   $state.registry_dirty = true
   try
     $watch = $r.call($NODED, "noded.props.watch", {})
+    $noticed = $state.registry_noticed
     $live = registered()
-    if $watch.ok and type($live) == "list" then services_changed($live); return end
+    if $watch.ok and type($live) == "list" then
+      services_changed($live)
+      -- A notice that came in meanwhile may be newer than the roster, or than
+      -- a reply read from it, and noded will not repeat it: read once more.
+      if $state.registry_noticed != $noticed then queue_registry() end
+      return
+    end
   catch $message
     eprint("panel: registry read failed: " .. to_string($message))
   end
@@ -772,22 +805,68 @@ on "settingsd.desktop.keys.default.time"
   if $state.clock.changed then schedule() end
 end
 
+-- The roster after a read (first subscription, a gap, a reconnect or a
+-- retry): every present service is read again.
 fn services_changed($live)
+  apply_services($live, nil)
+end
+
+-- A notice that carries `reregistered`: noded says which present names
+-- registered again since its last notice, so the roster is the one in `new`
+-- and noded is asked nothing. Only a listed name, or one the panel's own
+-- roster never held, is read again. `old` is no evidence here: a subscriber
+-- that read mid-burst never saw the state it describes.
+-- Only the local noded speaks for its registry. Any other sender on the topic
+-- makes the panel ask noded, and is not believed.
+fn from_noded($event)
+  return $event.headers.broker_service == $NODED and $event.headers.broker_origin == "local"
+end
+
+-- Whether a delivery came over the connection that `bus.connected` last
+-- named. The supervised receiver survives a drop, so one queued before it is
+-- delivered after the reconnect's read and would put an old roster back.
+-- An event without the field is from an older engine: it counts as another
+-- connection's, and the roster is read.
+fn live_delivery($event)
+  return type($event.generation) == "number" and $event.generation == $state.bus_generation
+end
+
+fn services_noticed($a)
+  $state.registry_noticed = $state.registry_noticed + 1
+  $again = filter($a.new, fn($name) = contains($a.reregistered, $name) or not contains($state.services, $name))
+  apply_services($a.new, $again)
+end
+
+-- Whether $name is read again: $again nil reads every present name.
+fn due($again, $name)
+  return $again == nil or contains($again, $name)
+end
+
+-- A name absent from $live has left: its local state is dropped and
+-- nothing is sent.
+fn apply_services($live, $again)
   if type($live) != "list" then return end
-  $state.registry_dirty = false
-  $state.registry_delay = 0.25
   $previous = $state.services
   $state.services = $live
   -- A successful roster read is newer evidence than a rejected call. Names
-  -- alone can hide a same-name restart, including an empty tray with no events.
-  $state.tray_rejected = false
-  -- Names-only deliveries can hide a restart even when old != new. Native
-  -- discovery rows do not yet carry registration ids, so every delivery is
-  -- conservatively a sync hint for each present service (no idle poll).
-  if contains($live, $TRAY) then fetch_tray() else $state.tray = []; $state.tray_dirty = false; $state.tray_delay = 0.25 end
+  -- alone can hide a same-name restart, including an empty tray with no
+  -- events; a notice carries the ids' answer in `reregistered`.
+  if $again == nil then
+    $state.registry_dirty = false
+    $state.registry_delay = 0.25
+    $state.tray_rejected = false
+  end
+  if contains($live, $TRAY) then
+    if due($again, $TRAY) then $state.tray_rejected = false; fetch_tray() end
+  else
+    $state.tray = []
+    $state.tray_dirty = false
+    $state.tray_delay = 0.25
+    $state.tray_read_no = $state.tray_read_no + 1
+  end
   notification_service_changed($previous, $live)
-  if contains($live, $APPS) then $state.icons = empty_icons() end
-  if contains($live, $COMP) then
+  if contains($live, $APPS) and due($again, $APPS) then reset_icons() end
+  if contains($live, $COMP) and due($again, $COMP) then
     $state.windows_watch_dirty = true
     comp_lost()
     fetch_windows()
@@ -1164,6 +1243,13 @@ fn comp_hole($event)
   return $last == nil or $seq != $last + 1
 end
 
+-- A delivery known to be of another connection than the one bus.connected
+-- last named. An older one tells what the reconnect has read since, and one of
+-- a connection still to be named comes before its read.
+fn dead_delivery($event)
+  return type($event.generation) == "number" and $state.bus_generation != nil and $event.generation != $state.bus_generation
+end
+
 -- Compositor (windows, workspaces), tray and notification diffs all arrive
 -- with the inner command props.changed; broker registrations too.
 on props.changed
@@ -1172,10 +1258,13 @@ on props.changed
     notification_event($event)
     return
   end
+  if dead_delivery($event) then return end
   if $event.headers.topic == $NODED .. ".props.changed" then
-    notification_service_back($a, gap($event))
+    if gap($event) or from_noded($event) then notification_service_back($a, gap($event)) end
     if gap($event) then
       queue_registry()
+    elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) and live_delivery($event) then
+      services_noticed($a)
     elif $a.path == "services.registered" then
       queue_registry()
     end
@@ -1224,11 +1313,13 @@ on workspace.changed
 end
 
 on tray.item.added
+  if dead_delivery($event) then return end
   service_seen($TRAY)
   fetch_tray()
   schedule()
 end
 on tray.item.removed
+  if dead_delivery($event) then return end
   service_seen($TRAY)
   fetch_tray()
   schedule()
@@ -1270,11 +1361,12 @@ on notifications.confirm async
 end
 
 on apps.changed
-  $state.icons = empty_icons()
+  reset_icons()
   schedule()
 end
 
 on scenes.changed
+  if dead_delivery($event) then return end
   $before = $state.open
   if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
   if not deep_eq($before,$state.open) then schedule() end
@@ -1282,6 +1374,8 @@ end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
+  -- Every later delivery of this connection says so; one of another does not.
+  $state.bus_generation = $event.args.generation
   if $event.args.generation == 1 and $state.ready then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   start_clock()
@@ -1290,6 +1384,8 @@ on bus.connected
   $state.services = []
   $state.tray_rejected = false
   $state.icons = empty_icons()
+  -- Counted as in reset_icons.
+  $state.icons_resets = $state.icons_resets + 1
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   if $state.ready then

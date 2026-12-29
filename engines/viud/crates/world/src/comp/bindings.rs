@@ -616,7 +616,8 @@ fn policy_modifiers(modifiers: &ModifiersState) -> Modifiers {
     }
 }
 
-/// The key-opened menu runs before any other compositor shortcut. Keep the
+/// The key-opened menu runs before any other compositor shortcut, but for the
+/// stop of the agent and the VT switch: those close it and run. Keep the
 /// releases of menu input suppressed after the menu has dismissed.
 pub fn menu_key(
     lp: &mut Loop,
@@ -638,6 +639,20 @@ pub fn menu_key(
             .state()
             .is_some_and(|state| state.is_window_menu(keysym, &policy_modifiers(modifiers)));
     if chord && key(lp, keycode, pressed, keysym, modifiers) {
+        return true;
+    }
+    let passes =
+        pressed
+            && !was_swallowed
+            && lp.inner.comp.bindings.state().is_some_and(|state| {
+                state.passes_window_menu(keysym, &policy_modifiers(modifiers))
+            });
+    if passes {
+        // Marked first: the close gives the window its keyboard back, and the
+        // key that is down now is not one that client may hear of.
+        lp.inner.comp.bindings.menu_keys.insert(keycode);
+        super::placement_menu::close(lp);
+        key(lp, keycode, pressed, keysym, modifiers);
         return true;
     }
     let modifier =
