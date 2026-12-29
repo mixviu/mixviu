@@ -79,10 +79,19 @@ fn empty_icons()
   return {themed: {}, plain: {}, windows: {}, names: {}}
 end
 
+-- The icon cache starts over, as when apps restarts or returns. A lookup
+-- still waiting for apps then answers to a cache that is gone: resolve_icons
+-- drops what it brings, by this count, and the rebuild the reset queued asks
+-- again.
+fn reset_icons()
+  $state.icons = empty_icons()
+  $state.icons_resets = $state.icons_resets + 1
+end
+
 $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
   net: {loading: true, up: false, wireless: false}, vol: {loading: true, ok: false, level: 0, muted: false},
   open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
-  icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
+  icons: empty_icons(), icons_resets: 0, services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
   model: nil, settings_watch: nil, clock: $r.PANEL_CLOCK,
@@ -564,24 +573,36 @@ fn tray_icon($name)
 end
 
 fn resolve_icons()
-  if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then $state.icons = empty_icons() end
+  if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then reset_icons() end
+  -- Each lookup waits for apps. A reset meanwhile (apps restarted, a
+  -- reconnect) emptied the cache, and what the lookup brings belongs to the
+  -- one that is gone: it is dropped here, and the rebuild the reset queued
+  -- asks again. Misses too: a miss of the old cache says nothing of the new.
+  $resets = $state.icons_resets
   if not has_key($state.icons.themed, "start-here") then
     $state.icons.themed = merge($STATUS_ICONS, {"start-here": "brand:cyclops"})
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
-    $state.icons.themed["start-here-kde"] = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    $kde = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    if $resets != $state.icons_resets then return end
+    $state.icons.themed["start-here-kde"] = $kde
   end
   for each $w in $t.panel_tasks($state.windows, $state.ws_current, $state.tasks_scope, $m.MAX_TASKS)
     $key = to_string($w.app_id)
     if not has_key($state.icons.windows, $key) then
       $entry = window_entry($w.app_id)
+      if $resets != $state.icons_resets then return end
       $state.icons.windows[$key] = $entry.icon
       if $entry.name != nil then $state.icons.names[$key] = $entry.name end
     end
   end
   for each $item in $state.tray
     $name = $item.icon_name ?? ""
-    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = tray_icon($name) end
+    if not has_key($state.icons.plain, $name) then
+      $icon = tray_icon($name)
+      if $resets != $state.icons_resets then return end
+      $state.icons.plain[$name] = $icon
+    end
   end
 end
 
@@ -844,7 +865,7 @@ fn apply_services($live, $again)
     $state.tray_read_no = $state.tray_read_no + 1
   end
   notification_service_changed($previous, $live)
-  if contains($live, $APPS) and due($again, $APPS) then $state.icons = empty_icons() end
+  if contains($live, $APPS) and due($again, $APPS) then reset_icons() end
   if contains($live, $COMP) and due($again, $COMP) then
     $state.windows_watch_dirty = true
     comp_lost()
@@ -1330,7 +1351,7 @@ on notifications.confirm async
 end
 
 on apps.changed
-  $state.icons = empty_icons()
+  reset_icons()
   schedule()
 end
 
@@ -1352,6 +1373,8 @@ on bus.connected
   $state.services = []
   $state.tray_rejected = false
   $state.icons = empty_icons()
+  -- Counted as in reset_icons.
+  $state.icons_resets = ($state.icons_resets ?? 0) + 1
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   if $state.ready then
