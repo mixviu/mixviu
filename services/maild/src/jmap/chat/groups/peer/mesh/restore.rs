@@ -100,7 +100,9 @@ impl Home {
     ) -> Result<Value> {
         #[cfg(test)]
         if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
-            std::path::Path::new(&root).join(format!("legacy-for-{n}")).exists()
+            std::path::Path::new(&root)
+                .join(format!("legacy-for-{n}"))
+                .exists()
         }) {
             return Ok(json!({"allowed":true}));
         }
@@ -117,16 +119,19 @@ impl Home {
                  WHERE home=?1 AND chat_id>?2 AND NOT COALESCE(snapshot->>'$.ended',0)
                  ORDER BY chat_id LIMIT ?3",
             )?;
-            q.query_map(params![home, after, (HELLO_CLAIMS_PER_ROUND + 1) as i64], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    At {
-                        revision: r.get(2)?,
-                        tag: r.get(3)?,
-                    },
-                ))
-            })?
+            q.query_map(
+                params![home, after, (HELLO_CLAIMS_PER_ROUND + 1) as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        At {
+                            revision: r.get(2)?,
+                            tag: r.get(3)?,
+                        },
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let next = (claims.len() > HELLO_CLAIMS_PER_ROUND)
@@ -215,7 +220,9 @@ impl Home {
                     claim_count = 0;
                 }
                 page_count += 1;
-                let claims = page.as_array().ok_or_else(|| anyhow!("invalid hello page"))?;
+                let claims = page
+                    .as_array()
+                    .ok_or_else(|| anyhow!("invalid hello page"))?;
                 for claim in claims {
                     if claim_count == HELLO_CLAIMS_PER_ROUND {
                         drop(db);
@@ -243,7 +250,10 @@ impl Home {
             let Some(next) = answer["next"].as_str() else {
                 break;
             };
-            anyhow::ensure!(next > after.as_str() && Uuid::parse_str(next).is_ok(), "bounds");
+            anyhow::ensure!(
+                next > after.as_str() && Uuid::parse_str(next).is_ok(),
+                "bounds"
+            );
             after = next.into();
             drop(db);
             std::thread::sleep(HELLO_PAUSE);

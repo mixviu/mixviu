@@ -69,10 +69,7 @@ impl Home {
             if turn == 1 && !waiting()? {
                 break;
             }
-            if body["kind"] == "group"
-                && self.rule().neighbours.contains(n)
-                && self.legacy(n)
-            {
+            if body["kind"] == "group" && self.rule().neighbours.contains(n) && self.legacy(n) {
                 anyhow::bail!("update");
             }
             let (legacy, sid) = {

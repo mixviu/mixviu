@@ -139,7 +139,8 @@ impl Update {
                 && s.seats.iter().all(|m| {
                     person_ok(&m.who)
                         && (1..=s.at.revision).contains(&m.joined)
-                        && m.left.is_none_or(|r| (m.joined..=s.at.revision).contains(&r))
+                        && m.left
+                            .is_none_or(|r| (m.joined..=s.at.revision).contains(&r))
                         && seats.insert(&m.who.key, &m.who.email).is_none()
                 }),
             "bounds"
@@ -166,15 +167,17 @@ impl Update {
                     && !e.who.is_empty()
                     && e.who.len() <= LIMIT
                     && e.who.iter().any(seated)
-                    && e.who.iter().all(|p| {
-                        person_ok(p) && (node(p) != local || seated(p))
-                    })
+                    && e.who
+                        .iter()
+                        .all(|p| { person_ok(p) && (node(p) != local || seated(p)) })
                     && e.who.iter().map(|p| &p.key).collect::<HashSet<_>>().len() == e.who.len(),
                 "bounds"
             );
         }
         anyhow::ensure!(
-            self.next.as_ref().is_none_or(|tag| self.log.last().is_some_and(|e| &e.at.tag == tag)),
+            self.next
+                .as_ref()
+                .is_none_or(|tag| self.log.last().is_some_and(|e| &e.at.tag == tag)),
             "bounds"
         );
         Ok(())
@@ -301,7 +304,9 @@ impl Home {
             let page = update(&*self.conn()?, g, caller, a, &seen, after)?;
             if after.is_some() {
                 anyhow::ensure!(
-                    page.snapshot.as_ref().is_some_and(|s| json!(s.at) == b["tip"]),
+                    page.snapshot
+                        .as_ref()
+                        .is_some_and(|s| json!(s.at) == b["tip"]),
                     "later"
                 );
             }
@@ -406,17 +411,19 @@ impl Home {
         body["paged"] = json!(true);
         let mut cursors = HashSet::new();
         loop {
-            let reply = self.call_peer(g.node(), "maild.peer.list", body.clone()).map_err(|code| {
-                Refusal::Peer(
-                    if code == "bounds" {
-                        "bounds"
-                    } else {
-                        "homeAway"
-                    }
-                    .into(),
-                    g.node().into(),
-                )
-            })?;
+            let reply = self
+                .call_peer(g.node(), "maild.peer.list", body.clone())
+                .map_err(|code| {
+                    Refusal::Peer(
+                        if code == "bounds" {
+                            "bounds"
+                        } else {
+                            "homeAway"
+                        }
+                        .into(),
+                        g.node().into(),
+                    )
+                })?;
             let page = Update::parse(reply)?;
             let next = page.next.clone();
             if let Some(next) = &next {
@@ -788,7 +795,10 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
     let input = json!({"since":At::default(),"snapshot":s,"log":[e,e]});
     for (field, invalid) in [
         ("/log/1/at/revision", json!(3)),
-        ("/log/1/who/0/key", json!(format!("{}@beta.example.com", Uuid::new_v4()))),
+        (
+            "/log/1/who/0/key",
+            json!(format!("{}@beta.example.com", Uuid::new_v4())),
+        ),
         ("/log/1/who/0/name", json!("x".repeat(513))),
         ("/log/1/event/start", json!(vec![&e.actor; LIMIT + 1])),
         ("/log/1/line", json!("x".repeat(128))),
@@ -799,12 +809,21 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
         bad["log"][1]["at"] = json!(s.at);
         *bad.pointer_mut(field).unwrap() = invalid;
         assert!(
-            install(&mut db, &g, "beta", Update::parse(bad)?, &s.at, Some(&At::default())).is_err(),
+            install(
+                &mut db,
+                &g,
+                "beta",
+                Update::parse(bad)?,
+                &s.at,
+                Some(&At::default())
+            )
+            .is_err(),
             "{field}"
         );
         assert!(Snapshot::read(&db, &g.id())?.is_none());
         assert_eq!(
-            db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?,
+            db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
+                .get::<_, i64>(0))?,
             0
         );
     }
@@ -862,11 +881,19 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         assert_eq!(page.log.len(), expected);
         after = page.next.clone();
         let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
-        assert_eq!(at, if after.is_some() { since.clone() } else { s.at.clone() });
+        assert_eq!(
+            at,
+            if after.is_some() {
+                since.clone()
+            } else {
+                s.at.clone()
+            }
+        );
     }
     assert!(after.is_none());
     assert_eq!(
-        peer.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?,
+        peer.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
+            .get::<_, i64>(0))?,
         count
     );
     Ok(())

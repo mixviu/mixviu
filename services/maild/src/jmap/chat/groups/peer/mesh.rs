@@ -676,7 +676,11 @@ impl Home {
                 if g.id() != p.group.id() || g.node() != local || node(&p.actor) != caller {
                     return Ok(json!({"error":"actor"}));
                 }
-                Ok(json!(self.decide(&p, b["orNever"] == true, Some(caller))?))
+                Ok(json!(self.decide(
+                    &p,
+                    b["orNever"] == true,
+                    Some(caller)
+                )?))
             }
             "maild.peer.consent" => {
                 if !g.valid(&self.rule(), caller) {

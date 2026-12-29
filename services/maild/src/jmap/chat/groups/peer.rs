@@ -393,9 +393,10 @@ impl Session {
         #[cfg(test)]
         let limit = if !reserve
             && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
-                std::path::Path::new(&root).join("small-call-budget").exists()
-            })
-        {
+                std::path::Path::new(&root)
+                    .join("small-call-budget")
+                    .exists()
+            }) {
             8
         } else {
             limit

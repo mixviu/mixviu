@@ -162,9 +162,9 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
     let calls = fs::read_to_string(b.root.join("calls"))?;
     assert_eq!(calls.lines().filter(|cmd| *cmd == CHANGE).count(), 1);
     b.neighbours(json!(["gamma"])).await?;
-    until(async || {
-        Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRemovedMayHaveChanged")
-    })
+    until(
+        async || Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRemovedMayHaveChanged"),
+    )
     .await?;
     let rows = b.lines("b", &id).await?;
     assert_eq!(rows[1]["lineId"], sent["lineId"]);
