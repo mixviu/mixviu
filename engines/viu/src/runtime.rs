@@ -2801,7 +2801,12 @@ async fn worker_connected(
                 #[cfg(test)]
                 if command.command == "test.checkpoint" { checkpoints.push(command); continue; }
                 if command.is_topic_delivery() {
+                    // The receiver outlives a drop, so a delivery queued on the
+                    // connection before can be drained after the reconnect's
+                    // read. It must not overwrite that read: not the outputs,
+                    // nor the roster the shell judges its own arrivals by.
                     if command.topic()==Some("noded.props.changed") && command.header("broker_service")==Some("noded") && command.header("broker_origin")==Some("local")
+                        && generation==Some(command.generation)
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             // A notice that carries `reregistered` says
                             // which present service registered again; one
@@ -2840,12 +2845,15 @@ async fn worker_connected(
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             let name = command.topic().unwrap_or("");
-                            let gap = body["gap"]==true || command.header("gap")==Some("true");
-                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
-                                && generation != Some(command.generation) {
+                            if generation != Some(command.generation) {
+                                // The same fence for everything the compositor
+                                // says, corners as much as properties: a scale
+                                // queued before the drop must not undo the
+                                // outputs read after the reconnect.
                                 continue;
                             }
+                            let gap = body["gap"]==true || command.header("gap")==Some("true");
+                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                             topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
@@ -4347,6 +4355,131 @@ mod idle_tests {
             true,
         )
         .await;
+    }
+
+    /// A delivery of the connection before, drained after the reconnect's
+    /// read, must not overwrite what that read brought: neither the outputs
+    /// the shell just read, nor the roster it judges arrivals by. The same
+    /// deliveries of the live connection still apply.
+    #[tokio::test]
+    async fn shell_leaves_the_connection_before_behind_after_a_reconnect() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let scaled = |scale: f64| json!({"example": {"name": "example", "scale": scale}});
+        {
+            let mut responses = comp.responses.lock().unwrap();
+            responses.insert("comp.props.get".into(), scaled(2.0));
+            responses.insert(
+                "comp.info".into(),
+                json!({"capture_window_max":{"width":512,"height":512,"in_flight":1,"interval_ms":250}}),
+            );
+        }
+        let state = Arc::new(Mutex::new(State::new()));
+        state.lock().unwrap().panel("example", "bottom");
+        let (client, mut incoming, native_forward) = idle_bus::native(&broker, "shell").await;
+        let before = client.connection_generation();
+        let (inject, receive) = tokio::sync::mpsc::unbounded_channel();
+        let forward = inject.clone();
+        let bridge = tokio::spawn(async move {
+            while let Some(event) = incoming.recv().await {
+                if forward.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client.clone(),
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            receive,
+        ));
+        comp.wait("comp.panel.mode", 1).await;
+        comp.checkpoint("shell").await;
+        // The broker leaves and comes back: the shell reconnects and reads
+        // the compositor again on its second connection.
+        broker.stop();
+        state_ready(&state, "shell disconnected", |state| state.bus_connected == Some(false)).await;
+        broker.bounce();
+        state_ready(&state, "shell reconnected", |state| state.bus_connected == Some(true)).await;
+        comp.wait("comp.props.watch", 2).await;
+        comp.checkpoint("shell").await;
+        let live = client.connection_generation();
+        assert_ne!(live, before);
+        assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
+        assert!(state.lock().unwrap().window_previews);
+        let delivery = |topic: &str, owner: &str, generation: u64, body: Value| {
+            bus::IncomingCommand {
+                generation,
+                from: owner.into(),
+                command: "props.changed".into(),
+                id: None,
+                args: Value::Null,
+                body: body.to_string(),
+                headers: BTreeMap::from([
+                    ("topic".into(), topic.into()),
+                    ("broker_service".into(), owner.into()),
+                    ("broker_origin".into(), "local".into()),
+                ]),
+            }
+        };
+        // A scale change queued on the connection before is delivered now.
+        inject
+            .send(delivery(
+                "comp.props.changed",
+                "comp",
+                before,
+                json!({"path":"outputs.example.scale","old":2.0,"new":1.0}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(
+            state.lock().unwrap().outputs,
+            scaled(2.0),
+            "the scale of the connection before must not win"
+        );
+        // Nor may a registry notice of that connection: the compositor is
+        // still there, with its previews, and nothing is read again.
+        inject
+            .send(delivery(
+                REGISTRY,
+                "noded",
+                before,
+                json!({"path":"services.registered","old":["comp","shell"],"new":["shell"],"reregistered":[]}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        assert!(state.lock().unwrap().window_previews);
+        comp.assert_idle(Duration::from_millis(1200)).await;
+        assert_eq!(comp.count("comp.props.watch"), 2);
+        // The same deliveries of the live connection apply.
+        inject
+            .send(delivery(
+                "comp.props.changed",
+                "comp",
+                live,
+                json!({"path":"outputs.example.scale","old":2.0,"new":3.0}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(state.lock().unwrap().outputs["example"]["scale"], json!(3.0));
+        inject
+            .send(delivery(
+                REGISTRY,
+                "noded",
+                live,
+                registry_notice(Some(json!(["comp"])), false),
+            ))
+            .unwrap();
+        comp.wait("comp.props.watch", 3).await;
+        comp.checkpoint("shell").await;
+        assert_eq!(comp.count("comp.props.watch"), 3);
+        task.abort();
+        bridge.abort();
+        native_forward.abort();
     }
 
     #[tokio::test]
