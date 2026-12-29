@@ -1809,11 +1809,12 @@ impl SqliteMailStore {
     }
 
     fn mail_states_at(db: &rusqlite::Connection, set: &SetId) -> mds::Result<(u64, String)> {
-        db.query_row(
+        db.prepare_cached(
             "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
+        ).and_then(|mut stmt| stmt.query_row(
             [set.0.to_string()],
             |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) },
-        ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
+        )).optional().map(|v| v.unwrap_or((0, "0:0".into())))
             .map_err(|e| mds::Error::Other(format!("mail state snapshot: {e}")))
     }
 
@@ -2664,7 +2665,7 @@ fn find_or_new_thread_id_in_tx(
     if !normalized.is_empty() {
         let row: Option<String> = tx
             .tx()
-            .query_row(
+            .prepare_cached(
                 "SELECT mt.thread_id \
                  FROM mail_threads mt \
                  JOIN mail_envelopes e ON e.item_id = mt.item_id \
@@ -2672,6 +2673,9 @@ fn find_or_new_thread_id_in_tx(
                    AND e.normalized_subject = ?2 \
                  ORDER BY e.date_ts DESC, e.message_id DESC, e.item_id DESC \
                  LIMIT 1",
+            )
+            .map_err(|e| mds::Error::Other(format!("prepare subject lookup: {e}")))?
+            .query_row(
                 params![account, &normalized],
                 |row| row.get::<_, String>(0),
             )

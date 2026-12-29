@@ -185,7 +185,13 @@ pub(super) fn finish_mutations(
     before: Option<&(u64, String)>,
     after: Option<&(u64, String)>,
 ) -> mds::Result<ChatChanges> {
-    if !has_schema(db)? {
+    if !has_schema(db)?
+        || !db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM mail_chat_pending)")
+            .map_err(sql)?
+            .query_row([], |row| row.get::<_, bool>(0))
+            .map_err(sql)?
+    {
         return Ok(ChatChanges::default());
     }
     let mut stmt = db
@@ -404,11 +410,11 @@ fn sql(error: rusqlite::Error) -> mds::Error {
 }
 
 fn has_schema(db: &rusqlite::Connection) -> mds::Result<bool> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mail_chats')",
-        [],
-        |row| row.get(0),
     )
+    .map_err(sql)?
+    .query_row([], |row| row.get(0))
     .map_err(sql)
 }
 
