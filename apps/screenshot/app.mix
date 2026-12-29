@@ -5,7 +5,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $states=require("state.mix");$op=require("operations.mix");$events=require("events.mix");$model=require("model.mix")
 $journal=require("journal.mix")
-$macros=require("macros.mix")
+$macros=require("macros.mix");$chooser=require("chooser.mix")
 $ctx=viu_context()
 $launch={}
 if $app_args[1]=="--launch" then $launch=json_parse($app_args[2]) end
@@ -16,6 +16,7 @@ $state.build=$ctx.build
 $state.look.mode=$app_mode.load("screenshot")
 $state=$op.refresh($state)
 fn publish_model($s)
+  $s=$chooser.sync($s)
   $s=$macros.flush($s)
   $s=$journal.flush($s,$ctx.citizen)
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$app_mode.project($model.render($s),"screenshot",$s.look,$s.headless)}
@@ -44,6 +45,8 @@ on viu.frame.intent
   $state=$events.intent($state,$event.args);$state=publish_model($state)
 end
 on viu.frame.close
+  -- Closing the window ends a file requester instead of waiting behind it.
+  if $state.chooser!=nil then $state.ui.dialog=nil;$state.after=nil end
   $state=$op.request($state,{op:"quit"});$state=publish_model($state)
 end
 on viu.key
@@ -55,7 +58,14 @@ end
 on viu.theme.changed
   $state.effective=$event.args;if $state.look.mode!=nil then $state.effective.mode=$state.look.mode end;$state=publish_model($state)
 end
+on files.chosen
+  if $state.chooser!=nil and $event.args?.request==$state.chooser.id then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end
+end
+on viu.timer
+  if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state) end
+end
 on bus.connected
+  subscribe("files.chosen")
   $state.connected=true;$state=$op.refresh($state);$state=publish_model($state)
 end
 on bus.disconnected

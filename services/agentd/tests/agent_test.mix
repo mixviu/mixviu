@@ -186,7 +186,13 @@ $new = json_parse(trim($a.session_new_frame(2, "/w", [], $a.mcp_entry("/srv/fixt
 check("session/new carries the mix-mcp entry and session env",
   $new.params.mcpServers[0].env[0].name == "MIX_AGENTD_SESSION" and $new.params.mcpServers[0].env[0].value == "abcd1234ef")
 check("the mcp entry passes set Bus discovery vars only (not PATH, not empty)",
-  len($new.params.mcpServers[0].env) == 2 and $new.params.mcpServers[0].env[1].name == "MIX_NODED_URL")
+  len($new.params.mcpServers[0].env) == 3 and $new.params.mcpServers[0].env[2].name == "MIX_NODED_URL")
+-- The name must be one mix-mcp reads, by the registry of variables: agentd once
+-- set only its own, and every agent was anonymous on the Bus.
+$registry = load_data(dirname(realpath(script_path())) .. "/../../../etc/env.conf.mix")
+$read = map(filter($registry.vars, fn($v) = $v.owner == "mix-mcp"), fn($v) = $v.name)
+check("mix-mcp reads the session name it is given",
+  len(filter($new.params.mcpServers[0].env, fn($e) = contains($read, $e.name) and $e.value == "abcd1234ef")) == 1)
 check("session/new omits empty additionalDirectories", $new.params.additionalDirectories == nil)
 check("frames end in exactly one newline", ends_with($a.cancel_frame("s"), "}\n"))
 check("cancel is a notification (no id)", json_parse(trim($a.cancel_frame("s"))).id == nil)

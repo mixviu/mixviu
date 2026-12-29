@@ -1014,14 +1014,19 @@ fn clock_frame(
     bar: f32,
     readback: &mut readback::Readback,
 ) -> Vec<(String, f32, egui::Rect)> {
+    bar_frame(scene, egui::vec2(360., bar), readback)
+}
+
+fn bar_frame(
+    scene: &mut SceneUi,
+    bar: egui::Vec2,
+    readback: &mut readback::Readback,
+) -> Vec<(String, f32, egui::Rect)> {
     let ctx = egui::Context::default();
     scene.setup(&ctx);
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(360., bar),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, bar)),
             ..Default::default()
         },
         |ui| {
@@ -1113,6 +1118,114 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
                         .iter()
                         .any(|(label, size, _)| label == "10:00" && *size == expected_time)
                 );
+            }
+        }
+    }
+}
+
+/// The shipped bars, as opposed to the look-alikes above: `sized` gives the
+/// scene as it was before its texts could fit.
+fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
+    let (source, swaps): (&str, &[(&str, &str)]) = if bottom {
+        (
+            include_str!("../../../../share/scenes/panel/scene.mix"),
+            &[
+                (r#""fit":{"max":19,"min":15}"#, r#""size":19"#),
+                (r#""optional":true,"#, ""),
+            ],
+        )
+    } else {
+        (
+            include_str!("../../../../share/scenes/topbar/scene.mix"),
+            &[
+                (r#""fit":{"max":17,"min":13}"#, r#""size":17"#),
+                (r#""fit":{"max":12,"min":10}"#, r#""size":12"#),
+            ],
+        )
+    };
+    let mut source = source.to_owned();
+    for (fitted, before) in swaps {
+        assert!(source.contains(fitted), "{fitted}");
+        if sized {
+            source = source.replace(fitted, before);
+        }
+    }
+    let mut document = scene::parse(&source).unwrap();
+    let model = document.model.as_mut().unwrap();
+    model["clock"]["time"] = json!("9:59");
+    if bottom {
+        model["clock"]["date"] = json!("Sun 27 Dec");
+    } else {
+        for name in ["apps", "term", "files", "shot", "settings"] {
+            model[name]["has_icon"] = json!(false);
+        }
+        for name in ["restart", "poweroff"] {
+            model[name]["show_label"] = json!(true);
+        }
+    }
+    let tree = scene::resolve(&document).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    })
+}
+
+#[test]
+fn shipped_bars_keep_large_text_inside() {
+    for (scale, interface, bottom_size, top_size) in [
+        (1., None, 19., 17.),
+        (1.25, None, 19., 21.),
+        (1.5, None, 28., 23.),
+        (2., None, 33., 23.),
+        (3., None, 33., 23.),
+        (3., Some(18.), 33., 23.),
+    ] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        desktop.appearance.font_size = interface;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for (bottom, height, expected) in [(true, 52., bottom_size), (false, 36., top_size)] {
+            let case = format!("bottom={bottom}, scale={scale}, font={interface:?}");
+            let bar = egui::vec2(1920., height);
+            let mut scene = SceneUi::with_look(shipped_bar(bottom, false), look.clone());
+            let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());
+            let rects = &scene.layout.nodes;
+            let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
+            assert_eq!(time.1, expected, "{case}");
+            assert!(rects["root"].contains_rect(rects["clock"]), "{case}");
+            assert!(rects["clock"].contains_rect(rects["clock_time"]), "{case}");
+            if bottom {
+                let shown = scale <= 1.25;
+                assert_eq!(rects.contains_key("clock_date"), shown, "{case}");
+                if shown {
+                    assert!(rects["clock"].contains_rect(rects["clock_date"]), "{case}");
+                }
+            } else {
+                for (button, label) in [
+                    ("apps_btn", "apps_t"),
+                    ("term_btn", "term_t"),
+                    ("files_btn", "files_t"),
+                    ("shot_btn", "shot_t"),
+                    ("settings_btn", "settings_t"),
+                    ("pw_restart", "pw_restart_t"),
+                    ("pw_off", "pw_off_t"),
+                ] {
+                    let (button, rect) = (rects[button].y_range(), rects[label].y_range());
+                    assert!(
+                        button.min <= rect.min && rect.max <= button.max,
+                        "{case}: {label} {rect:?} in {button:?}"
+                    );
+                }
+            }
+            if scale == 1. {
+                let mut before = SceneUi::with_look(shipped_bar(bottom, true), look.clone());
+                bar_frame(&mut before, bar, &mut readback::Readback::default());
+                assert_eq!(*rects, before.layout.nodes, "{case}");
             }
         }
     }
@@ -4158,4 +4271,157 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     .output()
     .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+/// Draw `scene` once on a 300 point square.
+fn scroll_key_pass(scene: &mut SceneUi, ctx: &egui::Context) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+}
+
+#[test]
+fn a_new_scroll_key_starts_the_column_at_its_top() {
+    let source = |key: Option<&str>, last: &str| {
+        let key = key.map_or(String::new(), |key| format!(" scroll_key: \"{key}\","));
+        scroll_column_source(100.0)
+            .replace("scroll: true,", &format!("scroll: true,{key}"))
+            .replace("#654321", last)
+    };
+    let mut scene = SceneUi::new(content(&source(None, "#654321"), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scroll_key_pass(&mut scene, &ctx);
+    for (key, left, why) in [
+        (None, 40.0, "without a key it keeps its place"),
+        (Some("a"), 0.0, "a first key starts at the top"),
+        (Some("a"), 40.0, "the same key keeps its place"),
+        (Some("b"), 0.0, "a new key starts at the top"),
+        (None, 0.0, "so does a column that lost its key"),
+    ] {
+        scene.scroll.insert("pane".into(), 40.0);
+        scene.update(SceneMessage::Replace(content(
+            &source(key, "#222222"),
+            None,
+            false,
+        )));
+        scroll_key_pass(&mut scene, &ctx);
+        assert_eq!(scene.scrolled("pane"), left, "{why}");
+    }
+}
+
+#[test]
+fn a_held_scroll_thumb_goes_on_from_the_top_after_a_new_scroll_key() {
+    let keyed = |key: &str| {
+        let source = scroll_column_source(100.0).replace(
+            "scroll: true,",
+            &format!("scroll: true, scroll_key: \"{key}\","),
+        );
+        content(&source, None, false)
+    };
+    let mut scene = SceneUi::new(keyed("a"));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let draw = |scene: &mut SceneUi, events| {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(&mut scene, vec![]);
+    let area = scene.layout.lists["pane"].clone();
+    let style = toolkit::style::scroll_style(&scene.theme().style());
+    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false));
+    let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
+    let at = |y: f32| bar.thumb.center() + egui::vec2(0.0, y);
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(0.0))]);
+    draw(&mut scene, vec![button(at(0.0), true)]);
+    for y in [8.0, 20.0] {
+        draw(&mut scene, vec![egui::Event::PointerMoved(at(y))]);
+    }
+    assert!((scene.scrolled("pane") - 20.0 * scale).abs() < 0.01);
+
+    scene.update(SceneMessage::Replace(keyed("b")));
+    draw(&mut scene, vec![]);
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "the new contents start at the top"
+    );
+    draw(&mut scene, vec![]);
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "and stay there under a still hand"
+    );
+    draw(&mut scene, vec![egui::Event::PointerMoved(at(25.0))]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+    draw(&mut scene, vec![button(at(25.0), false)]);
+    assert!((scene.scrolled("pane") - 5.0 * scale).abs() < 0.01);
+}
+
+#[test]
+fn a_launcher_search_or_tab_starts_at_the_first_match() {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let launcher = |tab: &str, query: &str, status: &str| {
+        let mut doc = scene::parse(source).unwrap();
+        let model = doc.model.as_mut().unwrap();
+        model["empty"] = json!(false);
+        model["tab"] = json!(tab);
+        model["query"] = json!(query);
+        model["status"] = json!(status);
+        model["rows"] = json!(
+            (1..=30)
+                .map(|i| json!({
+                    "id": format!("craft:{i}"), "open": false, "remove": false,
+                    "tip": null, "update": "", "badge_color": "panel.foreground",
+                    "cells": [format!("App {i}"), "", "", "", "craft",
+                        "panel.foreground", "", "panel.background", "", ""],
+                }))
+                .collect::<Vec<_>>()
+        );
+        let tree = scene::resolve(&doc).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        Arc::new(Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        })
+    };
+    let mut scene = SceneUi::new(launcher("craft", "", ""));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scroll_key_pass(&mut scene, &ctx);
+    assert!(scene.layout.lists["list_box"].max_scroll() > 200.0);
+    for (tab, query, status, left) in [
+        ("craft", "", "Installing", 200.0),
+        ("craft", "a", "", 0.0),
+        ("craft", "a", "Installed", 200.0),
+        ("other", "a", "", 0.0),
+    ] {
+        scene.scroll.insert("list_box".into(), 200.0);
+        scene.update(SceneMessage::Replace(launcher(tab, query, status)));
+        scroll_key_pass(&mut scene, &ctx);
+        assert_eq!(
+            scene.scrolled("list_box"),
+            left,
+            "{tab:?} {query:?} {status:?}"
+        );
+    }
 }

@@ -688,6 +688,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.state.protocol_pending {
             state.drain_protocol();
         }
+        policy_host::remember::closed(state);
         // Camera pinned to identity: world == output-logical
         // for every comp-facing coordinate. Here, not only in the Bus pass, so it
         // holds with no Bus port too. Idempotent; true only when a camera moved.
@@ -735,6 +736,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.state.protocol_pending {
             state.drain_protocol();
         }
+        policy_host::remember::closed(state);
         #[cfg(feature = "backend-native")]
         if let Some(handles) = native_handles.as_ref()
             && let Some(native) = handles.borrow().as_ref()

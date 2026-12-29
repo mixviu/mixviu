@@ -203,7 +203,29 @@ fn sweep_test($watched)
   end
 end
 
+-- systemd gives every command of a unit that unit's terminal, so an ExecStop= in
+-- viud@ hangs up viud. The sweep has its own unit, stopped between apps@ and viud@.
+fn sweep_unit_test()
+  $units = $scripts .. "/../units/"
+  $viud = lines(read_file($units .. "viud@.service"))
+  $sweep = lines(read_file($units .. "apps-sweep@.service"))
+  check(contains($viud, "TTYVHangup=yes") and not any($viud, fn($l) = starts_with($l, "ExecStop=")), "viud@ must not have an ExecStop= while it has a terminal")
+  check(any($viud, fn($l) = starts_with($l, "ExecStopPost=") and contains($l, "apps_sweep.mix")), "viud@ sweeps after a crash")
+  check(not any($sweep, fn($l) = starts_with($l, "TTY") or starts_with($l, "Standard")), "the sweep unit must not take a terminal")
+  check(any($sweep, fn($l) = starts_with($l, "ExecStop=") and contains($l, "apps_sweep.mix")), "the sweep runs when its unit stops")
+  for $need in ["Type=oneshot", "Requires=viud@%i.service", "After=viud@%i.service", "BindsTo=viud@%i.service", "Before=apps@%i.service", "PartOf=session@%i.target", "RemainAfterExit=yes"]
+    check(contains($sweep, $need), "the sweep unit needs " .. $need)
+  end
+  check(not any($sweep, fn($l) = starts_with($l, "ExecStart")), "starting the sweep unit must do nothing")
+  check(contains($viud, "Wants=apps-sweep@%i.service"), "viud@ must bring the sweep with it")
+  -- the quickstart places the units that the target names, the installer those in templates.mx
+  $target = lines(read_file($scripts .. "/../../../share/session/units/session@.target"))
+  check(any($target, fn($l) = starts_with($l, "Wants=") and contains($l, " apps-sweep@%i.service ")), "the session target must name the sweep")
+  check(contains(read_file($scripts .. "/../../../share/layout/templates.mx"), "share/viud/units/apps-sweep@.service"), "the installer must place the sweep unit")
+end
+
 try
+  sweep_unit_test()
   write_client()
   write_recorder()
   check(kill(-2147483647, 15) == false, "kill ESRCH must return false without raising")

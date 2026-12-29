@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The CLI fixture supplies JMAP and the Apps reply. The file is really saved.
+if args()[0]!="attachment-fixture" then
+  $mix=env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix")
+  $child=run_argv([$mix,script_path(),"attachment-fixture"])
+  if not $child.ok then raise("TEST",$child.stderr) end
+  print_raw($child.stdout)
+  return
+end
+
+-- lint: ignore MIX-W2401
+source dirname(script_path()).."/attachments.mix"
+source dirname(script_path()).."/reader-files.mix"
+
+fn check_saved_open($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+fn viu_private_directory($path)
+  mkdir($path,{parents:true})
+  chmod($path,0o700)
+end
+fn viu_files($op,$a)
+  if $op=="stat" then return {is_dir:is_dir($a.path)} end
+  if $op=="link-new" then return run_argv(["ln","--",$a.source,$a.target]).ok end
+  if $op=="remove" then return run_argv_must(["rm","--",$a.path]) end
+  raise("TEST","Unexpected file operation "..$op)
+end
+fn viu_http($request)
+  write_file($request.response_file,"attachment bytes")
+  return {status:200}
+end
+fn request_open($body)
+  global $asked,$saved_first
+  $asked=$body
+  $saved_first=is_file($body.path) and read_file($body.path)=="attachment bytes"
+  if type($answer)!="map" then raise("BUS","No service") end
+  return $answer
+end
+
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/email-attach-test.XXXXXXXX"]))
+$answer={rc:14,body:{error_code:"NO_DEFAULT",message:"There is no PDF handler."}}
+$asked=nil;$saved_first=false;$status=""
+try
+  export XDG_RUNTIME_DIR=$tmp
+  $ids.mint=fn()=uuid()
+  $protocol.get=fn($e,$s,$id)={attachments:[{partId:"1",blobId:"b",name:"example.pdf",type:"application/pdf"}]}
+  $e={url:"https://example.invalid"}
+  $s={raw:{downloadUrl:"https://example.invalid/{blobId}"},account:"a",token:"fixture"}
+  $path=$tmp.."/email-attach/example.pdf"
+  $result=save($e,$s,{id:"m",part:"1",_open:true})
+  check_saved_open(deep_eq($asked,{path:$path}),"Email asks Apps to open the saved path in strict mode")
+  check_saved_open($saved_first,"Email saves the attachment before asking Apps to open it")
+  check_saved_open($result.path==$path and read_file($path)=="attachment bytes","Opening refusal keeps the saved attachment")
+  check_saved_open(len(ls(dirname($path)))==1,"Opening refusal cleans up the download's temporary name")
+  reader_transfer_completed({command:"email.attachment.open",account:"a",args:{id:"m",part:"1"}},{rc:0,body:$result})
+  $note="Saved "..$path..". Could not open it. There is no PDF handler."
+  check_saved_open($status==$note and reader_transfer_note($reader_transfers.a.m["1"])==$note,"The status and attachment note give the saved path and refusal")
+  -- A started handler is the only success; anything else leaves the outcome open.
+  for $case in [[{rc:0,body:{handle:"h1"}},true],[{rc:0,body:{message:"No handle"}},false],[{rc:-2,body:"timeout"},false],[nil,false]]
+    $answer=$case[0]
+    $result=save($e,$s,{id:"m",part:"1",_open:true})
+    reader_transfer_completed({command:"email.attachment.open",account:"a",args:{id:"m",part:"1"}},{rc:0,body:$result})
+    $note=if $case[1] then "Opened "..$result.path else "Saved "..$result.path..". No answer from the application service, so it may not have opened." end
+    check_saved_open(is_file($result.path) and $status==$note,"The note says what is known: "..$status)
+  end
+  check_saved_open(refuses_open("program.sh","text/plain"),"Email still refuses script attachments")
+  print("PASS Email preserves and reports an attachment when opening is refused")
+finally
+  run_argv_must(["rm","-rf","--",$tmp])
+end

@@ -316,6 +316,7 @@ pub(crate) fn draw(state: &mut Loop, ctx: &mut Context) {
     if state.state.protocol_pending {
         state.drain_protocol();
     }
+    policy_host::remember::closed(state);
     let key = world::state::output_key(&ctx.output);
     if !state.state.redraw.needs(&key) {
         return;

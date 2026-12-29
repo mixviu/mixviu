@@ -136,6 +136,77 @@ end
     (reply.rc, reply.body)
 }
 
+/// The worker tells Email to connect again only when the server gave no answer
+/// or may be back: a refusal asked for again and again could lock the account.
+#[test]
+fn a_failed_connect_asks_for_another_try_only_when_the_server_may_be_back() {
+    let scratch = tempfile::tempdir().unwrap();
+    let password = scratch.path().join("password");
+    std::fs::write(&password, "secret\n").unwrap();
+    let job = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email/wire-job.mix");
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime
+        .load(Program {
+            source: std::fs::read_to_string(&job).unwrap(),
+            path: job,
+            scene: "email".into(),
+            citizen: "email".into(),
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(runtime.try_completion().unwrap().error.is_none());
+    for (status, command, retry) in [
+        (None, "email.account.connect", true),
+        (Some(503), "email.account.connect", true),
+        (Some(401), "email.account.connect", false),
+        (None, "email.mailboxes", false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Without a status the port is closed again: the server is down.
+        let server = status.map(|status| {
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (mut bytes, mut buf) = (Vec::new(), [0; 4096]);
+                while !String::from_utf8_lossy(&bytes).contains("mix-email") {
+                    let n = socket.read(&mut buf).unwrap();
+                    assert!(n > 0, "the request ended before its body");
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Reply\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            })
+        });
+        runtime
+            .event(
+                "job.run".into(),
+                json!({"command":command,"args":{"id":"a"},"session":null,"binding":{},
+                    "entry":{"id":"a","url":url,"user":"user","password_file":password}}),
+            )
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{:?}", done.error);
+        let answer = done.reply.unwrap().body;
+        assert_eq!(answer["rc"], 10, "{answer}");
+        assert_eq!(answer["body"]["error_code"], "SERVER", "{answer}");
+        assert_eq!(answer["body"]["retry"] == true, retry, "{answer}");
+        if let Some(server) = server {
+            server.join().unwrap();
+        }
+    }
+}
+
 #[test]
 fn expired_bearer_reexchanges_once_and_explicit_submission_refusal_is_unambiguous() {
     let call =

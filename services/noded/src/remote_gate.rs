@@ -102,11 +102,21 @@ fn sensitive(command: &str) -> bool {
             .any(|segment| SEGMENTS.contains(&segment))
 }
 
-pub(super) fn standing_command(command: &str) -> bool {
+// Chat between two maild. Exact names: a new one is a decision of its own.
+const MAILD_PEER: &[&str] = &[
+    "maild.peer.hello",
+    "maild.peer.line",
+    "maild.peer.person",
+    "maild.peer.withdraw",
+];
+
+pub(super) fn standing_command(service: &str, command: &str) -> bool {
     !command.starts_with("noded.")
         && !command.ends_with(".history")
         && !commands::execute(command)
-        && (!sensitive(command) || command.starts_with("settings.mirror."))
+        && (!sensitive(command)
+            || command.starts_with("settings.mirror.")
+            || (service == "maild" && MAILD_PEER.contains(&command)))
 }
 
 pub(super) fn transport(context: &PeerContext) -> MeshTransport {
@@ -611,6 +621,20 @@ mod tests {
         assert_eq!(gate.decision_totals()["trusted"], 4);
         assert_eq!(gate.decision_totals()["allowed"], 0);
         assert_eq!(gate.decision_totals()["would-refuse"], 0);
+    }
+
+    #[test]
+    fn trusted_needs_the_sensitive_mark_for_calls_between_maild() {
+        for (sensitive, expected) in [(false, false), (true, true)] {
+            let mut entry = trusted_entry();
+            entry["sensitive"] = json!(sensitive);
+            let gate = gate(json!({"trusted":[entry]}));
+            for command in MAILD_PEER {
+                let decision = evaluate(&gate, &assertion(), command);
+                assert_eq!(decision.refusal.is_none(), expected, "{command}");
+                assert_eq!(decision.kind, RemoteKind::Intent);
+            }
+        }
     }
 
     #[test]

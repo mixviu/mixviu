@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Labelled header rows, optional row actions and attachment chips. The Mix
 //! owner supplies visibility, values and commands; this control owns no mail.
+use crate::settings_browser::{typed_done, typed_edit, typed_left, typed_text};
 use crate::widgets::Intent;
 use egui::{Id, Ui};
 use serde_json::{Value, json};
@@ -156,7 +157,8 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     .filter(|r| r["visible"] == true)
                 {
                     let key = r["id"].as_str().unwrap();
-                    let mut text = r["value"].as_str().unwrap().to_owned();
+                    let accepted = r["value"].as_str().unwrap();
+                    let mut text = accepted.to_owned();
                     let mut field_events = Vec::new();
                     let height = if r["kind"] == "label" || r["choices"].is_array() {
                         toolkit::chrome::Chrome::of(ui.ctx())
@@ -200,6 +202,16 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     return;
                                 }
                                 let field_id = Id::unique((id, &v["identity"], key));
+                                // The owner's reply to a key press comes frames later.
+                                let typed = field_id.with(("typed", ui.ctx().viewport_id()));
+                                if r["read_only"] == true || !ui.is_enabled() {
+                                    typed_done(ui.ctx(), typed);
+                                } else {
+                                    if !ui.memory(|m| m.has_focus(field_id)) {
+                                        typed_left(ui.ctx(), typed);
+                                    }
+                                    text = typed_text(ui.ctx(), typed, accepted);
+                                }
                                 let suggestions =
                                     r["suggestions"].as_array().filter(|s| !s.is_empty());
                                 if suggestions.is_some() && ui.memory(|m| m.has_focus(field_id)) {
@@ -344,6 +356,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     });
                                 }
                                 if response.changed() {
+                                    typed_edit(ui.ctx(), typed, accepted, &text);
                                     edits.insert(key.to_owned(), json!(text));
                                 }
                                 if response.lost_focus() {
@@ -460,46 +473,143 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
             }
         })
         .response;
-    let chooser_id = Id::unique((id, "chooser", &v["identity"], &v["chooser"]["instance"]));
+    // A measured dock edge draws its content twice and drops the first pass's
+    // events, so the requester would close there with its answer lost.
+    if ui.is_sizing_pass() {
+        return response;
+    }
+    let form = Id::unique((id, "chooser", &v["identity"]));
+    let choosers = choosers(ui.ctx(), ui.ctx().viewport_id());
+    let mut choosers = choosers.lock().unwrap();
     if v["chooser"]["open"] == true {
-        let chooser = ui.ctx().data_mut(|d| {
-            d.get_temp_mut_or_insert_with(chooser_id, || {
-                let start = v["chooser"]["directory"].as_str().unwrap();
-                let title = v["chooser"]["title"].as_str().unwrap();
-                let confirm = v["chooser"]["confirm"]
-                    .as_str()
-                    .unwrap_or(v["attach_label"].as_str().unwrap());
-                Arc::new(Mutex::new(match v["chooser"]["mode"].as_str() {
-                    Some("save") => toolkit::file_chooser::FileChooser::save(start, title, confirm),
-                    Some("open") => {
-                        toolkit::file_chooser::FileChooser::single(start, title, confirm)
-                    }
-                    _ => toolkit::file_chooser::FileChooser::new(start, title, confirm),
-                }))
-            })
-            .clone()
-        });
-        let outcome = chooser.lock().unwrap().show(ui.ctx());
-        if let Some(outcome) = outcome {
-            match outcome {
-                toolkit::file_chooser::Outcome::Picked(paths) => {
-                    emit(events, "picked", json!(paths))
-                }
-                toolkit::file_chooser::Outcome::Save { path, replace } => {
-                    emit(events, "saved", json!({"path":path,"replace":replace}))
-                }
-                _ => emit(events, "cancel", Value::Null),
-            }
-            ui.ctx().data_mut(|d| {
-                d.remove::<Arc<Mutex<toolkit::file_chooser::FileChooser>>>(chooser_id)
-            });
+        if let Some(message) = ask(&mut choosers, form, v) {
+            tracing::warn!(%message, "file requester refused");
+            emit(events, "cancel", Value::Null);
+        }
+        if let Some(pending) = choosers.forms.get_mut(&form)
+            && let Some(outcome) = pending.handle.as_mut().and_then(|c| c.poll(ui.ctx()))
+        {
+            pending.handle = None;
+            let (action, value) = chooser_answer(pending.asked[1] == "save", outcome);
+            emit(events, action, value);
         }
     } else {
-        ui.ctx()
-            .data_mut(|d| d.remove::<Arc<Mutex<toolkit::file_chooser::FileChooser>>>(chooser_id));
+        choosers.forms.remove(&form);
     }
     response
 }
+
+/// One form's file request.
+pub(crate) struct PendingChooser {
+    /// The opening's instance and mode. An answer is read by the mode that was
+    /// asked for, whatever command the owner has moved on to since.
+    asked: Value,
+    /// None once answered: `open` stays true until the owner replies, and
+    /// those frames must not ask for a second requester.
+    handle: Option<toolkit::choose::Handle>,
+}
+/// The file requests of one window's forms.
+#[derive(Default)]
+pub(crate) struct FormChoosers {
+    /// A closed window can still draw a last frame from its old model, which
+    /// must not ask again: nobody would be left to close that requester.
+    closed: bool,
+    forms: std::collections::HashMap<Id, PendingChooser>,
+}
+#[cfg(test)]
+impl FormChoosers {
+    pub(crate) fn pending(&self) -> usize {
+        self.forms.len()
+    }
+}
+type Choosers = Arc<Mutex<FormChoosers>>;
+
+fn choosers_id(viewport: egui::ViewportId) -> Id {
+    Id::unique(("header form choosers", viewport))
+}
+/// The file requests of one window's forms, kept together so that closing the
+/// window can end them.
+pub(crate) fn choosers(ctx: &egui::Context, viewport: egui::ViewportId) -> Choosers {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Choosers>(choosers_id(viewport))
+            .clone()
+    })
+}
+/// End a closed window's requests: its forms are no longer drawn, so nothing
+/// else would drop them and their requesters would stay open.
+pub(crate) fn close_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
+    let choosers = choosers(ctx, viewport);
+    let mut choosers = choosers.lock().unwrap();
+    choosers.closed = true;
+    choosers.forms.clear();
+}
+/// Let a window ask again: a reopened one has the viewport of the one before.
+pub(crate) fn open_choosers(ctx: &egui::Context, viewport: egui::ViewportId) {
+    choosers(ctx, viewport).lock().unwrap().closed = false;
+}
+/// Ask for this opening unless it has been asked already. A new instance or
+/// mode replaces the form's earlier request, and dropping that one cancels it.
+/// Returns the reason when the request is refused.
+pub(crate) fn ask(choosers: &mut FormChoosers, form: Id, v: &Value) -> Option<String> {
+    let asked = json!([v["chooser"]["instance"], v["chooser"]["mode"]]);
+    if choosers.closed
+        || choosers
+            .forms
+            .get(&form)
+            .is_some_and(|pending| pending.asked == asked)
+    {
+        return None;
+    }
+    let (handle, refused) = match chooser_request(v) {
+        Ok(request) => (Some(toolkit::choose::choose(request)), None),
+        Err(error) => (None, Some(error.message)),
+    };
+    choosers
+        .forms
+        .insert(form, PendingChooser { asked, handle });
+    refused
+}
+
+/// The `files.choose` request for this form: Dopus answers it, and the
+/// in-process chooser only stands in when no requester service is running.
+fn chooser_request(v: &Value) -> Result<toolkit::choose::Request, toolkit::choose::Refusal> {
+    let c = &v["chooser"];
+    let mode = if c["mode"] == "save" { "save" } else { "open" };
+    let mut body = json!({
+        "mode": mode,
+        "title": c["title"],
+        "accept_label": c["confirm"].as_str().or(v["attach_label"].as_str()),
+        "current_folder": c["directory"],
+    });
+    if mode == "open" {
+        // Attaching takes several files; opening a document takes one.
+        body["multiple"] = json!(c["mode"] != "open");
+    }
+    toolkit::choose::request(&body.to_string())
+}
+fn chooser_answer(save: bool, outcome: toolkit::choose::Outcome) -> (&'static str, Value) {
+    let (paths, replace) = match outcome {
+        toolkit::choose::Outcome::Chosen { paths, replace, .. } => (paths, replace),
+        toolkit::choose::Outcome::Cancelled => return ("cancel", Value::Null),
+        toolkit::choose::Outcome::Failed(message) => {
+            tracing::warn!(%message, "file requester failed");
+            return ("cancel", Value::Null);
+        }
+    };
+    // Intents carry text, so a name that is not UTF-8 cannot be passed on.
+    let names: Vec<_> = paths.iter().filter_map(|p| p.to_str()).collect();
+    if names.len() < paths.len() {
+        let left_out = paths.len() - names.len();
+        tracing::warn!(left_out, "chosen names that are not UTF-8 were left out");
+    }
+    match names.first() {
+        None => ("cancel", Value::Null),
+        Some(path) if save => ("saved", json!({"path":path,"replace":replace})),
+        Some(_) => ("picked", json!(names)),
+    }
+}
+#[cfg(test)]
+mod chooser_tests;
 fn append_match(
     job: &mut egui::text::LayoutJob,
     text: &str,
@@ -532,5 +642,107 @@ fn append_match(
         job.append(&text[range.end..], 0.0, base);
     } else {
         job.append(text, 0.0, base);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Typing faster than the owner answers must not send the caret home.
+    #[test]
+    fn typing_ahead_of_the_owner_keeps_the_caret() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let mut value = json!({
+            "enabled":true,"identity":"draft-1","focus_instance":1,
+            "fields":[{"id":"subject","label":"Subject","value":"","visible":true,"focus":true,"actions":[]}],
+            "attachments":[],"attachment_label":"Files","attach_label":"Attach","remove_label":"Remove",
+            "chooser":{"open":false,"title":"Attach","directory":"/"}
+        });
+        assert!(validate(&value));
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |value: &Value, typed: &str| {
+            clock.set(clock.get() + if typed == "wait" { 2.0 } else { 0.01 });
+            let mut events = Vec::new();
+            let input = egui::RawInput {
+                events: match typed {
+                    "" | "wait" => vec![],
+                    "Escape" => vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    typed => vec![egui::Event::Text(typed.into())],
+                },
+                time: Some(clock.get()),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                draw(ui, "headers", value, &mut events);
+            })
+            .drop_without_applying_deltas();
+            events
+                .iter()
+                .find(|event| event.action == "edit")
+                .map(|event| event.value["subject"].clone())
+        };
+        frame(&value, "");
+        assert_eq!(frame(&value, "S"), Some(json!("S")));
+        frame(&value, "");
+        assert_eq!(frame(&value, "u"), Some(json!("Su")));
+        value["fields"][0]["value"] = json!("S");
+        frame(&value, "");
+        assert_eq!(frame(&value, "b"), Some(json!("Sub")));
+        value["fields"][0]["value"] = json!("Sub");
+        frame(&value, "");
+        // The owner's own change, such as a completed address, still wins.
+        value["fields"][0]["value"] = json!("Changed");
+        frame(&value, "");
+        let next = frame(&value, "!").unwrap();
+        assert!(next.as_str().unwrap().contains('!') && next.as_str().unwrap().len() == 8);
+        // A new draft starts from its own text.
+        value["identity"] = json!("draft-2");
+        value["focus_instance"] = json!(2);
+        value["fields"][0]["value"] = json!("");
+        frame(&value, "");
+        assert_eq!(frame(&value, "N"), Some(json!("N")));
+        value["fields"][0]["value"] = json!("N");
+        frame(&value, "");
+        // Leaving the box and coming back before the owner answers loses nothing.
+        assert_eq!(frame(&value, " "), Some(json!("N ")));
+        frame(&value, "Escape");
+        value["focus_instance"] = json!(3);
+        frame(&value, "");
+        assert_eq!(frame(&value, "o"), Some(json!("N o")));
+        // An owner that refuses an edit publishes nothing new: its text comes back
+        // once the box has been left.
+        frame(&value, "wait");
+        assert_eq!(frame(&value, "p"), Some(json!("N op")));
+        frame(&value, "Escape");
+        frame(&value, "wait");
+        value["focus_instance"] = json!(4);
+        frame(&value, "");
+        assert_eq!(frame(&value, "o"), Some(json!("No")));
+        // A box that can't be typed in shows the owner's text at once.
+        value["fields"][0]["read_only"] = json!(true);
+        frame(&value, "");
+        value["fields"][0]["read_only"] = json!(false);
+        value["focus_instance"] = json!(5);
+        frame(&value, "");
+        assert_eq!(frame(&value, "x"), Some(json!("Nx")));
+        value["enabled"] = json!(false);
+        frame(&value, "");
+        value["enabled"] = json!(true);
+        value["focus_instance"] = json!(6);
+        frame(&value, "");
+        assert_eq!(frame(&value, "y"), Some(json!("Ny")));
     }
 }

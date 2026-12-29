@@ -298,6 +298,43 @@ or its effective UID, or writable by group or others (including a writable
 POSIX ACL mask). Protect the config's parent directories from replacement too.
 Refusals carry only configured name, kernel UID/PID and transport in Bus history
 and a warning in the journal, including with `--no-log`.
+
+## System unit names
+
+Check `noded.info` for the read-only boolean `meta.unit_name_binding`.
+It is true when noded starts in the system unit
+`/system.slice/system-noded.slice/noded@<i>.service`. In that case only a
+live Unix connector in the matching system unit can register `secret` or
+`portald-secrets`. For instance 5 the exact cgroup v2 paths are
+
+```text
+/system.slice/system-secret.slice/secret@5.service
+/system.slice/system-portald\x2dsecrets.slice/portald-secrets@5.service
+```
+
+Every registration checks the full path and then the pidfd taken at accept.
+A missing pidfd, unreadable peer cgroup, exited connector, child cgroup or
+non-Unix transport gets rc 10 and `unit_required`, even when the name is
+taken. The journal and Bus refusal record use the same reason. No config
+can turn this off. Configured account checks still apply. Other names,
+including `portald`, keep their existing rules.
+
+Binding requires cgroup v2. The flag is false outside the instanced system
+unit or when its membership is visible only in a legacy hierarchy. Noded
+warns at startup when it finds the unit only in a cgroup v1 or hybrid layout.
+On a kernel without `SO_PEERPIDFD`, the flag is still true if binding is
+active, and every registration of either bound name is refused.
+
+Consumers that require binding should treat an absent flag as false. The
+flag is the listener's own report. A replacement broker can claim that
+binding is active. The `secret@.service` unit passes `--require-broker-unit`.
+This requires a cgroup v2 system instance at startup and checks the broker
+on every Unix connect. The process that called `listen` must be alive
+and in the exact system cgroup for `noded@<same instance>.service`. The check
+refuses the broker when the kernel lacks `SO_PEERPIDFD`. D-Bus name ownership
+and privileged processes able to move tasks between system units are
+outside this protection.
+
 ## Remote delivery policy
 
 Set `noded.remote_policy` in `node.conf.mix`. An absent setting selects

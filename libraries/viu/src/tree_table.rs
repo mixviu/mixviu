@@ -421,6 +421,22 @@ mod numeric_state_tests {
     }
 
     #[test]
+    fn external_paths_are_all_or_nothing_and_independent_of_local_keys() {
+        let mut rows = [
+            json!({"key":"a","drag_paths":["/one", "/two"]}),
+            json!({"key":"b","drag_paths":["file:///three%FF"]}),
+        ];
+        let all = drag_rows("files", &rows[0], rows.iter());
+        assert_eq!(all.paths, ["/one", "/two", "file:///three%FF"]);
+        for refusal in [Value::Null, json!([])] {
+            rows[1]["drag_paths"] = refusal;
+            let drag = drag_rows("files", &rows[0], rows.iter());
+            assert!(drag.paths.is_empty());
+            assert_eq!(drag.keys, ["a", "b"]);
+        }
+    }
+
+    #[test]
     fn collection_review_drop_outline_uses_menu_highlight_ink() {
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -447,6 +463,7 @@ mod numeric_state_tests {
                 DragRows {
                     source: "other-pane".into(),
                     keys: vec!["file".into()],
+                    paths: Vec::new(),
                     label: "File".into(),
                 },
             );
@@ -937,6 +954,15 @@ pub fn validate(value: &Value) -> Result<(), String> {
         let cells = row["cells"]
             .as_array()
             .ok_or("tree-table row requires cells")?;
+        if let Some(paths) = row.get("drag_paths")
+            && !paths.is_null()
+            && paths.as_array().is_none_or(|list| {
+                list.iter()
+                    .any(|path| files::chooser::location(path).is_err())
+            })
+        {
+            return Err("drag_paths must contain absolute local paths".into());
+        }
         if cells.len() != columns.len()
             || cells
                 .iter()
@@ -1201,7 +1227,44 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
 struct DragRows {
     source: String,
     keys: Vec<String>,
+    paths: Vec<String>,
     label: String,
+}
+
+pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
+    let id = Id::unique(("viu.drag_paths", ctx.viewport_id()));
+    ctx.data(|data| data.get_temp(id)).unwrap_or(false)
+}
+
+pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source, generation: u64) {
+    if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
+        source.hand_off(ui.ctx(), generation, &rows.paths, || {
+            crate::drag_label::icon(ui, &rows.paths)
+        });
+    }
+}
+
+fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) -> DragRows {
+    let mut keys = Vec::new();
+    let mut paths = Vec::new();
+    let mut allowed = true;
+    for item in items {
+        keys.push(text_value(item, "key").to_owned());
+        if let Some(list) = item["drag_paths"]
+            .as_array()
+            .filter(|list| !list.is_empty())
+        {
+            paths.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+        } else {
+            allowed = false;
+        }
+    }
+    DragRows {
+        source: id.into(),
+        keys,
+        paths: if allowed { paths } else { Vec::new() },
+        label: row["cells"][0].as_str().unwrap_or("").into(),
+    }
 }
 fn drop_target(
     ui: &Ui,
@@ -1398,6 +1461,10 @@ pub(crate) fn draw(
                     x1: body.right() as f64, y1: body.bottom() as f64,
                 });
             });
+            if !offers_files(ui.ctx()) && rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
+                let id=Id::unique(("viu.drag_paths",ui.ctx().viewport_id()));
+                ui.ctx().data_mut(|data| data.insert_temp(id,true));
+            }
             for index in range {
                 let row=&rows[index];
                 let key=text(row,"key");
@@ -1459,8 +1526,8 @@ pub(crate) fn draw(
                 if !toggled&&response.double_clicked(){emit(events,id,"activate",json!({"key":key}));}
                 if response.secondary_clicked(){emit(events,id,"context",json!({"key":key}));}
                 if response.drag_started(){
-                    let keys=if is_selected{rows.iter().filter(|r|selected(value,r)).map(|r|text_value(r,"key").to_owned()).collect()}else{vec![key.to_owned()]};
-                    response.dnd_set_drag_payload(DragRows{source:id.clone(),keys,label:row["cells"][0].as_str().unwrap_or("").into()});
+                    let drag=if is_selected{drag_rows(id,row,rows.iter().filter(|r|selected(value,r)))}else{drag_rows(id,row,std::iter::once(row))};
+                    response.dnd_set_drag_payload(drag);
                 }
                 if row["branch"]==true {drop_target(ui,&response,key,id,events);}
                 context(ui,&response,&value["context"],&row["key"],id,geometry,events);

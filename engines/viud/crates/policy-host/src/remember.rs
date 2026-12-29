@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Window and workspace layout captured at the session stop edge.
+//! Window places saved on close and session snapshots with workspace splits.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
+use world::comp::closed_places::{MAX_APPS, MAX_WINDOWS};
 use world::state::Loop;
-use world::window::interface::record::window::LoopWindow;
 
-const MAX_APPS: usize = 64;
 const WINDOWS: &str = "remembered_windows";
 const SPLITS: &str = "remembered_tile_splits";
 
@@ -121,6 +121,125 @@ fn just_saved(age: Option<std::time::Duration>) -> bool {
     age.is_some_and(|age| age < std::time::Duration::from_secs(30))
 }
 
+fn remove_open_apps(rows: &mut Vec<Value>, open: &HashSet<String>) {
+    rows.retain(|row| !open.contains(row["app_id"].as_str().unwrap()));
+}
+
+struct CloseUpdate {
+    places: Option<Value>,
+    skipped: SkippedApps,
+}
+
+#[derive(Default)]
+struct SkippedApps {
+    first: Option<String>,
+    count: usize,
+}
+
+impl SkippedApps {
+    fn record(&mut self, app: &str) {
+        self.first.get_or_insert_with(|| app.to_owned());
+        self.count += 1;
+    }
+
+    fn message(&self) -> Option<String> {
+        let app = self.first.as_deref()?;
+        let more = self.count - 1;
+        Some(format!(
+            "window places at close: skipped {app:?} and {more} more at capacity; comp.windows.forget makes room"
+        ))
+    }
+}
+
+fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
+    let Value::Object(mut saved) = saved else {
+        unreachable!("read returns an object");
+    };
+    let mut apps = Map::new();
+    for row in closed {
+        let app_id = row["app_id"].as_str().unwrap();
+        let rows = apps
+            .entry(app_id.to_owned())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap();
+        if rows.len() < MAX_WINDOWS {
+            rows.push(row);
+        }
+    }
+    let mut room = MAX_APPS.saturating_sub(saved.len());
+    let mut skipped = SkippedApps::default();
+    apps.retain(|id, rows| {
+        let Some(prior) = saved.get(id) else {
+            if room == 0 {
+                skipped.record(id);
+                return false;
+            }
+            room -= 1;
+            return true;
+        };
+        let mut prior = prior.clone();
+        for row in prior.as_array_mut().into_iter().flatten() {
+            if let Some(row) = row.as_object_mut() {
+                row.remove("saved_at");
+            }
+        }
+        *rows != prior
+    });
+    let places = (!apps.is_empty()).then(|| {
+        // Only snapshots mark windows open at shutdown. Replace each changed
+        // list outright, including any old shutdown markers for this app.
+        for row in apps.values_mut().filter_map(Value::as_array_mut).flatten() {
+            row["saved_at"] = json!(stamp);
+        }
+        saved.extend(apps);
+        Value::Object(saved)
+    });
+    CloseUpdate { places, skipped }
+}
+
+pub fn closed(lp: &mut Loop) {
+    let comp = &mut lp.inner.comp;
+    let closed = std::mem::take(&mut comp.closed_places);
+    if just_saved(comp.places_saved.map(|at| at.elapsed())) {
+        return;
+    }
+    if closed.left_out() > 0 {
+        model::info!(
+            "window places at close: {} closes past the limits of one pass were not saved",
+            closed.left_out()
+        );
+    }
+    if closed.is_empty() {
+        return;
+    }
+    let mut rows = closed.into_rows().collect();
+    // A row is never built for a longer ID, so a longer one matches no row.
+    let open = comp
+        .registry
+        .windows()
+        .filter(|window| window.app_id().is_some_and(|id| id.len() <= 256))
+        .filter_map(world::comp::ordinary_app)
+        .collect();
+    remove_open_apps(&mut rows, &open);
+    if rows.is_empty() {
+        return;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let update = close_update(read(), rows, stamp);
+    if let Some(message) = update.skipped.message() {
+        model::info!("{message}");
+    }
+    if let Some(places) = update.places
+        && let Err(error) = store(places)
+    {
+        model::warn!("window places at close: {error}");
+    }
+}
+
 pub fn capture(lp: &Loop) -> Value {
     capture_windows(
         &lp.inner.comp,
@@ -171,51 +290,22 @@ pub fn capture_windows(
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .unwrap();
-        if rows.len() >= 8 {
+        if rows.len() >= MAX_WINDOWS {
             continue;
         }
         let Some(space) = world::comp::live_window_space(comp, spaces.iter().copied(), &window)
         else {
             continue;
         };
-        let location = space.state.element_location(&window).unwrap_or_default();
-        let size = world::camera::transform::translate::slot::size_of(&window)
-            .unwrap_or_else(|| window.geometry().size);
-        let placement = comp.placement(record.id());
-        let saved = placement
-            .constrained()
-            .then(|| comp.float_snapshot(record.id()))
-            .flatten();
-        let output = placement
-            .output()
-            .map(str::to_owned)
-            .or_else(|| saved.as_ref().map(|g| g.output.clone()))
-            .or_else(|| {
-                world::comp::geometry::window_output(&space.state, &window).map(|o| o.name())
-            });
-        let geometry = if placement.constrained() {
-            saved.map(|g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}))
-        } else {
-            let (location, size) = window.fullscreen().map_or((location, size), |restore| {
-                (restore.restore_loc, restore.restore_size)
-            });
-            (size.w > 0 && size.h > 0)
-                .then(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}))
-        };
-        let (kind, slot) = match placement {
-            world::comp::Placement::Floating => ("floating", None),
-            world::comp::Placement::Maximized { .. } => ("maximized", None),
-            world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
-        };
-        let mut row = json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output});
-        // Only a choice made on this window. The per-app memory has its own
-        // preference and the rules theirs, so an unchanged window writes nothing.
-        // It is saved even when viud draws no title bar here: server-side title
-        // bars may only be switched off for now, and the choice must outlive that.
-        if let Some(show) = decor::title_bar::choices(&window).person {
-            row["title_bar"] = json!(show);
-        }
-        rows.push(row);
+        rows.push(world::comp::place_row(
+            comp,
+            record,
+            &window,
+            space,
+            window.geometry().size,
+            &app_id,
+            None,
+        ));
     }
     Value::Object(apps)
 }
@@ -252,9 +342,139 @@ pub fn store(value: Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_titles, just_saved, merge, read_places, wipes};
-    use serde_json::json;
+    use super::{
+        close_update, drop_titles, just_saved, merge, read_places, remove_open_apps, wipes,
+    };
+    use serde_json::{Value, json};
     use std::time::Duration;
+
+    fn term_at(workspace: u32) -> Value {
+        json!({"app_id": "term", "workspace": workspace})
+    }
+
+    #[test]
+    fn close_updates_only_the_closing_app() {
+        let old = json!({
+            "term": [{"app_id": "term", "workspace": 1, "saved_at": 7}],
+            "other": [{"workspace": 2, "saved_at": 6}]
+        });
+        let places = close_update(old.clone(), vec![term_at(3)], 10)
+            .places
+            .unwrap();
+        assert_eq!(
+            places["term"],
+            json!([{"app_id": "term", "workspace": 3, "saved_at": 10}])
+        );
+        assert_eq!(places["other"], old["other"]);
+    }
+
+    #[test]
+    fn close_clears_shutdown_membership_even_when_the_place_is_unchanged() {
+        let (saved, _) = merge(json!({"term": [term_at(1)]}), json!({}), 7);
+        assert_eq!(saved["term"][0]["open_at_shutdown"], true);
+        for old in [json!({}), saved] {
+            let places = close_update(old, vec![term_at(1)], 10).places.unwrap();
+            assert_eq!(
+                places["term"],
+                json!([{"app_id": "term", "workspace": 1, "saved_at": 10}])
+            );
+        }
+    }
+
+    #[test]
+    fn close_skips_an_app_with_another_window() {
+        let mut closed = vec![term_at(3)];
+        remove_open_apps(&mut closed, &["term".to_owned()].into_iter().collect());
+        assert!(close_update(json!({}), closed, 10).places.is_none());
+    }
+
+    #[test]
+    fn close_replaces_the_list_with_only_this_pass() {
+        let saved = json!({"term": [term_at(1), term_at(2), term_at(3)]});
+        let places = close_update(saved.clone(), vec![term_at(6)], 10)
+            .places
+            .unwrap();
+        assert_eq!(
+            places["term"],
+            json!([{"app_id": "term", "workspace": 6, "saved_at": 10}])
+        );
+
+        let places = close_update(saved, vec![term_at(5), term_at(6)], 10)
+            .places
+            .unwrap();
+        assert_eq!(
+            places["term"],
+            json!([
+                {"app_id": "term", "workspace": 5, "saved_at": 10},
+                {"app_id": "term", "workspace": 6, "saved_at": 10}
+            ])
+        );
+    }
+
+    #[test]
+    fn close_skips_unchanged_rows_even_with_an_old_stamp() {
+        let saved = json!({"term": [{"app_id": "term", "workspace": 1, "saved_at": 7}]});
+        assert!(close_update(saved, vec![term_at(1)], 10).places.is_none());
+    }
+
+    #[test]
+    fn close_keeps_every_saved_app_at_capacity() {
+        let mut saved = json!({});
+        for stamp in 0..63 {
+            saved[format!("saved{stamp}")] = json!([{"saved_at": stamp}]);
+        }
+        let step = close_update(
+            saved.clone(),
+            vec![term_at(1), json!({"app_id": "viewer", "workspace": 2})],
+            64,
+        );
+        assert_eq!(step.skipped.first.as_deref(), Some("viewer"));
+        assert_eq!(step.skipped.count, 1);
+        let mut full = step.places.unwrap();
+        assert_eq!(full.as_object().unwrap().len(), 64);
+        assert_eq!(full["term"][0]["saved_at"], 64);
+
+        for n in 0..65 {
+            let id = format!("new{n}");
+            let step = close_update(full.clone(), vec![json!({"app_id": id})], 65 + n);
+            assert!(
+                step.places.is_none(),
+                "{id} must leave the full store alone"
+            );
+            assert_eq!(step.skipped.first.as_deref(), Some(id.as_str()));
+            assert_eq!(step.skipped.count, 1);
+        }
+        let step = close_update(full.clone(), vec![term_at(3)], 130);
+        assert!(step.skipped.first.is_none());
+        full["term"] = json!([{"app_id": "term", "workspace": 3, "saved_at": 130}]);
+        let mut updated = step.places.unwrap();
+        assert_eq!(updated, full);
+        updated.as_object_mut().unwrap().remove("term");
+        assert_eq!(updated, saved);
+    }
+
+    #[test]
+    fn skipped_apps_share_one_log_line_with_a_quoted_id() {
+        let saved = Value::Object(
+            (0..64)
+                .map(|index| (format!("saved{index}"), json!([{}])))
+                .collect(),
+        );
+        let update = close_update(
+            saved,
+            ["bad\n\x1b[2J", "next", "third"]
+                .map(|app| json!({"app_id": app}))
+                .into(),
+            1,
+        );
+        assert!(update.places.is_none());
+        assert_eq!(
+            update.skipped.message().as_deref(),
+            Some(
+                r#"window places at close: skipped "bad\n\u{1b}[2J" and 2 more at capacity; comp.windows.forget makes room"#
+            )
+        );
+    }
 
     #[test]
     fn snapshot_keeps_closed_apps_and_dates_only_open_windows() {

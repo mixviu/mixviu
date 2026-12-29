@@ -57,18 +57,27 @@ refuses with `rules_not_loaded` until settingsd has delivered the setting.
 
 ## Saved window places
 
-`comp.windows.snapshot` saves the per-output workspace split specs and
-replaces all places for each open app. It runs as the apps unit stops, with
-a compositor shutdown fallback. Closing a window saves nothing. The
-compositor restores the rows marked `open_at_shutdown` once per returning
-window, matched by app ID and order. The startup launcher can also use the
-last saved places of closed apps. A saved place never launches an app.
+`comp.windows.snapshot` saves per-output workspace split specs and replaces
+the places of open apps as the apps unit stops, with a fallback at compositor
+shutdown. When an app's last ordinary Wayland window closes, viud saves the
+places of its windows that closed in the same pass. A close leaves split
+specs alone and clears any `open_at_shutdown` markers for that app.
+The compositor restores marked rows once per returning window,
+matched by app ID and order. The startup launcher can also use the last saved
+places of closed apps. A saved place never launches an app.
+
+Close saves skip dialogs, X11 windows, app IDs longer than 256 bytes,
+unchanged rows and closes within 30 seconds of a snapshot. Each pass can
+capture up to 64 apps and build up to 512 rows.
 
 viud stores up to eight windows per app for up to 64 app IDs. Each place
-records the workspace, placement, tile slot, logical floating geometry, output,
-keep-above and all-workspaces flags, and save time (`saved_at` in Unix
-seconds). Titles are omitted. Places never expire by time. Open apps take
-priority. When space runs out, viud drops the oldest closed app first,
+records the workspace, placement, tile slot, output, keep-above and
+all-workspaces flags, and save time (`saved_at` in Unix seconds). It includes
+logical floating geometry when available and a title bar choice made on that
+window. Full-screen windows save the place they return to. Titles are
+omitted. Places never expire by time. At capacity a close updates an app
+already saved, and a new app waits for a free slot.
+A snapshot gives open apps priority and evicts the oldest closed apps first,
 starting with apps saved before timestamps were recorded.
 
 The reply reports `kept`, the number of closed apps retained. If no windows

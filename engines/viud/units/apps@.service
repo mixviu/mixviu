@@ -10,7 +10,12 @@ PartOf=session@%i.target
 Type=simple
 User=mix
 EnvironmentFile=@{etc}/session/%i.env
-UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE DBUS_SYSTEM_BUS_ADDRESS
+# Apps keep the session file's DBUS_SESSION_BUS_ADDRESS. libdbus refuses the
+# $XDG_RUNTIME_DIR/bus link, so without the address its clients (every rfd file
+# dialog) never reach portald and open no file requester.
+UnsetEnvironment=DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE DBUS_SYSTEM_BUS_ADDRESS
+# Qt apps ask the portal for file dialogs, so they get the Dopus requester too.
+Environment=QT_QPA_PLATFORMTHEME=xdgdesktopportal
 # A viud session is Wayland. Without this, libwebrtc (Firefox, Chromium,
 # Zoom) assumes X11, never asks the ScreenCast portal, and offers no screen.
 Environment=XDG_SESSION_TYPE=wayland

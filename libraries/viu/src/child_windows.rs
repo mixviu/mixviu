@@ -16,6 +16,7 @@ use std::{
 };
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 struct Child {
+    files: Option<toolkit::file_drag::Source>,
     key: String,
     viewport: ViewportId,
     title: String,
@@ -125,6 +126,7 @@ impl Windows {
             }
             let mut child = child.lock().unwrap();
             ctx.send_viewport_cmd_to(child.viewport, egui::ViewportCommand::Close);
+            crate::header_controls::close_choosers(ctx, child.viewport);
             toolkit::drive::unregister_viewport(ctx, ViewportId::ROOT, key, child.viewport);
             if child.persist {
                 toolkit::saved::secondary::finish(ctx, app, key);
@@ -150,8 +152,14 @@ impl Windows {
                     .view
                     .apply_model(model.clone())
                     .expect("validated child model");
+                let title = descriptor["title"].as_str().unwrap();
+                // Drawing the owner does not redraw its deferred windows, so
+                // a change such as an opened requester would wait for input.
+                if child.model != model || child.title != title {
+                    ctx.request_repaint_of(child.viewport);
+                }
                 child.model = model;
-                child.title = descriptor["title"].as_str().unwrap().into();
+                child.title = title.into();
             } else {
                 let source = descriptor["scene"].as_str().unwrap().to_owned();
                 let mut view = crate::gold_frame::mount(&source, model.clone())
@@ -164,11 +172,14 @@ impl Windows {
                     .join("viu-captures")
                     .join(key);
                 let wake = ctx.clone();
+                let viewport = ViewportId::from_hash_of((app, key));
+                crate::header_controls::open_choosers(ctx, viewport);
                 self.children.insert(
                     key.into(),
                     Arc::new(Mutex::new(Child {
+                        files: None,
                         key: key.into(),
-                        viewport: ViewportId::from_hash_of((app, key)),
+                        viewport,
                         title: descriptor["title"].as_str().unwrap().into(),
                         source,
                         model,
@@ -196,6 +207,44 @@ impl Windows {
                 );
             }
         }
+    }
+    // Called on every pass, also while the app is busy: an offer is answered
+    // as it arrives, and only its event waits for room.
+    pub(crate) fn listen_for_drops(&self, ctx: &egui::Context, generation: u64) {
+        for child in self.children.values() {
+            let mut child = child.lock().unwrap();
+            if generation != 0 && child.files.as_ref().is_none_or(|s| !s.live()) {
+                let context = ctx.clone();
+                child.files = toolkit::file_drag::Source::for_viewport(
+                    ctx,
+                    child.viewport,
+                    Arc::new(move || context.request_repaint_of(ViewportId::ROOT)),
+                );
+            }
+            if let Some(files) = &child.files {
+                files.set_receiver(generation);
+            }
+        }
+    }
+    // Called by the owner only when its runtime has room. Keep the native
+    // window key and pending accounting identical to a Bus drop.
+    pub(crate) fn next_event(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+    ) -> Option<(String, Event)> {
+        if let Some(event) = self.take_one() {
+            return Some(event);
+        }
+        for child in self.children.values() {
+            let mut child = child.lock().unwrap();
+            let files = child.files.as_ref();
+            if let Some(paths) = files.and_then(|f| f.dropped_files(generation)) {
+                child.emit("viu.files.dropped".into(), json!({"paths":paths}), ctx);
+                break;
+            }
+        }
+        self.take_one()
     }
     pub(crate) fn take_one(&mut self) -> Option<(String, Event)> {
         self.rx.try_recv().ok()
@@ -472,18 +521,22 @@ impl Child {
 mod tests {
     use super::*;
 
+    fn framed_model() -> Value {
+        json!({"frame":{"groups":{
+            "gold-menu":{"preferred":80,"minimum":0,"align":"left","order":0,"shrink":1},
+            "gold-title":{"preferred":80,"minimum":0,"align":"center","order":1,"shrink":1},
+            "gold-toolbar":{"preferred":80,"minimum":0,"align":"right","order":2,"shrink":1},
+            "gold-captions":{"preferred":"window.captions","minimum":"window.captions","align":"window.captions","order":3,"shrink":null}
+        }}})
+    }
+
     #[test]
     fn a_new_child_retains_native_input_until_its_scene_has_been_drawn() {
         let ctx = egui::Context::default();
         crate::appearance::install(&ctx);
         let mut windows = Windows::default();
         let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",padding_top:50,children:[\"button\"]},button:{widget:\"control\",on_intent:\"child.intent\",definition:{id:\"button\",kind:\"button\",label:\"Click\",initial:\"\"}}}\n```\n";
-        let model = json!({"frame":{"groups":{
-            "gold-menu":{"preferred":80,"minimum":0,"align":"left","order":0,"shrink":1},
-            "gold-title":{"preferred":80,"minimum":0,"align":"center","order":1,"shrink":1},
-            "gold-toolbar":{"preferred":80,"minimum":0,"align":"right","order":2,"shrink":1},
-            "gold-captions":{"preferred":"window.captions","minimum":"window.captions","align":"window.captions","order":3,"shrink":null}
-        }}});
+        let model = framed_model();
         windows.sync(
             &ctx,
             "child-test",
@@ -557,5 +610,68 @@ mod tests {
             0
         );
         assert!(windows.take_one().is_none());
+    }
+
+    #[test]
+    fn a_changed_model_redraws_its_window_and_an_unchanged_one_does_not() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.viewport_id));
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",children:[]}}\n```\n";
+        let mut sync = |open: bool| {
+            let mut model = framed_model();
+            model["open"] = json!(open);
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":[{"key":"new","title":"New","size":[400,300],"scene":source,"model":model}]}),
+                &Default::default(),
+                false,
+            );
+        };
+        let child = ViewportId::from_hash_of(("child-test", "new"));
+        sync(false);
+        sync(false);
+        assert!(!asked.lock().unwrap().contains(&child));
+        sync(true);
+        assert!(asked.lock().unwrap().contains(&child));
+    }
+
+    #[test]
+    fn closing_a_window_ends_the_file_requests_of_its_forms() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\n{root:{widget:\"column\",children:[]}}\n```\n";
+        let mut sync = |native: Value| {
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":native}),
+                &Default::default(),
+                false,
+            );
+        };
+        let open = json!([{"key":"new","title":"New","size":[400,300],"scene":source,"model":framed_model()}]);
+        sync(open.clone());
+        let child = ViewportId::from_hash_of(("child-test", "new"));
+        let form = json!({"attach_label":"Attach","chooser":{"open":true,"instance":1,"title":"Attach","directory":"/tmp"}});
+        let id = egui::Id::unique("form");
+        let asks = || {
+            let choosers = crate::header_controls::choosers(&ctx, child);
+            let mut choosers = choosers.lock().unwrap();
+            assert_eq!(crate::header_controls::ask(&mut choosers, id, &form), None);
+            choosers.pending()
+        };
+        assert_eq!(asks(), 1);
+        sync(open.clone());
+        assert_eq!(asks(), 1);
+        sync(json!([]));
+        assert_eq!(asks(), 0, "a closed window asked again");
+        sync(open);
+        assert_eq!(asks(), 1, "a reopened window cannot ask");
     }
 }

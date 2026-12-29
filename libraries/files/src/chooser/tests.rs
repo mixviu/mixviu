@@ -1405,6 +1405,7 @@ fn accept_saves_with_the_window_rules() {
         json!({"request":id,"path":"/home/user/new"}),
     )
     .unwrap();
+    assert_eq!(outcome.replace, Some(false));
     assert_eq!(outcome.uris.unwrap(), ["file:///home/user/new.txt"]);
 
     let id = open(&mut e, &mut p, json!({"mode":"save"}), "c", 2);
@@ -1421,6 +1422,7 @@ fn accept_saves_with_the_window_rules() {
         json!({"request":id,"path":"/home/user/a.txt","replace":true}),
     )
     .unwrap();
+    assert_eq!(replaced.replace, Some(true));
     assert_eq!(replaced.uris.unwrap(), ["file:///home/user/a.txt"]);
 
     let id = open(

@@ -274,16 +274,21 @@ fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
 fn show_text_item(
     ui: &mut egui::Ui,
     view: &mut SceneView,
-    bounds: egui::Rect,
+    mut bounds: egui::Rect,
+    max_height: f32,
     backing: Option<egui::Color32>,
     fill_box: bool,
 ) -> egui::Rect {
     const PADDING: f32 = 12.;
     // Reserve the backing's place in the paint list before laying out the text.
     let index = ui.painter().add(egui::Shape::Noop);
-    let content = bounds.shrink(PADDING).intersect(bounds);
+    let mut content = bounds.shrink(PADDING).intersect(bounds);
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
-    content_ui.set_clip_rect(content);
+    // Let the label emit all its rows so the backing can fit their ink.
+    content_ui.set_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(content.left(), f32::NEG_INFINITY),
+        egui::pos2(content.right(), f32::INFINITY),
+    ));
     let _ = view.show(&mut content_ui);
 
     let text_rect = ui.ctx().graphics_mut(|graphics| {
@@ -298,36 +303,85 @@ fn show_text_item(
             .fold(egui::Rect::NOTHING, |rect, paint| {
                 rect.union(paint.shape.visual_bounding_rect())
             });
-        // Fit the full glyphs vertically before applying the scene limit.
-        // The empty heading in a caption can put its sole line too low.
-        let mut shift = egui::Vec2::ZERO;
-        if ink.is_positive() && ink.height() <= content.height() {
-            shift.y = (content.bottom() - ink.bottom())
-                .min(0.)
-                .max(content.top() - ink.top());
-            if shift.y != 0. {
-                for i in start..list.next_idx().0 {
-                    list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
-                        if matches!(paint.shape, egui::Shape::Text(_)) {
-                            paint.shape.translate(shift);
-                        }
-                    });
-                }
-            }
+        if !ink.is_positive() {
+            return egui::Rect::NOTHING;
         }
-        ink.translate(shift).intersect(content)
+        let needed_height = ink.height() + 2. * PADDING;
+        let original_height = bounds.height();
+        let height = original_height.max(needed_height.min(max_height));
+        if height > original_height {
+            bounds.max.y = bounds.top() + height;
+        }
+        content = bounds.shrink(PADDING).intersect(bounds);
+        let overflow = needed_height > height;
+        let dy = if overflow {
+            content.top() - ink.top()
+        } else {
+            (content.bottom() - ink.bottom())
+                .min(0.)
+                .max(content.top() - ink.top())
+        };
+        let shift = egui::vec2(0., dy);
+        let clip = if overflow {
+            content
+        } else {
+            egui::Rect::from_min_max(
+                egui::pos2(content.left(), bounds.top()),
+                egui::pos2(content.right(), bounds.bottom()),
+            )
+        };
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
+                paint.shape.translate(shift);
+                paint.clip_rect = clip;
+            });
+        }
+        ink.translate(shift).intersect(clip)
     });
-    // A card given a size covers its whole box; anything else hugs its text.
+    // Sized cards fill their box. The other backings hug the visible ink.
     let rect = if text_rect.is_positive() && !fill_box {
-        text_rect.expand(PADDING)
+        text_rect.expand(PADDING).intersect(bounds)
     } else {
         bounds
     };
     if let Some(fill) = backing {
-        ui.painter()
-            .set(index, egui::Shape::rect_filled(rect, 8., fill));
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(bounds);
+        painter.set(index, egui::Shape::rect_filled(rect, 8., fill));
     }
     rect
+}
+
+fn plate_alignment(item: &Value) -> egui::Align2 {
+    use egui::Align2;
+    match item["anchor"]["edge"].as_str() {
+        Some("top") => Align2::CENTER_TOP,
+        Some("top-right") => Align2::RIGHT_TOP,
+        Some("left") => Align2::LEFT_CENTER,
+        Some("center") => Align2::CENTER_CENTER,
+        Some("right") => Align2::RIGHT_CENTER,
+        Some("bottom-left") => Align2::LEFT_BOTTOM,
+        Some("bottom") => Align2::CENTER_BOTTOM,
+        Some("bottom-right") => Align2::RIGHT_BOTTOM,
+        // Top-left and window offsets both place the plate's origin.
+        _ => Align2::LEFT_TOP,
+    }
+}
+
+fn text_height_limit(item: &Value, rect: egui::Rect, output_height: f32) -> f32 {
+    let anchor = &item["anchor"];
+    let margin = |side| anchor["margin"][side].as_f64().unwrap_or(0.) as f32;
+    let (top, bottom) = if anchor["edge"] == "center" {
+        (0., output_height)
+    } else {
+        (margin("top"), output_height - margin("bottom"))
+    };
+    let height = match plate_alignment(item).y() {
+        egui::Align::Min => bottom - rect.top(),
+        egui::Align::Center => 2. * (rect.center().y - top).min(bottom - rect.center().y),
+        egui::Align::Max => rect.bottom() - top,
+    };
+    height.max(0.)
 }
 
 /// Align the plate to the same edge of the box that geometry anchored.
@@ -338,25 +392,15 @@ fn moved(
     plate: egui::Rect,
     values: &motion::Values,
 ) -> egui::emath::TSTransform {
-    use egui::Align2;
     let offset = if plate == rect
         || (item["anchor"]["window"].is_object() && item["scene"]["kind"] == "title")
     {
         egui::Vec2::ZERO
     } else {
-        let align = match item["anchor"]["edge"].as_str() {
-            Some("top") => Align2::CENTER_TOP,
-            Some("top-right") => Align2::RIGHT_TOP,
-            Some("left") => Align2::LEFT_CENTER,
-            Some("center") => Align2::CENTER_CENTER,
-            Some("right") => Align2::RIGHT_CENTER,
-            Some("bottom-left") => Align2::LEFT_BOTTOM,
-            Some("bottom") => Align2::CENTER_BOTTOM,
-            Some("bottom-right") => Align2::RIGHT_BOTTOM,
-            // Top-left and window offsets both place the plate's origin.
-            _ => Align2::LEFT_TOP,
-        };
-        align.align_size_within_rect(plate.size(), rect).min - plate.min
+        plate_alignment(item)
+            .align_size_within_rect(plate.size(), rect)
+            .min
+            - plate.min
     };
     let scaling = values.get(motion::Property::Scale) as f32;
     egui::emath::TSTransform {
@@ -685,6 +729,7 @@ impl LayerProgram for Program {
                     &mut child,
                     &mut entry.view,
                     draw_rect,
+                    text_height_limit(&snapshot, rect, info.height as f32),
                     backing,
                     fill_box,
                 ));
@@ -702,6 +747,7 @@ impl LayerProgram for Program {
             if let Some(items) = &mut self.painted_layout {
                 let (foreground, text, scrim) =
                     paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
+                let layout_box = rect.union(plate.unwrap_or(rect));
                 let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
                 let rect_json =
                     |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
@@ -717,7 +763,7 @@ impl LayerProgram for Program {
                 items.insert(
                     id,
                     json!({
-                        "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
+                        "kind":kind, "rect":rect_json(transform.mul_rect(layout_box)),
                         "drawn_bounds":bounds(foreground.union(scrim)),
                         "foreground_bounds":bounds(foreground),
                         "text_rect":bounds(text), "dim_bounds":bounds(scrim),
@@ -1160,8 +1206,15 @@ mod tests {
 
         impl Frame {
             fn new(scene: Value, edge: &str, margin: u32) -> Self {
+                Self::at_text_scale(scene, edge, margin, 1.)
+            }
+
+            fn at_text_scale(scene: Value, edge: &str, margin: u32, scale: f64) -> Self {
                 let mut program = started();
                 let ctx = egui::Context::default();
+                if scale != 1. {
+                    Self::install_text_scale(&mut program, scale);
+                }
                 program.setup(&ctx);
                 accepted(
                     &mut program,
@@ -1176,15 +1229,55 @@ mod tests {
                 Self::new(json!({"kind":"caption","text":"Short"}), edge, margin)
             }
 
+            fn anchor_to_window(&mut self) {
+                let model = &mut self.program.host.as_mut().unwrap().model;
+                model["windows"] = json!({"1":{"generation":7,"visible":true,
+                    "output":"HEADLESS-1","x":100,"y":200}});
+                model["items"][0]["anchor"] =
+                    json!({"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}});
+            }
+
             fn draw(&mut self) -> Value {
-                let info = SurfaceInfo {
+                let (item, _) = self.draw_with_shapes();
+                let rect = bounds(&item["rect"]);
+                let drawn = bounds(&item["drawn_bounds"]);
+                assert!(rect.expand(0.5).contains_rect(drawn), "{item}");
+                item
+            }
+
+            fn install_text_scale(program: &mut Program, scale: f64) {
+                let host = program.host.as_mut().unwrap();
+                let snapshot = json!({"state":{"values":{"accessibility.text_scale":scale}}});
+                host.last_ui = crate::appearance::install_session(
+                    &program.logic,
+                    &snapshot,
+                    &host.app,
+                    &host.file_theme,
+                    &host.last_ui,
+                )
+                .unwrap();
+                let theme = crate::appearance::session_theme(&program.logic);
+                for ctx in &program.surfaces {
+                    crate::appearance::install_theme(ctx, &theme).unwrap();
+                }
+            }
+
+            fn surface() -> SurfaceInfo {
+                SurfaceInfo {
                     output: Some("HEADLESS-1".into()),
                     width: 1536,
                     height: 864,
                     scale: 2.5,
-                };
+                }
+            }
+
+            fn draw_with_shapes(&mut self) -> (Value, Vec<egui::epaint::ClippedShape>) {
+                let info = Self::surface();
                 let mut input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1536., 864.))),
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(info.width as f32, info.height as f32),
+                    )),
                     ..Default::default()
                 };
                 input
@@ -1211,17 +1304,13 @@ mod tests {
                     .as_mut()
                     .unwrap()
                     .request(request, &self.ctx);
-                self.ctx
-                    .run_ui(input, |ui| self.program.show(ui, &info))
-                    .drop_without_applying_deltas();
+                let mut output = self.ctx.run_ui(input, |ui| self.program.show(ui, &info));
+                let shapes = std::mem::take(&mut output.shapes);
+                output.drop_without_applying_deltas();
                 self.program.presented(&info);
                 let (rc, result) = rx.try_recv().unwrap();
                 assert_eq!(rc, 0, "{result}");
-                let item = &result["items"]["test"];
-                let rect = bounds(&item["rect"]);
-                let drawn = bounds(&item["drawn_bounds"]);
-                assert!(rect.expand(0.5).contains_rect(drawn), "{item}");
-                item.clone()
+                (result["items"]["test"].clone(), shapes)
             }
 
             fn drawn(&mut self) -> Rect {
@@ -1240,6 +1329,261 @@ mod tests {
                 delta.x.abs() <= 0.5 && delta.y.abs() <= 0.5,
                 "{actual:?} expected {expected:?}"
             );
+        }
+
+        #[test]
+        fn captions_keep_main_pixel_positions_at_text_scale_one() {
+            // Pixel bounds observed on main with a 72 px bottom margin at device scale 2.5.
+            let single_line = "Notifications grow with the text size";
+            let single_backing = [571.2, 746., 393.6, 46.];
+            let single_ink = [583.6, 758.4, 369.2, 21.6];
+            let mut failures = Vec::new();
+            for (scene, backing, ink) in [
+                (
+                    json!({"kind":"caption","text":single_line}),
+                    single_backing,
+                    single_ink,
+                ),
+                (
+                    json!({"kind":"caption","text":single_line,"height":80}),
+                    single_backing,
+                    single_ink,
+                ),
+                (
+                    json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160}),
+                    [639.6, 719.2, 256.4, 72.8],
+                    [652., 731.6, 232., 48.4],
+                ),
+            ] {
+                for transparent in [false, true] {
+                    let mut frame = Frame::new(scene.clone(), "bottom", 72);
+                    if transparent {
+                        accepted(
+                            &mut frame.program,
+                            "osd.update",
+                            json!({"id":"test","backing":"none","pointer_input":false}),
+                        );
+                    }
+                    let item = frame.draw();
+                    let expected_backing = if transparent { ink } else { backing };
+                    for (field, expected) in
+                        [("drawn_bounds", expected_backing), ("text_rect", ink)]
+                    {
+                        let actual = bounds(&item[field]);
+                        let actual = [actual.min.x, actual.min.y, actual.width(), actual.height()];
+                        // Allow only the floating-point error in the logical pixel conversion.
+                        if actual
+                            .into_iter()
+                            .zip(expected)
+                            .any(|(actual, expected)| (actual - expected).abs() > 0.001)
+                        {
+                            failures.push(format!(
+                                "{scene}, transparent={transparent}, {field}: {actual:?} expected {expected:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn fitting_large_captions_keep_main_pixel_positions() {
+            // Measured on main with the same 72 px margin and 2.5 device scale.
+            let scene = json!({"kind":"caption","text":"Notifications grow, too\nand every line stays","width":960,"height":160});
+            for (scale, edge, backing, ink) in [
+                (
+                    1.5,
+                    "top",
+                    [581.6, 71.6, 372.4, 96.4],
+                    [594., 84., 348., 72.],
+                ),
+                (
+                    1.5,
+                    "bottom",
+                    [581.6, 695.6, 372.4, 96.4],
+                    [594., 708., 348., 72.],
+                ),
+                (
+                    2.,
+                    "top",
+                    [523.6, 71.6, 488.4, 120.4],
+                    [536., 84., 464., 96.],
+                ),
+                (
+                    2.,
+                    "bottom",
+                    [523.6, 671.6, 488.4, 120.4],
+                    [536., 684., 464., 96.],
+                ),
+            ] {
+                let item = Frame::at_text_scale(scene.clone(), edge, 72, scale).draw();
+                for (field, [x, y, width, height]) in
+                    [("drawn_bounds", backing), ("text_rect", ink)]
+                {
+                    let actual = bounds(&item[field]);
+                    let expected = Rect::from_min_size(pos2(x, y), vec2(width, height));
+                    assert!(
+                        (actual.min - expected.min).length() < 0.001
+                            && (actual.max - expected.max).length() < 0.001,
+                        "scale {scale}, {edge}, {field}: {actual:?} expected {expected:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn caption_growth_respects_anchors_and_margins() {
+            let info = Frame::surface();
+            let top_margin = 36.;
+            let bottom_margin = 70.;
+            let words = ["Keep every word"; 20].join("\n");
+            let mut failures = Vec::new();
+            // Center ignores margins. Left's vertical placement is symmetric about the
+            // output centre, so the larger bottom margin limits both sides.
+            let output_bottom = info.height as f32;
+            for (edge, top, bottom) in [
+                ("top", top_margin, output_bottom - bottom_margin),
+                ("bottom", top_margin, output_bottom - bottom_margin),
+                ("center", 0., output_bottom),
+                ("left", bottom_margin, output_bottom - bottom_margin),
+            ] {
+                let scene = json!({"kind":"caption","text":words,"height":80});
+                let mut frame = Frame::at_text_scale(scene, edge, 0, 2.);
+                accepted(
+                    &mut frame.program,
+                    "osd.update",
+                    json!({"id":"test","anchor":{"output":info.output,"edge":edge,
+                        "margin":{"top":top_margin,"bottom":bottom_margin}}}),
+                );
+                let (item, shapes) = frame.draw_with_shapes();
+                let plate = bounds(&item["drawn_bounds"]);
+                let ink = bounds(&item["text_rect"]);
+                let text_is_clipped = shapes.iter().any(|paint| {
+                    matches!(&paint.shape, egui::Shape::Text(shape) if shape.galley.rows.len() == 20)
+                        && !paint.clip_rect.contains_rect(paint.shape.visual_bounding_rect())
+                });
+                if (plate.top() - top).abs() > 0.001
+                    || (plate.bottom() - bottom).abs() > 0.001
+                    || !plate.contains_rect(ink)
+                    || ink.height() < plate.height() - 48.
+                    || !text_is_clipped
+                {
+                    failures.push(format!(
+                        "{edge}: backing {plate:?}, text {ink:?}, clipped {text_is_clipped}"
+                    ));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn transparent_caption_growth_stays_inside_reported_rect() {
+            let scene =
+                json!({"kind":"caption","text":"Notifications grow\nKeep every line","height":80});
+            let margin = 72;
+            let mut frame = Frame::at_text_scale(scene, "bottom", margin, 2.);
+            let backed = frame.draw();
+            accepted(
+                &mut frame.program,
+                "osd.update",
+                json!({"id":"test","backing":"none","pointer_input":false}),
+            );
+            let (plain, _) = frame.draw_with_shapes();
+            let rect = bounds(&plain["rect"]);
+            let ink = bounds(&plain["drawn_bounds"]);
+            assert!(rect.height() > 80. && ink.is_positive(), "{plain}");
+            assert!(rect.contains_rect(ink), "{plain}");
+            assert_eq!(plain["drawn_bounds"], backed["text_rect"]);
+            assert!(
+                (bounds(&backed["drawn_bounds"]).bottom()
+                    - (Frame::surface().height - margin) as f32)
+                    .abs()
+                    < 0.001
+            );
+        }
+
+        #[test]
+        fn captions_fit_when_shown_or_resized_at_each_text_scale() {
+            let mut failures = Vec::new();
+            for words in [
+                "Notifications grow",
+                "Notifications grow, too",
+                "Notifications grow\nKeep every line",
+            ] {
+                for height in [None, Some(24), Some(80), Some(160)] {
+                    let mut scene = json!({"kind":"caption","text":words});
+                    if let Some(height) = height {
+                        scene["height"] = json!(height);
+                    }
+                    for scale in [1., 1.5, 2.] {
+                        let margin = 62;
+                        let bottom = (Frame::surface().height - margin) as f32;
+                        let mut fresh =
+                            Frame::at_text_scale(scene.clone(), "bottom", margin, scale);
+                        let mut live = Frame::at_text_scale(
+                            scene.clone(),
+                            "bottom",
+                            margin,
+                            if scale == 1. { 2. } else { 1. },
+                        );
+                        live.draw_with_shapes();
+                        Frame::install_text_scale(&mut live.program, scale);
+                        let rows = if words == "Notifications grow, too" && scale == 2. {
+                            2
+                        } else {
+                            words.lines().count()
+                        };
+                        let mut measurements = Vec::new();
+                        for (mode, frame) in [("fresh", &mut fresh), ("live", &mut live)] {
+                            assert_eq!(toolkit::ui_scale::of(&frame.ctx).text_scale, scale);
+                            let (item, shapes) = frame.draw_with_shapes();
+                            let plate = bounds(&item["drawn_bounds"]);
+                            let text = shapes.iter().find_map(|paint| match &paint.shape {
+                                egui::Shape::Text(text) if text.galley.job.text == words => {
+                                    Some((text, paint))
+                                }
+                                _ => None,
+                            });
+                            let ink = text.map(|(_, paint)| paint.shape.visual_bounding_rect());
+                            let case =
+                                format!("{words:?}, height {height:?}, scale {scale}, {mode}");
+                            let fits = text.is_some_and(|(text, paint)| {
+                                let ink = paint.shape.visual_bounding_rect();
+                                text.galley.rows.len() == rows
+                                    && f64::from(text.galley.job.sections[0].format.font_id.size)
+                                        == 22. * scale
+                                    && ink.is_positive()
+                                    && paint.clip_rect.contains_rect(ink)
+                                    && plate.expand(0.5).contains_rect(ink)
+                                    && (ink.center().y - plate.center().y).abs() <= 0.5
+                            });
+                            if item["text_rect"].is_null()
+                                || !fits
+                                || (plate.bottom() - bottom).abs() > 0.5
+                            {
+                                let clip = text.map(|(_, paint)| paint.clip_rect);
+                                let actual_rows = text.map(|(shape, _)| shape.galley.rows.len());
+                                failures.push(format!(
+                                    "{case}: ink {ink:?}, clip {clip:?}, rows {actual_rows:?}, layout {item}"
+                                ));
+                            }
+                            if ink.is_some_and(|ink| {
+                                (plate.height() - (ink.height() + 24.)).abs() > 0.5
+                            }) {
+                                failures.push(format!("{case}: backing {plate:?}"));
+                            }
+                            measurements.push((ink, item["text_rect"].clone()));
+                        }
+                        if measurements[0] != measurements[1] {
+                            failures.push(format!(
+                                "{words:?}, height {height:?}, scale {scale}: {measurements:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
 
         #[test]
@@ -1282,11 +1626,7 @@ mod tests {
         fn window_anchors_keep_only_the_title_box() {
             for kind in ["card", "caption", "title"] {
                 let mut frame = Frame::new(json!({"kind":kind,"text":"Short"}), "bottom", 72);
-                let model = &mut frame.program.host.as_mut().unwrap().model;
-                model["windows"] = json!({"1":{"generation":7,"visible":true,
-                    "output":"HEADLESS-1","x":100,"y":200}});
-                model["items"][0]["anchor"] =
-                    json!({"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}});
+                frame.anchor_to_window();
                 let r = frame.drawn();
                 if kind == "title" {
                     near(r.center(), pos2(860., 264.));
@@ -1302,6 +1642,189 @@ mod tests {
             let r = Frame::new(card, "bottom-right", 16).drawn();
             near(r.min, pos2(1168., 636.));
             near(r.max, pos2(1520., 848.));
+        }
+
+        #[test]
+        fn fitting_cards_and_titles_keep_main_pixel_positions() {
+            // Measured on main at text scale 1 and device scale 2.5.
+            let mut failures = Vec::new();
+            for (scene, edge, window, backing, ink) in [
+                (
+                    json!({"kind":"card","text":"Hi","width":480}),
+                    "top",
+                    false,
+                    [528., 72., 480., 160.],
+                    [541.6, 121.6, 18.8, 17.2],
+                ),
+                (
+                    json!({"kind":"card","text":"Hi","width":480,"height":1024}),
+                    "top",
+                    false,
+                    [528., 72., 480., 792.],
+                    [541.6, 121.6, 18.8, 17.2],
+                ),
+                (
+                    json!({"kind":"card","title":"Status","text":"Hi","width":480}),
+                    "top",
+                    false,
+                    [528., 72., 480., 160.],
+                    [540.8, 90., 72.8, 48.8],
+                ),
+                (
+                    json!({"kind":"card","text":"Hi"}),
+                    "top",
+                    false,
+                    [746.4, 71.6, 42.8, 41.6],
+                    [758.8, 84., 18.8, 17.2],
+                ),
+                (
+                    json!({"kind":"title","text":"Short"}),
+                    "bottom",
+                    false,
+                    [718.4, 744.8, 98.8, 47.2],
+                    [730.8, 757.2, 74.4, 22.8],
+                ),
+                (
+                    json!({"kind":"title","text":"Short"}),
+                    "top",
+                    true,
+                    [810.8, 240.4, 98.8, 47.6],
+                    [823.2, 252.8, 74.4, 22.8],
+                ),
+            ] {
+                let mut frame = Frame::new(scene.clone(), edge, 72);
+                if window {
+                    frame.anchor_to_window();
+                }
+                let item = frame.draw();
+                for (field, expected) in [("drawn_bounds", backing), ("text_rect", ink)] {
+                    let actual = bounds(&item[field]);
+                    let actual = [actual.min.x, actual.min.y, actual.width(), actual.height()];
+                    if actual
+                        .into_iter()
+                        .zip(expected)
+                        .any(|(actual, expected)| (actual - expected).abs() > 0.001)
+                    {
+                        failures.push(format!(
+                            "{scene}, window={window}, {field}: {actual:?} expected {expected:?}"
+                        ));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn oversized_caller_card_keeps_its_height() {
+            let height = 1024.;
+            let margin = 72;
+            let scene = json!({"kind":"card","text":"Hi","width":480,"height":height});
+            let mut frame = Frame::new(scene, "top", margin);
+            let (item, shapes) = frame.draw_with_shapes();
+            let layout = bounds(&item["rect"]);
+            let backing = shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    egui::Shape::Rect(shape) if shape.fill != egui::Color32::TRANSPARENT => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("card backing");
+            assert_eq!(backing, layout);
+            assert_eq!(backing.height(), height);
+            let drawn = bounds(&item["drawn_bounds"]);
+            assert!((drawn.top() - margin as f32).abs() < 0.001, "{item}");
+            assert!(
+                (drawn.bottom() - Frame::surface().height as f32).abs() < 0.001,
+                "{item}"
+            );
+        }
+
+        #[test]
+        fn a_line_that_fits_moves_up_into_its_box() {
+            // The card keeps its empty heading line, which at this text size
+            // starts the body below the box. The words fit, so the box stays.
+            let scene = json!({"kind":"card","text":"Hi","width":480,"height":80});
+            let mut frame = Frame::at_text_scale(scene, "top", 72, 2.);
+            let (item, shapes) = frame.draw_with_shapes();
+            let plate = bounds(&item["drawn_bounds"]);
+            assert!((plate.height() - 80.).abs() < 0.001, "{item}");
+            let (ink, clip) = shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "Hi" => {
+                        Some((paint.shape.visual_bounding_rect(), paint.clip_rect))
+                    }
+                    _ => None,
+                })
+                .expect("card text");
+            assert!(clip.contains_rect(ink), "ink {ink:?}, clip {clip:?}");
+            assert!(
+                plate.shrink(11.5).contains_rect(ink),
+                "ink {ink:?}, backing {plate:?}"
+            );
+        }
+
+        #[test]
+        fn titles_and_cards_wrap_and_grow_to_fit() {
+            let title = "Screen recording started";
+            let card_body = "Screen recording is about to start and every word should stay visible";
+            let card_heading = "Screen recording is about to start";
+            let mut failures = Vec::new();
+            for (scene, wrapped, window) in [
+                (json!({"kind":"title","text":title}), title, false),
+                (json!({"kind":"title","text":title}), title, true),
+                (
+                    json!({"kind":"card","text":card_body,"height":80}),
+                    card_body,
+                    false,
+                ),
+                (
+                    json!({"kind":"card","title":card_heading,"text":"Hi","height":80}),
+                    card_heading,
+                    false,
+                ),
+            ] {
+                let margin = 72;
+                let mut frame = Frame::at_text_scale(scene.clone(), "bottom", margin, 2.);
+                if window {
+                    frame.anchor_to_window();
+                }
+                let (item, shapes) = frame.draw_with_shapes();
+                let plate = bounds(&item["drawn_bounds"]);
+                let mut found_wrapped = false;
+                let mut found_body = false;
+                for paint in shapes {
+                    if let egui::Shape::Text(text) = &paint.shape
+                        && text.galley.mesh_bounds.is_positive()
+                    {
+                        if text.galley.job.text == wrapped {
+                            found_wrapped = text.galley.rows.len() > 1;
+                        }
+                        found_body |= scene["text"] == text.galley.job.text.as_str();
+                        let ink = paint.shape.visual_bounding_rect();
+                        if !paint.clip_rect.contains_rect(ink)
+                            || !plate.expand(0.5).contains_rect(ink)
+                        {
+                            failures.push(format!(
+                                "{scene}, window={window}: ink {ink:?}, clip {:?}, backing {plate:?}",
+                                paint.clip_rect
+                            ));
+                        }
+                    }
+                }
+                let edge_is_anchored = if window {
+                    // The window's y plus the requested offset.
+                    (plate.top() - (200. + 24.)).abs() <= 0.5
+                } else {
+                    (plate.bottom() - (Frame::surface().height - margin) as f32).abs() <= 0.5
+                };
+                if !found_wrapped || !found_body || plate.height() <= 80. || !edge_is_anchored {
+                    failures.push(format!("{scene}, window={window}: {item}"));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
 
         #[test]
@@ -1391,7 +1914,14 @@ mod tests {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             child.set_clip_rect(bounds);
             let fill_box = scene["fill"] == true;
-            show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
+            show_text_item(
+                &mut child,
+                &mut view,
+                bounds,
+                f32::INFINITY,
+                Some(fill),
+                fill_box,
+            );
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();

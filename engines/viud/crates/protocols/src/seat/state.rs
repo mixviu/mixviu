@@ -27,6 +27,12 @@ pub struct Seat<Handler: SeatHandler> {
     /// Actual human-seat event recipients, retained for the 500 ms yield window.
     pub human_surface_input: Vec<(WlSurface, std::time::Instant)>,
     pub human_input_dispatch: bool,
+    /// The focused client was already told, in this hold of Alt, that viud
+    /// took a chord (`Dispatch::press_taken`). Cleared when Alt goes up and
+    /// when the primary keyboard focus really moves. It follows the key events
+    /// viud gets: if Alt's release never comes (a keyboard unplugged, a VT
+    /// switch), it stays set, and the next chord in that window is not told.
+    pub alt_chord_told: bool,
     pub agent_constraint_deferred: bool,
     pub agent_unlock_restoration_location: Option<(WlSurface, Point<f64, Logical>)>,
     /// First registry decision, fixed for this connection. Dead clients are pruned

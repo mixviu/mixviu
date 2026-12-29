@@ -97,6 +97,59 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
     });
 }
 
+#[test]
+fn a_box_answers_to_the_caption_that_names_it() {
+    let ctx = Context::default();
+    install(&ctx, "fixture");
+    for _ in 0..3 {
+        ctx.run_ui(RawInput::default(), |ui| {
+            crate::header_form::row(ui, "Subject", 80.0, |ui, caption| {
+                let mut text = "Lunch".to_owned();
+                crate::header_form::text(ui, ui.id().with("subject"), caption, &mut text, 200.0);
+            });
+            // A value shown as plain text keeps its own words, so the caption
+            // stays the one match for its name.
+            crate::header_form::row(ui, "From", 80.0, |ui, caption| {
+                ui.label("me@example.org").labelled_by(caption);
+            });
+        })
+        .drop_without_applying_deltas();
+    }
+    let named = |id, label: &str| {
+        let args = json!({"label":label,"exact":true});
+        let answer = request(&ctx, id, "ui.tree", &args).unwrap();
+        let nodes = answer.body["nodes"].as_array().unwrap().iter();
+        nodes
+            .map(|n| {
+                assert_eq!(n["label"], label);
+                (n["role"].clone(), n["value"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(1, "Subject"),
+        [
+            (json!("Label"), json!("Subject")),
+            (json!("TextInput"), json!("Lunch"))
+        ]
+    );
+    assert_eq!(named(2, "From"), [(json!("Label"), json!("From"))]);
+    ctx.with_plugin(|drive: &mut Drive| {
+        // A click by name lands in the box, not on the caption.
+        for args in [
+            json!({"label":"Subject"}),
+            json!({"label":"Subject","index":0}),
+        ] {
+            let Job::Click { target, .. } = click(&args).unwrap() else {
+                panic!()
+            };
+            assert_eq!(drive.find(&target).unwrap().1.role(), Role::TextInput);
+        }
+        let from = drive.find(&Target::Label("From".into())).unwrap();
+        assert_eq!(from.1.role(), Role::Label);
+    });
+}
+
 pub(super) fn spec_list(marker: &str) -> Vec<String> {
     let doc = include_str!("../../../../docs/ui-drive-contract.md");
     let list = doc
@@ -121,6 +174,47 @@ fn bus_keys_accept_the_spec_and_name_invalid_arguments() {
     assert!(answer.body.to_string().contains("Unnamed"));
     for modifier in ["ctrl", "command", "shift", "alt"] {
         assert!(key(&json!({"key":"A", "modifiers":[modifier]})).is_ok());
+    }
+}
+
+#[test]
+fn alt_space_is_refused_with_the_command_that_works() {
+    let ask = |fullscreen: Option<bool>, args: Value| {
+        let ctx = Context::default();
+        install(&ctx, "fixture");
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .fullscreen = fullscreen;
+        ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+        let answer = request(&ctx, 1, "ui.key", &args);
+        (answer, pending(&ctx))
+    };
+    for key in ["Space", " "] {
+        let (answer, queued) = ask(Some(false), json!({"key":key,"modifiers":["alt"]}));
+        let answer = answer.expect("refused at once");
+        assert_ne!(answer.rc, 0);
+        assert_eq!(answer.body["error_code"], "COMPOSITOR_KEY");
+        assert!(!answer.body["message"].as_str().unwrap().is_empty());
+        let hint = answer.body["hint"].as_str().unwrap();
+        assert!(hint.contains("comp.window.menu {id, generation}"), "{hint}");
+        assert!(!queued, "nothing may reach the app");
+    }
+    // Fullscreen, or a host with no window state: the key is the app's.
+    for fullscreen in [Some(true), None] {
+        let (answer, queued) = ask(fullscreen, json!({"key":"Space","modifiers":["alt"]}));
+        assert!(answer.is_none() && queued, "{fullscreen:?}");
+    }
+    for args in [
+        json!({"key":"Space"}),
+        json!({"key":"Space","modifiers":["ctrl"]}),
+        json!({"key":"Space","modifiers":["alt","shift"]}),
+        json!({"key":"Enter","modifiers":["alt"]}),
+    ] {
+        let (answer, queued) = ask(Some(false), args.clone());
+        assert!(answer.is_none() && queued, "{args}");
     }
 }
 

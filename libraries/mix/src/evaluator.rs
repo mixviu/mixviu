@@ -243,14 +243,14 @@ pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce
 
 /// One interpolation suffix on a path segment: `[expr]` index or `(args)`
 /// call (09-25 entry — ${a[0]}, ${f()}).
-enum InterpSuffix<'a> {
+pub(crate) enum InterpSuffix<'a> {
     Index(&'a str),
     Call(&'a str),
 }
 
 /// Split an interpolation path on dots that are OUTSIDE `[...]`/`(...)` —
 /// so `m.k[1].x` yields ["m", "k[1]", "x"], not a bogus `k[1` segment.
-fn split_interp_segments(path: &str) -> Vec<&str> {
+pub(crate) fn split_interp_segments(path: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -272,7 +272,7 @@ fn split_interp_segments(path: &str) -> Vec<&str> {
 /// Split one segment into its bare base plus trailing `[...]`/`(...)`
 /// suffixes. The segment text inside the delimiters is handed back for
 /// nested evaluation.
-fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
+pub(crate) fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
     let mut suffixes = Vec::new();
     let mut base_end = segment.len();
     let bytes = segment.as_bytes();
@@ -1841,6 +1841,9 @@ pub(crate) struct HandlerEntry {
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
     is_async: bool,
+    /// The file that registered the handler, as `MixFunction::def_file` is
+    /// for a function. The body runs with it as `ctx.current_file`.
+    def_file: Option<std::rc::Rc<str>>,
 }
 
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
@@ -7595,7 +7598,11 @@ impl Evaluator {
             let fn_depth = self.ctx.function_depth;
             let call_frames_floor = self.ctx.call_frames.len();
             let baseline_line = self.ctx.current_line;
-            let baseline_file = self.ctx.current_file.clone();
+            // A new activation has no file of its own. Run the body in the
+            // file that registered it, so that a relative `require` and an
+            // error's position are the same as at the top level.
+            let baseline_file =
+                std::mem::replace(&mut self.ctx.current_file, entry.def_file.clone());
             let slot_len = self.ctx.var_slot_cache.len();
             let slot_f64_len = self.ctx.var_slot_cache_f64.len();
             let address_floor = self.ctx.address_stack.len();
@@ -7734,9 +7741,9 @@ impl Evaluator {
                     // A panic inside a function skips call_function's
                     // line/file restore bracket — rewind both so later
                     // handlers don't inherit the panicked callee's
-                    // context (codex C3 review).
+                    // context (codex C3 review). The file is restored
+                    // below, for every arm.
                     self.ctx.current_line = baseline_line;
-                    self.ctx.current_file = baseline_file;
                     self.ctx.var_slot_cache.truncate(slot_len);
                     self.ctx.var_slot_cache_f64.truncate(slot_f64_len);
                     self.ctx.address_stack.truncate(address_floor);
@@ -7744,6 +7751,8 @@ impl Evaluator {
                     self.ctx.require_stack.truncate(require_floor);
                 }
             }
+
+            self.ctx.current_file = baseline_file;
 
             // Restore the dispatch-scoped global $event (all arms,
             // including panic — the rewind above does not know about it).
@@ -7909,6 +7918,24 @@ impl Evaluator {
             ));
         }
         Ok(())
+    }
+
+    /// The numeric `for` fast path handles a lone mutating builtin inline.
+    /// Lint uses the same shape because only this path applies the event guard.
+    pub(crate) fn numeric_loop_list_mutation(body: &[Stmt]) -> Option<(&str, &str, Option<&Expr>)> {
+        let [stmt] = body else { return None };
+        let StmtKind::Expression(Expr::FunctionCall { name, args }) = &stmt.kind else {
+            return None;
+        };
+        let Some(Expr::Variable(target)) = args.first() else {
+            return None;
+        };
+        let value = match name.as_str() {
+            "push" => Some(args.get(1).filter(|arg| Self::is_expr_sync(arg))?),
+            "pop" | "shift" => None,
+            _ => return None,
+        };
+        Some((name, target, value))
     }
 
     /// Return the RHS of the EXACT `$name = $name .. rhs` shape (the
@@ -9527,44 +9554,7 @@ impl Evaluator {
                     // plus call_mutating_builtin once more — two heap
                     // allocs × 20000 = ~40k Box::pin worth of overhead.
                     // This branch dispatches inline.
-                    let mut_body: Option<(&str, &str, Option<&Expr>)> = if body.len() == 1 {
-                        if let StmtKind::Expression(Expr::FunctionCall {
-                            name: fn_name,
-                            args: fn_args,
-                        }) = &body[0].kind
-                        {
-                            if matches!(fn_name.as_str(), "push" | "pop" | "shift") {
-                                if let Some(Expr::Variable(target)) = fn_args.first() {
-                                    let val_expr = if fn_name.as_str() == "push" {
-                                        fn_args.get(1)
-                                    } else {
-                                        None
-                                    };
-                                    if fn_name.as_str() != "push" || val_expr.is_some() {
-                                        let val_sync = match val_expr {
-                                            Some(e) => Self::is_expr_sync(e),
-                                            None => true,
-                                        };
-                                        if val_sync {
-                                            Some((fn_name.as_str(), target.as_str(), val_expr))
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                    let mut_body = Self::numeric_loop_list_mutation(body);
 
                     // Fast path 3: body is a single `[IndexAssignment]`
                     // with sync-evaluable index and value. table bench's
@@ -11112,6 +11102,7 @@ impl Evaluator {
                         doc: doc.clone(),
                         kind: *kind,
                         is_async: *is_async,
+                        def_file: self.ctx.current_file.clone(),
                     };
                     if entry.is_async {
                         // Surface Class C registration in the journal so
@@ -19754,6 +19745,7 @@ mod chain_class_tests {
             doc: None,
             kind: None,
             is_async,
+            def_file: None,
         }
     }
 

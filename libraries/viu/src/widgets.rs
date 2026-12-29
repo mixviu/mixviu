@@ -2627,24 +2627,29 @@ impl Widgets {
                     changed = Some(json!(true));
                 }
                 if value.as_bool() == Some(true) {
-                    egui::Window::new(widget.text("title"))
-                        .id(Id::unique(id))
-                        .collapsible(false)
-                        .resizable(false)
-                        .show(ui.ctx(), |ui| {
-                            ui.label(widget.text("body"));
-                            for choice in ["Accept", "Cancel"] {
-                                let r = ui.button(choice);
-                                self.remember(ui, &format!("{id}.{choice}"), &r);
-                                if r.clicked() {
-                                    events.push(Intent {
-                                        id: id.clone(),
-                                        action: choice.to_lowercase(),
-                                        value: Value::Null,
-                                    });
-                                }
-                            }
+                    use toolkit::dialog::{Choice, Dialog, Role};
+                    let choices = [("Accept", Role::Default), ("Cancel", Role::Cancel)];
+                    let shown = Dialog::new(Id::unique(id), widget.text("title"))
+                        .enabled(ui.is_enabled())
+                        .buttons(choices.map(|(name, role)| Choice::new(name, role)).into())
+                        .show(ui.ctx(), |ui| ui.label(widget.text("body")));
+                    for (at, rect) in shown.buttons {
+                        self.geometry
+                            .insert(format!("{id}.{}", choices[at].0), rect);
+                    }
+                    for (at, button) in shown.button_ids {
+                        if self.focus.as_ref() == Some(&format!("{id}.{}", choices[at].0)) {
+                            ui.memory_mut(|m| m.request_focus(button));
+                            self.focus = None;
+                        }
+                    }
+                    if let Some(at) = shown.chosen {
+                        events.push(Intent {
+                            id: id.clone(),
+                            action: choices[at].0.to_lowercase(),
+                            value: Value::Null,
                         });
+                    }
                 }
                 r
             }
@@ -2754,18 +2759,17 @@ impl Widgets {
                 }
             }
             "toolbar" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for item in widget.properties["items"].as_array().into_iter().flatten() {
                         if let Some(icon) = item["icon"]
                             .as_str()
                             .and_then(crate::icons::Icon::from_name)
                         {
-                            let r = crate::icons::button(
+                            let r = crate::icons::button_in_wrapped_row(
                                 ui,
                                 icon,
                                 item["text"].as_str().unwrap_or(""),
                                 16.0,
-                                None,
                                 item["enabled"] == true,
                                 value == &item["id"],
                             );

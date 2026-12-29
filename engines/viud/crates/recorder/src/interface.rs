@@ -983,12 +983,30 @@ fn save_as(state: &mut Loop) {
     } else {
         "capture.png"
     };
+    *saveas = start_save_as(suggested, std::thread::Builder::new());
+}
+
+fn start_save_as(
+    suggested: &'static str,
+    builder: std::thread::Builder,
+) -> Option<std::sync::mpsc::Receiver<Option<PathBuf>>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let dialog = move || {
         let result = graphics::capture::encode::portal::save_file_dialog("Save capture", suggested);
         let _ = tx.send(result);
-    });
-    *saveas = Some(rx);
+    };
+    if let Err(e) = builder.name("viud-save-as".into()).spawn(dialog) {
+        warn!("Cannot start Save As ({e}), retry or use Save for the default path");
+        return None;
+    }
+    Some(rx)
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn save_as_thread_start_leaves_dialog_ready() {
+    let builder = std::thread::Builder::new().stack_size(1 << 60);
+    assert!(start_save_as("capture.png", builder).is_none());
 }
 
 /// Drain the in-flight Save As result (called each frame during Saving).

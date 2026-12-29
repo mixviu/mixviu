@@ -1,4 +1,4 @@
--- version: 0.3.0
+-- version: 0.4.1
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -10,7 +10,8 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {}}
+  open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
+  op: "", batch: nil, catalogue: [], checking: false, check_due: 0}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -52,8 +53,12 @@ fn collect()
   if not $listed.ok then return $listed end
   if type($listed.value) != "list" then return $r.failure("apps_invalid_reply", "apps.list must return a list") end
   $rel = $r.call($REL, "releases.list", {})
-  $catalogue = $rel.ok and type($rel.value) == "list" ? $rel.value : []
-  $note = $rel.ok ? "" : "App catalogue unavailable: releasesd is not answering"
+  -- releasesd answers one request at a time: during a check or an update the
+  -- last good catalogue stands in, so the list never empties under the user.
+  $good = $rel.ok and type($rel.value) == "list"
+  if $good then $state.catalogue = $rel.value end
+  $catalogue = $state.catalogue
+  $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   for $e in $entries
@@ -78,13 +83,31 @@ fn can_remove($e)
   return $e != nil and $e.app != nil and $e.installed and not ($e.system ?? false) and $state.busy == ""
 end
 
+-- Installed apps in this tab with a newer release, whatever the search says.
+fn updatable($tab)
+  return filter($state.entries, fn($e) = $e.kind == $tab and $e.app != nil and $e.installed and $e.update != nil)
+end
+
+fn update_all_label()
+  if $state.batch != nil then return $state.batch.tab == $state.tab ? "Updating " .. $state.batch.n .. " of " .. $state.batch.total : "" end
+  $n = len(updatable($state.tab))
+  return if $n == 0 then "" else "Update all (" .. $n .. ")" end
+end
+
 fn chip($on)
   return {background: $on ? "panel.selected" : "panel.raised", bold: $on, color: $on ? "panel.selected-foreground" : "panel.foreground"}
 end
 
+-- Browsing lists apps with an update first; both parts keep their recency
+-- order. A search stays by recency alone, because Enter starts its first row.
+fn listed_entries()
+  if $state.query != "" then return $state.entries end
+  return concat(filter($state.entries, fn($e) = $e.update != nil), filter($state.entries, fn($e) = $e.update == nil))
+end
+
 fn model()
   $rows = []
-  for $e in $state.entries
+  for $e in listed_entries()
     if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
@@ -100,18 +123,25 @@ fn model()
       else nil end
       push($rows, {id: $e.key, open: $selected and $e.installed, remove: $selected and can_remove($e), tip: $tip,
         update: $e.update != nil ? "Update to " .. $e.update : "",
+        badge_color: $badge == "update" ? "panel.accent" : "panel.foreground",
         cells: [$e.title, $sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
         $selected ? "panel.raised" : ($state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background"),
-        $busy ? ($state.phase == "" ? "Starting…" : $state.phase .. "…") : "", $e.badge == "running" ? "yes" : ""]})
+        $busy ? ($state.phase == "" ? ($state.checking ? "Waiting…" : "Starting…") : $state.phase .. "…") : "", $e.badge == "running" ? "yes" : ""]})
     end
   end
-  -- The last operation's result outlives refreshes; collect() owns only note.
-  $status = if $state.result != "" then $state.result else $state.note end
-  if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
+  -- The last operation's result outlives refreshes, but not a stale catalogue:
+  -- its update badges may be wrong. releasesd answers one request at a time:
+  -- during a check a list without an answer is no outage, and work waits.
+  $phase = $state.phase == "" and $state.checking ? "waiting for the update check" : $state.phase
+  $status = if $state.busy != "" then
+    $state.op .. " " .. $state.busy .. ($phase != "" ? ": " .. $phase : "") .. "…"
+  elif $state.checking then "Checking for updates…"
+  elif $state.note != "" then $state.note
+  else $state.result end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status,
+  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
@@ -143,14 +173,53 @@ fn refresh()
   $state.entries = $got.value.entries
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
+  if $state.open and check_wanted() then emit $ctx.citizen check_updates end
   return publish_view()
+end
+
+fn checkable()
+  return map(filter($state.entries, fn($e) = $e.app != nil and $e.installed and not ($e.system ?? false)), fn($e) = $e.app)
+end
+
+fn check_wanted()
+  return not $state.checking and $state.busy == "" and $state.batch == nil and monotonic() >= $state.check_due and len(checkable()) > 0
+end
+
+-- Nothing else asks for new releases, so an open panel does: installed apps
+-- only, at most every six hours, or ten minutes after a check that failed.
+fn check_updates()
+  if not check_wanted() then return {ok: true, rc: 0, value: {checked: false}} end
+  $state.checking = true
+  publish_view()
+  $payload = {apps: checkable()}
+  send $REL releases.check body=json_encode($payload) timeout=600
+  $code = $rc
+  $body = $result
+  $state.checking = false
+  -- Every app asked about needs a readable row; anything else retries soon.
+  $clean = $code == 0 and all($payload.apps, fn($app) = release_row($body, $app, "status") != nil and not starts_with(release_row($body, $app, "status").status, "error:"))
+  $state.check_due = monotonic() + ($clean ? 21600 : 600)
+  schedule()
+  return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
+end
+
+-- The row for $app whose $field is text, or nil: a reply is never trusted to
+-- have the right shape, since a fault here would leave the panel busy.
+fn release_row($body, $app, $field)
+  if type($body) != "list" then return nil end
+  for $row in $body
+    if type($row) == "map" and $row.app == $app and type($row[$field]) == "string" then return $row end
+  end
+  return nil
 end
 
 -- Long releasesd calls (install, update) answer when done; progress arrives
 -- as releases.progress meanwhile.
-fn releases_op($op, $app, $launch = nil)
+fn releases_op($op, $app, $launch = nil, $in_batch = false)
+  if $state.batch != nil and not $in_batch then return $r.failure("busy", "Already updating apps") end
   if $state.busy != "" then return $r.failure("busy", "Already working on " .. $state.busy) end
   $state.busy = $app
+  $state.op = if $op == "update" then "Updating" elif $op == "remove" then "Removing" else "Installing" end
   $state.phase = ""
   $state.result = ""
   publish_view()
@@ -162,6 +231,15 @@ fn releases_op($op, $app, $launch = nil)
   $body = $result
   $state.busy = ""
   $state.phase = ""
+  -- releases.update answers rc 0 with a row per app, and the row says whether
+  -- it worked. No row for this app is a failure too.
+  if $op == "update" and $code == 0 then
+    $row = release_row($body, $app, "action")
+    if $row == nil or not contains(["installed", "already current"], $row.action) then
+      $code = 15
+      $body = {message: $row == nil ? "releasesd sent no result for it" : to_string($row.error ?? $row.action)}
+    end
+  end
   $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
   $state.errors[$app] = $code == 0 ? nil : $state.result
   schedule()
@@ -179,6 +257,28 @@ fn releases_op($op, $app, $launch = nil)
     return $out
   end
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {op: $op, app: $app, rc: $code}}
+end
+
+-- One releasesd call per app: each row shows its own progress, one failure
+-- does not stop the rest, and other requests are answered in between.
+fn update_all($tab)
+  if not contains($tabs, $tab) then return $r.failure("invalid_args", "Unknown application tab") end
+  if $state.batch != nil or $state.busy != "" then return $r.failure("busy", "Already working on an app") end
+  $todo = map(updatable($tab), fn($e) = {app: $e.app, title: $e.title})
+  if len($todo) == 0 then return $r.failure("up_to_date", "No updates to install") end
+  $failed = []
+  $n = 0
+  for $item in $todo
+    $n = $n + 1
+    $state.batch = {n: $n, total: len($todo), tab: $tab}
+    $out = releases_op("update", $item.app, nil, true)
+    if not $out.ok then push($failed, $item.title) end
+  end
+  $state.batch = nil
+  $done = len($todo) - len($failed)
+  $state.result = "Updated " .. $done .. ($done == 1 ? " app" : " apps") .. (len($failed) > 0 ? "; failed: " .. join($failed, ", ") : "")
+  publish_view()
+  return {ok: len($failed) == 0, rc: len($failed) == 0 ? 0 : 21, value: {updated: $done, failed: $failed}}
 end
 
 fn primary($e)
@@ -200,6 +300,10 @@ end
 on refresh async
   $state.queued = false
   $out = $r.refresh_result(fn() = refresh())
+  if $event.headers.type == "request" then $r.respond($out) end
+end
+on check_updates async
+  $out = check_updates()
   if $event.headers.type == "request" then $r.respond($out) end
 end
 fn set_tab($tab)
@@ -317,6 +421,12 @@ on update async
   if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
   $r.respond(releases_op("update", $e.app))
 end
+on update_all async
+  $r.respond(update_all($state.tab))
+end
+on launcher.update_all async
+  $r.respond(update_all($r.event_args($event).tab ?? $state.tab))
+end
 on remove async
   $e = matching_entry($r.item_id($event) ?? $state.selected)
   if not can_remove($e) then $r.respond($r.failure("remove_unavailable", "This app cannot be removed now")); return end
@@ -327,7 +437,7 @@ on launcher.state
   reply(0, json_encode(model()))
 end
 on launcher.commands
-  reply(0, json_encode(["launcher.open", "launcher.close", "launcher.state", "launcher.refresh", "launcher.search", "launcher.select", "launcher.launch", "launcher.tab", "launcher.style", "launcher.actions"]))
+  reply(0, json_encode(["launcher.open", "launcher.close", "launcher.state", "launcher.refresh", "launcher.search", "launcher.select", "launcher.launch", "launcher.tab", "launcher.update_all", "launcher.style", "launcher.actions"]))
 end
 on launcher.actions
   reply(0, json_encode({actions: [
@@ -352,6 +462,8 @@ on launcher.actions
       schema: {type: "object", required: ["id"], properties: {id: {type: "string", minLength: 1, description: "Application ID or installable catalogue app name."}}}},
     {id: "launcher.tab", label: "Switch the active launcher tab", enabled: true, class: "intent",
       schema: {type: "object", required: ["tab"], properties: {tab: {type: "string", enum: $tabs}}}},
+    {id: "launcher.update_all", label: "Update every installed app in a tab that has a newer release", enabled: true, class: "intent",
+      schema: {type: "object", properties: {tab: {type: "string", enum: $tabs, description: "Defaults to the active tab."}}}},
     {id: "launcher.style", label: "Set the launcher row style", enabled: true, class: "intent",
       schema: {type: "object", required: ["variant"], properties: {variant: {type: "string", enum: ["A", "B", "C"]}}}},
     {id: "launcher.actions", label: "List launcher actions and their parameters", enabled: true, class: "query", schema: {type: "object"}}

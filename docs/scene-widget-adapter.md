@@ -110,6 +110,47 @@ The Dopus comparison extends the same dispatch with virtual `tree-table`,
 remain in the application controller. Native controls emit typed intents and
 expose current subwidget geometry for Bus input automation.
 
+### Dragging files out of a window
+
+A `tree-table` row can offer local files through `drag_paths`. For example,
+this row offers one file whose name includes a space.
+
+```mix
+{key:"draft", cells:["First draft.txt"], depth:0, branch:false,
+ expanded:false, selected:false, focused:false,
+ drag_paths:["/home/user/First draft.txt"]}
+```
+
+Use absolute paths or local `file://` URIs. For a selected row, viu combines
+the selected rows in table order. An unselected row offers just its own
+paths. Omit the field or use an empty list on any participating row to
+decline the entire external drag. Keys still identify local drops.
+
+When the primary button crosses the main window boundary while held,
+viu offers a copy on the pressing Wayland seat. The target can request
+`text/uri-list` (percent-encoded file URIs separated by CRLF) or `text/plain`
+(one decoded path per line). Plain text is omitted if any path contains
+a line break or is not UTF-8. Touch drags stay local. The source receives
+`viu.files.drag_ended` once with
+`$event.args.paths` and `$event.args.result` set to `dropped` or `cancelled`.
+A refused start counts as cancellation. A drop confirms the target finished
+the offer and gives no permission to remove files. Incoming drops still
+use `viu.files.dropped`.
+
+### Dropping files into a window
+
+Register `on viu.files.dropped` to accept a copy on a main or child Wayland
+window. Only the window under the pointer receives the drop. For a scene's
+`native_windows` child, `$event.args.window` is its key. A child running its
+own app, such as Viewer, receives the event directly in that app.
+`$event.args.paths` lists absolute local paths in order, including repeats.
+Treat them as untrusted input. The host reads only the `text/uri-list`
+offer, with limits of two seconds, 4 MiB, 1,024 entries and 4,096 bytes per
+decoded path. It rejects the whole list if any URI is invalid or remote,
+or a decoded path contains ASCII controls or invalid UTF-8.
+Plain text and drags returning to their source
+window are refused.
+
 A `property-grid` takes fields with string `label` and `value` keys. Values
 wrap by default using the ordinary label font. Set `properties.values` to
 `"body"` to use the collection body font, which also sizes Places rows. A

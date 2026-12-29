@@ -312,6 +312,12 @@ expands to its content (ignoring `max_rows`) and an enclosing scrolling column
 owns scrolling. Scrolling and horizontal lists retain their existing row
 sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 
+A scrolling column that stays on screen keeps its place when the model
+changes, unless its `scroll_key` changes too. Set one when some changes put
+other contents in the column. In a panel any new key starts at the top; the
+launcher's is its tab and search text. In an application window the key also
+names the place that is saved and restored.
+
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
 raster store. Display dimensions are 1..16384 logical pixels. File paths are

@@ -305,6 +305,90 @@ impl Dispatch {
         }
     }
 
+    /// viud took a press (a key or a button) that the client with the human
+    /// keyboard will never see. `before` had the keyboard when it arrived.
+    ///
+    /// A client that saw Alt go down would see it go up with nothing between,
+    /// and take that for a bare tap, which opens its menu bar. So its view of
+    /// the keyboard is kept true with the one core event that ends a key
+    /// sequence: a leave, then an enter that lists the held keys, at once and
+    /// once for each hold of Alt. A lock surface has no menu bar and could
+    /// clear its password field on the leave: under a session lock it gets none.
+    ///
+    /// On the wire only. The keyboard focus does not move, so nothing here
+    /// calls `focus_changed`: no focus event, no Bus traffic. Like any key the
+    /// client gets, the modifiers count as the person's input to that surface
+    /// (`surface_input`).
+    pub fn press_taken(&mut self, before: Option<&WlSurface>) {
+        use smithay::input::keyboard::{KeyboardTarget, keysyms};
+        use smithay::reexports::wayland_server::Resource as _;
+        use smithay::wayland::input_method::InputMethodSeat as _;
+        use smithay::wayland::selection::data_device::set_data_device_focus;
+        use smithay::wayland::selection::primary_selection::set_primary_focus;
+        let seat = self.seat.seat.clone();
+        let Some(keyboard) = seat.get_keyboard() else {
+            return;
+        };
+        let modifiers = keyboard.modifier_state();
+        if self.seat.alt_chord_told
+            || !modifiers.alt
+            || self.session_lock.phase().active()
+            || keyboard.is_grabbed()
+            || seat.input_method().keyboard_grabbed()
+        {
+            return;
+        }
+        // If the press moved the focus, the new client's enter has already
+        // told it that Alt is held.
+        let Some(surface) = keyboard
+            .current_focus()
+            .filter(|surface| Some(surface) == before)
+        else {
+            return;
+        };
+        let forwarded = keyboard.forwarded_pressed_keys();
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let told = keyboard.with_pressed_keysyms(|held| {
+            let held: Vec<_> = held
+                .into_iter()
+                .filter(|key| forwarded.contains(&key.raw_code()))
+                .collect();
+            // A client that did not get the press of Alt has no tap to
+            // cancel, and would not get the release this enter calls for.
+            if !held.iter().any(|key| {
+                key.raw_syms().iter().any(|sym| {
+                    matches!(
+                        sym.raw(),
+                        keysyms::KEY_Alt_L
+                            | keysyms::KEY_Alt_R
+                            | keysyms::KEY_Meta_L
+                            | keysyms::KEY_Meta_R
+                    )
+                })
+            }) {
+                return false;
+            }
+            KeyboardTarget::leave(&surface, &seat, self, serial);
+            KeyboardTarget::enter(&surface, &seat, self, held, serial);
+            true
+        });
+        if !told {
+            return;
+        }
+        KeyboardTarget::modifiers(&surface, &seat, self, modifiers, serial);
+        self.seat.alt_chord_told = true;
+        // The leave ended the client's selection offers, and Smithay sends new
+        // ones only when the focused client changes. Without these a toolkit
+        // that drops them could not paste until the next copy. The order on
+        // the wire is that of a real focus change (`focus_changed`).
+        let display = self.output.display_handle.clone();
+        let client = display.get_client(surface.id()).ok();
+        set_data_device_focus(&display, &seat, None);
+        set_primary_focus(&display, &seat, None);
+        set_data_device_focus(&display, &seat, client.clone());
+        set_primary_focus(&display, &seat, client);
+    }
+
     /// All future focus-moving paths must use this hook, including activation.
     /// Record the actual serial only after a seat's keyboard focus changes;
     /// no keyboard lock is held while recording recency.
@@ -1056,6 +1140,7 @@ impl SeatHandler for Dispatch {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         if *seat == self.seat.seat {
             self.hover.cancel();
+            self.seat.alt_chord_told = false;
         }
         let client = focused
             .and_then(|s| self.output.display_handle.get_client(s.id()).ok())

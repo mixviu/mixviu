@@ -95,10 +95,23 @@ on job.run
       if $rc!=0 or $reply.focused!=true then raise("FAILED","window focus failed") end
       $out={op:"show",rc:0,result:{shown:true,target:$reply}}
     elif $a.op=="render" or $a.op=="export" or $a.op=="copy" then
-      if $a.op=="export" and $a.paths==nil and exists($a.path,{follow_symlinks:false}) then raise("FAILED",$a.path.." already exists") end
+      -- The person agreed to replace this file: write beside it, then rename over it.
+      $over=$a.op=="export" and $a.paths==nil and ($a.replace ?? false) and exists($a.path,{follow_symlinks:false})
+      if $over and is_dir($a.path) then raise("FAILED",$a.path.." is a folder") end
+      if $a.op=="export" and $a.paths==nil and not $over and exists($a.path,{follow_symlinks:false}) then raise("FAILED",$a.path.." already exists") end
       $dest={handle:$a.handle,path:$a.path}
       if $a.paths!=nil then $dest.paths=$a.paths end
-      $rendered=viu_document("export",$dest)
+      if $over then $dest.path=path_join(dirname($a.path),".screenshot-"..uuid()..".png") end
+      if $over then
+        try
+          $rendered=viu_document("export",$dest)
+          rename($rendered.path,$a.path)
+        catch $message
+          if exists($dest.path,{follow_symlinks:false}) then remove($dest.path) end
+          raise("FAILED",$message)
+        end
+        $rendered.path=$a.path
+      else $rendered=viu_document("export",$dest) end
       $out={op:$a.op,rc:0,path:$rendered.path,document:$rendered.document}
       if $a.op=="copy" then
         if not $a.hide then raise("FAILED","A headless instance has no clipboard") end

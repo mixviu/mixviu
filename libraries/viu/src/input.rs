@@ -804,6 +804,54 @@ mod tests {
     }
 
     #[test]
+    fn host_activation_of_a_scene_row_acts_once_and_keeps_the_key() {
+        for (key, list) in [
+            (egui::Key::Enter, false),
+            (egui::Key::Space, false),
+            (egui::Key::Enter, true),
+            (egui::Key::Space, true),
+        ] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            key_focus(&ctx, false);
+            let nodes = if list {
+                "root:{widget:\"list\",on_click:\"test.open\",row:\"row\",row_height:24,rows:[{id:\"one\",cells:[\"Ced\"]}]},row:{widget:\"row\",children:[\"name\"]},name:{widget:\"text\",text:\"{cells[0]}\"}"
+            } else {
+                "root:{widget:\"row\",on_click:\"test.open\",children:[\"name\"]},name:{widget:\"text\",text:\"Open\"}"
+            };
+            let mut view = SceneView::new(&format!(
+                "---\nscene: 1\nname: row-key\ncitizen: test\n---\n```mix\n{{{nodes}}}\n```\n"
+            ))
+            .unwrap();
+            let mut press = |key: Option<egui::Key>| {
+                let mut acted = Vec::new();
+                let mut sent = Vec::new();
+                let input = egui::RawInput {
+                    events: key
+                        .map(|key| key_event(key, true, egui::Modifiers::NONE))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    acted = view.show(ui);
+                    sent = scene_events(ui.ctx(), true, false, false);
+                })
+                .drop_without_applying_deltas();
+                (acted, sent)
+            };
+            press(None);
+            press(Some(egui::Key::Tab));
+            press(None);
+            assert!(ctx.memory(|m| m.focused()).is_some(), "list {list}");
+            let (acted, sent) = press(Some(key));
+            assert_eq!(acted.len(), 1, "{key:?}, list {list}");
+            assert_eq!(acted[0].command, "test.open");
+            assert!(sent.is_empty(), "{key:?}, list {list}: {sent:?}");
+        }
+    }
+
+    #[test]
     fn host_activation_distinguishes_actions_from_numeric_controls() {
         for key in [egui::Key::Enter, egui::Key::Space] {
             let check = |acts: bool, draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Response| {

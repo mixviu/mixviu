@@ -308,6 +308,7 @@ pub fn armed(
     id: surfaces::SurfaceId,
     pointer: Point<f64, Logical>,
     shift: bool,
+    original: (&Placement, Rectangle<i32, Logical>),
 ) -> Option<Candidate> {
     let output = space.outputs().find(|output| {
         space
@@ -357,9 +358,22 @@ pub fn armed(
         Placement::Floating => false,
     };
     let rectangle = match &placement {
-        Placement::Tiled { slot, output } => {
-            super::tile_layout::outer_rect(comp, space, id, window, (output, *slot), area, None)
-        }
+        Placement::Tiled { slot, output } => super::tile_layout::outer_rect(
+            comp,
+            space,
+            id,
+            window,
+            (output.clone(), *slot),
+            area,
+            None,
+        )
+        .or_else(|| {
+            (*original.0 == placement).then(|| {
+                let start = original.1;
+                decor::window::parts(window, start.loc, start.size)
+                    .map_or(start, |parts| parts.frame.to_i32_round())
+            })
+        })?,
         _ => area,
     };
     Some(Candidate {

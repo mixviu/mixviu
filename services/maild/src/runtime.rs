@@ -165,63 +165,6 @@ impl BuiltMaild {
     }
 }
 
-/// opaque-vtoken namespace pre-flight (see the call site in
-/// [`build_runtime`]). Scans every existing `maild.accounts` and `maild.aliases`
-/// row for a local-part that is opaque-token-shaped
-/// ([`crate::vtoken::is_opaque_shaped`]). Returns `true` only when none collide,
-/// so opaque RCPT acceptance is safe to enable; any collision — or a store read
-/// error — returns `false` (fail-safe, logged loudly) so an opaque RCPT can
-/// never silently swallow a real mailbox. The account/alias *creation* guards
-/// keep new collisions out; this catches any that predate them.
-async fn preflight_opaque_namespace_clear(
-    accounts_runtime: &std::sync::Arc<::props::runtime::Runtime>,
-    aliases_runtime: &std::sync::Arc<::props::runtime::Runtime>,
-) -> bool {
-    let mut collisions: Vec<String> = Vec::new();
-    let sources = [
-        (
-            "account",
-            accounts_runtime,
-            props::accounts::namespace_name(),
-        ),
-        ("alias", aliases_runtime, props::aliases::namespace_name()),
-    ];
-    for (label, runtime, ns) in sources {
-        match runtime.store().list(&ns).await {
-            Ok(snap) => {
-                for record in &snap.value {
-                    let key = &record.key.key;
-                    let local = key.rsplit_once('@').map(|(l, _)| l).unwrap_or(key.as_str());
-                    if crate::vtoken::is_opaque_shaped(local) {
-                        collisions.push(format!("{label}:{key}"));
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    namespace = label,
-                    error = %e,
-                    "opaque namespace pre-flight: namespace list failed; disabling opaque vtoken RCPT \
-                     (fail-safe)"
-                );
-                return false;
-            }
-        }
-    }
-    if collisions.is_empty() {
-        tracing::info!("opaque namespace pre-flight: clean; opaque vtoken RCPT acceptance enabled");
-        true
-    } else {
-        tracing::warn!(
-            ?collisions,
-            "opaque namespace pre-flight: existing account/alias local-parts collide with the opaque \
-             vtoken shape; DISABLING opaque vtoken RCPT acceptance (fail-safe). Rename/remove \
-             the listed addresses and restart to enable."
-        );
-        false
-    }
-}
-
 /// Build the runtime: open stores, register namespaces, bootstrap the
 /// engine, wire SMTP and JMAP surfaces. Mirrors the prior inline
 /// sequence in `main.rs::Command::Serve` 1:1 — see git history at
@@ -412,6 +355,7 @@ pub async fn build_runtime_with_sockets(
         database.conn.clone(),
         overrides_runtime.clone(),
         aliases_store_lock.clone(),
+        vtoken_store.clone(),
     )?;
     accounts_store_lock
         .set(accounts_runtime.store().clone())
@@ -444,9 +388,6 @@ pub async fn build_runtime_with_sockets(
     ));
     let retention_state = bus::retention::RetentionBusState {
         worker: retention_worker.clone(),
-    };
-    let vtoken_state = bus::vtoken::VtokenBusState {
-        store: vtoken_store.clone(),
     };
     let _retention_handle = (*retention_worker).clone().spawn();
     tracing::info!(
@@ -546,8 +487,17 @@ pub async fn build_runtime_with_sockets(
     // accounts for the key-not-account / target-is-account guards. The
     // `aliases_store_lock` created above is populated here so accounts'
     // reciprocal collision check (account ∉ alias keys) can read it.
-    let aliases_runtime =
-        props::aliases::register(&mut props_router, &props_store, accounts_runtime.clone())?;
+    let aliases_runtime = props::aliases::register(
+        &mut props_router,
+        &props_store,
+        accounts_runtime.clone(),
+        vtoken_store.clone(),
+    )?;
+    let vtoken_state = bus::vtoken::VtokenBusState {
+        store: vtoken_store.clone(),
+        accounts: accounts_runtime.store().clone(),
+        aliases: aliases_runtime.store().clone(),
+    };
     aliases_store_lock
         .set(aliases_runtime.store().clone())
         .map_err(|_| anyhow::anyhow!("aliases_store_lock already populated (double-register?)"))?;
@@ -559,13 +509,6 @@ pub async fn build_runtime_with_sockets(
     {
         tracing::warn!(error = %e, "maild.aliases reconciliation diagnostic failed");
     }
-    // opaque-vtoken pre-flight: an opaque RCPT (single-segment HMAC namespace)
-    // is only accepted if NO existing account/alias local-part already collides
-    // with the opaque token shape — otherwise an opaque RCPT could silently
-    // swallow a real mailbox. Fail-safe: any collision (or a read error)
-    // disables opaque acceptance for this run; segmented vtokens are unaffected.
-    let opaque_rcpt_enabled =
-        preflight_opaque_namespace_clear(&accounts_runtime, &aliases_runtime).await;
     // the props contract reserved `maild.log` namespace — live `EnvFilter` swap
     // driven by `<svc>.props.set maild.log { level: "debug" }`. The
     // returned runtime is held in `BuiltMaild`; main's serve path calls
@@ -768,7 +711,6 @@ pub async fn build_runtime_with_sockets(
             .collect(),
         max_message_size: cfg.max_message_size.unwrap_or(25 * 1024 * 1024),
         delivery_retention_days: cfg.delivery_retention_days.unwrap_or(30),
-        opaque_rcpt_enabled,
         dkim_selector: cfg.dkim_selector.clone(),
         dkim_private_key: cfg.dkim_private_key.clone(),
         mail_auth_signer,

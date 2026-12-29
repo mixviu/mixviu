@@ -24,6 +24,9 @@ pub enum Outcome {
     /// Absolute paths as exact OS bytes, rather than lossy display strings.
     Chosen {
         paths: Vec<PathBuf>,
+        /// Save mode only: the name existed and the person agreed to replace
+        /// it. When false, a file found at the path must not be overwritten.
+        replace: bool,
         choices: BTreeMap<String, String>,
         current_filter: Option<Filter>,
     },
@@ -211,8 +214,10 @@ impl Handle {
         let chooser = self.fallback.as_mut()?;
         let outcome = match chooser.show(ctx)? {
             crate::file_chooser::Outcome::Cancelled => Outcome::Cancelled,
-            crate::file_chooser::Outcome::Picked(paths) => chooser.chosen(paths),
-            crate::file_chooser::Outcome::Save { path, .. } => chooser.chosen(vec![path]),
+            crate::file_chooser::Outcome::Picked(paths) => chooser.chosen(paths, false),
+            crate::file_chooser::Outcome::Save { path, replace } => {
+                chooser.chosen(vec![path], replace)
+            }
         };
         self.ended = true;
         Some(outcome)
@@ -347,6 +352,7 @@ fn decode_outcome(request: &Request, value: &serde_json::Value) -> Outcome {
             .map_err(|e| anyhow::anyhow!(e.message))?;
         Ok(Outcome::Chosen {
             paths: paths.iter().map(|p| path_from_bytes(p)).collect(),
+            replace: value["replace"] == true,
             choices,
             current_filter: filter,
         })
@@ -369,6 +375,8 @@ fn platform_paths(request: &Request, mut paths: Vec<PathBuf>) -> Outcome {
         }
     }
     Outcome::Chosen {
+        // The system's save dialog asks before it returns an existing name.
+        replace: request.mode == Mode::Save && paths.iter().any(|path| path.exists()),
         paths,
         choices: request.choice_defaults(),
         current_filter: None,

@@ -114,12 +114,10 @@ fn opaque_len_for(verification_strength: &str) -> usize {
 }
 
 /// Whether a recipient local-part is OPAQUE-token-shaped: a single segment (no
-/// `-`), an opaque length (6 or 10), every byte in [`OPAQUE_ALPHABET`]. A cheap
-/// SHAPE pre-filter — a match triggers the HMAC lookup; it does NOT assert the
-/// token exists. (The reserved-namespace + uniform-accept behaviour is ; for
-/// a shape match that misses the registry falls through to normal delivery, so a
-/// real mailbox of this shape is not swallowed.) Disjoint from the old segmented
-/// parser, which required a `-`.
+/// `-`), an opaque length (6 or 10), every byte in [`OPAQUE_ALPHABET`]. Ordinary
+/// names have this shape too (`agent1`, `andrew`), so it only says that a token
+/// lookup is worth doing: an address that names a mailbox or an alias is never a
+/// token ([`crate::props::aliases::is_named`]).
 pub fn is_opaque_shaped(local: &str) -> bool {
     matches!(local.len(), 6 | 10) && local.bytes().all(|b| OPAQUE_ALPHABET.contains(&b))
 }
@@ -136,19 +134,11 @@ fn gen_opaque(len: usize) -> String {
         .collect()
 }
 
-/// Whether a recipient is in the ACTIVE token namespace for THIS server config —
-/// an opaque vtoken only when opaque acceptance is enabled (the pre-flight
-/// flag). When opaque is disabled (a pre-flight account/alias shape collision, or
-/// a read error) an opaque-shaped recipient is a NORMAL mailbox — normal rate
-/// handling, normal synchronous delivery, normal routing — so a real mailbox of
-/// the opaque shape is never funnelled into the token namespace and silently
-/// dropped. Used for the rate cap and the fire-and-forget gate; the resolve
-/// path applies the same flag via [`VtokenStore::resolve_gated`].
-pub fn is_active_token_shaped(rcpt: &str, opaque_enabled: bool) -> bool {
-    opaque_enabled
-        && rcpt
-            .rsplit_once('@')
-            .is_some_and(|(local, _)| is_opaque_shaped(local))
+/// Whether a whole address has the token shape. Callers must still let a mailbox
+/// or an alias of that name win.
+pub fn is_token_shaped(addr: &str) -> bool {
+    addr.rsplit_once('@')
+        .is_some_and(|(local, _)| is_opaque_shaped(local))
 }
 
 /// A validity-BLIND throughput cap on the token-shaped namespace. Bounds the
@@ -436,33 +426,53 @@ impl VtokenStore {
     }
 
     /// Resolve a recipient address into an outcome. The hot-path entry point
-    /// used by inbound delivery. Opaque acceptance ENABLED — for tests and any
-    /// caller that does not gate the opaque namespace. Production inbound
-    /// delivery calls [`resolve_gated`](Self::resolve_gated) with the
-    /// pre-flight flag (`SmtpConfig::opaque_rcpt_enabled`).
+    /// used by inbound delivery, for an address that names no mailbox and no alias.
     pub async fn resolve(&self, rcpt: &str, proof: &SenderProof) -> Result<VtokenOutcome> {
-        self.resolve_gated(rcpt, proof, true).await
-    }
-
-    /// Resolve a recipient, gating the OPAQUE namespace on the pre-flight
-    /// flag. When `opaque_enabled` is false an opaque-shaped recipient is treated
-    /// as a normal mailbox (`NotAVtoken`), so a real mailbox that collides with
-    /// the opaque token shape is delivered normally and never resolved against
-    /// the opaque registry.
-    pub async fn resolve_gated(
-        &self,
-        rcpt: &str,
-        proof: &SenderProof,
-        opaque_enabled: bool,
-    ) -> Result<VtokenOutcome> {
         let (local, domain) = match rcpt.rsplit_once('@') {
             Some((l, d)) => (l, d),
             None => return Ok(VtokenOutcome::NotAVtoken),
         };
-        if opaque_enabled && is_opaque_shaped(local) {
+        if is_opaque_shaped(local) {
             return self.resolve_opaque(local, domain, proof).await;
         }
         Ok(VtokenOutcome::NotAVtoken)
+    }
+
+    /// Whether any token was given out at the domain of `addr`, disabled ones included.
+    pub async fn has_tokens_at(&self, addr: &str) -> Result<bool> {
+        let Some(domain) = addr.rsplit_once('@').and_then(|(_, d)| canonical_domain(d)) else {
+            return Ok(false);
+        };
+        let conn = self.conn.lock().await;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vtoken_opaque WHERE domain = ?1)",
+            params![domain],
+            |r| r.get(0),
+        )
+        .context("query vtoken_opaque by domain")
+    }
+
+    /// Whether `addr` was given out as a token, disabled ones included. A mailbox
+    /// or alias made with that name would take over the mail sent to the token.
+    pub async fn is_issued(&self, addr: &str) -> Result<bool> {
+        let Some(addr) = canonical_addr(addr) else {
+            return Ok(false);
+        };
+        if !is_token_shaped(&addr) {
+            return Ok(false);
+        }
+        for spelling in crate::smtp::envelope::mailbox_addresses(&addr) {
+            if let Some((token, domain)) = spelling.rsplit_once('@')
+                && let Some(domain) = canonical_domain(domain)
+                && self
+                    .lookup_opaque(&self.secret.candidate_hashes(&domain, token))
+                    .await?
+                    .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Resolve an opaque-shaped local-part. A shape match that MISSES the
@@ -602,12 +612,13 @@ impl VtokenStore {
     /// `verification_strength`, mapping to the single `service`. Length is derived
     /// from the strength (L=6 `local-auth` / L=10 `external-dmarc`). Returns the
     /// plaintext token ONCE — only its `HMAC(secret, domain‖token)` is stored.
-    /// Retries on the (astronomically unlikely) HMAC PK collision.
+    /// Retries on the (astronomically unlikely) HMAC PK collision, and when
+    /// `in_use` says that the address already names a mailbox or an alias.
     ///
     /// NB: argument order is security-relevant — `allowed_sender` (not
     /// `real_email`) sets the sender-lock. Callers are few and reviewed.
     #[allow(clippy::too_many_arguments)]
-    pub async fn mint_opaque(
+    pub async fn mint_opaque<F, Fut>(
         &self,
         domain: &str,
         account: &str,
@@ -616,7 +627,12 @@ impl VtokenStore {
         verification_strength: &str,
         service: &str,
         active: bool,
-    ) -> Result<MintedOpaque> {
+        in_use: F,
+    ) -> Result<MintedOpaque>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<bool>>,
+    {
         if !matches!(verification_strength, "local-auth" | "external-dmarc") {
             anyhow::bail!("invalid verification_strength: {verification_strength}");
         }
@@ -627,9 +643,14 @@ impl VtokenStore {
         let allowed_c =
             canonical_addr(allowed_sender).context("allowed_sender is not a valid address")?;
         let len = opaque_len_for(verification_strength);
-        let conn = self.conn.lock().await;
         for _ in 0..MINT_MAX_RETRIES {
             let token = gen_opaque(len);
+            // Asked before taking the registry lock: making an account asks this
+            // registry while it holds its own.
+            if in_use(format!("{token}@{domain_c}")).await? {
+                continue;
+            }
+            let conn = self.conn.lock().await;
             let token_hmac = self.secret.hmac_hex(&domain_c, &token);
             match conn.execute(
                 "INSERT INTO vtoken_opaque \
@@ -660,7 +681,20 @@ impl VtokenStore {
                 Err(e) => return Err(anyhow::Error::new(e).context("mint_opaque insert")),
             }
         }
-        anyhow::bail!("mint_opaque: exhausted {MINT_MAX_RETRIES} hmac collision retries")
+        anyhow::bail!("mint_opaque: no free address after {MINT_MAX_RETRIES} tries")
+    }
+
+    /// An empty registry in memory, with a fresh key.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> std::sync::Arc<Self> {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_schema(&mut conn).unwrap();
+        std::sync::Arc::new(Self {
+            conn: Mutex::new(conn),
+            path: PathBuf::new(),
+            secret: VtokenSecret::load_or_create(tmp.path().join("key")).unwrap(),
+        })
     }
 
     /// On-disk path, for diagnostics + tests.
@@ -708,7 +742,9 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
             active                INTEGER NOT NULL DEFAULT 1,
             created_at            INTEGER NOT NULL DEFAULT 0,
             updated_at            INTEGER NOT NULL DEFAULT 0
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+
+         CREATE INDEX IF NOT EXISTS vtoken_opaque_domain ON vtoken_opaque (domain);",
     )
     .context("vtoken schema init")?;
 
@@ -823,18 +859,50 @@ mod tests {
         assert_eq!(opaque_len_for("bogus"), 10); // fail-safe to the longer
     }
 
-    #[tokio::test]
-    async fn resolve_gated_disabled_treats_opaque_as_normal_mailbox() {
-        // fail-safe at the resolve layer: a VALID opaque token resolves Valid
-        // with opaque_enabled=true, but NotAVtoken with opaque_enabled=false — so
-        // a disabled run (a pre-flight collision) delivers an opaque-shaped
-        // recipient as a normal mailbox instead of resolving it against the
-        // opaque registry, never swallowing a real mailbox of the same shape.
-        let tmp = tempfile::TempDir::new().unwrap();
-        let store = VtokenStore::open(tmp.path().join("vtokens.db"))
+    async fn mint(store: &VtokenStore, active: bool) -> MintedOpaque {
+        store
+            .mint_opaque(
+                "example.org",
+                "blog@example.org",
+                "mark@example.net",
+                "mark@example.net",
+                "local-auth",
+                "posts",
+                active,
+                |_| async { Ok(false) },
+            )
             .await
-            .unwrap();
-        let m = store
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_a_token_given_out_counts_as_issued() {
+        let store = VtokenStore::for_tests();
+        for active in [true, false] {
+            let token = mint(&store, active).await.token;
+            assert!(
+                store
+                    .is_issued(&format!("{token}@example.org"))
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .is_issued(&format!("{token}@example.net"))
+                    .await
+                    .unwrap()
+            );
+        }
+        for free in ["agent1@example.org", "andrew@example.org", "@example.org"] {
+            assert!(!store.is_issued(free).await.unwrap(), "{free}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_token_never_takes_a_name_in_use() {
+        let store = VtokenStore::for_tests();
+        let asked = std::sync::Mutex::new(Vec::new());
+        let minted = store
             .mint_opaque(
                 "example.org",
                 "blog@example.org",
@@ -843,21 +911,34 @@ mod tests {
                 "local-auth",
                 "posts",
                 true,
+                |address| {
+                    let mut asked = asked.lock().unwrap();
+                    asked.push(address);
+                    let first = asked.len() == 1;
+                    async move { Ok(first) }
+                },
             )
             .await
             .unwrap();
-        let addr = format!("{}@example.org", m.token);
-        let proof = SenderProof::local("mark@example.net");
-        // Enabled → resolves as the opaque token.
-        assert!(matches!(
-            store.resolve_gated(&addr, &proof, true).await.unwrap(),
-            VtokenOutcome::Valid(_)
-        ));
-        // Disabled → opaque shape ignored; falls through to NotAVtoken.
-        assert_eq!(
-            store.resolve_gated(&addr, &proof, false).await.unwrap(),
-            VtokenOutcome::NotAVtoken
-        );
+        let asked = asked.into_inner().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1], format!("{}@example.org", minted.token));
+        assert!(!store.is_issued(&asked[0]).await.unwrap());
+        assert!(store.is_issued(&asked[1]).await.unwrap());
+        // Every name taken: it gives up instead of handing one out.
+        let full = store
+            .mint_opaque(
+                "example.org",
+                "blog@example.org",
+                "mark@example.net",
+                "mark@example.net",
+                "local-auth",
+                "posts",
+                true,
+                |_| async { Ok(true) },
+            )
+            .await;
+        assert!(full.is_err());
     }
 
     #[tokio::test]
@@ -875,6 +956,7 @@ mod tests {
                 "local-auth",
                 "posts",
                 true,
+                |_| async { Ok(false) },
             )
             .await
             .unwrap();
@@ -930,6 +1012,7 @@ mod tests {
                 "external-dmarc",
                 "posts",
                 true,
+                |_| async { Ok(false) },
             )
             .await
             .unwrap();
@@ -961,6 +1044,7 @@ mod tests {
                 "external-dmarc",
                 "posts",
                 false,
+                |_| async { Ok(false) },
             )
             .await
             .unwrap();

@@ -2504,3 +2504,114 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
     assert_eq!(maild::bus::submission::status(&wrong, db).await.0, 10);
     Ok(())
 }
+
+/// A message over the size cap for token addresses.
+fn large_message(from: &str) -> String {
+    let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\r\n";
+    format!(
+        "From: {from}\r\nSubject: large\r\n\r\n{}.",
+        line.repeat(300 * 1024 / line.len())
+    )
+}
+
+/// Give out a token of blog@example.com that alice@example.com may write to.
+async fn mint_token(tmp: &tempfile::TempDir) -> Result<String> {
+    let tokens = maild::vtoken::VtokenStore::open(tmp.path().join("vtokens.db")).await?;
+    let minted = tokens
+        .mint_opaque(
+            "example.com",
+            "blog@example.com",
+            "alice@example.com",
+            "alice@example.com",
+            "local-auth",
+            "posts",
+            true,
+            |_| async { Ok(false) },
+        )
+        .await?;
+    Ok(format!("{}@example.com", minted.token))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mailbox_or_alias_named_like_a_token_gets_its_mail() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let agent = account(&built, "agent1@example.com").await?;
+    alias(
+        &built,
+        "andrew@example.com",
+        &["agent1@example.com"],
+        Version::zero(),
+    )
+    .await?;
+
+    let mut io = BufReader::new(TcpStream::connect(built.smtp_handle.inbound_addrs[0]).await?);
+    reply(&mut io).await?;
+    command(&mut io, "EHLO sender.example.org", "250").await?;
+    command(&mut io, "MAIL FROM:<sender@example.org>", "250").await?;
+    // Until the domain has a token, a mistyped name is refused like any other.
+    command(&mut io, "RCPT TO:<agent9@example.com>", "550").await?;
+    mint_token(&tmp).await?;
+    // 70 unknown names use up the 60 that one sender gets in a minute.
+    for n in 0..70 {
+        command(&mut io, &format!("RCPT TO:<tkn{n:03}@example.com>"), "250").await?;
+    }
+    command(&mut io, "RCPT TO:<agent1@example.com>", "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    let hello = "From: sender@example.org\r\nSubject: hello\r\n\r\nhello\r\n.";
+    command(&mut io, hello, "250").await?;
+    assert_eq!(inbox_count(&built, agent)?, 1);
+
+    for (n, to) in ["agent1@example.com", "andrew@example.com"]
+        .iter()
+        .enumerate()
+    {
+        command(&mut io, "MAIL FROM:<sender@example.org>", "250").await?;
+        command(&mut io, &format!("RCPT TO:<{to}>"), "250").await?;
+        command(&mut io, "DATA", "354").await?;
+        command(&mut io, &large_message("sender@example.org"), "250").await?;
+        assert_eq!(inbox_count(&built, agent)?, n + 2, "{to}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tokens_still_work_and_never_catch_mail_for_another_domain() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let peer = tokio::spawn(capture_smtp(listener, 1));
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, Some(address)).await?;
+    account(&built, "alice@example.com").await?;
+    let blog = account(&built, "blog@example.com").await?;
+    let token = mint_token(&tmp).await?;
+    let error = account(&built, &token).await.unwrap_err().to_string();
+    assert!(error.contains("already a private token address"), "{error}");
+
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
+    command(&mut io, "RCPT TO:<andrew@remote.example.net>", "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    command(&mut io, &large_message("alice@example.com"), "250").await?;
+    let messages = wait_peer(&built, peer).await??;
+    assert!(
+        messages[0]
+            .0
+            .contains("RCPT TO:<andrew@remote.example.net>")
+    );
+    assert!(messages[0].1.len() > 256 * 1024);
+
+    command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
+    command(&mut io, &format!("RCPT TO:<{token}>"), "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    let post = "From: alice@example.com\r\nSubject: post\r\n\r\npost\r\n.";
+    command(&mut io, post, "250").await?;
+    timeout(Duration::from_secs(10), async {
+        while inbox_count(&built, blog)? == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}

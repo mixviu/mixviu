@@ -1,14 +1,29 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Pure edge argument preparation; event handlers stay in effect-job.mix.
+-- File-open effects; job handlers stay in effect-job.mix.
 $viewer=require("viewer/core.mix")
 fn dopus_image($path)
   return type($path)=="string" and $viewer.supported($path)
 end
-fn dopus_open_argv($path)
-  if type($path)!="string" then raise("INVALID_ARGUMENT","Open requires a local absolute path") end
-  -- Reuse the byte-preserving local-path codec. Raw names remain file URIs
-  -- at the external opener edge; a remote file authority refuses here.
-  return ["xdg-open",viu_files("token",{path:$path})]
+fn dopus_request_open($body)
+  send "apps" "apps.open" body=$body timeout=10
+  return {rc:$rc,body:$reply}
+end
+fn dopus_open_file($path)
+  -- A name that is not UTF-8 travels as a file URI token; a JSON body
+  -- cannot carry its bytes.
+  if type($path)=="string" and starts_with($path,"file://") then
+    return {rc:10,body:{error_code:"INVALID_NAME",message:"This file's name is not valid UTF-8. Rename it, then open it."}}
+  end
+  if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires a local absolute path") end
+  try $r=dopus_request_open({path:$path,source:"user"})
+  catch $message $r={rc:-1} end
+  if $r.rc==0 and type($r.body)=="map" and type($r.body.handle)=="string" then
+    return {rc:0,body:{message:"Opened "..basename($path)}}
+  end
+  if $r.rc!=0 and type($r.body)=="map" and type($r.body.message)=="string" then
+    return {rc:$r.rc,body:$r.body}
+  end
+  return {rc:10,body:{error_code:"UNAVAILABLE",message:"No answer from the application service, so the file may not have opened."}}
 end

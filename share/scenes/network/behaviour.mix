@@ -40,11 +40,41 @@ fn ui()
   return {access: $state.access, edit: $edit}
 end
 
+fn single_line($text)
+  return replace(replace(replace($text, "\r\n", " "), "\r", " "), "\n", " ")
+end
+
+-- Shape the display model without changing the identifiers or editor inputs.
+fn panel_model()
+  $model = $m.network($state.snap, ui())
+  $rows = []
+  for each $row in $model.rows
+    $addresses = ($row.addresses == "" or $row.addresses == $m.text("net_no_addresses")) ? [] : split($row.addresses, "\n")
+    $row.address_lines = slice($addresses, 0, min(4, length($addresses)))
+    $row.address_more = length($addresses) > 4 ? "+" .. to_string(length($addresses) - 4) .. " more" : ""
+    $row.display_name = single_line($row.name)
+    $row.sub = single_line($row.sub)
+    push($rows, delete($row, "address_height"))
+  end
+  $model.rows = $rows
+  $model.summary = single_line($model.summary)
+  $model.gateway = single_line($model.gateway)
+  $model.edit.title = single_line($model.edit.title)
+  $model.edit.note = single_line($model.edit.note)
+  $networks = []
+  for each $network in $model.edit.networks
+    $network.ssid = single_line($network.ssid)
+    push($networks, $network)
+  end
+  $model.edit.networks = $networks
+  return $model
+end
+
 -- Re-publish from the last snapshot (editor changes need no re-read).
 fn republish()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  $state.model = $m.network($state.snap, ui())
+  $state.model = panel_model()
   return $r.publish_model($ctx, $state.model)
 end
 

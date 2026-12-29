@@ -728,6 +728,33 @@ fn routed_input(d: &mut Desk) -> (Vec<(u32, bool)>, usize) {
     (client.keys.clone(), client.buttons.len())
 }
 
+/// Under the lock viud swallows the user keys. That is a taken press with Alt
+/// down, but the lock surface gets no leave and enter for it: it could clear
+/// its password field (`Dispatch::press_taken`).
+#[test]
+fn a_chord_taken_under_the_lock_sends_the_lock_surface_no_leave() {
+    const EV_RALT: u32 = 100;
+    const EV_RIGHT: u32 = 106;
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    lock(&mut d, &mut locker, true);
+    let enters = locker.state.keyboard_enters;
+    locker.state.keys.clear();
+    for (key, pressed) in [
+        (EV_RALT, true),
+        (EV_RIGHT, true),
+        (EV_RIGHT, false),
+        (EV_RALT, false),
+    ] {
+        on_loop(&mut d, |lp| {
+            ::seat::inject::key(lp, (key + 8).into(), pressed, 0);
+        });
+    }
+    locker.settle(&mut d.h);
+    assert_eq!(locker.state.keys, [(EV_RALT, true), (EV_RALT, false)]);
+    assert_eq!(locker.state.keyboard_enters, enters);
+}
+
 /// A wheel step on the main seat where its pointer rests, through viud's
 /// own routing (seat `inject::scroll`), with no lock pass.
 fn routed_scroll(d: &mut Desk) {

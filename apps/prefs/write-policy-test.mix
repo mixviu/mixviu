@@ -15,4 +15,9 @@ check($s.store_error!=nil,"refusal reason remains visible")
 $s.inflight_changes={"appearance.mode":"light"};$s.queue_changes={}
 $s=$p.refused($s,{status:"validation_failed",diagnostics:[{path:"unknown"}]},false)
 check(deep_eq($s.queue_changes,{}),"an unscoped permanent refusal is not retried forever")
+$settled={uncertain:false,revision:"1",incarnation:"inc",stale:false,role:"authority"}
+check(not $p.unsettled($settled),"a current store admits writes")
+for each $why in [{uncertain:true},{revision:nil},{incarnation:nil},{stale:true},{role:"unknown"}]
+  check($p.unsettled(merge($settled,$why)),"one fault is enough to hold writes: "..json_encode($why))
+end
 print("prefs write policy: inactive captures, mixed queues, visible drop reasons and terminal refusals pass")

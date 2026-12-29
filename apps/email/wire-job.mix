@@ -55,6 +55,8 @@ on job.run
     reply(0,json_encode({rc:0,body:$answer,session:$protocol.session($s)}))
   catch $message,$error
     $code=if contains(["UNKNOWN_ACCOUNT","NO_PASSWORD","NOT_FOUND","INVALID_ARGUMENT","SETTINGS","SECRETS","REFUSED","UNAVAILABLE","CONFLICT","OUTCOME_UNKNOWN"],$error.code) then $error.code else "SERVER" end
-    reply(0,json_encode({rc:10,body:{error_code:$code,message:$message}}))
+    $refused={error_code:$code,message:$message}
+    if $a.command=="email.account.connect" and $error.code=="UNREACHABLE" then $refused.retry=true end
+    reply(0,json_encode({rc:10,body:$refused}))
   end
 end

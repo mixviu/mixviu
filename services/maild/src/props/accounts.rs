@@ -50,6 +50,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::mailstore::{self, MailStore, SqliteMailStore};
+use crate::vtoken::VtokenStore;
 
 /// Standard JMAP default mailboxes, in deploy/display order. Each
 /// tuple is `(display name, role attribute, sortOrder)`. Owned by
@@ -529,6 +530,8 @@ pub struct AccountsHooks {
     /// registering aliases. Holding the aliases runtime here would create
     /// an ownership cycle because its hook holds the accounts runtime.
     aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
+    /// Read on create: a mailbox must not take over a token address.
+    vtokens: Arc<VtokenStore>,
 }
 
 impl AccountsHooks {
@@ -537,12 +540,14 @@ impl AccountsHooks {
         mailstore: Arc<SqliteMailStore>,
         overrides_runtime: Arc<Runtime>,
         aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
+        vtokens: Arc<VtokenStore>,
     ) -> Self {
         Self {
             db_conn,
             mailstore,
             overrides_runtime,
             aliases_store,
+            vtokens,
         }
     }
 
@@ -571,15 +576,6 @@ impl AccountsHooks {
         }
         if !domain.contains('.') {
             return Err(HookError::validation("email domain must contain a dot"));
-        }
-        // Reserve the opaque vtoken namespace : a 6/10-char Crockford-base32
-        // local-part is a capability-token shape, NOT a mailbox name — otherwise a
-        // real mailbox could later collide with the reserved opaque namespace and
-        // be routed through the size-capped async token path.
-        if crate::vtoken::is_opaque_shaped(local) {
-            return Err(HookError::validation(
-                "email local-part matches the reserved opaque vtoken shape (6/10 Crockford-base32)",
-            ));
         }
         Ok(())
     }
@@ -617,6 +613,7 @@ impl HookHandler for AccountsHooks {
             // typed `error_code` slot for daemon-specific codes;
             // operators consume the prefix on the rejection body).
             if ctx.old.is_none() {
+                super::refuse_issued_token(&self.vtokens, &ctx.key.key).await?;
                 let overrides_ns = crate::props::account_overrides::namespace_name();
                 let overrides_key = RecordKey::collection(overrides_ns, ctx.key.key.clone());
                 match self.overrides_runtime.store().get(&overrides_key).await {
@@ -967,12 +964,14 @@ pub fn register(
     db_conn: Arc<Mutex<Connection>>,
     overrides_runtime: Arc<Runtime>,
     aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
+    vtokens: Arc<VtokenStore>,
 ) -> Result<Arc<Runtime>> {
     let hooks = Hooks::new(AccountsHooks::new(
         db_conn,
         mailstore,
         overrides_runtime,
         aliases_store,
+        vtokens,
     ));
     let spec = spec(hooks);
     store
@@ -1201,6 +1200,7 @@ mod tests {
             db_conn.clone(),
             overrides_rt.clone(),
             Arc::new(OnceLock::new()),
+            VtokenStore::for_tests(),
         )
         .unwrap();
         accounts_lock
@@ -1432,17 +1432,6 @@ mod tests {
         assert_eq!(email, "fail@example.com");
     }
 
-    #[test]
-    fn validate_email_shape_reserves_opaque_vtoken_namespace() {
-        // A 6/10-char Crockford-base32 local-part is the reserved opaque vtoken
-        // shape — rejected as an account email ( namespace reservation).
-        assert!(AccountsHooks::validate_email_shape("k4m9p2@example.org").is_err());
-        assert!(AccountsHooks::validate_email_shape("k4m9p2x7qe@example.org").is_err());
-        // Normal mailbox names (containing i/l/o/u, or the wrong length) pass.
-        assert!(AccountsHooks::validate_email_shape("mark@example.org").is_ok());
-        assert!(AccountsHooks::validate_email_shape("info22@example.org").is_ok());
-    }
-
     #[tokio::test]
     async fn before_set_rejects_bad_email() {
         let conn = Connection::open_in_memory().unwrap();
@@ -1463,7 +1452,13 @@ mod tests {
             Arc::new(::props::memory::MemoryStore::new("maild"))
                 as Arc<dyn ::props::store::PropertyStore>,
         ));
-        let hooks = AccountsHooks::new(db_conn, mailstore, overrides_rt, Arc::new(OnceLock::new()));
+        let hooks = AccountsHooks::new(
+            db_conn,
+            mailstore,
+            overrides_rt,
+            Arc::new(OnceLock::new()),
+            VtokenStore::for_tests(),
+        );
 
         let ctx = HookCtx {
             key: RecordKey::collection(namespace_name(), "not-an-email"),

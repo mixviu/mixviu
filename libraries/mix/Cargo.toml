@@ -135,7 +135,7 @@ blake3 = { version = "1", optional = true }
 yaml-rust2 = { version = "0.12", optional = true }
 datetime = { workspace = true, optional = true }
 regex = { version = "1", optional = true }
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"], optional = true }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"], optional = true }
 # `datastar` feature only — framework-agnostic SSE event serializer. We
 # pull NONE of its framework features (axum/rocket/warp), only the core
 # `patch_elements`/`patch_signals`/`consts` modules + `DatastarEvent`'s

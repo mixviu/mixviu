@@ -15,7 +15,7 @@
 //! ([`ReadError::TimedOut`]), so a source that keeps its pipe open forever
 //! costs one closed descriptor, not a wedged clipboard.
 
-use sctk::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use sctk::data_device_manager::data_device::{DataDevice, DataDeviceData, DataDeviceHandler};
 use sctk::data_device_manager::data_offer::{DataOfferError, DataOfferHandler, DragOffer};
 use sctk::data_device_manager::data_source::{CopyPasteSource, DataSourceHandler};
 use sctk::data_device_manager::{DataDeviceManagerState, ReadPipe, WritePipe};
@@ -752,7 +752,13 @@ impl DataDeviceHandler for Selection {
     }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        // SCTK retains a dropped offer across leave. Release only our unused
+        // copy so the file worker can cancel by closing its own last offer.
+        if let Some(offer) = device.data::<DataDeviceData>().and_then(|d| d.drag_offer()) {
+            offer.destroy();
+        }
+    }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
 }
 

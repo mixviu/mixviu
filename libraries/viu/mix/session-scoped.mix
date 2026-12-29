@@ -1,0 +1,55 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The native session worker queues deliveries during subscribe and read.
+-- Only a confirmed scope can supply an edit fence. Keep the look across loss.
+$session=require("session.mix")
+$scoped=require("../../settings/mix/scoped.mix")
+$scope=nil
+$state=nil
+on session.start
+  $args=$event.args
+  $state=$session.session_new($args.instance)
+  $state.app=$args.app
+  $state.binding=$scoped.binding($args.instance)
+  $scope=$scoped.follower($args.selector.keys,$state.binding,$args.selector.prefixes)
+end
+on session.read
+  if $scope==nil then return end
+  $before=$scope.current
+  $work=nil
+  for $notice in $event.args.notices
+    if $notice.command=="bus.connected" then
+      $scope=$scoped.connected($scope,$notice.args.generation ?? 0)
+    elif $notice.command=="bus.disconnected" then
+      $scope=$scoped.disconnected($scope)
+    elif $notice.command=="bus.overflow" then
+      $scope=$scoped.scoped_lost($scope)
+    elif $notice.command=="noded.props.changed" then
+      $scope=$scoped.registration($scope,$scope.generation,$notice)
+    else
+      $scope=$scoped.delivery($scope,$scope.generation,$notice)
+    end
+  end
+  if contains($event.args.causes,"theme") and $scope.work==nil then $scope=$scoped.scoped_lost($scope) end
+  while $scope.work!=nil
+    $work=$scope.work
+    try $answer=$scoped.execute_work($work)
+    catch $message $answer={ok:false} end
+    if $work.kind=="subscribe" then $scope=$scoped.subscribed($scope,$work,$answer.ok)
+    else $scope=$scoped.answered($scope,$work,if $answer.ok then $answer.body else nil end) end
+  end
+  if deep_eq($before,$scope.current) and $work==nil then return end
+  $state.confirmed=$scope.current!=nil
+  if $state.confirmed then
+    $state.read_ticket=$scope.ticket
+    $state.values=$scope.current.values
+    $state.revision=$scope.current.revision
+    $state.incarnation=$scope.current.incarnation
+  elif $state.revision==nil then return end
+  $state.changed=true
+  $appearance=$session.session_appearance($state.values,$state.app)
+  $keys=$session.session_keys($state.values,$state.app)
+  send "viu-local" "scenes.model" body={generation:viu_context().generation,value:{state:$state,appearance:$appearance,keymap:$keys}}
+  if $rc!=0 then raise("SESSION_MODEL","Failed to publish the settings scope") end
+end

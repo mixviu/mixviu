@@ -30,7 +30,9 @@ impl BusHandler for Jobs {
                 "scenes.list" => Ok((0, viu::runtime::from_json(json!({"scenes":[]}))?)),
                 "jobs.start" => {
                     let job = viu::runtime::to_json(args)?;
-                    self.0.send(job["body"].clone()).unwrap();
+                    // A job is sent as one body or as plain arguments.
+                    let body = job.get("body").unwrap_or(&job);
+                    self.0.send(body.clone()).unwrap();
                     Ok((0, MixValue::Nil))
                 }
                 _ => panic!("unexpected command {command}"),
@@ -128,11 +130,15 @@ impl Prefs {
         );
     }
 
-    fn finish(&mut self, rc: u8, mut body: Value) -> Value {
+    fn finish(&mut self, rc: u8, body: Value) -> Value {
         let job = self.jobs.try_recv().unwrap();
+        assert!(self.jobs.try_recv().is_err(), "duplicate job");
+        self.complete(job, rc, body)
+    }
+
+    fn complete(&mut self, job: Value, rc: u8, mut body: Value) -> Value {
         assert_eq!(job["id"], "prefs-work");
         assert_eq!(job["args"]["op"], body["op"]);
-        assert!(self.jobs.try_recv().is_err(), "duplicate job");
         if rc == 0 && body["op"] == "write" {
             let request = &job["args"]["request"];
             let revision: u64 = request["expected_revision"]
@@ -348,6 +354,8 @@ fn retarget(page: &str, row: &str, key: &str) {
     let read = app.read(1, values);
     assert_eq!(read["binding"], other);
     app.idle();
+    let info = app.send("prefs.info", json!({}));
+    assert!(info["store"]["error"].is_string(), "the user must be told");
     assert_eq!(app.row(row)["value"], true);
 }
 
@@ -359,6 +367,65 @@ fn queued_custom_edit_stays_with_its_binding() {
 #[test]
 fn queued_standard_edit_stays_with_its_binding() {
     retarget("workspaces", "wraparound", "workspaces.wraparound");
+}
+
+/// Remove an account while the Email service is not running, answer the write,
+/// then move to a binding without that account. Returns the job that follows.
+fn removal_then_retarget(rc: u8, answer: Value) -> Option<Value> {
+    let other = json!({"status":"wrong_target",
+        "binding":{"instance":"other","profile":"default"}});
+    let retargets = answer == other;
+    let mut app = Prefs::new("email");
+    app.read(
+        1,
+        json!({"email.accounts":[{"id":"acct-1","name":"Home","url":"https://mail.example.org",
+            "email":"user@example.org","ca_path":null,"enabled":true,"signature":""}]}),
+    );
+    app.send("prefs.email.set", json!({"op":"remove","id":"acct-1"}));
+    let task = app.jobs.try_iter().last().unwrap();
+    assert_eq!(task["id"], "prefs-email-task");
+    app.send(
+        "viu.job.completed",
+        json!({"tag":{"id":task["id"],"owner":task["owner"]},"rc":0,
+            "body":{"rc":20,"absent":true,"answer":{}}}),
+    );
+    // Preferences writes the removal itself. It may also ask for the accounts;
+    // that question stays open here.
+    let jobs: Vec<_> = app.jobs.try_iter().collect();
+    let write = jobs
+        .into_iter()
+        .find(|job| job["id"] == "prefs-work")
+        .unwrap();
+    assert_eq!(
+        write["args"]["request"]["changes"]["email.accounts"],
+        json!([])
+    );
+    app.complete(write, rc, json!({"op":"write","answer":answer}));
+    if !retargets {
+        if rc != 0 {
+            app.send("prefs.refresh", json!({}));
+        }
+        app.finish(10, json!({"op":"read","answer":other}));
+    }
+    app.read(1, json!({"email.accounts":[]}));
+    app.jobs.try_iter().next()
+}
+
+#[test]
+fn account_removal_that_was_dropped_keeps_the_password() {
+    let retarget = json!({"status":"wrong_target",
+        "binding":{"instance":"other","profile":"default"}});
+    assert_eq!(removal_then_retarget(10, retarget), None);
+    let refused = json!({"status":"validation_failed","message":"refused"});
+    assert_eq!(removal_then_retarget(10, refused), None);
+}
+
+#[test]
+fn account_removal_that_was_written_forgets_the_password() {
+    let job = removal_then_retarget(0, json!({})).unwrap();
+    assert_eq!(job["id"], "prefs-email-task");
+    assert_eq!(job["args"]["kind"], "forget");
+    assert_eq!(job["args"]["body"]["id"], "acct-1");
 }
 
 #[test]

@@ -38,7 +38,7 @@ $shell_pid = nil
 $scenes_pid = nil
 $scene_pid = nil
 
--- The fixed link snapshot: hd0 has no address (DHCP), eth0 has one (static),
+-- The fixed link snapshot: hd0 has no address (DHCP), eth0 has six (static),
 -- wlan0 is Wi-Fi, wg0 is a tunnel that exists already.
 $SNAP = {
   links: [
@@ -46,11 +46,18 @@ $SNAP = {
     {ifname: "eth0", index: 2, loopback: false, up: true, wireless: false},
     {ifname: "hd0", index: 3, loopback: false, up: true, wireless: false},
     {ifname: "wlan0", index: 4, loopback: false, up: true, wireless: true},
-    {ifname: "wg0", index: 5, loopback: false, up: true, wireless: false}],
+    {ifname: "wg0", index: 5, loopback: false, up: true, wireless: false},
+    {ifname: "example\nlink", index: 6, loopback: false, up: true, wireless: true}],
   addresses: [
+    {ifname: "eth0", family: "inet6", address: "2001:db8::7", prefix: 64},
     {ifname: "eth0", family: "inet", address: "198.51.100.7", prefix: 24},
+    {ifname: "eth0", family: "inet", address: "198.51.100.8", prefix: 24},
+    {ifname: "eth0", family: "inet6", address: "2001:db8::8", prefix: 64},
+    {ifname: "eth0", family: "inet6", address: "2001:db8::9", prefix: 64},
+    {ifname: "eth0", family: "inet6", address: "2001:db8::a", prefix: 64},
     {ifname: "wlan0", family: "inet", address: "192.0.2.10", prefix: 24}],
-  kinds: {lo: "virtual", eth0: "ether", hd0: "ether", wlan0: "wlan", wg0: "wireguard"},
+  kinds: {lo: "virtual", eth0: "ether", hd0: "ether", wlan0: "wlan", wg0: "wireguard", "example\nlink": "wlan"},
+  networkd: {"example\nlink": {admin: "configured", ssid: "Example\r\nNet"}},
   routes: []
 }
 
@@ -291,12 +298,18 @@ try
     NET_FIXTURE_DIR: $tmp, HOSTD_FIXTURE_DIR: $tmp .. "/hostd"})
 
   -- Setup: every link offers its action without a grant.
-  $m = wait_rows("the first published model", 4)
+  $m = wait_rows("the first published model", 5)
   $actions = {}
   for each $row in $m.rows
     $actions[$row.id] = $row.action
   end
-  check(deep_eq($actions, {"if_eth0": "link", "if_hd0": "link", "if_wlan0": "wifi", "if_wg0": "wg"}), "row actions: " .. json_encode($actions))
+  check(deep_eq($actions, {"if_eth0": "link", "if_hd0": "link", "if_wlan0": "wifi", "if_wg0": "wg", "if_example\nlink": "wifi"}), "row actions: " .. json_encode($actions))
+  $display = filter($m.rows, fn($row) = $row.id == "if_example\nlink")[0]
+  check($display.display_name == "example link" and $display.sub == "Wireless · up · Example Net", "published link name and state stay on one line")
+  $eth = filter($m.rows, fn($row) = $row.id == "if_eth0")[0]
+  check(deep_eq($eth.address_lines, ["198.51.100.7/24", "198.51.100.8/24", "2001:db8::7/64", "2001:db8::8/64"]) and $eth.address_more == "+2 more", "eth0 shows four addresses in display order and the remaining count")
+  $dhcp = filter($m.rows, fn($row) = $row.id == "if_hd0")[0]
+  check(deep_eq($dhcp.address_lines, []) and $dhcp.address_more == "", "hd0 has no address lines")
 
   -- A: a UI row opens its editor; static; a typed address; Apply; receipt.
   reply_for("net.link.apply", {ok: true, body: {receipt: "rc-1"}})
@@ -319,6 +332,7 @@ try
   expect_rc(panel_event("net_row", "n_list", "click", {id: "if_eth0"}), 0, "open eth0")
   $m = wait_edit("eth0 editor", "title", "Configure eth0")
   check($m.edit.has_undo == false, "eth0 offers no undo: its receipt is none")
+  check(length(split($m.edit.addresses, ", ")) == 6 and contains($m.edit.addresses, "2001:db8::a/64"), "eth0 editor retains all six full addresses")
   expect_rc(panel_event("net_row", "n_list", "click", {id: "if_hd0"}), 0, "back to hd0")
   wait_edit("hd0 again", "has_undo", true)
   expect_rc(panel_event("net_undo", "e_undo", "click"), 0, "undo")
@@ -399,13 +413,14 @@ try
 
   -- H: Wi-Fi. A scan lands in the editor; an old scan generation does nothing; a
   -- passphrase goes to hostd once and never into a published model.
-  reply_for("net.wifi.scan", {ok: true, body: {networks: [{ssid: "home", security: "psk", signal_dbm: -48, known: false}, {ssid: "cafe", security: "open", signal_dbm: -70, known: false}]}})
+  reply_for("net.wifi.scan", {ok: true, body: {networks: [{ssid: "home", security: "psk", signal_dbm: -48, known: false}, {ssid: "cafe\nannex", security: "open", signal_dbm: -70, known: false}]}})
   expect_rc(panel_event("net_close", "e_close", "click"), 0, "close before Wi-Fi")
   wait_edit("closed before Wi-Fi", "shown", false)
   expect_rc(panel_event("net_row", "n_list", "click", {id: "if_wlan0"}), 0, "open wlan0")
   wait_edit("Wi-Fi editor", "title", "Wi-Fi on wlan0")
   $m = wait_edit("scan lands", "has_networks", true)
   check(length($m.edit.networks) == 2, "the scan's networks: " .. json_encode($m.edit.networks))
+  check($m.edit.networks[1].ssid == "cafe annex", "the scan shows a multiline SSID on one line")
   $before_scan = length(calls("net.wifi.scan"))
   direct_quiet("scene-network", "net.scan", {device: "wlan0", gen: 0})
   check(length(calls("net.wifi.scan")) == $before_scan, "a stale scan generation reached hostd")
@@ -417,6 +432,12 @@ try
   wait_edit("connected", "note", "Connected: hostd kept the change.")
   $w = calls("net.wifi.connect")
   check(length($w) == 1 and $w[0].body.passphrase == "s3cret-passphrase" and $w[0].body.device == "wlan0" and $w[0].body.ssid == "home", "the Wi-Fi write hostd received: " .. json_encode($w))
+  expect_rc(panel_event("net_wifi_pick", "f_list", "click", {id: "ssid_1"}), 0, "pick the multiline SSID")
+  expect_rc(panel_event("net_apply", "e_apply", "click"), 0, "connect to the open network")
+  wait_calls("net.wifi.connect", 2)
+  wait_edit("open network connected", "note", "Connected: hostd kept the change.")
+  $w = calls("net.wifi.connect")
+  check($w[1].body.ssid == "cafe\nannex" and $w[1].body.passphrase == nil, "the Wi-Fi write retains the raw SSID")
   for each $pub in published()
     check(not contains(json_encode($pub), "s3cret-passphrase"), "the passphrase reached a published model")
   end

@@ -372,6 +372,25 @@ fn bind(
     window: RawWindowHandle,
     display: RawDisplayHandle,
 ) -> Option<Box<dyn Send + Sync>> {
+    #[cfg(feature = "layer")]
+    {
+        // SAFETY: the painter drops this guard before the wgpu surface.
+        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) }?;
+        Some(Box::new((
+            files,
+            follow_window(ctx, viewport, window, display),
+        )))
+    }
+    #[cfg(not(feature = "layer"))]
+    follow_window(ctx, viewport, window, display)
+}
+
+fn follow_window(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    window: RawWindowHandle,
+    display: RawDisplayHandle,
+) -> Option<Box<dyn Send + Sync>> {
     let RawWindowHandle::Wayland(handle) = window else {
         return None;
     };

@@ -49,6 +49,12 @@ impl BusHandler for Scripted {
     }
 }
 fn execute(replies: Vec<(i32, Value)>) -> (u8, Value, Vec<(String, String, Value)>) {
+    run_job(
+        json!({"kind":"mail","paths":["/home/user/report.pdf"]}),
+        replies,
+    )
+}
+fn run_job(job: Value, replies: Vec<(i32, Value)>) -> (u8, Value, Vec<(String, String, Value)>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let replies = Arc::new(Mutex::new(VecDeque::from(replies)));
     let (tx, rx) = mpsc::channel();
@@ -71,12 +77,7 @@ fn execute(replies: Vec<(i32, Value)>) -> (u8, Value, Vec<(String, String, Value
         .unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(runtime.try_completion().unwrap().error.is_none());
-    runtime
-        .event(
-            "job.run".into(),
-            json!({"kind":"mail","paths":["/home/user/report.pdf"]}),
-        )
-        .unwrap();
+    runtime.event("job.run".into(), job).unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let done = runtime.try_completion().unwrap();
     assert!(done.error.is_none(), "{:?}", done.error);
@@ -107,6 +108,30 @@ fn mail_falls_back_only_after_explicit_busy_and_keeps_the_same_paths() {
         assert!(rc >= 10);
         assert_eq!(calls.len(), 1);
         assert_ne!(body["error_code"], Value::Null);
+    }
+}
+#[test]
+fn a_file_opens_through_the_apps_service_and_its_refusal_comes_back() {
+    let job = json!({"kind":"open","path":"/home/user/notes.txt"});
+    let refusal = json!({"error_code":"NO_DEFAULT","message":"No app opens this."});
+    for (reply, rc, message) in [
+        ((0, json!({"handle":"h1"})), 0, "Opened notes.txt"),
+        ((14, refusal), 14, "No app opens this."),
+        (
+            (-2, json!("reply timed out")),
+            10,
+            "No answer from the application service, so the file may not have opened.",
+        ),
+    ] {
+        let (got, body, calls) = run_job(job.clone(), vec![reply]);
+        assert_eq!(got, rc);
+        assert_eq!(body["message"], message);
+        assert_eq!(calls.len(), 1);
+        assert_eq!((&*calls[0].0, &*calls[0].1), ("apps", "apps.open"));
+        assert_eq!(
+            calls[0].2["body"],
+            json!({"path":"/home/user/notes.txt","source":"user"})
+        );
     }
 }
 #[test]

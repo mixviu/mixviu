@@ -187,6 +187,17 @@ fn verdict_source(verdict: &RuleVerdict) -> String {
     }
 }
 
+/// Whether `rcpt` may be a private token address, so that the token rate cap and
+/// the silent drops apply to it. Ordinary names have the token shape too
+/// (`agent1`, `andrew`), so a mailbox or an alias of that name wins, and at a domain
+/// that never had a token the mail is ordinary: an unknown name there is refused.
+/// That tells a stranger which domains have tokens, but not which names are tokens.
+pub(super) async fn may_be_token(state: &SmtpState, rcpt: &str) -> Result<bool> {
+    Ok(crate::vtoken::is_token_shaped(rcpt)
+        && !crate::props::aliases::is_named(&state.aliases_runtime, &state.db.conn, rcpt).await?
+        && state.vtoken_store.has_tokens_at(rcpt).await?)
+}
+
 /// Deliver a received message to the appropriate mailboxes.
 ///
 /// Recipients fall into two classes:
@@ -324,14 +335,12 @@ pub async fn deliver(
         },
     };
     for rcpt in rcpt_to {
-        // : validity-blind rate cap on the token-shaped namespace — shed
-        // (silent-drop) BEFORE any resolve/HMAC work so an attacker can't force
-        // unbounded per-message work, and WITHOUT leaking validity (the same
-        // per-source + global limit applies to valid + invalid token-shaped
-        // recipients identically).
-        if crate::vtoken::is_active_token_shaped(rcpt, state.config.opaque_rcpt_enabled)
-            && !state.token_rate.allow(remote_ip)
-        {
+        let token_shaped = may_be_token(state, rcpt).await?;
+        // Validity-blind rate cap on the token namespace: shed (silent-drop)
+        // BEFORE any resolve/HMAC work so a sender cannot force unbounded
+        // per-message work, and WITHOUT leaking validity (the same per-source +
+        // global limit applies to valid + invalid tokens identically).
+        if token_shaped && !state.token_rate.allow(remote_ip) {
             tracing::warn!(
                 rcpt = %crate::maillog::sanitize(rcpt),
                 "token-shaped recipient over rate cap; accept-and-drop (silent)"
@@ -339,19 +348,18 @@ pub async fn deliver(
             vtoken_silent_drops += 1;
             continue;
         }
-        // vtoken resolution FIRST, and it OWNS a vtoken-shaped local-part:
-        // once `resolve` says vtoken-shaped, the outcome never falls through
-        // to the alias path (a vtoken-shaped address must never collide with
-        // an operator alias). `Valid` → deliver into the content account +
-        // carry the service to the filter; `Invalid` → silent accept-drop
-        // (no bounce oracle); `Err` (only reachable after a successful
-        // shape-parse → the registry read failed) → fail CLOSED, accept-drop;
-        // `NotAVtoken` → normal alias/account routing below.
-        match state
-            .vtoken_store
-            .resolve_gated(rcpt, &sender_proof, state.config.opaque_rcpt_enabled)
-            .await
-        {
+        // A token OWNS its address: once `resolve` knows it, the outcome never
+        // falls through to the alias path, where a catch-all could take it.
+        // `Valid` → deliver into the content account + carry the service to the
+        // filter; `Invalid` → silent accept-drop (no bounce oracle); `Err` (the
+        // registry read failed) → fail CLOSED, accept-drop; `NotAVtoken` →
+        // normal alias/account routing below.
+        let outcome = if token_shaped {
+            state.vtoken_store.resolve(rcpt, &sender_proof).await
+        } else {
+            Ok(crate::vtoken::VtokenOutcome::NotAVtoken)
+        };
+        match outcome {
             Ok(crate::vtoken::VtokenOutcome::Valid(ctx)) => {
                 match db::account::get_by_email(&state.db.conn, &ctx.account).await? {
                     Some(account) => {

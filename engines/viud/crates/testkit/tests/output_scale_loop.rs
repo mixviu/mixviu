@@ -253,6 +253,177 @@ impl Desk {
         use drivers::lid::base::DISPLAY_OFF_MUT;
         *self.lp.inner.kernel.get_mut(&DISPLAY_OFF_MUT) = off;
     }
+
+    fn pinned(&mut self) {
+        std::mem::swap(
+            &mut self.lp.inner.comp.registry,
+            &mut self.h.wire.inner.comp.registry,
+        );
+        self.reserve("top", 0);
+    }
+
+    fn reserve(&mut self, edge: &str, px: i32) -> bool {
+        let mut reserved = Reserved::default();
+        reserved.add(edge, px as f32);
+        self.lp.inner.comp.reserved.insert("left".into(), reserved);
+        policy_host::control::refresh_usable(&mut self.lp).windows
+    }
+}
+
+fn dock_twice(percent: u32) {
+    use world::camera::transform::translate::slot;
+
+    let mut desk = Desk::new(percent, Transform::Normal);
+    let window = desk.window((300, 4), (420, 560));
+    desk.pinned();
+    for (top, moved) in [(40, true), (0, false), (40, false)] {
+        let changed = desk.reserve("top", top);
+        assert_eq!(
+            slot::rect(&desk.lp.inner.host_space().state, &window),
+            Some(Rectangle::new((300, 40).into(), (420, 560).into()))
+        );
+        assert_eq!(changed, moved);
+    }
+}
+
+#[test]
+fn docked_bar_moves_a_float_once() {
+    dock_twice(100);
+}
+
+#[test]
+fn docked_bar_moves_a_float_once_at_fractional_scale() {
+    dock_twice(150);
+}
+
+#[test]
+fn docked_bar_keeps_the_stacking_order() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let below = desk.window((300, 4), (420, 560));
+    let above = desk.window((400, 200), (420, 560));
+    desk.pinned();
+    assert!(desk.reserve("top", 40));
+    assert_eq!(desk.at(&below), (300, 40));
+    let space = &desk.lp.inner.host_space().state;
+    let order: Vec<_> = space.elements().cloned().collect();
+    assert!(order == [below, above]);
+}
+
+#[test]
+fn docked_bar_only_moves_a_newly_covered_title_axis() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let low = desk.window((44, 2100), (340, 200));
+    let left = desk.window((-80, 4), (340, 200));
+    let high = desk.window((100, -8), (340, 200));
+    desk.pinned();
+    assert!(!desk.reserve("bottom", 40));
+    assert!(!desk.reserve("left", 40));
+    assert_eq!(desk.at(&low), (44, 2100));
+    assert_eq!(desk.at(&left), (-80, 4));
+    desk.reserve("top", 40);
+    assert_eq!(desk.at(&high), (100, -8));
+    assert_eq!(desk.at(&left), (-80, 40));
+    desk.reserve("left", 50);
+    assert_eq!(desk.at(&low), (50, 2100));
+    assert_eq!(desk.at(&left), (-80, 40));
+}
+
+#[test]
+fn docked_bar_spares_other_outputs_fullscreen_and_pointer_grabs() {
+    for edges in [0, 10] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        desk.add_right();
+        let other = desk.window((4000, 4), (340, 200));
+        let full = desk.window((0, 0), (3840, 2160));
+        full.set_fullscreen(Some(WindowFullscreen {
+            restore_loc: (100, 100).into(),
+            restore_size: (340, 200).into(),
+        }));
+        let grabbed = desk.window((100, 4), (340, 200));
+        let free = desk.window((600, 4), (340, 200));
+        desk.pinned();
+        desk.lp.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::of_window(&grabbed).unwrap(),
+            op: InteractiveOp::Begin {
+                edges,
+                pointer: (110.0, 10.0).into(),
+                source: InteractiveSource::Client,
+            },
+        });
+        assert_eq!(desk.lp.inner.comp.interactive.unwrap().edges, edges);
+        desk.reserve("top", 40);
+        assert_eq!(desk.at(&other), (4000, 4));
+        assert_eq!(desk.at(&full), (0, 0));
+        assert_eq!(desk.at(&grabbed), (100, 4));
+        assert_eq!(desk.at(&free), (600, 40));
+        desk.lp.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::of_window(&grabbed).unwrap(),
+            op: InteractiveOp::End,
+        });
+        policy_host::control::apply_interactive(&mut desk.lp);
+        policy_host::control::refresh_usable(&mut desk.lp);
+        assert_eq!(desk.at(&grabbed), (100, 40));
+    }
+}
+
+#[test]
+fn docked_bar_leaves_minimised_floats_in_place_until_they_return() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let mini = desk.window((-80, 4), (340, 200));
+    let away = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    let registry = &mut desk.lp.inner.comp.registry;
+    let id = |w| {
+        registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
+    let (a, b) = (id(&mini), id(&away));
+    registry.set_minimized(a, true).unwrap();
+    registry.set_workspace(b, 2).unwrap();
+    desk.reserve("top", 40);
+    assert_eq!(desk.at(&mini), (-80, 4));
+    let registry = &mut desk.lp.inner.comp.registry;
+    registry.set_minimized(a, false).unwrap();
+    registry.set_workspace(b, 1).unwrap();
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&mini), (-80, 40));
+    assert_eq!(desk.at(&away), (500, 40));
+}
+
+#[test]
+fn docked_bar_still_waits_for_a_float_that_was_fullscreen_while_minimised() {
+    for returns_fullscreen in [false, true] {
+        fullscreen_while_minimised(returns_fullscreen);
+    }
+}
+
+fn fullscreen_while_minimised(returns_fullscreen: bool) {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((500, 4), (340, 200));
+    desk.pinned();
+    let registry = &mut desk.lp.inner.comp.registry;
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let id = registry.id_for_handle(&handle).unwrap();
+    registry.set_minimized(id, true).unwrap();
+    desk.reserve("top", 40);
+    window.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (500, 4).into(),
+        restore_size: (340, 200).into(),
+    }));
+    desk.reserve("top", 44);
+    if !returns_fullscreen {
+        window.set_fullscreen(None);
+    }
+    let registry = &mut desk.lp.inner.comp.registry;
+    registry.set_minimized(id, false).unwrap();
+    policy_host::control::refresh_usable(&mut desk.lp);
+    if returns_fullscreen {
+        assert_eq!(desk.at(&window), (500, 4));
+        window.set_fullscreen(None);
+        policy_host::control::refresh_usable(&mut desk.lp);
+    }
+    assert_eq!(desk.at(&window), (500, 44));
 }
 
 #[test]

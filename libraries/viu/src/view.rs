@@ -1979,6 +1979,15 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            // In a list every click sends the command of the list, so
+                            // the whole row is one button.
+                            let button = match route {
+                                Some((_, list, _)) => list.ports.contains_key("on_click") && text(list, "row") == id,
+                                None => node.ports.contains_key("on_click"),
+                            };
+                            if button {
+                                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, hit.enabled(), clickable_name(node, nodes, route.is_some())));
+                            }
                             if hit.has_focus() && hit.enabled() {
                                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                                 let radius = num(node, "radius").unwrap_or(chrome.style.field_radius as f32);
@@ -2726,7 +2735,8 @@ impl SceneView {
         let response = ui.interact(
             grip,
             egui::Id::unique((ui.ctx().viewport_id(), key, "divider")),
-            Sense::click_and_drag(),
+            // For the pointer only: no key moves it, so Tab must not stop here.
+            Sense::CLICK | Sense::DRAG,
         );
         self.geometry.insert(format!("{key}.divider"), grip);
         if response.hovered() || response.dragged() {
@@ -3216,7 +3226,8 @@ impl SceneView {
                 let response = ui.interact(
                     line,
                     egui::Id::unique((ui.ctx().viewport_id(), key, child, "resize")),
-                    Sense::drag(),
+                    // For the pointer only, as the divider of a split.
+                    Sense::DRAG,
                 );
                 self.geometry.insert(format!("{child}.divider"), line);
                 if response.hovered() || response.dragged() {
@@ -3711,6 +3722,65 @@ mod scene_button_tests {
     }
 
     #[test]
+    fn a_clickable_row_is_a_button_named_by_its_text_or_its_tip() {
+        let mut view = SceneView::new(concat!(
+            "---\nscene: 1\nname: row-test\ncitizen: test\n---\n```mix\n{",
+            "root:{widget:\"column\",children:[\"seven\",\"nested\",\"outer\",\"tip\",\"plain\",\"apps\"]},",
+            "seven:{widget:\"row\",on_click:\"test.key\",children:[\"seven_t\"]},",
+            "seven_t:{widget:\"text\",text:\"7\"},",
+            "nested:{widget:\"row\",on_click:\"test.open\",children:[\"stack\"]},",
+            "stack:{widget:\"column\",children:[\"title\",\"gone\",\"when\"]},",
+            "title:{widget:\"text\",text:\"Backup\"},",
+            "gone:{widget:\"text\",text:\"Hidden\",hidden:true},",
+            "when:{widget:\"text\",text:\"\",spans:[{text:\"to\"},{text:\"day\"}]},",
+            "outer:{widget:\"row\",on_click:\"test.card\",children:[\"outer_t\",\"inner\"]},",
+            "outer_t:{widget:\"text\",text:\"Card\"},",
+            "inner:{widget:\"row\",on_click:\"test.close\",children:[\"inner_t\"]},",
+            "inner_t:{widget:\"text\",text:\"Close\"},",
+            "apps:{widget:\"list\",on_click:\"test.pick\",row:\"app\",row_height:24,rows:[{id:\"one\",cells:[\"Ced\"]},{id:\"two\",cells:[\"Term\"]}]},",
+            "app:{widget:\"row\",children:[\"app_t\",\"more\"]},",
+            "app_t:{widget:\"text\",text:\"{cells[0]}\"},",
+            "more:{widget:\"row\",on_click:\"test.more\",children:[\"more_t\"]},",
+            "more_t:{widget:\"text\",text:\"Details\"},",
+            "tip:{widget:\"row\",height:20,on_click:\"test.sound\",tooltip:{title:\" \"},tip:{title:\"Sound\"},children:[]},",
+            "plain:{widget:\"row\",on_hover:\"test.hover\",children:[\"plain_t\"]},",
+            "plain_t:{widget:\"text\",text:\"Only text\"}",
+            "}\n```\n"
+        ))
+        .unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut buttons = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                assert!(view.show(ui).is_empty());
+            });
+            let update = output.platform_output.accesskit_update.take().unwrap();
+            output.textures_delta.clear();
+            buttons = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .map(|(_, node)| node.label().unwrap_or("no name").to_owned())
+                .collect();
+        }
+        buttons.sort();
+        assert_eq!(
+            buttons,
+            [
+                "7",
+                "Backup today",
+                "Card",
+                "Ced Details",
+                "Close",
+                "Sound",
+                "Term Details"
+            ]
+        );
+    }
+
+    #[test]
     fn disabled_scene_button_cannot_activate_through_widget_inline() {
         for enabled in [false, true] {
             let ctx = egui::Context::default();
@@ -4076,6 +4146,53 @@ fn column_children<'a>(
     children(node)
         .filter_map(|id| nodes.get(id).map(|child| (id, child)))
         .filter(|(_, child)| child.ports.get("hidden") != Some(&Value::Bool(true)))
+}
+
+/// What a clickable row or column is called: the text drawn in it, else the
+/// title of its hover tip, as when it shows only an icon. A row inside it with a
+/// click of its own is left out, except in a list, where the whole row is one
+/// button.
+fn clickable_name(node: &Node, nodes: &BTreeMap<String, Node>, in_list: bool) -> String {
+    fn collect(
+        node: &Node,
+        nodes: &BTreeMap<String, Node>,
+        in_list: bool,
+        depth: usize,
+        texts: &mut Vec<String>,
+    ) {
+        for (_, child) in column_children(node, nodes) {
+            match child.family.as_str() {
+                "text" => texts.push(match child.ports.get("spans").and_then(Value::as_array) {
+                    Some(spans) => spans.iter().filter_map(|s| s["text"].as_str()).collect(),
+                    None => text(child, "text").to_owned(),
+                }),
+                "row" | "column"
+                    if depth < 16 && (in_list || !child.ports.contains_key("on_click")) =>
+                {
+                    collect(child, nodes, in_list, depth + 1, texts);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut texts = Vec::new();
+    collect(node, nodes, in_list, 0, &mut texts);
+    let name = texts
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !name.is_empty() {
+        return name;
+    }
+    ["tooltip", "tip"]
+        .iter()
+        .filter_map(|port| node.ports.get(*port)?["title"].as_str())
+        .map(str::trim)
+        .find(|title| !title.is_empty())
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn grows(node: &Node) -> bool {

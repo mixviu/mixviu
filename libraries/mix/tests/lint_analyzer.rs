@@ -5,6 +5,7 @@
 
 use mix::analyzer::{AnalyzerConfig, Severity, analyze};
 use mix::ast::{ChainOp, Expr, FunctionBody, PathSeg, Stmt, StmtKind};
+use mix::evaluator::{Evaluator, IncomingEvent, SharedBuf};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
 
@@ -24,6 +25,172 @@ fn lint_cfg(src: &str, cfg: &AnalyzerConfig) -> Vec<(String, Option<usize>)> {
 
 fn codes(src: &str) -> Vec<String> {
     lint(src).into_iter().map(|(c, _)| c).collect()
+}
+
+// Each case pairs an executable body with the line of the write within it.
+const EVENT_WRITES: &[(&str, usize)] = &[
+    ("$event = 1", 1),
+    ("$event.a = 1", 1),
+    ("$event.a.b = 1", 1),
+    ("$k = 'a'\n$event[$k] = 1", 2),
+    ("$event.a = push($event.a, 1)", 1),
+    ("$event['a'] = push($event['a'], 1)", 1),
+    ("$event.a.b = push($event.a.b, 1)", 1),
+    ("for $i = 1 to 1\n$event = $i\nend", 2),
+    ("for $i = 1 to 1\n$event[$i] = 1\nend", 2),
+    ("for each $i in [1]\n$event = $i\nend", 2),
+    ("for $i = 1 to 1\npush($event, $i)\nend", 2),
+    ("for $i = 1 to 1\npop($event)\nend", 2),
+    ("for $i = 1 to 1\nshift($event)\nend", 2),
+    ("try\ndie('x')\ncatch $e\n$event = $e\nend", 4),
+    ("$x = if true then\n$event = 1\nend", 2),
+    (r#"print("${missing ?? $event = 1}")"#, 1),
+];
+
+// Mutating builtins that never reach the read-only guard: only the inline path
+// of a numeric `for` has it. Lint must not refuse them.
+const EVENT_UNGUARDED: &[&str] = &[
+    "push($event, 1)",
+    "pop($event)",
+    "for each $i in [1]\npush($event, $i)\nend",
+    "for each $i in [1]\npop($event)\nend",
+    "for each $i in [1]\nshift($event)\nend",
+    "for $i = 1 to 1\nprint($i)\npop($event)\nend",
+];
+
+fn event_diagnostics(src: &str) -> Vec<(&'static str, Severity, Option<usize>)> {
+    let stmts = Parser::new(Lexer::new(src).tokenize().unwrap(), src)
+        .parse_program()
+        .unwrap();
+    analyze(&stmts, None, &AnalyzerConfig::default())
+        .diagnostics
+        .into_iter()
+        .filter(|d| matches!(d.code, "MIX-E1515" | "MIX-W2319"))
+        .map(|d| {
+            assert!(
+                d.message
+                    .contains("$event is read-only while a handler runs")
+            );
+            assert!(d.hint.unwrap().contains("$copy = merge($event,"));
+            (d.code, d.severity, d.line)
+        })
+        .collect()
+}
+
+#[test]
+fn event_readonly_handler_errors() {
+    for &(body, line) in EVENT_WRITES {
+        let src = format!("on test.msg\n{body}\nend");
+        assert_eq!(
+            event_diagnostics(&src),
+            [("MIX-E1515", Severity::Error, Some(line + 1))],
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn event_readonly_function_warnings() {
+    for &(body, line) in EVENT_WRITES {
+        let src = format!("fn helper($event)\n{body}\nend");
+        assert_eq!(
+            event_diagnostics(&src),
+            [("MIX-W2319", Severity::Warning, Some(line + 1))],
+            "{src}"
+        );
+    }
+    for src in [
+        "on test.msg\nfn helper()\n$event = 1\nend\nend",
+        "on test.msg\n$f = fn()\n$event = 1\nend\nend",
+        "fn helper() = if true then\n\n$event = 1\nend",
+        "fn helper($x = if true then\n\n$event = 1\nend) = $x",
+    ] {
+        assert_eq!(
+            event_diagnostics(src),
+            [("MIX-W2319", Severity::Warning, Some(3))],
+            "{src}"
+        );
+    }
+    let src = "fn helper()\non test.msg\n$event = 1\nend\nend";
+    assert_eq!(
+        event_diagnostics(src),
+        [("MIX-E1515", Severity::Error, Some(3))]
+    );
+}
+
+#[test]
+fn event_readonly_allowed_forms_are_quiet() {
+    for &(body, _) in EVENT_WRITES {
+        assert!(event_diagnostics(body).is_empty(), "{body}");
+    }
+    let body = "print($event.a)\n$copy = $event\n$copy.a = 1\n\
+                $copy = merge($event, {command: 'new'})\nprint($copy)";
+    for src in [
+        format!("on test.msg\n{body}\nend"),
+        format!("fn helper($event)\n{body}\nend"),
+        "on test.msg\nfor $event = 1 to 1\nprint($event)\nend\n\
+         for each $event, $item in [1]\nprint($event)\nend\n\
+         for each $index, $event in [1]\nprint($event)\nend\n\
+         try\ndie('test')\ncatch $event\nprint($event)\nend\n\
+         try\ndie('test')\ncatch $message, $event\nprint($event)\nend\n\
+         parse 'test' with $event\nend"
+            .to_string(),
+    ] {
+        assert!(event_diagnostics(&src).is_empty(), "{src}");
+    }
+}
+
+// What the evaluator writes to stderr when a handler with this body runs.
+async fn event_handler_fault(src: &str) -> String {
+    let stderr = SharedBuf::new();
+    let mut eval = Evaluator::with_output(Box::new(std::io::sink()), Box::new(stderr.clone()));
+    let stmts = Parser::new(Lexer::new(src).tokenize().unwrap(), src)
+        .parse_program()
+        .unwrap();
+    eval.execute(&stmts).await.unwrap();
+    eval.dispatch_event(IncomingEvent {
+        caller: None,
+        generation: 0,
+        command: "test.msg".to_string(),
+        headers: Default::default(),
+        body: String::new(),
+    })
+    .await
+    .unwrap();
+    stderr.to_string_lossy().to_string()
+}
+
+#[tokio::test]
+async fn event_readonly_unguarded_builtins_are_quiet() {
+    for body in EVENT_UNGUARDED {
+        let src = format!("on test.msg\n{body}\nend");
+        let fault = event_handler_fault(&src).await;
+        assert!(!fault.contains("read-only"), "{src}\n{fault}");
+        assert!(event_diagnostics(&src).is_empty(), "{src}");
+    }
+}
+
+#[tokio::test]
+async fn event_readonly_evaluator_and_lint_agree() {
+    // Check every runtime result before comparing lint so the red run also
+    // proves every fixture reaches the intended guard.
+    let mut lint_results = Vec::new();
+    for &(body, line) in EVENT_WRITES {
+        let src = format!("on test.msg\n{body}\nend");
+        let fault = event_handler_fault(&src).await;
+        assert!(
+            fault.contains("$event is read-only inside handlers"),
+            "{src}\n{fault}"
+        );
+        lint_results.push((src, line + 1));
+    }
+    for (src, line) in lint_results {
+        assert_eq!(
+            event_diagnostics(&src),
+            [("MIX-E1515", Severity::Error, Some(line))],
+            "{src}"
+        );
+    }
 }
 
 #[test]

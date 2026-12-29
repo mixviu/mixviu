@@ -40,7 +40,10 @@ use crate::ast::{
 };
 use crate::builtin_info::{FieldInfo, TypeShape};
 use crate::builtins::{self, CapabilityClass};
-use crate::evaluator::{INLINE_SPECIAL_FORMS, split_interp_coalesce};
+use crate::evaluator::{
+    Evaluator, INLINE_SPECIAL_FORMS, InterpSuffix, split_interp_coalesce, split_interp_segments,
+    split_segment_suffixes,
+};
 use crate::scope::param_arity;
 use crate::token::{StringPart, Token};
 
@@ -666,6 +669,7 @@ fn analyze_at(
     check_dollar_in_interpolation(stmts, &ctx, &mut a);
     check_bareword_conditions(stmts, &ctx, cfg, &mut a);
     check_value_chains(stmts, &ctx, &mut a);
+    check_event_assignments(stmts, &ctx, &mut a);
     check_scope(
         stmts,
         &ctx,
@@ -4786,6 +4790,169 @@ fn walk_global_frames(stmts: &[Stmt], frame: usize, visit: &mut dyn FnMut(FrameN
             walk_global_frames(b, inner, visit);
         }
     }
+}
+
+/// A warning kept visible in reports and exempt from `--deny-warnings`.
+pub const EVENT_ASSIGNMENT_WARNING: &str = "MIX-W2319";
+
+fn check_event_assignments(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
+    #[derive(Clone, Copy)]
+    enum Scope {
+        Script,
+        Handler,
+        Function,
+    }
+
+    fn function(
+        params: &[Param],
+        body: &FunctionBody,
+        line: usize,
+        origin: Option<usize>,
+        check: &mut Check<'_>,
+    ) {
+        for default in params.iter().filter_map(|p| p.default.as_ref()) {
+            expr(default, Scope::Function, line, origin, check);
+        }
+        match body {
+            FunctionBody::Block(stmts) => walk(stmts, Scope::Function, origin, check),
+            FunctionBody::Expression(body) => expr(body, Scope::Function, line, origin, check),
+        }
+    }
+
+    fn expr(e: &Expr, scope: Scope, line: usize, origin: Option<usize>, check: &mut Check<'_>) {
+        match e {
+            Expr::FunctionLiteral { params, body } => function(params, body, line, origin, check),
+            Expr::If(i) => {
+                expr(&i.condition, scope, line, origin, check);
+                walk(&i.then_body, scope, origin, check);
+                for (cond, body) in &i.else_ifs {
+                    expr(cond, scope, line, origin, check);
+                    walk(body, scope, origin, check);
+                }
+                if let Some(body) = &i.else_body {
+                    walk(body, scope, origin, check);
+                }
+            }
+            Expr::InterpolatedString(parts) | Expr::Heredoc(parts) => {
+                for part in parts {
+                    if let StringPart::Variable(spec) = part {
+                        interpolation(spec, scope, line, check);
+                    }
+                }
+            }
+            Expr::Send { command, .. } => {
+                expr(command, scope, line, origin, check);
+                walk_expr_children(e, &mut |e| expr(e, scope, line, origin, check));
+            }
+            _ => walk_expr_children(e, &mut |e| expr(e, scope, line, origin, check)),
+        }
+    }
+
+    fn interpolation(spec: &str, scope: Scope, line: usize, check: &mut Check<'_>) {
+        let (path, fallback) = split_interp_coalesce(spec);
+        if let Some((_, src)) = fallback
+            && let Some(stmts) = parse_interp_source(src)
+        {
+            walk(&stmts, scope, Some(line), check);
+        }
+        if !path.contains(['[', '(']) {
+            return;
+        }
+        for segment in split_interp_segments(path) {
+            for suffix in split_segment_suffixes(segment).1 {
+                let (src, index) = match suffix {
+                    InterpSuffix::Index(src) => (src, true),
+                    InterpSuffix::Call(src) => (src, false),
+                };
+                if let Some(stmts) = parse_interp_source(src)
+                    && (!index || stmts.len() == 1)
+                {
+                    for stmt in stmts {
+                        let StmtKind::Expression(e) = stmt.kind else {
+                            break;
+                        };
+                        expr(&e, scope, line, Some(line), check);
+                    }
+                }
+            }
+        }
+    }
+
+    type Check<'a> = dyn FnMut(Scope, usize) + 'a;
+
+    fn walk(stmts: &[Stmt], scope: Scope, origin: Option<usize>, check: &mut Check<'_>) {
+        for stmt in stmts {
+            // Interpolation fragments are parsed from strings without source spans.
+            let line = origin.unwrap_or(stmt.line);
+            match &stmt.kind {
+                StmtKind::Assignment { name, .. }
+                | StmtKind::FieldAssignment { object: name, .. }
+                | StmtKind::IndexAssignment { object: name, .. }
+                | StmtKind::PathAssignment { root: name, .. }
+                    if name == "event" =>
+                {
+                    check(scope, line)
+                }
+                StmtKind::For { body, .. } => {
+                    if matches!(
+                        Evaluator::numeric_loop_list_mutation(body),
+                        Some((_, "event", _))
+                    ) {
+                        check(scope, origin.unwrap_or(body[0].line));
+                    }
+                }
+                StmtKind::On { body, .. } => {
+                    walk(body, Scope::Handler, origin, check);
+                    continue;
+                }
+                StmtKind::FunctionDef { params, body, .. } => {
+                    function(params, body, line, origin, check);
+                    continue;
+                }
+                StmtKind::Chain { left, right, .. } => {
+                    walk(std::slice::from_ref(left.as_ref()), scope, origin, check);
+                    walk(std::slice::from_ref(right.as_ref()), scope, origin, check);
+                    continue;
+                }
+                StmtKind::PipeToExternal { stmt, .. } => {
+                    walk(std::slice::from_ref(stmt.as_ref()), scope, origin, check);
+                    continue;
+                }
+                _ => {}
+            }
+            for body in stmt_bodies(&stmt.kind) {
+                walk(body, scope, origin, check);
+            }
+            walk_stmt_exprs(stmt, &mut |e| expr(e, scope, line, origin, check));
+        }
+    }
+
+    walk(stmts, Scope::Script, None, &mut |scope, line| {
+        let (code, severity, message) = match scope {
+            Scope::Handler => (
+                "MIX-E1515",
+                Severity::Error,
+                "$event is read-only while a handler runs",
+            ),
+            Scope::Function => (
+                EVENT_ASSIGNMENT_WARNING,
+                Severity::Warning,
+                "$event is read-only while a handler runs; this write fails if called from a handler",
+            ),
+            Scope::Script => return,
+        };
+        a.diagnostics.push(diag(
+            ctx,
+            code,
+            severity,
+            line,
+            message.to_string(),
+            Some(
+                r#"use another variable, for example `$copy = merge($event, {command: "..."})`"#
+                    .to_string(),
+            ),
+        ));
+    });
 }
 
 fn check_global_declarations(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis, agent: bool) {

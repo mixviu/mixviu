@@ -1062,6 +1062,10 @@ struct PayloadPolicyRule {
 /// this into a configured policy without changing the evaluation order.
 const PAYLOAD_POLICY_DENY: &[PayloadPolicyRule] = &[
     PayloadPolicyRule {
+        service: "secret",
+        command: "secret.*",
+    },
+    PayloadPolicyRule {
         service: "noded",
         command: "noded.allow.*",
     },
@@ -1396,6 +1400,38 @@ mod tests {
 
     fn start(manager: &ObserveManager, tx: &mpsc::Sender<String>, body: &str) -> String {
         manager.start(tx, Some("start-1"), body).unwrap()
+    }
+
+    #[test]
+    fn secret_requests_responses_and_errors_are_metadata_only() {
+        use crate::protection::TrafficClass;
+        for mode in ["none", "redacted"] {
+            let manager = manager();
+            let (tx, mut rx) = mpsc::channel(8);
+            start(&manager, &tx, &format!(r#"{{"body":"{mode}"}}"#));
+            rx.try_recv().unwrap();
+            for kind in ["request", "response", "error"] {
+                let mut msg = BusMessage::new()
+                    .with_header("type", kind)
+                    .with_body(r#"{"label":"sentinel-a","attributes":{"x":"sentinel-b"},"secret":"sentinel-c"}"#);
+                if kind == "request" {
+                    msg.set("to", "secret");
+                    msg.set("command", "secret.item.create");
+                } else {
+                    msg.set("from", "secret");
+                }
+                let obs = Observation::canonical(Direction::Local, Outcome::Delivered, &msg, None);
+                if kind == "request" {
+                    assert_eq!(redacted_event(&obs).payload_omitted, Some("policy"));
+                }
+                manager.observe(obs.with_class(TrafficClass::NativeSession));
+                manager.drain_once();
+                let wire = rx.try_recv().unwrap();
+                assert!(!wire.contains("sentinel-"));
+                let row: Value = serde_json::from_str(&bus::parse(&wire).unwrap().body).unwrap();
+                assert!(row.get("payload").is_none());
+            }
+        }
     }
 
     #[test]

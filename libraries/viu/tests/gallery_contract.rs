@@ -207,6 +207,63 @@ fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
 }
 
 #[test]
+fn icon_toolbar_wraps_so_every_button_shows_whole() {
+    let (mut runtime, wakes) = gallery();
+    let model = call(&mut runtime, &wakes, "gallery.state", json!({}))
+        .reply
+        .unwrap()
+        .body;
+    // The default window, and one so narrow that its only column is wider.
+    for (width, lines) in [(740., 2), (410., 1)] {
+        let mut view = viu::view::SceneView::with_model(
+            include_str!("../../../apps/gallery/scene.mix"),
+            model.clone(),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut tops = Vec::new();
+        for frame in 0..4 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 3000.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            );
+            tops = ["Copy", "Save", "Trash"]
+                .iter()
+                .filter_map(|name| {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == *name => {
+                            let text = egui::Rect::from_min_size(t.pos, t.galley.size());
+                            assert!(
+                                frame < 3 || shape.clip_rect.contains_rect(text),
+                                "{name} is cut off at {width}: {text:?} in {:?}",
+                                shape.clip_rect
+                            );
+                            assert_eq!(t.galley.rows.len(), 1, "{name} is broken in two");
+                            Some(text.top().round() as i32)
+                        }
+                        _ => None,
+                    })
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(tops.len(), 3, "every button is drawn at {width}");
+        tops.dedup();
+        assert_eq!(tops.len(), lines, "lines of buttons at {width}: {tops:?}");
+    }
+}
+
+#[test]
 fn colours_page_accepts_resolved_rows_and_renders_swatches() {
     fn swatch(shape: &egui::Shape) -> bool {
         match shape {
@@ -434,8 +491,23 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                     previous_top = rect.top();
                     previous_bottom = rect.bottom();
                     row_heights.insert(rect.height().round() as i32);
+                    let swatch = view.geometry[&format!("{id}#colours-swatch")];
+                    let first = if row["group"] == "" { "name" } else { "group" };
+                    let first = view.geometry[&format!("{id}#colours-{first}")];
+                    assert!(
+                        (first.top() - swatch.top()).abs() < 4.0,
+                        "{id}: the first line starts beside its swatch: {first:?} {swatch:?}"
+                    );
+                    let last = view.geometry[&format!("{id}#colours-badges")];
+                    assert!(
+                        rect.bottom() - last.bottom() > 5.0,
+                        "{id}: space before the next role: {last:?} in {rect:?}"
+                    );
                     for part in ["group", "name", "lch", "badges"] {
                         let text = row[part].as_str().unwrap();
+                        if part == "group" && text.is_empty() {
+                            continue;
+                        }
                         let field = view.geometry[&format!("{id}#colours-{part}")];
                         assert!(
                             rect.expand(0.1).contains_rect(field),

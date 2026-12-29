@@ -52,6 +52,22 @@ try
   if len($event_state.action_queue)!=256 or $event_state.action_lost!=2 or $event_state.action_queue[0].seq!=3 then raise("JOURNAL","bounded action journal lost sequence or drop accounting") end
   $large=$journal.bounded(repeat("x",4097))
   if $large.bytes!=4099 or len($large.sha256)!=64 then raise("JOURNAL","large action payload was not bounded") end
+  $chooser=require("chooser.mix")
+  $asking=merge($s,{ui:merge($s.ui,{dialog:"save_as",path:"/tmp/shot one.png"}),dialog_serial:4})
+  $request=$chooser.body($asking,"c")
+  if $request.mode!="save" or $request.current_folder!="/tmp" or $request.current_name!="shot one.png" then raise("CHOOSER","Save As must start at the suggested file") end
+  if not $model.dialog_form($asking).open then raise("CHOOSER","without a requester the app's own dialog must show") end
+  $asking.chooser={id:"r1",kind:"save_as",serial:4}
+  if $model.dialog_form($asking).open then raise("CHOOSER","two file dialogs at once") end
+  if not deep_eq($chooser.chosen($asking,{request:"other",response:0}),$asking) then raise("CHOOSER","another request's answer was taken") end
+  if $chooser.local_path("file:///tmp/a%20b+c.png")!="/tmp/a b+c.png" or $chooser.local_path("sftp://example.org/a.png")!=nil then raise("CHOOSER","wrong path from the requester") end
+  -- A name may end in a space: the one that was chosen is the one that is used.
+  mkdir($tmp,{parents:true});write_file(path_join($tmp,"a.png "),"x")
+  $answered=delete($asking,"chooser")
+  $spaced=$chooser.apply($answered,"save_as",{response:0,uris:["file://"..$tmp.."/a.png%20"]})
+  if $spaced.ui.dialog!="save_as" or $spaced.ui.path!=path_join($tmp,"a.png ") or not contains($spaced.dialog_error,"already exists") then raise("CHOOSER","the chosen name was changed") end
+  $broken=$chooser.apply($answered,"save_as",{response:2})
+  if not contains($broken.dialog_error,"requester failed") or not $model.dialog_form($broken).open then raise("CHOOSER","a failed requester must say so and leave the app's own dialog") end
   $view=$model.render($s)
   $shot={path:"/tmp/a.png",width:0,height:4294967295,annotated:false,saved_at:"",ignored:1}
   if len(keys($storage.ledger_shot($shot)))!=5 then raise("LEDGER","unknown fields must be removed like gold's Saved type") end

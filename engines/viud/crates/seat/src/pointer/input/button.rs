@@ -246,6 +246,8 @@ pub fn button_on<I: InputBackend>(
         let under_cursor = _loop.inner.viewports().pointer;
         _loop.inner.viewports_mut().active = under_cursor;
         let device = event.device().id();
+        let keyboard = _loop.state.seat.seat.get_keyboard();
+        let focus = keyboard.and_then(|keyboard| keyboard.current_focus());
         if super::window_actions::press(
             _loop,
             &device,
@@ -253,6 +255,7 @@ pub fn button_on<I: InputBackend>(
             serial,
             event.time_msec(),
         ) {
+            _loop.state.press_taken(focus.as_ref());
             return;
         }
     }

@@ -15,7 +15,7 @@ mix lint [--json | --data] [--deny-warnings] [--require-version] [--fix]
          FILE...
 ```
 
-- Exit codes: `0` no errors (warnings allowed unless `--deny-warnings`); `1` one or more errors, or any warning under `--deny-warnings`; `2` invalid usage, unreadable input, or internal failure. **Notes never affect the exit code** — a file whose only findings are notes exits `0` even under `--deny-warnings` (0.63.0; pinned by CLI tests, because `--deny-warnings` is a live fleet deploy gate).
+- Exit codes: `1` for errors or warnings other than MIX-W2319 under `--deny-warnings`, `2` for invalid usage, unreadable input, or internal failure, and `0` otherwise. **Notes never affect the exit code**, even under `--deny-warnings` (0.63.0; pinned by CLI tests, because `--deny-warnings` is a live fleet deploy gate).
 - Diagnostics go to **stdout**; CLI errors go to **stderr**. `--deny-warnings` changes only the exit decision, never a severity.
 - `--require-version` (0.95.0) reports `MIX-D3016` (a script with no `-- version:` header) as a **warning** instead of a note — the one flag that moves a severity, and only for that code. Pair it with `--deny-warnings` to make a missing header fail a gate.
 - `-` reads stdin (at most once); relative `require()` paths from stdin resolve against the current directory.
@@ -287,6 +287,8 @@ with `global $x`, pass it in and return it, or rename the local.
 | `MIX-D3023` | Declaration at top level (no-op) or in a handler (explicit shared-global writes) |
 | `MIX-D3024` | Declaration nested in control flow; takes effect only if executed |
 | `MIX-W2316` | Function reads an outer variable before its first local assignment; suggests `global` (agent-only for its first train) |
+
+**MIX-E1515** flags writes to read-only `$event` in an `on` body. **MIX-W2319** warns on the same writes in functions and closures, including ones defined inside `on` and ones with an `$event` parameter. Use `$copy = merge($event, {command: "..."})` or another variable. The warning is exempt from `--deny-warnings` and the CI lint baseline.
 
 Placement checking is textual-order and flow-insensitive, and applies
 independently to functions, lambdas and handlers. `mix explain CODE` gives

@@ -22,6 +22,9 @@ use super::{
 };
 use crate::templates::text as port_text;
 
+#[cfg(test)]
+mod buttons;
+
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
     let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
     let override_accent = theme
@@ -703,18 +706,7 @@ pub(crate) fn paint(
                     let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
-                    let size = if panel {
-                        styles.ui.size
-                    } else {
-                        button_tokens::LABEL_SIZE
-                    };
-                    let label = (!label.is_empty()).then(|| {
-                        painter.layout_no_wrap(
-                            label.to_owned(),
-                            font(size, false, false),
-                            Color32::PLACEHOLDER,
-                        )
-                    });
+                    let size = styles.button_size(panel);
                     let icon = icon.map(|icon| {
                         let side = if panel {
                             button_tokens::PANEL_ICON_SIZE
@@ -724,6 +716,14 @@ pub(crate) fn paint(
                             geometry.icon
                         };
                         (icon, number(&node, "icon_size").unwrap_or(side))
+                    });
+                    let label = (!label.is_empty()).then(|| {
+                        super::flex::Measurer(ui.ctx()).button(
+                            label,
+                            size,
+                            icon.map(|(_, side)| side),
+                            rect.width(),
+                        )
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     toolkit::button::Face::for_scene(
@@ -934,6 +934,9 @@ pub(crate) fn paint(
             Sense::click_and_drag(),
         );
         let active = response.is_pointer_button_down_on();
+        // Without an entry the area was never drawn, or a new `scroll_key`
+        // has just sent it to its top.
+        let reset = !scene.scroll.contains_key(id);
         let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
         let mut bar = scroll_bar(
             rect,
@@ -947,16 +950,20 @@ pub(crate) fn paint(
                 .data_mut(|data| data.insert_temp(response_id, *offset));
         }
         if response.dragged() {
-            let from = ui
-                .ctx()
-                .data(|data| data.get_temp::<f32>(response_id))
-                .unwrap_or(*offset);
             let travel = rect.height() - bar.thumb.height();
             if travel > 0.0 {
-                *offset = (from
-                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
-                        / travel)
-                    .clamp(0.0, area.max_scroll());
+                let moved =
+                    response.total_drag_delta().unwrap_or_default().y * area.max_scroll() / travel;
+                if reset {
+                    // A thumb still held goes on from there.
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(response_id, *offset - moved));
+                }
+                let from = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<f32>(response_id))
+                    .unwrap_or(*offset);
+                *offset = (from + moved).clamp(0.0, area.max_scroll());
             }
         } else if response.clicked()
             && let Some(at) = response.interact_pointer_pos()

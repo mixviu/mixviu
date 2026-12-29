@@ -1,0 +1,95 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Open and Save As ask the Dopus file requester. The dialog stays open in the
+-- state while it is up, so the rest of the app waits as it does for any dialog.
+-- The app's own path dialog is drawn when no requester answers, or when its
+-- answer can't be used.
+$op=require("operations.mix")
+fn body($s,$correlation)
+  $save=$s.ui.dialog=="save_as"
+  $request={mode:if $save then "save" else "open" end,title:if $save then "Save PNG" else "Open image" end,correlation:$correlation}
+  if $save then
+    $request.current_name=basename($s.ui.path)
+    $request.current_folder=dirname($s.ui.path)
+    $request.filters=[{name:"PNG images",patterns:["*.png"],mime_types:[]}]
+  else $request.current_folder=$s.folder end
+  if not is_dir($request.current_folder) then $request=delete($request,"current_folder") end
+  return $request
+end
+fn local_path($uri)
+  -- The requester encodes path bytes. url_decode treats a literal + as a space.
+  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
+  $path=url_decode(replace(slice($uri,7),"+","%2B"))
+  if len(split($path,"�"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
+  return $path
+end
+fn wait_for($id)
+  viu_timer("file-chooser",2000,{kind:"file-chooser",request:$id})
+end
+fn ask($s)
+  $s.chooser_tried=$s.dialog_serial
+  if $s.ui.dialog=="save_as" then try mkdir($s.folder,{parents:true}) catch $m end end
+  try
+    send "files" "files.choose" body=body($s,"screenshot-"..uuid()) timeout=3
+    if $rc==0 and type($reply?.request)=="string" then
+      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial}
+      wait_for($reply.request)
+    end
+  catch $message
+    eprint("Screenshot file requester: "..$message)
+  end
+  return $s
+end
+fn withdraw($s)
+  $id=$s.chooser.id;$s.chooser=nil
+  viu_timer("file-chooser",nil,{})
+  try send "files" "files.choose.cancel" body={request:$id} timeout=2 catch $message end
+  return $s
+end
+-- Run before every render: a dialog opened or closed anywhere is followed here.
+fn sync($s)
+  if $s.headless ?? false then return $s end
+  if $s.chooser!=nil and ($s.ui.dialog!=$s.chooser.kind or $s.dialog_serial!=$s.chooser.serial) then $s=withdraw($s) end
+  if $s.chooser==nil and contains(["open","save_as"],$s.ui.dialog) and $s.chooser_tried!=$s.dialog_serial then $s=ask($s) end
+  return $s
+end
+fn failed($s,$message)
+  $s.status=$message;$s.dialog_error=$message
+  return $s
+end
+fn apply($s,$kind,$outcome)
+  if $s.ui.dialog!=$kind then return $s end
+  if $outcome.response==1 then return $op.answer($s,{answer:"cancel"}) end
+  $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
+  $path=if $outcome.response==0 and len($uris)==1 then local_path($uris[0]) else nil end
+  if $path==nil then
+    return failed($s,$outcome.message ?? if $outcome.response==0 then "Choose a local file whose path is UTF-8" else "The file requester failed. Enter the full path." end)
+  end
+  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$path,exact:true,replace:$outcome.replace==true})
+  catch $message return failed($s,$message) end
+end
+fn chosen($s,$outcome)
+  if $s.chooser==nil or $outcome?.request!=$s.chooser.id then return $s end
+  $kind=$s.chooser.kind;$s.chooser=nil
+  viu_timer("file-chooser",nil,{})
+  return apply($s,$kind,$outcome)
+end
+-- The answer comes as an event. This finds one that was missed, and gives up on
+-- a requester that stopped answering or whose answer is not ours.
+fn poll($s,$id)
+  if $s.chooser==nil or $s.chooser.id!=$id then return $s end
+  try
+    send "files" "files.choose.result" body={request:$id} timeout=2
+    if $rc==0 and $reply?.state=="done" then
+      $s=chosen($s,$reply.outcome)
+      if $s.chooser==nil then return $s end
+    else
+      $waiting=$rc==0 and $reply?.state=="open"
+      $s.chooser.missed=if $waiting then 0 else ($s.chooser.missed ?? 0)+1 end
+      if $waiting or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
+    end
+  catch $message end
+  $s=withdraw($s)
+  return failed($s,"The file requester did not answer. Enter the full path.")
+end

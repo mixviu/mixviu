@@ -923,6 +923,7 @@ fn guest_session_dirs($vt)
     -- The private subfolders below stay 0700.
     {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},
     {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},
+    {path:"/etc/mix/secret-key",mode:0o700,create_only:true},
     -- apps/ (history) and editd/ hold session data; private now that the root is 0755.
     {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},
     {path:$GUEST_HOME .. "/.config",mode:0o700},{path:$GUEST_HOME .. "/.config/mix",mode:0o700},
@@ -980,6 +981,7 @@ fn prepare_session_dirs($root,$vt,$uid,$gid)
   -- checked. guest_session_dirs lists a parent before its children.
   $owned = [$GUEST_HOME]
   for $row in guest_session_dirs($vt)
+    if $row.create_only and exists(guest_path($root,$row.path,false),{follow_symlinks:false}) then continue end
     $base = filter($owned,fn($dir)=starts_with($row.path,$dir .. "/"))[0]
     if $base == nil then
       push($owned,$row.path)
@@ -1429,6 +1431,14 @@ fn test_guest_resume($base,$catalogue)
     if $st.uid != $owner or $st.gid != $group or $st.perm != $row.mode then
       raise("TEST","incorrect session directory ownership or mode: " .. $row.path)
     end
+  end
+  $key_dir = guest_path($p.root,"/etc/mix/secret-key")
+  write_file($key_dir .. "/login.key","synthetic key")
+  chmod($key_dir .. "/login.key",0o600)
+  chmod($key_dir,0o750)
+  prepare_session_dirs($p.root,$completed.vt,$owner,$group)
+  if stat($key_dir).perm != 0o750 or stat($key_dir .. "/login.key").perm != 0o600 or read_file($key_dir .. "/login.key") != "synthetic key" then
+    raise("TEST","an existing secret key directory was changed")
   end
   if stat($p.root .. "/state").uid != $owner then raise("TEST","guest-absolute state link did not resolve inside the guest") end
   $prefs = $p.root .. $GUEST_HOME .. "/.config/mix/preferences.json"

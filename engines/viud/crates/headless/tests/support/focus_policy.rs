@@ -278,7 +278,7 @@ impl Fixture {
     }
 
     fn with_policy(label: &str, policy: Option<(bool, u32, &str)>, size: &str, scale: f64) -> Self {
-        Self::start(label, policy, size, scale, false)
+        Self::start(label, policy, size, scale, false, None)
     }
 
     fn start(
@@ -287,6 +287,7 @@ impl Fixture {
         size: &str,
         scale: f64,
         xwayland: bool,
+        preferences: Option<Value>,
     ) -> Self {
         // Z1 admits the session user, never root or a mesh-origin caller.
         assert_ne!(
@@ -355,9 +356,9 @@ impl Fixture {
             &bus.url,
             bus.root(),
             &keymap,
-            size,
-            scale,
+            (size, scale),
             xwayland,
+            preferences,
         );
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
@@ -1424,26 +1425,10 @@ fn placement_focus_13_client_press_outside_declared_band_preserves_stacks() {
     assert_eq!(f.stack_orders(), before);
 }
 
-#[test]
-#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
-fn window_menu_csd_click_admission_and_dismissal() {
-    if skip_or_reexec("window_menu_csd_click_admission_and_dismissal") {
-        return;
-    }
-    let mut f = Fixture::new("window-menu", false, 0, "titlebar");
-    Fixture::set(
-        &f.bus,
-        json!({
-            "window.menu_side":"left",
-            "shell.panels.left.enabled":true,
-            "shell.panels.left.autohide":true,
-            "shell.panels.left.mode":"overlay"
-        }),
-    );
-    let _observer = f.bus.observe();
+fn window_menu_shell(f: &mut Fixture) -> (TitlebarApp, std::path::PathBuf) {
     let log = f.process.root.join("shell.log");
     let stderr = std::fs::File::create(&log).unwrap();
-    let mut shell = TitlebarApp(
+    let shell = TitlebarApp(
         std::process::Command::new(bus::test_binaries::binary(
             "viu",
             env!("CARGO_MANIFEST_DIR"),
@@ -1480,6 +1465,348 @@ fn window_menu_csd_click_admission_and_dismissal() {
         );
         f.pump_for(20);
     }
+    (shell, log)
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_key_holds_keyboard_and_restores_focus() {
+    if skip_or_reexec("window_menu_key_holds_keyboard_and_restores_focus") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu-key", false, 0, "titlebar");
+    let _observer = f.bus.observe();
+    let (_shell, log) = window_menu_shell(&mut f);
+    let (_calc, row) = f.calculator();
+    let window = target(&row);
+    let mut place = window.clone();
+    place["x"] = json!(800);
+    place["y"] = json!(100);
+    f.bus.call(COMP, "comp.window.place", place);
+    f.bus.call(COMP, "comp.window.focus", window.clone());
+    f.pump_for(80);
+    let key = |f: &Fixture, key, action| {
+        f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"action":action}),
+        );
+    };
+    let events =
+        |f: &Fixture| f.bus.call("headless-observer", "observer.menu", json!({}))["events"].clone();
+    let await_event = |f: &mut Fixture, count: usize, open| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let events = events(f);
+            let records = events.as_array().unwrap();
+            if records.len() >= count {
+                assert_eq!(records.len(), count, "{events}");
+                let body = &records[count - 1]["body"];
+                assert_eq!(body["open"], open, "{body}");
+                return body.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for menu event {count}: {events}"
+            );
+            f.pump_for(15);
+        }
+    };
+    let calc_menu = |f: &Fixture| f.bus.call("calc", "calc.ui.menu", json!({}))["menu"].clone();
+
+    key(&f, "Alt_L", "press");
+    f.pump_for(80);
+    key(&f, "space", "press");
+    let opened = await_event(&mut f, 1, true);
+    assert_eq!(opened["id"], row["id"]);
+    assert_eq!(opened["anchor"]["x"].as_f64(), Some(800.0));
+    assert_eq!(opened["anchor"]["y"].as_f64(), Some(100.0));
+    assert_eq!(
+        opened["anchor"]["output"],
+        comp_model::snapshot::output_key("headless-0")
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("VIU_WINDOW_MENU_OPEN_PAINT_MS=")
+    {
+        assert!(Instant::now() < deadline, "keyboard menu did not paint");
+        f.pump_for(15);
+    }
+    assert!(f.human_pointer()["keyboard_focus"].is_null());
+    for (name, edge) in [
+        ("space", "press"),
+        ("space", "release"),
+        ("Alt_L", "release"),
+        ("9", "tap"),
+        ("F5", "tap"),
+    ] {
+        key(&f, name, edge);
+    }
+    f.pump_for(80);
+    assert_eq!(events(&f).as_array().unwrap().len(), 1);
+    assert_eq!(calc_menu(&f), Value::Null);
+    key(&f, "Escape", "tap");
+    assert_eq!(await_event(&mut f, 2, false)["id"], row["id"]);
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
+    f.pump_for(80);
+    assert_eq!(calc_menu(&f), Value::Null);
+    key(&f, "2", "tap");
+    f.pump_for(80);
+    assert_eq!(f.bus.call("calc", "calc.read", json!({}))["display"], "2");
+    f.keyboard_switch();
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("a")["id"]);
+
+    Fixture::set(&f.bus, json!({"window.decorations":"ssd"}));
+    f.a.destroy_window();
+    f.pump_for(40);
+    f.a = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusa",
+        (300, 220),
+        true,
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while f
+        .app_row("dev.mix.focusa")
+        .is_none_or(|row| row["title_bar"] != "shown")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "server-decorated client did not map"
+        );
+        f.pump_for(15);
+    }
+    f.focus("a", true);
+    f.pump_for(40);
+    let codes = f.a.state.key_codes.len();
+    let enters = f.a.state.keyboard_enters;
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    assert_eq!(await_event(&mut f, 3, true)["id"], f.row("a")["id"]);
+    f.pump_for(40);
+    assert!(f.a.state.keyboard_focus.is_none());
+    key(&f, "Escape", "tap");
+    await_event(&mut f, 4, false);
+    key(&f, "Alt_L", "release");
+    f.pump_for(40);
+    assert_eq!(f.a.state.keyboard_enters, enters + 1);
+    assert!(f.a.state.keyboard_focus.is_some());
+    assert!(f.a.state.key_codes[codes..].iter().all(|code| *code == 56));
+
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    await_event(&mut f, 5, true);
+    key(&f, "space", "tap");
+    await_event(&mut f, 6, false);
+    key(&f, "Alt_L", "release");
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("a")["id"]);
+
+    // Alt goes down under the menu and up after the chord closed it. The client
+    // gets neither key, but must not be left believing that Alt is held.
+    const MOD_ALT: u32 = 8;
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    key(&f, "Alt_L", "release");
+    await_event(&mut f, 7, true);
+    f.pump_for(40);
+    // The client last heard of Alt before the menu opened: forget that.
+    f.a.state.keyboard_mods = 0;
+    let codes = f.a.state.key_codes.len();
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    await_event(&mut f, 8, false);
+    f.pump_for(40);
+    assert_eq!(f.a.state.keyboard_mods & MOD_ALT, MOD_ALT);
+    key(&f, "Alt_L", "release");
+    f.pump_for(40);
+    assert_eq!(f.a.state.keyboard_mods & MOD_ALT, 0);
+    assert_eq!(f.a.state.key_codes.len(), codes);
+
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    key(&f, "Alt_L", "release");
+    await_event(&mut f, 9, true);
+    f.focus("b", true);
+    await_event(&mut f, 10, false);
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], f.row("b")["id"]);
+
+    key(&f, "Alt_L", "press");
+    key(&f, "space", "tap");
+    key(&f, "Alt_L", "release");
+    await_event(&mut f, 11, true);
+    let closed = f.row("b")["id"].clone();
+    f.b.destroy_window();
+    await_event(&mut f, 12, false);
+    assert_ne!(f.human_pointer()["keyboard_focus"]["id"], closed);
+
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"agent","window":window,"key":"3"}),
+    );
+    f.pump_for(80);
+    assert_eq!(f.bus.call("calc", "calc.read", json!({}))["display"], "23");
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_menu_key_respects_fullscreen_modal_and_agent_focus() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    if skip_or_reexec("window_menu_key_respects_fullscreen_modal_and_agent_focus") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu-exclusions", false, 0, "titlebar");
+    let _observer = f.bus.observe();
+    let chord = |f: &Fixture, seat: &str, window: Option<Value>| {
+        let mut args = json!({"seat":seat,"key":"space","modifiers":["alt"]});
+        if let Some(window) = window {
+            args["window"] = window;
+        }
+        f.bus.call(COMP, "comp.input.key", args);
+    };
+    let spaces = |p: &Pattern| p.state.key_codes.iter().filter(|code| **code == 57).count();
+    let window = target(&f.row("a"));
+    chord(&f, "agent", Some(window.clone()));
+    f.pump_for(60);
+    assert_eq!(spaces(&f.a), 2, "agent chord must reach its window");
+    f.a.fullscreen(true);
+    f.pump_for(80);
+    assert_eq!(f.row("a")["fullscreen"], true);
+    chord(&f, "human", None);
+    f.pump_for(60);
+    assert_eq!(spaces(&f.a), 4, "fullscreen chord must reach its window");
+    f.a.fullscreen(false);
+    f.pump_for(80);
+
+    let (surface, role) =
+        f.b.layer("window-menu-key-modal", Layer::Overlay, 0xff884422);
+    role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    surface.commit();
+    f.b.pump();
+    f.pump_for(80);
+    assert_eq!(f.b.state.keyboard_focus.as_ref(), Some(&surface));
+    chord(&f, "human", None);
+    f.pump_for(60);
+    assert_eq!(spaces(&f.b), 2, "modal layer must get the chord");
+    role.destroy();
+    surface.destroy();
+    f.b.pump();
+
+    let locker = f.b.lock_session();
+    let locked = f.bus.request(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"space","modifiers":["alt"]}),
+    );
+    assert_ne!(
+        locked["rc"], 0,
+        "input command must remain blocked while locked"
+    );
+    locker.unlock_and_destroy();
+    f.b.pump();
+    f.pump_for(60);
+    let events = f.bus.call("headless-observer", "observer.menu", json!({}));
+    assert_eq!(events["events"], json!([]));
+
+    f.focus("a", true);
+    let key = |f: &Fixture, key: &str, action: &str| {
+        f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"action":action}),
+        );
+    };
+    for (name, action) in [
+        ("Super_L", "press"),
+        ("Shift_L", "press"),
+        ("m", "press"),
+        ("Shift_L", "release"),
+        ("Super_L", "release"),
+    ] {
+        key(&f, name, action);
+    }
+    chord(&f, "human", None);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let events = f.bus.call("headless-observer", "observer.menu", json!({}));
+        if let Some(event) = events["events"].get(0) {
+            assert_eq!(event["body"]["id"], window["id"]);
+            assert_eq!(event["body"]["open"], true);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ordinary chord did not open the menu"
+        );
+        f.pump_for(15);
+    }
+    let letters = |p: &Pattern| p.state.key_codes.iter().filter(|code| **code == 50).count();
+    key(&f, "m", "release");
+    key(&f, "Escape", "tap");
+    f.pump_for(80);
+    assert_eq!(letters(&f.a), 0, "the shortcut's key is not the client's");
+    key(&f, "m", "tap");
+    f.pump_for(60);
+    assert_eq!(
+        letters(&f.a),
+        2,
+        "a plain key gets its press and its release"
+    );
+    // The chord also closes a menu that it did not open.
+    f.bus.call(COMP, "comp.window.menu", window.clone());
+    chord(&f, "human", None);
+    f.pump_for(60);
+    let events = f.bus.call("headless-observer", "observer.menu", json!({}))["events"].clone();
+    let opens: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["body"]["open"].clone())
+        .collect();
+    assert_eq!(opens, [true, false, true, false], "{events}");
+    assert_eq!(f.human_pointer()["keyboard_focus"]["id"], window["id"]);
+    drop(_observer);
+    drop(f);
+
+    let mut f = Fixture::start(
+        "window-menu-layout-switch",
+        Some((false, 0, "titlebar")),
+        "1280x720",
+        1.0,
+        false,
+        Some(json!({"keyboard":{"source":"Manual","layouts":["us","de"],"switch":"AltSpace"}})),
+    );
+    let _observer = f.bus.observe();
+    assert_eq!(f.a.state.keyboard_group, 0);
+    chord(&f, "human", None);
+    f.pump_for(60);
+    assert_eq!(f.a.state.keyboard_group, 1);
+    assert_eq!(spaces(&f.a), 2);
+    let events = f.bus.call("headless-observer", "observer.menu", json!({}));
+    assert_eq!(events["events"], json!([]));
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_csd_click_admission_and_dismissal() {
+    if skip_or_reexec("window_menu_csd_click_admission_and_dismissal") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu", false, 0, "titlebar");
+    Fixture::set(
+        &f.bus,
+        json!({
+            "window.menu_side":"left",
+            "shell.panels.left.enabled":true,
+            "shell.panels.left.autohide":true,
+            "shell.panels.left.mode":"overlay"
+        }),
+    );
+    let _observer = f.bus.observe();
+    let (mut shell, log) = window_menu_shell(&mut f);
     f.bus.call(
         "shell",
         "shell.scene.load",
@@ -1802,24 +2129,20 @@ fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
     );
 }
 
-#[test]
-#[ignore = "CBC render-node proof; requires Xwayland and built viud, mix and mixd"]
-fn window_lower_x11_title_press_reconciles_ewmh_stack() {
-    use smithay::reexports::x11rb::{
-        self,
-        connection::Connection,
-        protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
-        wrapper::ConnectionExt as _,
-    };
-    if skip_or_reexec("window_lower_x11_title_press_reconciles_ewmh_stack") {
-        return;
-    }
+fn xwayland_fixture(
+    label: &str,
+) -> (
+    Fixture,
+    smithay::reexports::x11rb::rust_connection::RustConnection,
+    usize,
+) {
     let mut f = Fixture::start(
-        "window-lower-x11",
+        label,
         Some((false, 0, "titlebar")),
         "1280x720",
         1.0,
         true,
+        None,
     );
     Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1833,7 +2156,114 @@ fn window_lower_x11_title_press_reconciles_ewmh_stack() {
         assert!(Instant::now() < deadline, "Xwayland did not start: {state}");
         f.pump_for(20);
     };
-    let (conn, screen) = x11rb::connect(Some(&display)).unwrap();
+    let (conn, screen) = smithay::reexports::x11rb::connect(Some(&display)).unwrap();
+    (f, conn, screen)
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires Xwayland and built viud, mix and mixd"]
+fn window_menu_key_hands_off_xwayland_focus() {
+    use smithay::reexports::x11rb::{
+        self,
+        connection::Connection,
+        protocol::{
+            Event,
+            xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass},
+        },
+        wrapper::ConnectionExt as _,
+    };
+    if skip_or_reexec("window_menu_key_hands_off_xwayland_focus") {
+        return;
+    }
+    let (mut f, conn, screen) = xwayland_fixture("window-menu-x11");
+    let root = conn.setup().roots[screen].root;
+    let wid = conn.generate_id().unwrap();
+    let mask = EventMask::KEY_PRESS | EventMask::KEY_RELEASE;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        wid,
+        root,
+        0,
+        0,
+        260,
+        180,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().event_mask(mask),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.change_property8(
+        PropMode::REPLACE,
+        wid,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        b"menu\0MenuFocus\0",
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.map_window(wid).unwrap().check().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let window = loop {
+        if let Some(row) = f.app_row("MenuFocus") {
+            break target(&row);
+        }
+        assert!(Instant::now() < deadline, "Xwayland client did not map");
+        f.pump_for(15);
+    };
+    let _observer = f.bus.observe();
+    f.bus.call(COMP, "comp.window.focus", window.clone());
+    let key = |f: &Fixture, key, modifiers| {
+        f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"modifiers":modifiers}),
+        );
+    };
+    let wait_focus = |f: &mut Fixture, wanted| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (conn.get_input_focus().unwrap().reply().unwrap().focus == wid) != wanted {
+            assert!(
+                Instant::now() < deadline,
+                "Xwayland window focus expected {wanted}"
+            );
+            f.pump_for(15);
+        }
+    };
+    wait_focus(&mut f, true);
+    key(&f, "space", vec!["alt"]);
+    wait_focus(&mut f, false);
+    key(&f, "Escape", vec![]);
+    wait_focus(&mut f, true);
+    key(&f, "a", vec![]);
+    conn.get_input_focus().unwrap().reply().unwrap();
+    let mut presses = Vec::new();
+    while let Some(event) = conn.poll_for_event().unwrap() {
+        match event {
+            Event::KeyPress(event) => presses.push(event.detail),
+            Event::KeyRelease(event) => assert_ne!(event.detail, 65, "Space release leaked"),
+            _ => {}
+        }
+    }
+    assert_eq!(presses, [64, 38]);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires Xwayland and built viud, mix and mixd"]
+fn window_lower_x11_title_press_reconciles_ewmh_stack() {
+    use smithay::reexports::x11rb::{
+        self,
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    if skip_or_reexec("window_lower_x11_title_press_reconciles_ewmh_stack") {
+        return;
+    }
+    let (mut f, conn, screen) = xwayland_fixture("window-lower-x11");
     let root = conn.setup().roots[screen].root;
     let stacking = conn
         .intern_atom(false, b"_NET_CLIENT_LIST_STACKING")

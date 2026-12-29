@@ -120,6 +120,14 @@ keep the migrated primary separately, and copy
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
 
+Both `mixit install upgrade` and its dry run check the guest's highest stored
+registry version against the release manifest before stopping the session.
+A release that cannot read the store is refused, with `--force` too. If a guest has
+a store and the manifest omits the registry version, the installer warns that
+settingsd may refuse the store and gives the snapshot rollback command.
+Restoring the older release with its matching settings takes the whole guest
+back to the snapshot.
+
 ### Backup migration and repeated rollback copies
 
 Registry migration verifies and migrates an intact older backup before replacing

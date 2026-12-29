@@ -193,6 +193,7 @@ fn ced_ui_intent($s,$a)
   elif $a.id=="find-bar" then
     if $a.action=="edit" then $s.find=$a.value
     elif $a.action=="close" then $s.find.open=false
+    elif ($s.find.pattern ?? "")=="" then return $s
     else $id=if $a.action=="next" then "search.find_next" elif $a.action=="prev" then "search.find_prev" elif $a.action=="replace-all" then "search.replace_all" else "search.replace" end;$s=$ced_actions.do_action($s,$id,$s.find).state end
   elif $a.id=="save-dialog" or $a.id=="goto-dialog" then
     $save=$a.id=="save-dialog";$key=if $save then "save_path" else "goto_text" end

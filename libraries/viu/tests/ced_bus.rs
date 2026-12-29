@@ -181,8 +181,9 @@ impl mix::BusHandler for Accepted {
         Box::pin(async { None })
     }
 }
-struct Editor(i32, Value);
-impl mix::BusHandler for Editor {
+/// Gives one answer, and only to the service and command it names.
+struct Answering(i32, Value, (&'static str, &'static str));
+impl mix::BusHandler for Answering {
     fn subscribe_topic<'a>(
         &'a self,
         _: &'a str,
@@ -196,7 +197,7 @@ impl mix::BusHandler for Editor {
         _: &'a mix::value::Value,
     ) -> mix::evaluator::BusFuture<'a, mix::MixResult<(i32, mix::value::Value)>> {
         Box::pin(async move {
-            assert_eq!((target, command), ("edit", "edit.open"));
+            assert_eq!((target, command), self.2);
             Ok((self.0, viu::runtime::from_json(self.1.clone())?))
         })
     }
@@ -218,6 +219,57 @@ impl mix::BusHandler for Editor {
         &'a self,
     ) -> mix::evaluator::BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
         Box::pin(async { None })
+    }
+}
+
+/// The other light tests answer the job themselves, so only this one runs it.
+#[test]
+fn the_real_job_writes_and_imports_the_light_setting() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    for (kind, command, status) in [
+        ("light-apply", "settings.apply", "changed"),
+        ("light-import", "settings.import", "completed"),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let mut runtime = Runtime::new(
+            4,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+            Some(Box::new(move || {
+                std::rc::Rc::new(Answering(
+                    0,
+                    json!({"status":status}),
+                    ("settingsd", command),
+                ))
+            })),
+        );
+        runtime
+            .load(viu::runtime::Program {
+                source: std::fs::read_to_string(&path).unwrap(),
+                path: path.clone(),
+                scene: "ced-worker".into(),
+                citizen: "ced".into(),
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let loaded = runtime.try_completion().unwrap();
+        assert!(loaded.error.is_none(), "{kind}: load: {:?}", loaded.error);
+        runtime
+            .event(
+                "job.run".into(),
+                json!({"id":"ced-1","kind":kind,"payload":{"request":{"changes":{}}}}),
+            )
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{kind}: {:?}", done.error);
+        let reply = done.reply.unwrap();
+        assert_eq!(
+            (reply.rc, &reply.body["status"]),
+            (0, &json!(status)),
+            "{kind}"
+        );
     }
 }
 
@@ -246,7 +298,7 @@ fn a_refused_open_is_an_answer_in_words_not_a_job_fault() {
                     let _ = tx.send(());
                 }),
                 Some(Box::new(move || {
-                    std::rc::Rc::new(Editor(rc, answer.clone()))
+                    std::rc::Rc::new(Answering(rc, answer.clone(), ("edit", "edit.open")))
                 })),
             );
             runtime
@@ -290,7 +342,9 @@ fn a_fault_while_opening_names_the_line_that_failed() {
             let _ = tx.send(());
         }),
         // Success with a body that is not a map: no service sends it.
-        Some(Box::new(|| std::rc::Rc::new(Editor(0, json!("odd"))))),
+        Some(Box::new(|| {
+            std::rc::Rc::new(Answering(0, json!("odd"), ("edit", "edit.open")))
+        })),
     );
     runtime
         .load(viu::runtime::Program {
@@ -1972,9 +2026,24 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
         row["checked"].as_bool().unwrap()
     };
     assert!(!text_light(rows));
+    let (rc, failure) = app.answered("ced.execute", json!({"id":"view.text_light"}));
+    assert_eq!(rc, 10);
+    assert!(failure["message"].as_str().unwrap().contains("not stored"));
+    let settings = |revision: &str, light: bool| {
+        json!({"appearance":{"mode":"dark"},"state":{"binding":{"instance":"example","profile":"default"},
+            "confirmed":true,"incarnation":"test","revision":revision,"lost":false,
+            "values":{"ced.editor.light":light,"state.imported.ced_light":{"state":"completed"}}}})
+    };
+    app.event("viu.session", settings("1", false));
     for checked in [true, false] {
-        let (rc, _) = app.answered("ced.execute", json!({"id":"view.text_light"}));
-        assert_eq!(rc, 0);
+        let mut wait = app.command("ced.execute", json!({"id":"view.text_light"}));
+        let job = app.job("light-apply");
+        let change = &job["payload"]["request"]["changes"];
+        assert_eq!(change["ced.editor.light"], checked);
+        app.complete_job(&job, 0, json!({"status":"changed"}));
+        assert_eq!(wait.try_recv().unwrap().0, 0);
+        let revision = if checked { "2" } else { "3" };
+        app.event("viu.session", settings(revision, checked));
         let (rc, actions) = app.answered("ced.actions", json!({}));
         assert_eq!(rc, 0);
         assert_eq!(text_light(actions["actions"].as_array().unwrap()), checked);

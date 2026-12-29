@@ -25,7 +25,8 @@ path = "../arena_commit.rs"
 [features]
 # Headless personalities, chosen by argv[0] (a `noded` symlink to mixd runs
 # the broker). Each is its component's library `main`.
-default = ["noded", "settingsd", "editd", "monitord", "dnsd", "blobd", "hostd", "mixtrayd", "maild", "webd"]
+default = ["noded", "settingsd", "editd", "monitord", "dnsd", "blobd", "hostd", "secret", "mixtrayd", "maild", "webd"]
+secret = ["dep:secret"]
 maild = ["dep:maild"]
 webd = ["dep:webd"]
 indexd = ["dep:indexd"]
@@ -39,6 +40,7 @@ settingsd = ["dep:settingsd"]
 editd = ["dep:editd"]
 
 [dependencies]
+secret = { path = "../../services/secret", optional = true }
 media-vfl = { path = "../../libraries/media/vfl" }
 mix-shell = { path = "../../libraries/mix-shell", features = ["service-builtins", "serve"] }
 noded = { path = "../../services/noded", optional = true }
@@ -55,6 +57,10 @@ indexd = { path = "../../services/indexd", optional = true }
 mimalloc.workspace = true
 
 [dev-dependencies]
+bus = { workspace = true, features = ["native"] }
+libc.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
 serde_json.workspace = true
 media-frame = { path = "../../libraries/media/frame" }
 paths = { path = "../../libraries/paths" }

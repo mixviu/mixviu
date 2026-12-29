@@ -5,6 +5,93 @@
 use super::*;
 
 #[test]
+fn window_menu_requires_alt_alone_and_never_repeats() {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    for profile in [
+        BindingProfile::Nested,
+        BindingProfile::KmsLive,
+        BindingProfile::Headless,
+    ] {
+        let mut state = BindingState::for_profile(profile, true);
+        let space = Some(u32::from(b' '));
+        for modifiers in [
+            Modifiers { shift: true, ..alt },
+            Modifiers { ctrl: true, ..alt },
+        ] {
+            assert_eq!(
+                state.dispatch(65, true, space, &modifiers),
+                KeyDisposition::Forward
+            );
+        }
+        let KeyDisposition::Act(action) = state.dispatch(65, true, space, &alt) else {
+            panic!("Alt+Space did not match in {profile:?}");
+        };
+        assert_eq!(action.name(), "ToggleWindowMenu");
+        assert_eq!(
+            state.dispatch(65, true, space, &alt),
+            KeyDisposition::SwallowRelease
+        );
+        assert_eq!(
+            state.dispatch(65, false, space, &Modifiers::default()),
+            KeyDisposition::SwallowRelease
+        );
+        assert_eq!(
+            state.dispatch(65, true, space, &alt),
+            KeyDisposition::Act(action)
+        );
+    }
+}
+
+#[test]
+fn a_release_the_menu_swallowed_ends_the_hold() {
+    let mut state = BindingState::for_profile(BindingProfile::KmsLive, true);
+    let chord = Modifiers {
+        logo: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let m = Some(keysym::M);
+    assert!(matches!(
+        state.dispatch(58, true, m, &chord),
+        KeyDisposition::Act(_)
+    ));
+    // The key goes up while the window menu holds the keyboard.
+    assert!(state.release(58));
+    let plain = Modifiers::default();
+    assert_eq!(state.dispatch(58, true, m, &plain), KeyDisposition::Forward);
+    assert_eq!(
+        state.dispatch(58, false, m, &plain),
+        KeyDisposition::Forward,
+        "the client saw the press, so it must see the release"
+    );
+}
+
+#[test]
+fn only_the_exact_chord_is_the_window_menus() {
+    let state = BindingState::for_profile(BindingProfile::KmsLive, true);
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let space = Some(keysym::SPACE);
+    assert!(state.is_window_menu(space, &alt));
+    for modifiers in [
+        Modifiers::default(),
+        Modifiers { ctrl: true, ..alt },
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    ] {
+        assert!(!state.is_window_menu(space, &modifiers), "{modifiers:?}");
+    }
+    assert!(!state.is_window_menu(Some(keysym::TAB), &alt));
+}
+
+#[test]
 fn stop_agent_is_reserved_in_every_profile_and_swallows_its_release() {
     for profile in [
         BindingProfile::Nested,

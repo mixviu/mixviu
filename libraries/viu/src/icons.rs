@@ -84,17 +84,41 @@ pub fn button(
     selected: bool,
 ) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
-        let tint = if !enabled {
-            ui.visuals().weak_text_color()
-        } else {
-            colour.unwrap_or_else(|| ui.visuals().text_color())
-        };
-        ui.add(
-            egui::Button::image_and_text(image_of(ui.ctx(), icon, size, tint), text)
-                .selected(selected),
-        )
+        ui.add(face(ui, icon, text, size, colour, enabled).selected(selected))
     })
     .inner
+}
+
+/// The same button for a row that wraps. It is added to the row itself: a
+/// button inside a scope of its own takes the rest of the line and is cut off.
+pub(crate) fn button_in_wrapped_row(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    text: &str,
+    size: f32,
+    enabled: bool,
+    selected: bool,
+) -> Response {
+    let button = face(ui, icon, text, size, None, enabled)
+        .selected(selected)
+        .wrap_mode(egui::TextWrapMode::Extend);
+    ui.add_enabled(enabled, button)
+}
+
+fn face<'a>(
+    ui: &egui::Ui,
+    icon: Icon,
+    text: &'a str,
+    size: f32,
+    colour: Option<Color32>,
+    enabled: bool,
+) -> egui::Button<'a> {
+    let tint = if !enabled {
+        ui.visuals().weak_text_color()
+    } else {
+        colour.unwrap_or_else(|| ui.visuals().text_color())
+    };
+    egui::Button::image_and_text(image_of(ui.ctx(), icon, size, tint), text)
 }
 
 #[cfg(test)]

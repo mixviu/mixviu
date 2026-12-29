@@ -305,6 +305,12 @@ fn apply(
         },
         _ => Placement::Floating,
     };
+    // A first map has no previous tile geometry to keep while held.
+    let placement = if super::tile_layout::holds_placement(comp, id, &placement) {
+        Placement::Floating
+    } else {
+        placement
+    };
     let floating = spec.geometry.and_then(|g| {
         let bounds = super::geometry::usable_area(
             output,

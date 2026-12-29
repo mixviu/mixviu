@@ -270,6 +270,8 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, usize> for ClientState {
         _: &QueueHandle<Self>,
     ) {
         if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
+            let logged = crate::client::KeyboardEvent::Primary(id.is_some());
+            state.keyboard_log.push(logged);
             state.clipboard.primary_selections.insert(*seat, id);
         }
     }
@@ -347,6 +349,8 @@ impl Dispatch<WlDataDevice, usize> for ClientState {
     ) {
         match event {
             wl_data_device::Event::Selection { id } => {
+                let logged = crate::client::KeyboardEvent::Clipboard(id.is_some());
+                state.keyboard_log.push(logged);
                 state.clipboard.selections.insert(*seat, id);
             }
             wl_data_device::Event::Enter { .. }

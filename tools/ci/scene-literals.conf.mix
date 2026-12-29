@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Exact occurrence/value exemptions only; never a whole file.
 {allow:[
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_i\"],\"h\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_i\"],\"w\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"update_all_t\"],\"size\",\"length\",0]","reason":"Update all button (Mark 2026-12-28): icon and label sizes copied from the row badge and tab labels until theming has size tokens.","value":12},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_col\"],\"gap\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":1},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"h\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"w\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
@@ -542,5 +545,31 @@
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"height\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":30},
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"padding\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":6},
 {"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3\"],\"radius\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":6},
-{"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3_t\"],\"size\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":12}
+{"id":"[\"share/scenes/notes/scene.mix\",\"scene\",[\"n_button3_t\"],\"size\",\"length\",0]","reason":"Notification card geometry (ruling 2026-12-13); fixed row fallback until row_fit lands.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_edit_col\"],\"min_width\",\"length\",0]","reason":"Network panel at large text sizes: Lets the column shrink so its texts wrap or shorten; 0 is no size, so no token fits.","value":0},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_value_text\"],\"min_width\",\"length\",0]","reason":"Network panel at large text sizes: Lets the column shrink so its texts shorten; 0 is no size, so no token fits.","value":0},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_value_labels\"],\"min_width\",\"length\",0]","reason":"Network panel at large text sizes: Replaces the two labels' fixed width of 96, so a long label can grow.","value":96},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_list\"],\"row_height\",\"length\",0]","reason":"Network panel at large text sizes: Smallest row for row_fit, which measures each row; not a drawn size.","value":1},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_row\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_newwg_btn\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":10},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_newwg_btn\"],\"padding_y\",\"length\",0]","reason":"Network panel at large text sizes: Replaces a fixed row height, so the row grows with the text size.","value":7.5},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"w_hs\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":10},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"w_hs\"],\"padding_y\",\"length\",0]","reason":"Network panel at large text sizes: Replaces a fixed row height, so the row grows with the text size.","value":7},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"f_row\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":8},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"f_row\"],\"padding_y\",\"length\",0]","reason":"Network panel at large text sizes: Replaces a fixed row height, so the row grows with the text size.","value":7},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"e_dhcp\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":10},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"e_dhcp\"],\"padding_y\",\"length\",0]","reason":"Network panel at large text sizes: Replaces a fixed row height, so the row grows with the text size.","value":7},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"e_static\"],\"padding_x\",\"length\",0]","reason":"Network panel at large text sizes: Side padding kept from the row's old single padding port; no token means this.","value":10},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"e_static\"],\"padding_y\",\"length\",0]","reason":"Network panel at large text sizes: Replaces a fixed row height, so the row grows with the text size.","value":7},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_1\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_1\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_2\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_2\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_3\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_3\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_4\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_4\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_more\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_more\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"f_list\"],\"row_height\",\"length\",0]","reason":"Network panel at large text sizes: Smallest row for row_fit, which measures each row; not a drawn size.","value":1}
 ]}

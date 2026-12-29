@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use ::bus::native_client::IncomingCommand;
+use ::props::store::PropertyStore;
 use serde_json::Value;
 
 use crate::vtoken::{OpaqueRow, VtokenStore};
@@ -17,6 +18,9 @@ const RC_ERROR: u8 = 10;
 #[derive(Clone)]
 pub struct VtokenBusState {
     pub store: Arc<VtokenStore>,
+    /// Read so that a new token never takes the name of a mailbox or an alias.
+    pub accounts: Arc<dyn PropertyStore>,
+    pub aliases: Arc<dyn PropertyStore>,
 }
 
 /// Dispatch token commands. Arguments use the same shape
@@ -94,6 +98,10 @@ async fn mint_opaque_common(args: &Value, active: bool, state: &VtokenBusState) 
             &verification_strength,
             &service,
             active,
+            |address| async move {
+                crate::props::aliases::address_in_use(&state.accounts, &state.aliases, &address)
+                    .await
+            },
         )
         .await
     {
@@ -267,6 +275,8 @@ mod tests {
         (
             VtokenBusState {
                 store: Arc::new(store),
+                accounts: Arc::new(::props::memory::MemoryStore::new("maild")),
+                aliases: Arc::new(::props::memory::MemoryStore::new("maild")),
             },
             tmp,
         )

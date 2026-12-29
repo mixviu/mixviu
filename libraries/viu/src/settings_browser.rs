@@ -553,7 +553,7 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, value: Value) {
 }
 // Keep native edits visible until their owner acknowledges them. Replaying an
 // older model into TextEdit would otherwise clamp its caret back to zero.
-fn search_query(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {
+pub(crate) fn typed_text(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {
     ctx.data_mut(|data| {
         let Some((mut base, mut writes)) = data.get_temp::<(String, Vec<String>)>(key) else {
             return accepted.to_owned();
@@ -580,8 +580,10 @@ fn search_query(ctx: &egui::Context, key: egui::Id, accepted: &str) -> String {
     })
 }
 
-fn search_edited(ctx: &egui::Context, key: egui::Id, accepted: &str, edited: &str) {
+pub(crate) fn typed_edit(ctx: &egui::Context, key: egui::Id, accepted: &str, edited: &str) {
+    let now = ctx.input(|input| input.time);
     ctx.data_mut(|data| {
+        data.insert_temp(key.with("edited"), now);
         let (base, mut writes) = data
             .get_temp::<(String, Vec<String>)>(key)
             .unwrap_or_else(|| (accepted.to_owned(), Vec::new()));
@@ -592,6 +594,32 @@ fn search_edited(ctx: &egui::Context, key: egui::Id, accepted: &str, edited: &st
             writes.push(edited.to_owned());
         }
         data.insert_temp(key, (base, writes));
+    });
+}
+
+/// For a box without the focus. An owner that refuses an edit publishes nothing
+/// new, so typed text goes once the owner has had a second to answer.
+pub(crate) fn typed_left(ctx: &egui::Context, key: egui::Id) {
+    let now = ctx.input(|input| input.time);
+    let Some(edited) = ctx.data(|data| {
+        data.get_temp::<(String, Vec<String>)>(key)?;
+        data.get_temp::<f64>(key.with("edited"))
+    }) else {
+        return;
+    };
+    let left = 1.0 - (now - edited);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    } else {
+        typed_done(ctx, key);
+    }
+}
+
+/// Show the owner's text again.
+pub(crate) fn typed_done(ctx: &egui::Context, key: egui::Id) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<(String, Vec<String>)>(key);
+        data.remove_temp::<f64>(key.with("edited"));
     });
 }
 
@@ -658,7 +686,7 @@ pub(crate) fn draw(
             "query-draft",
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
-        let mut query = search_query(ui.ctx(), query_key, accepted_query);
+        let mut query = typed_text(ui.ctx(), query_key, accepted_query);
         let r = side
             .scope(|ui| {
                 let field_fill = theme.tuned_colour("field").unwrap_or(look.window);
@@ -685,11 +713,11 @@ pub(crate) fn draw(
             r.request_focus();
         }
         if r.changed() && side.is_enabled() {
-            search_edited(side.ctx(), query_key, accepted_query, &query);
+            typed_edit(side.ctx(), query_key, accepted_query, &query);
             emit(events, id, "query", json!(query));
         }
         if r.has_focus() && side.input(|i| i.key_pressed(egui::Key::Escape)) {
-            search_edited(side.ctx(), query_key, accepted_query, "");
+            typed_edit(side.ctx(), query_key, accepted_query, "");
             emit(events, id, "query", json!(""));
             r.surrender_focus();
         }
