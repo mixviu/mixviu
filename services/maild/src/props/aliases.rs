@@ -381,6 +381,22 @@ async fn lookup_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec
     ))
 }
 
+/// Every mailbox behind an alias is gone. Unlike a store error, this lasts.
+#[derive(Debug)]
+pub(crate) struct NoLocalTargets(String);
+
+impl std::fmt::Display for NoLocalTargets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(addr) = self;
+        write!(
+            f,
+            "alias {addr} has no remaining local targets; forwarding refused"
+        )
+    }
+}
+
+impl std::error::Error for NoLocalTargets {}
+
 /// Mailboxes win, then exact aliases, then the domain catch-all. All targets
 /// must still exist locally at delivery time, including after account removal.
 pub async fn recipient_accounts(
@@ -414,10 +430,9 @@ pub async fn recipient_accounts(
                 accounts.push(account);
             }
         }
-        anyhow::ensure!(
-            !accounts.is_empty(),
-            "alias {addr} has no remaining local targets; forwarding refused"
-        );
+        if accounts.is_empty() {
+            return Err(NoLocalTargets(addr).into());
+        }
     }
     Ok(accounts)
 }

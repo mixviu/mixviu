@@ -640,6 +640,7 @@ fn insert(
     if !still_owner {
         return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
     }
+    submission_guard::refuse_locked(tx, account)?;
     submission_guard::check_on(tx, account, &hold.recipients, now / 1000, 1)?;
     let used: i64 = tx.query_row(
         "SELECT COALESCE((SELECT SUM(length(snapshot)) FROM scheduled_submissions

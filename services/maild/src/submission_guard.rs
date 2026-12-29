@@ -66,6 +66,7 @@ fn reserve_messages(
     messages: usize,
 ) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    refuse_locked(&tx, account)?;
     reserve_on(&tx, account, recipients, now, messages)?;
     tx.commit()?;
     Ok(())
@@ -105,14 +106,11 @@ pub(crate) fn check_on(
         messages > 0,
         "reservation must contain at least one message"
     );
-    let (locked, allowed, rate): (bool, Option<String>, Option<i64>) = tx.query_row(
-        "SELECT instr(password,?2)=1, allowed_recipients, send_rate FROM accounts WHERE id=?1",
-        rusqlite::params![account, LOCK_PREFIX],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    let (allowed, rate): (Option<String>, Option<i64>) = tx.query_row(
+        "SELECT allowed_recipients, send_rate FROM accounts WHERE id=?1",
+        [account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if locked {
-        return Err(Refusal::Locked.into());
-    }
     if let Some(allowed) = allowed {
         let patterns: Vec<String> = serde_json::from_str(&allowed)?;
         if recipients
@@ -148,11 +146,19 @@ pub(crate) fn locked_on(conn: &rusqlite::Connection, account: i32) -> Result<boo
     )?)
 }
 
+/// For mail its owner submits. A locked mailbox still receives, so its
+/// forwarding and automatic replies go on.
+pub(crate) fn refuse_locked(conn: &rusqlite::Connection, account: i32) -> Result<()> {
+    if locked_on(conn, account)? {
+        return Err(Refusal::Locked.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn guarded_on(conn: &rusqlite::Connection, account: i32) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT instr(password,?2)=1 OR allowed_recipients IS NOT NULL OR send_rate IS NOT NULL
-         FROM accounts WHERE id=?1",
-        rusqlite::params![account, LOCK_PREFIX],
+        "SELECT allowed_recipients IS NOT NULL OR send_rate IS NOT NULL FROM accounts WHERE id=?1",
+        [account],
         |r| r.get(0),
     )?)
 }

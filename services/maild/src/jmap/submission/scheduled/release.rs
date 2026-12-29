@@ -28,8 +28,14 @@ struct Pending {
     snapshot: Vec<u8>,
 }
 
-async fn due_submission(db: &Db, now: i64) -> Result<Option<Pending>> {
+async fn due_submission(
+    db: &Db,
+    now: i64,
+    after: Option<(i64, Uuid)>,
+) -> Result<Option<Pending>> {
     let conn = db.conn.clone();
+    let (after_due, after_id) =
+        after.map_or((i64::MIN, String::new()), |(due, id)| (due, id.to_string()));
     tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let row = conn
@@ -37,8 +43,9 @@ async fn due_submission(db: &Db, now: i64) -> Result<Option<Pending>> {
                 "SELECT h.id,h.account_id,h.due_ms,s.envelope_from,s.envelope_to,h.snapshot
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
              WHERE h.phase='held' AND h.hold_reason IS NULL AND h.due_ms<=?1
+               AND (h.due_ms,h.id)>(?2,?3)
              ORDER BY h.due_ms,h.id LIMIT 1",
-                [now],
+                params![now, after_due, after_id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -93,7 +100,19 @@ async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Rout
             &state.db.conn,
             recipient,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            // Any other error may pass, so the release is tried again.
+            if error.is::<crate::props::aliases::NoLocalTargets>() {
+                reject(
+                    "invalidRecipients",
+                    "An envelope recipient can no longer be routed",
+                )
+                .into()
+            } else {
+                error
+            }
+        })?;
         if targets.is_empty() {
             remote.push(recipient.clone());
         }
@@ -123,14 +142,42 @@ fn refusal(error: anyhow::Error) -> Result<String> {
     Ok(reason.into())
 }
 
+/// One pass over everything due. A submission that fails is tried again in the
+/// next pass and never holds up the ones behind it.
+async fn release_all(
+    state: &AppState,
+    clock: impl Fn() -> i64 + Copy + Send + 'static,
+) -> Result<()> {
+    let mut after = None;
+    let mut failed = None;
+    while let Some(pending) = due_submission(&state.db, clock(), after).await? {
+        let id = pending.id;
+        after = Some((pending.due, id));
+        if let Err(error) = release(state, pending, clock).await {
+            tracing::error!(submission=%id, %error, "Scheduled submission wasn't released");
+            failed = Some(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
 pub(super) async fn release_due(
     state: &AppState,
     clock: impl Fn() -> i64 + Send + 'static,
 ) -> Result<Outcome> {
+    match due_submission(&state.db, clock(), None).await? {
+        Some(pending) => release(state, pending, clock).await,
+        None => Ok(Outcome::Skipped),
+    }
+}
+
+async fn release(
+    state: &AppState,
+    pending: Pending,
+    clock: impl Fn() -> i64 + Send + 'static,
+) -> Result<Outcome> {
     let now = clock();
-    let Some(pending) = due_submission(&state.db, now).await? else {
-        return Ok(Outcome::Skipped);
-    };
     let account = pending.account;
     let owner = crate::db::account::get_by_id(&state.db.conn, account).await?;
     let Some(owner) = owner else {
@@ -423,12 +470,16 @@ pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>>
 async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
     let (next, filing) = next_work(&state.db).await?;
     let now = Utc::now().timestamp_millis();
-    // A failing filing cannot prevent a due release.
+    let filing_due = filing.is_some_and(|due| due <= now);
+    // Neither a failing filing nor a failing release prevents the other.
     if next.is_some_and(|due| due <= now) {
-        release_due(state, || Utc::now().timestamp_millis()).await?;
-        return Ok(());
+        let released = release_all(state, || Utc::now().timestamp_millis()).await;
+        if released.is_err() && filing_due {
+            finish_filing(state).await?;
+        }
+        return released;
     }
-    if filing.is_some_and(|due| due <= now) {
+    if filing_due {
         return finish_filing(state).await;
     }
     let next = next.into_iter().chain(filing).min();
@@ -527,7 +578,10 @@ async fn account_locked_after_routing_stays_held() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let (_, due) = hold(state, request(draft(state), "300", &["bob@example.com"])).await;
-    let pending = due_submission(&state.db, due).await.unwrap().unwrap();
+    let pending = due_submission(&state.db, due, None)
+        .await
+        .unwrap()
+        .unwrap();
     let owner = "alice@example.com";
     let routed = routes(state, &pending, owner).await.unwrap();
     assert!(!routed.local.is_empty());
@@ -547,7 +601,12 @@ async fn account_locked_after_routing_stays_held() {
             .unwrap(),
         Outcome::Locked
     );
-    assert!(due_submission(&state.db, due).await.unwrap().is_none());
+    assert!(
+        due_submission(&state.db, due, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let conn = state.db.conn.lock().unwrap();
     assert_eq!(
         conn.query_row(
@@ -564,6 +623,105 @@ async fn account_locked_after_routing_stays_held() {
             .unwrap(),
         0
     );
+}
+
+#[cfg(test)]
+fn phases(state: &AppState) -> Vec<(String, String)> {
+    let conn = state.db.conn.lock().unwrap();
+    let mut query = conn
+        .prepare("SELECT id,phase FROM scheduled_submissions ORDER BY due_ms")
+        .unwrap();
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_failing_release_does_not_hold_up_the_ones_behind_it() {
+    use super::tests::{draft, fixture, hold, request};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let (first, _) = hold(state, request(source, "300", &["bob@example.com"])).await;
+    let (second, due) = hold(state, request(source, "600", &["bob@example.com"])).await;
+    let sql = |sql: &str| state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
+    sql(&format!(
+        "CREATE TRIGGER fail_first BEFORE UPDATE ON scheduled_submissions
+         WHEN NEW.id='{first}' AND NEW.phase='released'
+         BEGIN SELECT RAISE(ABORT,'test interruption'); END"
+    ));
+    assert!(release_all(state, move || due).await.is_err());
+    assert_eq!(
+        phases(state),
+        [
+            (first.clone(), "held".into()),
+            (second.clone(), "released".into())
+        ]
+    );
+    // It isn't lost: the next pass sends it once the fault is gone.
+    sql("DROP TRIGGER fail_first");
+    release_all(state, move || due).await.unwrap();
+    assert_eq!(
+        phases(state),
+        [(first, "released".into()), (second, "released".into())]
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_alias_without_a_mailbox_refuses_only_its_own_mail() {
+    use super::tests::{draft, fixture, hold, request};
+    use ::props::record::{Actor, RecordKey, Version};
+    use ::props::runtime::SetOpts;
+    use ::props::store::MergeMode;
+    use ::props::value::PropValue;
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let sql = |sql: &str| state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
+    sql("INSERT INTO accounts(id,email,password) VALUES(3,'carol@example.com','x')");
+    let alias = "sales@example.com";
+    let record = [
+        ("address", PropValue::String(alias.into())),
+        ("target", PropValue::String("carol@example.com".into())),
+        ("enabled", PropValue::Bool(true)),
+    ];
+    state
+        .aliases_runtime
+        .set(
+            RecordKey::collection(crate::props::aliases::namespace_name(), alias),
+            PropValue::Object(record.map(|(key, value)| (key.to_owned(), value)).into()),
+            SetOpts {
+                expected_version: Some(Version::zero()),
+                merge: MergeMode::Replace,
+                actor: Actor::service("test").unwrap(),
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let source = draft(state);
+    let (first, _) = hold(state, request(source, "300", &[alias])).await;
+    let (second, due) = hold(state, request(source, "600", &["bob@example.com"])).await;
+    sql("DELETE FROM accounts WHERE id=3");
+    release_all(state, move || due).await.unwrap();
+    assert_eq!(
+        phases(state),
+        [(first, "refused".into()), (second, "released".into())]
+    );
+    let notices: i64 = state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM smtp_ndr_intent", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(notices, 1);
 }
 
 #[cfg(test)]
