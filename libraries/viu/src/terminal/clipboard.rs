@@ -12,6 +12,7 @@
 mod paste;
 use super::selection_worker::{Answer, ReadError, Request, WRITE_ANSWER};
 use smithay_client_toolkit as sctk;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -26,6 +27,9 @@ pub struct Clipboard {
     pending: Option<(u64, u64)>,
     next: u64,
     paste: Option<paste::Pending>,
+    // An answered child may have stopped drawing. It no longer owns the worker.
+    ready: HashMap<egui::ViewportId, paste::Pending>,
+    later: HashMap<egui::ViewportId, Vec<egui::Event>>,
     /// Completed platform and OSC 52 reads, including local refusals.
     completed: Vec<Pasted>,
 }
@@ -61,6 +65,8 @@ impl Clipboard {
             pending: None,
             next: 0,
             paste: None,
+            ready: HashMap::new(),
+            later: HashMap::new(),
             completed: Vec::new(),
         }
     }
@@ -140,7 +146,22 @@ impl Clipboard {
     }
 
     fn collect(&mut self) {
-        while let Ok(answer) = self.rx.try_recv() {
+        use std::sync::mpsc::TryRecvError;
+        loop {
+            let answer = match self.rx.try_recv() {
+                Ok(answer) => answer,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    let failed = || ReadError::Failed("the clipboard worker stopped".into());
+                    if let Some((_, pane)) = self.pending.take() {
+                        self.completed.push((pane, Err(failed())));
+                    }
+                    if let Some(paste) = &mut self.paste {
+                        paste.answer.get_or_insert_with(|| Err(failed()));
+                    }
+                    break;
+                }
+            };
             if let Some(paste) = &mut self.paste
                 && paste.id == answer.id
             {

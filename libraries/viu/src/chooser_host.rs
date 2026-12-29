@@ -893,7 +893,7 @@ impl eframe::App for Shell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.selection.input(ctx, input, false);
+        self.selection.input(ctx, input);
         for (id, window) in &self.viewers {
             if viewport(id) == input.viewport_id {
                 window.lock().unwrap().raw_input(ctx, input);

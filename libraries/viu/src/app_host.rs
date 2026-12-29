@@ -843,7 +843,7 @@ impl eframe::App for Host {
         }
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.selection.input(ctx, raw, self.native_selection);
+        self.selection.input(ctx, raw);
         if self.windows.raw_input(raw) {
             return;
         }

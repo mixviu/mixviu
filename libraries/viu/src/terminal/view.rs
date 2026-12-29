@@ -15,6 +15,26 @@ use std::{
 };
 use toolkit::scrollbar;
 
+/// The raw input hook runs before the addressed viewport's next pass.
+#[derive(Clone, Default)]
+struct PaneTargets {
+    pass: u64,
+    panes: Vec<(egui::Id, Rect)>,
+}
+
+fn targets_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("terminal.panes", viewport))
+}
+
+pub(crate) fn pane_target(ctx: &egui::Context, viewport: egui::ViewportId, focus: Option<egui::Id>, pointer: Option<egui::Pos2>) -> bool {
+    let Some(targets) = ctx.data(|d| d.get_temp::<PaneTargets>(targets_id(viewport))) else {
+        return false;
+    };
+    targets.pass == ctx.cumulative_pass_nr_for(viewport) && targets.panes.iter().any(|(id, rect)| {
+        pointer.map_or(Some(*id) == focus, |pos| rect.contains(pos))
+    })
+}
+
 struct Surface {
     blink: super::blink::Blink,
     raster: Arc<Mutex<Raster>>,
@@ -1528,7 +1548,7 @@ mod pointer_order_tests {
                 key: egui::Key::V, physical_key: None, pressed: true, repeat: false,
                 modifiers: Modifiers::CTRL | Modifiers::COMMAND,
             });
-            clipboard.input(&term.ctx, &mut raw, true);
+            clipboard.input(&term.ctx, &mut raw);
             term.frame(true, raw.events);
         };
         clipboard.read(1, false);
@@ -1546,7 +1566,7 @@ mod pointer_order_tests {
         let Ok(Request::Read {id, ..}) = requests.try_recv() else { panic!() };
         answers.send(Answer { id, result: Ok(Event::Paste("find me".into())) }).unwrap();
         let mut raw = egui::RawInput::default();
-        clipboard.input(&term.ctx, &mut raw, true);
+        clipboard.input(&term.ctx, &mut raw);
         term.frame(true, raw.events);
         assert_eq!(term.query, "find me");
         assert!(read(&term.receiver).is_empty());
@@ -2211,6 +2231,16 @@ impl Views {
             previous
         });
         let response = ui.interact(area, id, Sense::focusable_noninteractive());
+        let key = targets_id(ui.ctx().viewport_id());
+        let pass = ui.ctx().cumulative_pass_nr() + 1;
+        ui.data_mut(|d| {
+            let targets = d.get_temp_mut_or_default::<PaneTargets>(key);
+            if targets.pass != pass {
+                targets.pass = pass;
+                targets.panes.clear();
+            }
+            targets.panes.push((id, response.interact_rect));
+        });
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
         let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;
         let roles = crate::appearance::roles(ui.ctx());

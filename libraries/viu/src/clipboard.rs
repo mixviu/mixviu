@@ -12,7 +12,7 @@ impl NativeInput {
     }
 
     pub fn input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.0.input(ctx, raw, false);
+        self.0.input(ctx, raw);
     }
 }
 
