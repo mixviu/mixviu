@@ -1391,10 +1391,15 @@ impl TextEdits {
             .submits
             .iter()
             .all(|submit| accepted(replies, submit).is_some());
-        // Any other value that isn't one of those edits is the owner's own: it
-        // can put an accepted line back, also in front of a refused one.
+        // The text of a refused submit is that submit's result too, even if the
+        // person has typed it again. Any other value that isn't one of those
+        // edits is the owner's own: it can put an accepted line back, also in
+        // front of a refused one.
         let mut returned = "";
-        if answered && !owner.is_empty() {
+        if answered
+            && !owner.is_empty()
+            && refused_last.as_ref().is_none_or(|submit| submit.text != owner)
+        {
             if let Some(at) = self.pending.iter().position(|text| text == owner) {
                 self.pending.drain(..=at);
             } else if let Some(submit) = refused_last {
