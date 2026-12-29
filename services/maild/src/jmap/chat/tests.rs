@@ -215,6 +215,7 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod aliases_cases;
 mod attached;
 mod people;
 mod small_groups;

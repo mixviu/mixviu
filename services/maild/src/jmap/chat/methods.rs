@@ -81,7 +81,15 @@ pub(in crate::jmap) async fn call(
         "Chat/get" => get(db, store, domains, account, args).await,
         "Chat/lines" => lines(db, store, account, args).await,
         "Chat/set" => set(db, store, domains, account, args).await,
-        "Chat/lookup" => lookup(db, store, domains, account, args).await,
+        "Chat/lookup" => lookup(db, store, domains, account, args)
+            .await
+            .map_err(|err| {
+                if err.is::<AliasUnavailable>() {
+                    error("serverUnavailable", &err.to_string())
+                } else {
+                    err
+                }
+            }),
         _ => Err(error("unknownMethod", "Unknown Chat method.")),
     }
 }
@@ -406,10 +414,11 @@ async fn lookup(
     if args["to"].is_array() {
         return groups::lookup(db, store, domains, account, args).await;
     }
-    let address = args["to"]
-        .as_str()
-        .ok_or_else(|| arguments("Supply the recipient in to."))?
-        .to_ascii_lowercase();
+    let address = crate::props::aliases::canon(
+        args["to"]
+            .as_str()
+            .ok_or_else(|| arguments("Supply the recipient in to."))?,
+    );
     if args.get("topic").is_some() || args.get("lineId").is_some() {
         let topic = args["topic"]
             .as_str()
@@ -421,17 +430,14 @@ async fn lookup(
             .ok_or_else(|| arguments("Supply a topic and UUID lineId together."))?
             .to_string();
         let store = store.clone();
-        let conn = db.conn.clone();
+        let peer = person(db, domains, &address).await?;
         return tokio::task::spawn_blocking(move || {
             // An outstanding send can be between its two account commits.
             let _lane = send_lane(account);
-            let peer = {
-                let conn = conn
-                    .lock()
-                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
-                member(&conn, "email", &address)?
-            };
-            let key = peer.as_ref().map(|peer| peer.key.as_str());
+            let key = peer
+                .as_ref()
+                .filter(|peer| peer.address == peer.mailbox.address)
+                .map(|peer| peer.mailbox.key.as_str());
             let id = match store.chat_for_first_line(account, key, &topic, &line_id, Some(&address))
             {
                 Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => None,
@@ -443,8 +449,7 @@ async fn lookup(
     }
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
-    let to = address.clone();
-    let (sender, peer) = tokio::task::spawn_blocking(move || {
+    let sender = tokio::task::spawn_blocking(move || {
         let mut conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -469,17 +474,22 @@ async fn lookup(
             "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
             params![account, now],
         )?;
-        let members = (member(&tx, "id", account)?, member(&tx, "email", to)?);
+        let sender = member(&tx, "id", account)?;
         tx.commit()?;
-        Ok::<_, anyhow::Error>(members)
+        Ok::<_, anyhow::Error>(sender)
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
-    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
+    let peer = person(db, domains, &address).await?;
+    if !admitted(domains, &sender, &address, peer.as_ref().map(|p| &p.mailbox)).await? {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
     }
-    let key = peer.ok_or(Refusal::Recipient)?.key;
+    let peer = peer.ok_or(Refusal::Recipient)?;
+    if peer.address != peer.mailbox.address {
+        return Ok(json!({"available":true,"chatId":null}));
+    }
+    let key = peer.mailbox.key;
     let store = store.clone();
     let id = tokio::task::spawn_blocking(move || store.standing_chat(account, &key)).await??;
     Ok(json!({"available":true,"chatId":id}))

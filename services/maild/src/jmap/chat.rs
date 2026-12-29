@@ -30,6 +30,8 @@ pub(super) use groups::LIMIT as GROUP_MEMBERS;
 pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query, people};
+mod person;
+use person::{AliasUnavailable, person};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -204,6 +206,12 @@ fn refused(err: anyhow::Error) -> Refused {
 }
 
 fn classify(err: anyhow::Error) -> SetError {
+    if err.is::<AliasUnavailable>() {
+        return SetError {
+            error_type: "serverUnavailable".into(),
+            description: Some(err.to_string()),
+        };
+    }
     let file_error = match err.downcast_ref::<FileError>() {
         Some(FileError::Unavailable) => Some("serverUnavailable"),
         Some(FileError::Share | FileError::Space) => Some("overQuota"),
@@ -412,7 +420,7 @@ async fn send(
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let sender = member(&db, "id", account)?;
         let peer = match &request {
-            Request::Start(args) => member(&db, "email", args.to.to_ascii_lowercase())?,
+            Request::Start(_) => None,
             Request::Existing(_) => member(
                 &db,
                 "chat_key",
@@ -426,11 +434,22 @@ async fn send(
     // On the address path both group lookups and the allowlist check use
     // the requested address even when there was no matching account.
     let sender = sender.ok_or(Refusal::Recipient)?;
-    let address = match &request {
-        Request::Start(args) => args.to.to_ascii_lowercase(),
-        Request::Existing(_) => peer
-            .as_ref()
-            .map_or_else(String::new, |p| p.address.clone()),
+    let (address, peer) = match &request {
+        Request::Start(args) => {
+            let resolved = person(db, domains, &args.to).await?;
+            let address = resolved.as_ref().map_or_else(
+                || crate::props::aliases::canon(&args.to),
+                |p| p.address.clone(),
+            );
+            // Alias delivery needs address-aware storage and envelopes.
+            let peer = resolved.filter(|p| p.address == p.mailbox.address);
+            (address, peer.map(|p| p.mailbox))
+        }
+        Request::Existing(_) => (
+            peer.as_ref()
+                .map_or_else(String::new, |p| p.address.clone()),
+            peer,
+        ),
     };
     if !admitted(domains, &sender, &address, peer.as_ref()).await? {
         return Err(Refusal::Recipient.into());
