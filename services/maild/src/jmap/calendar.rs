@@ -385,8 +385,15 @@ pub async fn event_set(
                 let patched = if let Some(item) = patch.get("item") {
                     ical::patch_item_in(&raw, item, zone)?
                 } else {
+                    let mut fields = ical::legacy_text_patch(&patch);
+                    if end.is_none() && let Some(duration) = patch.get("duration") {
+                        fields["duration"] = duration.clone();
+                    }
+                    let raw = if fields.get("duration").is_some() && ical::validate_item(&raw).is_ok() {
+                        ical::patch_item_in(&raw, &fields, zone)?
+                    } else { raw };
                     let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
-                    ical::patch_item(&raw, &ical::legacy_text_patch(&patch))?
+                    ical::patch_item_in(&raw, &fields, zone)?
                 };
                 let parsed = ical::parse_ics_in(&patched, zone)?;
                 for key in ["title", "description", "locations", "showWithoutTime", "timeZone", "duration"] {

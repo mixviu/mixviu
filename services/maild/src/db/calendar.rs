@@ -451,6 +451,7 @@ pub async fn conditional_upsert_event_by_uid(
         if !precond.allows(current_etag, existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
+        davproto::ical::validate_item(&raw)?;
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
         check_kind(&conn, &cal, parsed.kind)?;
         if existing.as_ref().is_some_and(|(_, _, kind)| *kind != parsed.kind) {
@@ -711,6 +712,7 @@ pub async fn create_event(
         let raw = if legacy {
             davproto::ical::new_legacy_document(&raw, &data, zone.as_deref())?
         } else { raw };
+        davproto::ical::validate_item(&raw)?;
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
         anyhow::ensure!(parsed.uid.as_deref() == Some(uid.as_str()), "calendar item UID differs from the supplied UID");
         check_kind(&conn, &calendar_id_str, parsed.kind)?;

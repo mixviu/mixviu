@@ -90,6 +90,44 @@ fn duration(component: &Component, zones: &Zones) -> Option<String> {
     component.value("DURATION").map(str::to_owned).or_else(|| derived_duration(component, zones))
 }
 
+pub(super) fn duration_span(value: &str) -> Result<super::Span> {
+    let span: super::Span = value.parse().context("invalid calendar duration")?;
+    ensure!(span.get_years() == 0 && span.get_months() == 0, "calendar duration cannot contain years or months");
+    ensure!(!span.is_negative() && value.bytes().all(|c| c.is_ascii_digit() || b"+PWDTHMS".contains(&c.to_ascii_uppercase())),
+        "calendar duration must use whole weeks, days, hours, minutes or seconds");
+    Ok(span)
+}
+
+pub(super) fn validate_item(document: &Document<'_>, master: &Component) -> Result<()> {
+    if master.kind == "VEVENT" {
+        ensure!(time_property(master, "DTSTART").is_some(), "an event requires a valid DTSTART");
+    }
+    for component in document.items() {
+        if component.kind != "VTODO" {
+            ensure!(component.property("DUE").is_none() && component.property("COMPLETED").is_none(),
+                "due and done are only valid on a to-do");
+        }
+        for property in component.properties.iter().filter(|p| p.name == "DURATION") {
+            duration_span(&property.value)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn preserve_end(
+    component: &Component, zones: &Zones, edits: &mut Vec<(&'static str, Vec<String>)>,
+) -> Result<()> {
+    if component.property("DTEND").is_some()
+        && edits.iter().any(|(name, lines)| *name == "DTSTART" && !lines.is_empty())
+        && !edits.iter().any(|(name, _)| matches!(*name, "DTEND" | "DURATION"))
+    {
+        let duration = duration(component, zones).context("cannot preserve the event length from DTSTART and DTEND")?;
+        edits.push(("DTEND", Vec::new()));
+        edits.push(("DURATION", vec![format!("DURATION:{duration}")]));
+    }
+    Ok(())
+}
+
 fn person(property: &Property) -> Value {
     let mut person = json!({"address": property.value});
     for (key, parameter) in [("name", "CN"), ("role", "ROLE"), ("answer", "PARTSTAT")] {
@@ -334,7 +372,7 @@ fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
                     .context("invalid calendar time")?.line(property)),
                 "duration" => {
                     let duration = token(value)?;
-                    ensure!(duration.parse::<super::Span>().is_ok(), "invalid calendar duration");
+                    duration_span(duration)?;
                     lines.push(format!("{property}:{duration}"));
                 }
                 "rule" => lines.push(format!("{property}:{}", token(value)?)),
@@ -375,7 +413,10 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     if let Some(value) = patch.get("uid") {
         ensure!(value.as_str() == master.value("UID").map(unescape_text).as_deref(), "calendar item UID cannot change");
     }
-    let mut result = doc.patch(master, &edit_fields(patch)?);
+    let zones = Zones::from_document(&doc, zone);
+    let mut edits = edit_fields(patch)?;
+    preserve_end(master, &zones, &mut edits)?;
+    let mut result = doc.patch(master, &edits);
     if let Some(alarms) = patch.get("alarms") {
         let doc = Document::parse(&result)?;
         let master = doc.master()?;
@@ -411,7 +452,8 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
             result = patch_change(&result, key, change, zone)?;
         }
     }
-    Document::parse(&result)?.master()?;
+    let result_doc = Document::parse(&result)?;
+    validate_item(&result_doc, result_doc.master()?)?;
     Ok(result)
 }
 
@@ -442,6 +484,12 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
     if change.is_null() {
         return Ok(existing.map_or_else(|| raw.to_owned(), |component| doc.remove(component)));
     }
+    ensure!(change.get("alarms").is_none() && change.get("patch").and_then(|patch| patch.get("alarms")).is_none(),
+        "editing alarms on one occurrence is unsupported");
+    let stamp = master.value("DTSTAMP")
+        .filter(|stamp| matches!(WrittenTime::from_ical(stamp, None), Some(WrittenTime::Utc(_))))
+        .map(str::to_owned)
+        .unwrap_or_else(|| datetime::Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
     let mut edits = if change["cancelled"] == true {
         vec![("STATUS", vec!["STATUS:CANCELLED".to_owned()])]
     } else if let Some(patch) = change.get("patch") {
@@ -450,6 +498,15 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
         bail!("expected recurrence patch or cancellation");
     };
     if let Some(component) = existing {
+        preserve_end(component, &zones, &mut edits)?;
+        if change["cancelled"] == true {
+            if time_property(component, "DTSTART").is_none() {
+                edits.push(("DTSTART", vec![original.line("DTSTART")]));
+            }
+            if !matches!(time_property(component, "DTSTAMP"), Some(WrittenTime::Utc(_))) {
+                edits.push(("DTSTAMP", vec![format!("DTSTAMP:{stamp}")]));
+            }
+        }
         if change["cancelled"] != true && cancelled(component)
             && !edits.iter().any(|(name, _)| *name == "STATUS")
         {
@@ -459,13 +516,73 @@ fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Res
     }
     let uid = master.value("UID").context("recurrence requires UID")?;
     let mut block = vec![format!("BEGIN:{}", master.kind), format!("UID:{uid}"), original.line("RECURRENCE-ID")];
-    if let Some(stamp) = master.value("DTSTAMP") {
-        block.push(format!("DTSTAMP:{stamp}"));
-    }
-    if !edits.iter().any(|(name, _)| *name == "DTSTART") && change["cancelled"] != true {
+    block.push(format!("DTSTAMP:{stamp}"));
+    if !edits.iter().any(|(name, _)| *name == "DTSTART") {
         block.push(original.line("DTSTART"));
     }
     block.extend(edits.drain(..).flat_map(|(_, lines)| lines));
     block.push(format!("END:{}", master.kind));
     Ok(doc.append(&doc.components[0], &block))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series(exception: &str) -> String {
+        format!(concat!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\n",
+            "DTSTART;TZID=Australia/Sydney:20260101T090000\r\n",
+            "DTEND;TZID=Australia/Sydney:20260101T100000\r\n",
+            "RRULE:FREQ=DAILY\r\nEND:VEVENT\r\n",
+            "{}END:VCALENDAR\r\n"
+        ), exception)
+    }
+
+    #[test]
+    fn calendar_moving_start_preserves_master_and_override_length() {
+        let raw = series(concat!(
+            "BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID;TZID=Australia/Sydney:20260102T090000\r\n",
+            "DTSTART;TZID=Australia/Sydney:20260102T120000\r\n",
+            "DTEND;TZID=Australia/Sydney:20260102T133000\r\nEND:VEVENT\r\n"
+        ));
+        let patch = json!({
+            "start":{"local":"2026-01-01T11:00:00","zone":"Australia/Sydney"},
+            "changes":{"2026-01-02T09:00:00":{"patch":{
+                "start":{"local":"2026-01-02T15:00:00","zone":"Australia/Sydney"}
+            }}}
+        });
+        let patched = patch_item(&raw, &patch).unwrap();
+        let item = item_model(&patched).unwrap();
+        assert_eq!(item["duration"], "PT3600S");
+        assert_eq!(item["changes"]["2026-01-02T09:00:00"]["patch"]["duration"], "PT5400S");
+        let start = "2026-01-01T01:00:00Z".parse().unwrap();
+        let legacy = super::super::patch_ics(&raw, None, Some(start), None).unwrap();
+        assert_eq!(item_model(&legacy).unwrap()["duration"], "PT3600S");
+    }
+
+    #[test]
+    fn calendar_cancellation_supplies_start_and_stamp() {
+        let patch = json!({"changes":{"2026-01-02T09:00:00":{"cancelled":true}}});
+        let existing = concat!(
+            "BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID;TZID=Australia/Sydney:20260102T090000\r\n",
+            "END:VEVENT\r\n"
+        );
+        for exception in ["", existing] {
+            let patched = patch_item(&series(exception), &patch).unwrap();
+            let doc = Document::parse(&patched).unwrap();
+            let cancelled = doc.items().find(|component| super::cancelled(component)).unwrap();
+            assert_eq!(cancelled.value("DTSTART"), Some("20260102T090000"));
+            assert!(matches!(time_property(cancelled, "DTSTAMP"), Some(WrittenTime::Utc(_))));
+        }
+    }
+
+    #[test]
+    fn calendar_occurrence_alarms_are_explicitly_refused() {
+        let patch = json!({"changes":{"2026-01-02T09:00:00":{"patch":{
+            "alarms":[{"action":"DISPLAY","trigger":"-PT5M"}]
+        }}}});
+        let error = patch_item(&series(""), &patch).unwrap_err();
+        assert!(error.to_string().contains("alarms on one occurrence"));
+    }
 }

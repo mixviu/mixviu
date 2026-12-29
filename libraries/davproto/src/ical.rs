@@ -126,6 +126,11 @@ pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
     parse_ics_in(ics, None)
 }
 
+pub fn validate_item(ics: &str) -> anyhow::Result<()> {
+    let document = document::Document::parse(ics)?;
+    model::validate_item(&document, document.master()?)
+}
+
 pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let master = document.master()?;
@@ -247,6 +252,7 @@ pub fn patch_ics_in(
     if end.is_some() && master.property("DURATION").is_some() {
         edits.push(("DURATION", Vec::new()));
     }
+    model::preserve_end(master, &zones, &mut edits)?;
     Ok(doc.patch(master, &edits))
 }
 

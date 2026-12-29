@@ -2628,7 +2628,7 @@ async fn creation_references_resolve_calendar_contact_and_all_set_target_ids() {
     let f = Fixture::new().await;
     let response = f.request(json!([
         ["Calendar/set", {"accountId": "1", "create": {"cal": {"name": "Calendar"}}, "update": {"#cal": {"name": "Renamed"}}, "destroy": ["#absent"]}, "c"],
-        ["CalendarEvent/set", {"accountId": "1", "create": {"ev": {"calendarId": "#cal", "title": "#literal"}, "bad-ev": {"calendarId": "#absent"}}, "update": {"#ev": {"title": "Changed"}}}, "e"],
+        ["CalendarEvent/set", {"accountId": "1", "create": {"ev": {"calendarId": "#cal", "title": "#literal", "start": "2027-01-01T10:00:00Z"}, "bad-ev": {"calendarId": "#absent"}}, "update": {"#ev": {"title": "Changed"}}}, "e"],
         ["AddressBook/set", {"accountId": "1", "create": {"book": {"name": "Book"}}, "update": {"#book": {"name": "Renamed"}}}, "b"],
         ["Contact/set", {"accountId": "1", "create": {"person": {"addressBookId": "#book", "fullName": "#literal"}, "bad-person": {"addressBookId": "#absent"}}, "update": {"#person": {"fullName": "Changed"}}}, "p"],
         ["CalendarEvent/set", {"accountId": "1", "destroy": ["#ev", "#absent"]}, "ed"],

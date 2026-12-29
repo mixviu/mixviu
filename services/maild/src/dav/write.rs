@@ -97,6 +97,9 @@ async fn put_event(
             return unprocessable();
         }
     };
+    if let Err(error) = davproto::ical::validate_item(body_str) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response();
+    }
     let precond = parse_precondition(headers);
     let outcome = db::calendar::conditional_upsert_event_by_uid(
         &state.db.conn,

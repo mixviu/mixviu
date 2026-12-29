@@ -26,38 +26,23 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
-async fn calendar_create_keeps_optional_unparseable_dates() {
+async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
     let (_dir, db, calendar) = setup().await;
-    for (key, mut object) in [
-        ("title", json!({"title":"Title only"})),
-        (
-            "blank",
-            json!({"title":"Blank end", "start":"2026-06-01T10:00:00Z", "end":""}),
-        ),
-        (
-            "local",
-            json!({"title":"Local start", "start":"2026-06-01T10:00:00", "end":""}),
-        ),
+    for (item, reason) in [
+        (json!({"title":"No start"}), "DTSTART"),
+        (json!({"start":{"date":"2026-06-01"},"due":{"date":"2026-06-02"}}), "only valid on a to-do"),
+        (json!({"start":{"date":"2026-06-01"},"done":{"date":"2026-06-02"}}), "only valid on a to-do"),
+        (json!({"start":{"date":"2026-06-01"},"duration":"P1M"}), "years or months"),
+        (json!({"start":{"date":"2026-06-01"},"duration":"P1Y"}), "years or months"),
     ] {
-        object["calendarId"] = json!(calendar);
-        let response = event_set(&db, 1, json!({"create":{key:object.clone()}}))
-            .await
-            .unwrap();
-        let id: Uuid = response["created"][key]["id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let events = db::calendar::get_events_by_ids(&db.conn, 1, &[id])
-            .await
-            .unwrap();
-        let mut data = events[0].data.clone();
-        let raw = data.as_object_mut().unwrap().remove(ical::RAW_ICAL_KEY).unwrap();
-        assert!(ical::parse_ics(raw.as_str().unwrap()).is_ok());
-        assert_eq!(data, object);
-        assert_eq!(events[0].start_dt.is_some(), key == "blank");
-        assert!(events[0].end_dt.is_none());
+        let response = event_set(&db, 1, json!({"create":{"c":{"calendarId":calendar,"item":item}}}))
+            .await.unwrap();
+        assert_eq!(response["notCreated"]["c"]["type"], "invalidProperties");
+        assert!(response["notCreated"]["c"]["description"].as_str().unwrap().contains(reason));
     }
+    let response = event_set(&db, 1, json!({"create":{"c":{"calendarId":calendar,"start":"2026-06-01T10:00:00Z","end":""}}}))
+        .await.unwrap();
+    assert!(response["created"]["c"]["id"].is_string());
 }
 
 #[tokio::test]
@@ -66,7 +51,7 @@ async fn calendar_update_tolerates_unparseable_stored_dates() {
     let response = event_set(
         &db,
         1,
-        json!({"create":{"c":{"calendarId":calendar,"title":"Old"}}}),
+        json!({"create":{"c":{"calendarId":calendar,"title":"Old","start":"2026-06-01T10:00:00Z"}}}),
     )
     .await
     .unwrap();
@@ -88,7 +73,7 @@ async fn calendar_update_tolerates_unparseable_stored_dates() {
         .await
         .unwrap();
     assert_eq!(events[0].title.as_deref(), Some("New"));
-    assert!(events[0].start_dt.is_none());
+    assert_eq!(events[0].start_dt.as_deref(), Some("2026-06-01T10:00:00+00:00"));
     assert!(events[0].end_dt.is_none());
 }
 
@@ -97,8 +82,8 @@ async fn calendar_first_legacy_write_retains_the_dav_stamp() {
     let (_dir, db, calendar) = setup().await;
     let id = Uuid::new_v4();
     db.conn.lock().unwrap().execute(
-        "INSERT INTO calendar_events(id, calendar_id, account_id, uid, data, title, updated_at)
-         VALUES(?1, ?2, 1, 'legacy', '{}', 'Old', '2026-06-01 10:00:00')",
+        "INSERT INTO calendar_events(id, calendar_id, account_id, uid, data, title, start_dt, updated_at)
+         VALUES(?1, ?2, 1, 'legacy', '{}', 'Old', '2026-06-01 09:00:00', '2026-06-01 10:00:00')",
         [id.to_string(), calendar.to_string()],
     ).unwrap();
     let result = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}})).await.unwrap();
@@ -115,7 +100,7 @@ async fn calendar_query_ignores_unparseable_date_filters() {
     event_set(
         &db,
         1,
-        json!({"create":{"c":{"calendarId":calendar,"title":"Title"}}}),
+        json!({"create":{"c":{"calendarId":calendar,"title":"Title","start":"2026-06-01T10:00:00Z"}}}),
     )
     .await
     .unwrap();
