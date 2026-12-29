@@ -489,6 +489,28 @@ impl RealtimeTimer {
     }
 }
 
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn idle_scheduler_waits_only_for_a_change() {
+    let (_dir, built) = super::tests::fixture().await;
+    let timer = RealtimeTimer::new().unwrap();
+    let state = built.app_state.clone();
+    // The explicit step owns the wake below, so stop the runtime's task first.
+    drop(built);
+    let step = run_step(&state, &timer);
+    tokio::pin!(step);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(61), &mut step)
+            .await
+            .is_err()
+    );
+    state.db.scheduled_wake.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), step)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[cfg(not(target_os = "linux"))]
 struct RealtimeTimer;
 

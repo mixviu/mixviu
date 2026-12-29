@@ -46,7 +46,7 @@ fn accounts(state: &AppState) {
     }
 }
 
-async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
+pub(super) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
     let dir = tempfile::tempdir().unwrap();
     let built = runtime(&config(&dir), false).await;
     accounts(&built.app_state);

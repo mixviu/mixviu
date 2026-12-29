@@ -1143,7 +1143,7 @@ mod tests {
                             for (entry, command) in entries.iter().zip(command_manifest()) {
                                 let kind = match command.name.as_str() {
                                     "HELP" | "maild.stats.server" => "query",
-                                    "maild.rules.stats" => "private",
+                                    "maild.rules.stats" | "maild.queue.scheduled" => "private",
                                     _ => "intent",
                                 };
                                 assert_eq!(entry, &json!({"name":command.name, "kind":kind}));
