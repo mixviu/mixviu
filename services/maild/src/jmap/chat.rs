@@ -421,33 +421,36 @@ async fn send(
 ) -> Result<Line> {
     let conn = db.conn.clone();
     let ms = store.clone();
-    let (request, existing, sender, peer, line_id, named, replayed) = tokio::task::spawn_blocking(move || {
-        let existing = match &request {
-            Request::Existing(args) => ms.chat(account, &args.id.to_string())?,
-            Request::Start(_) => None,
-        };
-        let (sender, peer) = {
-            let db = conn
-                .lock()
-                .map_err(|_| anyhow!("account DB lock poisoned"))?;
-            let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
-            let peer = match &request {
+    let (request, existing, sender, peer, line_id, named, replayed) =
+        tokio::task::spawn_blocking(move || {
+            let existing = match &request {
+                Request::Existing(args) => ms.chat(account, &args.id.to_string())?,
                 Request::Start(_) => None,
-                Request::Existing(_) => member(
-                    &db,
-                    "chat_key",
-                    existing.as_ref().map(|chat| &chat.peer_key),
-                )?,
             };
-            (sender, peer)
-        };
-        let replayed = match &request {
-            Request::Start(args) => replay::first_line(&conn, &ms, &sender, args, &line_id, &named)?,
-            Request::Existing(_) => None,
-        };
-        Ok::<_, anyhow::Error>((request, existing, sender, peer, line_id, named, replayed))
-    })
-    .await??;
+            let (sender, peer) = {
+                let db = conn
+                    .lock()
+                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
+                let sender = member(&db, "id", account)?.ok_or(Refusal::Recipient)?;
+                let peer = match &request {
+                    Request::Start(_) => None,
+                    Request::Existing(_) => member(
+                        &db,
+                        "chat_key",
+                        existing.as_ref().map(|chat| &chat.peer_key),
+                    )?,
+                };
+                (sender, peer)
+            };
+            let replayed = match &request {
+                Request::Start(args) => {
+                    replay::first_line(&conn, &ms, &sender, args, &line_id, &named)?
+                }
+                Request::Existing(_) => None,
+            };
+            Ok::<_, anyhow::Error>((request, existing, sender, peer, line_id, named, replayed))
+        })
+        .await??;
     if let Some(line) = replayed {
         return Ok(line);
     }
@@ -514,8 +517,7 @@ async fn send(
         let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
-        if !admitted_addresses(domains, &sender, addresses.mine.as_deref(), to, Some(&peer))
-            .await?
+        if !admitted_addresses(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?
         {
             return Err(Refusal::Recipient.into());
         }

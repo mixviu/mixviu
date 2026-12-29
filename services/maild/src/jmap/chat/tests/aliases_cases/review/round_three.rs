@@ -38,7 +38,10 @@ async fn chat_first_line_replays_after_alias_moves_or_disappears() {
 
     alias(&f, BOB_ALIAS, &[carol_address], true).await;
     assert_eq!(f.send(f.alice, request.clone()).await, original);
-    assert_eq!(f.refuse(f.alice, pending.clone()).await["type"], "forbiddenToSend");
+    assert_eq!(
+        f.refuse(f.alice, pending.clone()).await["type"],
+        "forbiddenToSend"
+    );
     remove_alias(&f, ALICE_ALIAS).await;
     remove_alias(&f, BOB_ALIAS).await;
     assert_eq!(f.send(f.alice, request.clone()).await, original);
@@ -59,7 +62,10 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
     both_aliases(&f).await;
     let sender = f.account(f.alice);
     let peer = f.account(f.bob);
-    let addresses = PairAddresses { mine: None, theirs: Some(BOB_ALIAS.into()) };
+    let addresses = PairAddresses {
+        mine: None,
+        theirs: Some(BOB_ALIAS.into()),
+    };
     let chat = Chat {
         id: standing_pair_id(&sender, &peer, &addresses),
         peer_key: peer.key.clone(),
@@ -80,7 +86,15 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
     )
     .unwrap();
     f.store
-        .file_chat_copy(f.bob, 0, &chat.for_peer(&sender.key), line_id, &message.unwrap(), &[], false)
+        .file_chat_copy(
+            f.bob,
+            0,
+            &chat.for_peer(&sender.key),
+            line_id,
+            &message.unwrap(),
+            &[],
+            false,
+        )
         .unwrap()
         .unwrap();
     remove_alias(&f, BOB_ALIAS).await;
@@ -94,15 +108,20 @@ async fn chat_get_checks_mailboxes_before_stored_alias_targets() {
     both_aliases(&f).await;
     let first = f.send(f.alice, start(BOB_ALIAS, "alias")).await;
     remove_alias(&f, BOB_ALIAS).await;
-    f.db
-        .conn
+    f.db.conn
         .lock()
         .unwrap()
-        .execute("UPDATE accounts SET email=?2 WHERE id=?1", params![f.bob, BOB_ALIAS])
+        .execute(
+            "UPDATE accounts SET email=?2 WHERE id=?1",
+            params![f.bob, BOB_ALIAS],
+        )
         .unwrap();
     let id = &first["chatId"];
     for account in [f.alice, f.bob] {
-        let get = f.chat_call(account, "Chat/get", json!({"ids":[id]})).await.unwrap();
+        let get = f
+            .chat_call(account, "Chat/get", json!({"ids":[id]}))
+            .await
+            .unwrap();
         assert_eq!(get["list"][0]["peer"]["available"], true);
     }
     let next = json!({"id":id,"lineId":Uuid::new_v4(),"text":"same mailbox"});
@@ -121,5 +140,9 @@ async fn chat_domain_writer_requires_an_ascii_key_for_a_closed_group() {
         Err(::props::store::StoreError::NotFound)
     ));
     f.set_group(ascii, "").await.unwrap();
-    assert!(!may_send(&f.domains, "peer@bücher.example.net").await.unwrap());
+    assert!(
+        !may_send(&f.domains, "peer@bücher.example.net")
+            .await
+            .unwrap()
+    );
 }

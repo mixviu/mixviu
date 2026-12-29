@@ -22,7 +22,8 @@ pub(super) fn first_line(
         line_id,
         &crate::props::aliases::canon(&request.to),
         from.as_deref(),
-    )? else {
+    )?
+    else {
         return Ok(None);
     };
     let Some(chat) = store.chat(sender.account, &id)? else {
@@ -51,7 +52,10 @@ pub(super) fn first_line(
     }
     let raw = store.mds().get_blob(&stored.blob)?;
     check_text(&raw, &request.text)?;
-    if !same_files(&stored.files, named.iter().map(|file| (&file.hash, &file.name))) {
+    if !same_files(
+        &stored.files,
+        named.iter().map(|file| (&file.hash, &file.name)),
+    ) {
         return Err(Refusal::DifferentFiles.into());
     }
     Ok(Some(stored.line))

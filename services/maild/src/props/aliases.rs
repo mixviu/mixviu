@@ -848,7 +848,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("target"), "{error}");
-        assert!(matches!(runtime.store().get(&key).await, Err(StoreError::NotFound)));
+        assert!(matches!(
+            runtime.store().get(&key).await,
+            Err(StoreError::NotFound)
+        ));
     }
 
     // ── integration: registered namespace + stand-in accounts ──────────

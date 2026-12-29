@@ -107,9 +107,16 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
                 "chat group" => f.set_group("example.com", "").await.unwrap(),
                 _ => {
                     let (sql, account) = match change {
-                        "recipient lock" => ("UPDATE accounts SET password='!unused' WHERE id=?1", f.bob),
-                        "sender allowlist" => ("UPDATE accounts SET allowed_recipients='[]' WHERE id=?1", f.alice),
-                        "recipient key" => ("UPDATE accounts SET chat_key='changed' WHERE id=?1", f.bob),
+                        "recipient lock" => {
+                            ("UPDATE accounts SET password='!unused' WHERE id=?1", f.bob)
+                        }
+                        "sender allowlist" => (
+                            "UPDATE accounts SET allowed_recipients='[]' WHERE id=?1",
+                            f.alice,
+                        ),
+                        "recipient key" => {
+                            ("UPDATE accounts SET chat_key='changed' WHERE id=?1", f.bob)
+                        }
                         _ => unreachable!(),
                     };
                     f.db.conn.lock().unwrap().execute(sql, [account]).unwrap();
@@ -124,10 +131,16 @@ async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
         .await
         .unwrap();
         if error == "failed" {
-            assert_eq!(result["created"]["line"]["state"], error, "{change}: {result}");
+            assert_eq!(
+                result["created"]["line"]["state"], error,
+                "{change}: {result}"
+            );
             assert_eq!(f.copies(f.alice).len(), 1);
         } else {
-            assert_eq!(result["notCreated"]["line"]["type"], error, "{change}: {result}");
+            assert_eq!(
+                result["notCreated"]["line"]["type"], error,
+                "{change}: {result}"
+            );
             assert!(f.copies(f.alice).is_empty());
         }
         assert!(f.copies(f.bob).is_empty());

@@ -296,7 +296,10 @@ async fn chat_lookup_recovery_misses_share_the_normal_lookup_limit() {
     let lookup = |args| f.chat_call(f.alice, "Chat/lookup", args);
     let missing = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":Uuid::new_v4()});
     let found = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":args["lineId"]});
-    assert_eq!(lookup(found.clone()).await.unwrap()["chatId"], saved["chatId"]);
+    assert_eq!(
+        lookup(found.clone()).await.unwrap()["chatId"],
+        saved["chatId"]
+    );
     assert_eq!(
         lookup(missing.clone()).await.unwrap(),
         json!({"chatId":null})
