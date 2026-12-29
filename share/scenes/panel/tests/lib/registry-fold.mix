@@ -76,6 +76,10 @@ fn resync()
   schedule()
 end
 fn sync_popups() end
+fn apply_scenes($a)
+  $state.scenes_applied = ($state.scenes_applied ?? 0) + 1
+  return true
+end
 fn refresh_status() end
 fn start_clock() end
 -- The shipped handlers reach the task service through these.
@@ -216,6 +220,15 @@ fn registry_cases($props, $refresh, $notice, $connected, $embedded)
   $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 3)
   check(len($state.tray) == 1, "nor is one of a connection still to be named")
   expect("bus.connected reads for that one", 0, 0, 0, 0)
+  -- The same for the tray and for the list of open scenes.
+  $embedded.tray(1)
+  expect("a tray item from the connection before costs no read", 0, 0, 0, 0)
+  $embedded.scenes(1)
+  check($state.scenes_applied == nil, "an inventory of scenes from the connection before is not applied")
+  $embedded.tray(2)
+  expect("a tray item of the live connection reads the tray", 0, 0, 1, 0)
+  $embedded.scenes(2)
+  check($state.scenes_applied == 1, "an inventory of the live connection is applied")
   -- An event without the field, from an older engine, reads the roster too.
   $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, nil)
   expect("a notice without the field reads the roster", 3, 2, 1, $cold)
