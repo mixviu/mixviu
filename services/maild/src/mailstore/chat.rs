@@ -739,15 +739,21 @@ impl SqliteMailStore {
         sent_to: &str,
         sent_from: Option<&str>,
     ) -> Result<Option<String>> {
+        let spellings = crate::smtp::envelope::mailbox_addresses;
+        let sent_to = serde_json::to_string(&spellings(sent_to))?;
+        let sent_from = sent_from
+            .map(|from| serde_json::to_string(&spellings(from)))
+            .transpose()?;
         let ids = self.read_chat(account, |db| {
             let mut stmt = db.prepare(
                 "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
                  WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
-                   AND c.my_address IS ?5
-                   AND (c.peer_address=?4 OR (c.peer_address IS NULL AND (
+                   AND (c.my_address IN (SELECT value FROM json_each(?5))
+                        OR (c.my_address IS NULL AND ?5 IS NULL))
+                   AND (c.peer_address IN (SELECT value FROM json_each(?4)) OR (c.peer_address IS NULL AND (
                        c.peer_key IN (?1,'alias:'||?1) OR EXISTS(
                        SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
-                         AND lower(json_extract(e.to_addrs,'$[0]'))=?4
+                         AND lower(json_extract(e.to_addrs,'$[0]')) IN (SELECT value FROM json_each(?4))
                    )))) LIMIT 2",
             ).map_err(sql)?;
             stmt.query_map(params![peer_key, topic, line_id, sent_to, sent_from], |row| row.get::<_, String>(0))

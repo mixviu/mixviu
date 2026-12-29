@@ -141,17 +141,17 @@ async fn get(
     })
     .await??;
 
-    let own = domain(&viewer.address).to_ascii_lowercase();
+    let own = group_domain(domain(&viewer.address));
     let mut groups = HashMap::new();
     if !peers.is_empty() {
         let names: BTreeSet<_> = peers
             .values()
-            .map(|peer| domain(&peer.address).to_ascii_lowercase())
+            .map(|peer| group_domain(domain(&peer.address)))
             .chain(view.alias_pairs.iter().flat_map(|(_, addresses)| {
                 [&addresses.mine, &addresses.theirs]
                     .into_iter()
                     .flatten()
-                    .map(|address| domain(address).to_ascii_lowercase())
+                    .map(|address| group_domain(domain(address)))
             }))
             .chain([own.clone()])
             .collect();
@@ -171,7 +171,7 @@ async fn get(
         }
         let peer = peers.get(key);
         let can_chat = if let Some(peer) = peer {
-            let peer_domain = domain(&peer.address).to_ascii_lowercase();
+            let peer_domain = group_domain(domain(&peer.address));
             admitted_for_groups(
                 &viewer,
                 &peer.address,
@@ -193,7 +193,7 @@ async fn get(
         if let Some(peer) = peer {
             let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
             let own_group = &groups[&own];
-            let group_of = |address| &groups[&domain(address).to_ascii_lowercase()];
+            let group_of = |address| &groups[&group_domain(domain(address))];
             can_chat = admitted_for_groups(&viewer, to, Some(peer), own_group, group_of(to))?
                 && group_of(&peer.address) == own_group
                 && addresses
@@ -503,7 +503,9 @@ async fn lookup(
             } else {
                 None
             };
-            let from = from.filter(|from| sender.is_none_or(|sender| sender.address != *from));
+            let from = from.filter(|from| {
+                sender.is_none_or(|sender| !address_spellings(from).contains(&sender.address))
+            });
             match store.chat_for_first_line(
                 account,
                 key.as_deref(),
@@ -555,16 +557,22 @@ async fn lookup(
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
     let peer = person(db, domains, &address).await?;
-    let from = from.filter(|from| from != &sender.address);
+    let address = peer.as_ref().map_or(address.as_str(), |peer| &peer.address);
+    let from = match from_address(db, domains, &sender, from.as_deref()).await {
+        Err(err) if err.is::<Refusal>() => {
+            tokio::time::sleep_until(deadline).await;
+            return Ok(json!({"available":false,"chatId":null}));
+        }
+        result => result?,
+    };
     if !admitted_addresses(
         domains,
         &sender,
         from.as_deref(),
-        &address,
+        address,
         peer.as_ref().map(|p| &p.mailbox),
     )
     .await?
-        || !owns_address(db, domains, &sender, from.as_deref()).await?
     {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
@@ -601,7 +609,13 @@ fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {
                 .map(str::to_lowercase)
                 .ok_or_else(|| arguments("Each person address must be a valid email address."))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(|addresses| {
+            addresses
+                .iter()
+                .flat_map(|address| address_spellings(address))
+                .collect()
+        })
 }
 
 pub(in crate::jmap) async fn mixed_query(

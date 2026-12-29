@@ -31,7 +31,10 @@ pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query, people};
 mod person;
-use person::{AliasUnavailable, admitted_addresses, check_binding, owns_address, person};
+use person::{
+    AliasUnavailable, address_spellings, admitted_addresses, check_binding, from_address,
+    owns_address, person,
+};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -113,10 +116,14 @@ fn domain(address: &str) -> &str {
     address.rsplit_once('@').map_or("", |(_, domain)| domain)
 }
 
+fn group_domain(name: &str) -> String {
+    crate::smtp::envelope::dns_domain(name).unwrap_or_else(|| name.to_ascii_lowercase())
+}
+
 async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
     #[cfg(test)]
     GROUP_READS.with(|reads| reads.set(reads.get() + 1));
-    let domain = domain.to_ascii_lowercase();
+    let domain = group_domain(domain);
     let key = ::props::record::RecordKey::collection(domains::namespace_name(), domain.clone());
     match runtime.store().get(&key).await {
         Ok(snapshot) => Ok(domains::view(&snapshot.value)?.chat_group.unwrap_or(domain)),
@@ -444,11 +451,7 @@ async fn send(
                 || crate::props::aliases::canon(&args.to),
                 |p| p.address.clone(),
             );
-            let from = args
-                .from
-                .as_deref()
-                .map(crate::props::aliases::canon)
-                .filter(|from| from != &sender.address);
+            let from = from_address(db, domains, &sender, args.from.as_deref()).await?;
             (to, from, resolved.map(|p| p.mailbox))
         }
         Request::Existing(_) => {

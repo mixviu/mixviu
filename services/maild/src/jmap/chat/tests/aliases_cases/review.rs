@@ -96,3 +96,64 @@ async fn chat_alias_standing_keeps_an_id_already_filed_on_one_side() {
         chat.id
     );
 }
+
+#[tokio::test]
+async fn chat_uses_the_server_spelling_for_mailboxes_aliases_and_domains() {
+    let f = Fixture::new().await;
+    let mailbox = "peer@xn--bcher-kva.example.net";
+    let unicode_mailbox = "peer@bücher.example.net";
+    let alias_to = "contact@xn--bcher-kva.example.net";
+    let alias_from = "reply@bücher.example.net";
+    let contact = create_account(&f.db, mailbox);
+    f.set_group("example.com", "shared").await.unwrap();
+    f.set_group("xn--bcher-kva.example.net", "shared")
+        .await
+        .unwrap();
+    alias(&f, unicode_mailbox, &[BOB], true).await;
+    alias(&f, alias_to, &[mailbox], true).await;
+    alias(&f, alias_from, &[ALICE], true).await;
+    let direct = f.send(f.alice, start(unicode_mailbox, "mailbox wins")).await;
+    assert_eq!(f.copies(contact).len(), 1);
+    assert!(f.copies(f.bob).is_empty());
+
+    let unicode_to = "contact@bücher.example.net";
+    let ascii_from = "reply@xn--bcher-kva.example.net";
+    let mut first = start(unicode_to, "alias");
+    first["from"] = json!(ascii_from);
+    let line = f.send(f.alice, first.clone()).await;
+    let id = line["chatId"].as_str().unwrap();
+    let mail = f.store.get_email(f.alice, item(&line["id"])).unwrap();
+    assert_eq!(mail.envelope.from, alias_from);
+    assert_eq!(mail.envelope.to, [alias_to]);
+    for (from, to) in [(ascii_from, unicode_to), (alias_from, alias_to)] {
+        let lookup = f
+            .chat_call(f.alice, "Chat/lookup", json!({"from":from,"to":to}))
+            .await
+            .unwrap();
+        assert_eq!(lookup["chatId"], id);
+        let recovered = f
+            .chat_call(
+                f.alice,
+                "Chat/lookup",
+                json!({"from":from,"to":to,"topic":"","lineId":first["lineId"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovered["chatId"], id);
+    }
+    let get = f.chat_call(f.alice, "Chat/get", json!({"ids":[id]})).await.unwrap();
+    assert_eq!(get["list"][0]["peer"]["available"], true);
+    assert_eq!(get["list"][0]["myAddress"], alias_from);
+    let page = email::query(
+        &f.db,
+        &f.store,
+        f.alice,
+        json!({(PROPERTY):{"show":"chats","person":[unicode_to, unicode_mailbox]}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["total"], 2);
+    for row in [line, direct] {
+        assert!(page["ids"].as_array().unwrap().contains(&row["id"]));
+    }
+}

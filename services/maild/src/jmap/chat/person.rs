@@ -2,7 +2,7 @@
 
 use super::{
     Chat, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, admitted_for_groups, anyhow,
-    domain, group, member,
+    domain, group, group_domain, member,
 };
 use crate::props::aliases;
 
@@ -27,26 +27,45 @@ pub(super) async fn person(
     domains: &::props::Runtime,
     address: &str,
 ) -> Result<Option<Person>> {
-    let address = aliases::canon(address);
-    if let Some(mailbox) = mailbox(db, vec![address.clone()]).await? {
+    let spellings = address_spellings(address);
+    if let Some(mailbox) = mailbox(db, spellings.clone()).await? {
         return Ok(Some(Person {
             address: mailbox.address.clone(),
             mailbox,
         }));
     }
     // The domains and aliases runtimes share maild's property store.
-    let Some(target) = aliases::chat_target(domains.store().as_ref(), &address)
-        .await
-        .map_err(|_| AliasUnavailable)?
-    else {
+    for address in spellings {
+        if let Some(target) = aliases::chat_target(domains.store().as_ref(), &address)
+            .await
+            .map_err(|_| AliasUnavailable)?
+        {
+            // A target must be a mailbox on this maild. There is no remote delivery.
+            let mailbox = mailbox(db, address_spellings(&target)).await?;
+            return Ok(mailbox.map(|mailbox| Person { address, mailbox }));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn address_spellings(address: &str) -> Vec<String> {
+    crate::smtp::envelope::mailbox_addresses(&aliases::canon(address))
+}
+
+pub(super) async fn from_address(
+    db: &Db,
+    domains: &::props::Runtime,
+    sender: &Member,
+    requested: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(requested) = requested else {
         return Ok(None);
     };
-    // A target must be a mailbox on this maild. This path has no remote delivery.
-    Ok(
-        mailbox(db, crate::smtp::envelope::mailbox_addresses(&target))
-            .await?
-            .map(|mailbox| Person { address, mailbox }),
-    )
+    let from = person(db, domains, requested)
+        .await?
+        .filter(|person| person.mailbox.key == sender.key)
+        .ok_or(Refusal::Recipient)?;
+    Ok((from.address != sender.address).then_some(from.address))
 }
 
 async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
@@ -86,19 +105,17 @@ pub(super) async fn admitted_addresses(
     to: &str,
     peer: Option<&Member>,
 ) -> Result<bool> {
-    let own = domain(&sender.address);
-    let other = domain(to);
-    let (own_group, other_group) = tokio::join!(group(runtime, own), group(runtime, other));
+    let own = group_domain(domain(&sender.address));
+    let other = group_domain(domain(to));
+    let (own_group, other_group) = tokio::join!(group(runtime, &own), group(runtime, &other));
     let (own_group, other_group) = (own_group?, other_group?);
     let admitted = admitted_for_groups(sender, to, peer, &own_group, &other_group)?;
     let Some(peer) = peer.filter(|_| admitted) else {
         return Ok(false);
     };
-    for name in [from.map(domain).unwrap_or(own), domain(&peer.address)] {
-        if !name.eq_ignore_ascii_case(own)
-            && !name.eq_ignore_ascii_case(other)
-            && group(runtime, name).await? != own_group
-        {
+    for name in [from.map(domain).unwrap_or(&own), domain(&peer.address)] {
+        let name = group_domain(name);
+        if name != own && name != other && group(runtime, &name).await? != own_group {
             return Ok(false);
         }
     }
