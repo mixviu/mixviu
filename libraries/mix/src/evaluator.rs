@@ -7153,13 +7153,9 @@ impl Evaluator {
                     let g = self.globals.borrow();
                     crate::native_events::Families {
                         timers: g.handlers.contains_key("timer.tick"),
-                        processes: [
-                            "proc.line",
-                            "proc.overflow",
-                            "proc.watch_exited",
-                        ]
-                        .iter()
-                        .any(|name| g.handlers.contains_key(*name)),
+                        processes: ["proc.line", "proc.overflow", "proc.watch_exited"]
+                            .iter()
+                            .any(|name| g.handlers.contains_key(*name)),
                         filesystem: g.handlers.contains_key("fs.changed"),
                         children: g.handlers.contains_key("proc.exited"),
                         net: g.handlers.contains_key("net.changed")
