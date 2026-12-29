@@ -356,13 +356,38 @@ pub(crate) async fn chat_target(store: &dyn PropertyStore, addr: &str) -> Result
     if !crate::smtp::envelope::valid_address(addr, false) {
         return Ok(None);
     }
-    Ok(lookup_targets(store, addr)
-        .await?
-        .filter(|targets| targets.len() == 1)
-        .and_then(|targets| targets.into_iter().next()))
+    let Some(value) = enabled_alias(store, addr).await? else {
+        return Ok(None);
+    };
+    let Some(obj) = value.as_object() else {
+        return Ok(None);
+    };
+    let Some(PropValue::String(primary)) = obj.get("target") else {
+        return Ok(None);
+    };
+    if let Ok(targets) = targets_from_value(&value)
+        && let [target] = targets.as_slice()
+        && target == primary
+        && crate::smtp::envelope::valid_address(target, false)
+    {
+        return Ok(Some(canon(target)));
+    }
+    Ok(None)
 }
 
 async fn lookup_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<Vec<String>>> {
+    enabled_alias(store, addr)
+        .await?
+        .map(|value| {
+            Ok(targets_from_value(&value)?
+                .into_iter()
+                .map(|target| canon(&target))
+                .collect())
+        })
+        .transpose()
+}
+
+async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<PropValue>> {
     let key = RecordKey::collection(namespace_name(), canon(addr));
     // `store().get()` yields a snapshot whose `.value` is the `Record`;
     // the record's own `.value` is the `PropValue` body. NotFound is a
@@ -381,15 +406,7 @@ async fn lookup_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<
         None => true,
         _ => return Ok(None),
     };
-    if !enabled {
-        return Ok(None);
-    }
-    Ok(Some(
-        targets_from_value(&snap.value.value)?
-            .into_iter()
-            .map(|target| canon(&target))
-            .collect(),
-    ))
+    Ok(enabled.then_some(snap.value.value))
 }
 
 /// Mailboxes win, then exact aliases, then the domain catch-all. All targets

@@ -157,3 +157,47 @@ async fn chat_uses_the_server_spelling_for_mailboxes_aliases_and_domains() {
         assert!(page["ids"].as_array().unwrap().contains(&row["id"]));
     }
 }
+
+#[tokio::test]
+async fn chat_malformed_aliases_take_the_unknown_address_path() {
+    let f = Fixture::new().await;
+    f.set_group("example.net", "example.com").await.unwrap();
+    let absent = f.refuse(f.alice, start(BOB_ALIAS, "unknown")).await;
+    assert_eq!(absent["type"], "forbiddenToSend");
+    let cases = [
+        ("missing-target@example.net", vec![]),
+        ("wrong-target@example.net", vec![("target".into(), PropValue::Bool(false))]),
+        (
+            "too-many@example.net",
+            vec![
+                ("target".into(), PropValue::String(BOB.into())),
+                ("targets".into(), PropValue::List(vec![PropValue::String(BOB.into()); 33])),
+            ],
+        ),
+    ];
+    for (address, values) in cases {
+        f.domains
+            .store()
+            .commit_set(::props::store::SetCommit {
+                key: RecordKey::collection(aliases::namespace_name(), address),
+                new_value: PropValue::Object(values.into_iter().collect()),
+                expected_version: Some(Version::zero()),
+                merge: MergeMode::Replace,
+                lifecycle: None,
+                actor: Actor::service("chat-tests").unwrap(),
+                cause: None,
+                ts_ms: 0,
+            })
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(f.refuse(f.alice, start(address, "unknown")).await, absent);
+        assert!(started.elapsed() >= REFUSAL_FLOOR);
+        assert_eq!(
+            f.chat_call(f.alice, "Chat/lookup", json!({"to":address}))
+                .await.unwrap(),
+            json!({"available":false,"chatId":null})
+        );
+    }
+    assert!(f.copies(f.bob).is_empty());
+}
