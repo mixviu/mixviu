@@ -321,9 +321,16 @@ impl Home {
         let sure = self.process().peers.get(caller).is_some_and(|n| {
             !n.unsure && n.known.as_deref() == b["mine"].as_str() && n.known.is_some()
         });
-        if confirm || !sure || u.since.revision > mine.revision || u.next.is_some() {
+        if confirm || !sure || u.since.revision > mine.revision {
             u.validate(g, local)?;
             self.want(g, &a, caller);
+            return Ok(json!({"at":mine}));
+        }
+        if u.next.is_some() {
+            u.validate(g, local)?;
+            if &a != mine {
+                self.want(g, &a, caller);
+            }
             return Ok(json!({"at":mine}));
         }
         let at = install(&mut *self.conn()?, g, local, u, &a, None)?;
@@ -552,8 +559,7 @@ impl Home {
                 ListWork::Removal(g, key) => {
                     let local = self.local_node()?;
                     if n != local {
-                        let rule = self.rule();
-                        if (!rule.unreadable && !rule.neighbours.contains(&n)) || self.legacy(&n) {
+                        if !self.rule().neighbours.contains(&n) || self.legacy(&n) {
                             continue;
                         }
                         if self.park_lists(&n) {
