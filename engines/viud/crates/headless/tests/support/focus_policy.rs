@@ -2238,20 +2238,37 @@ fn window_menu_key_hands_off_xwayland_focus() {
     wait_focus(&mut f, false);
     key(&f, "Escape", vec![]);
     wait_focus(&mut f, true);
-    key(&f, "a", vec![]);
-    conn.get_input_focus().unwrap().reply().unwrap();
-    let mut presses = Vec::new();
-    while let Some(event) = conn.poll_for_event().unwrap() {
-        match event {
-            Event::KeyPress(event) => presses.push(event.detail),
-            Event::KeyRelease(event) => assert_ne!(event.detail, 65, "Space release leaked"),
-            _ => {}
+    // Xwayland gets the keys on its Wayland socket and answers this client on
+    // another, so wait for the last key instead of asking once.
+    let pressed_until = |f: &mut Fixture, last: u8| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut presses = Vec::new();
+        while presses.last() != Some(&last) {
+            assert!(
+                Instant::now() < deadline,
+                "key {last} did not arrive: {presses:?}"
+            );
+            f.pump_for(15);
+            while let Some(event) = conn.poll_for_event().unwrap() {
+                match event {
+                    Event::KeyPress(event) => presses.push(event.detail),
+                    Event::KeyRelease(event) => {
+                        assert_ne!(event.detail, 65, "Space release leaked")
+                    }
+                    _ => {}
+                }
+            }
         }
-    }
-    // The press of Alt goes to Xwayland on its Wayland socket and the change of
-    // the focus on the window manager's X11 socket, so either can be served
-    // first. When it is the change, no window is there to get Alt (64).
+        presses
+    };
+    key(&f, "a", vec![]);
+    let presses = pressed_until(&mut f, 38);
+    // The change of the focus takes the window manager's X11 socket. When it is
+    // served before the press of Alt (64), no window is there to get that press.
     assert!(matches!(presses[..], [38] | [64, 38]), "{presses:?}");
+    // With the focus at rest nothing overtakes a modifier.
+    key(&f, "b", vec!["ctrl"]);
+    assert_eq!(pressed_until(&mut f, 56), [37, 56]);
 }
 
 #[test]
