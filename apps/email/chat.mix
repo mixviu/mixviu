@@ -2,7 +2,8 @@
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
--- Limits for a chat that gets lines faster than anybody reads them.
+-- Limits for a chat that gets lines faster than anybody reads them. Every resident new line is counted; past
+-- the held place, only up to $COUNTED.
 $HELD=300
 $COUNTED=100
 $NAMED=64
@@ -235,11 +236,11 @@ fn exact($p,$seq,$line)
   if $seq>$p.lower and (not $p.detached or $seq<=($p.upper ?? 0)) then
     $p.lines=merge_lines($p.lines,[$line])
   end
-  if $seq>$p.new_edge and (not $p.bottom or $p.detached) and len(keys($p.arrivals))<$COUNTED then
+  if $seq>$p.new_edge and (not $p.bottom or $p.detached) and (not $p.detached or len(keys($p.arrivals))<$COUNTED) then
     $p.arrivals[to_string($seq)]=true
   end
-  -- My own line takes the pane to the end, so it never holds the place.
-  return if $line.mine then $p else hold_place($p) end
+  -- The line sent from here takes the pane to the end, so it does not hold the place.
+  return if $sending then $p else hold_place($p) end
 end
 fn send_args($p)
   $line=$p.pending
@@ -441,7 +442,7 @@ fn apply_page($p,$r,$q)
     if $p.detached then $p=drop_arrivals($p,$upper ?? 0) else $p.arrivals={} end
     if not $p.bottom and not $p.detached then
       for $line in $scan.lines
-        if $line.seq>$p.new_edge and len(keys($p.arrivals))<$COUNTED then $p.arrivals[to_string($line.seq)]=true end
+        if $line.seq>$p.new_edge then $p.arrivals[to_string($line.seq)]=true end
       end
     end
     for $line in $scan.lines
