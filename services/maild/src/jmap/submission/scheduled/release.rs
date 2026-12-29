@@ -28,11 +28,7 @@ struct Pending {
     snapshot: Vec<u8>,
 }
 
-async fn due_submission(
-    db: &Db,
-    now: i64,
-    after: Option<(i64, Uuid)>,
-) -> Result<Option<Pending>> {
+async fn due_submission(db: &Db, now: i64, after: Option<(i64, Uuid)>) -> Result<Option<Pending>> {
     let conn = db.conn.clone();
     let (after_due, after_id) =
         after.map_or((i64::MIN, String::new()), |(due, id)| (due, id.to_string()));
@@ -578,10 +574,7 @@ async fn account_locked_after_routing_stays_held() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let (_, due) = hold(state, request(draft(state), "300", &["bob@example.com"])).await;
-    let pending = due_submission(&state.db, due, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let pending = due_submission(&state.db, due, None).await.unwrap().unwrap();
     let owner = "alice@example.com";
     let routed = routes(state, &pending, owner).await.unwrap();
     assert!(!routed.local.is_empty());
@@ -682,33 +675,49 @@ async fn an_alias_without_a_mailbox_refuses_only_its_own_mail() {
 
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
-    let sql = |sql: &str| state.db.conn.lock().unwrap().execute_batch(sql).unwrap();
-    sql("INSERT INTO accounts(id,email,password) VALUES(3,'carol@example.com','x')");
-    let alias = "sales@example.com";
-    let record = [
-        ("address", PropValue::String(alias.into())),
-        ("target", PropValue::String("carol@example.com".into())),
-        ("enabled", PropValue::Bool(true)),
-    ];
+    let opts = || SetOpts {
+        expected_version: Some(Version::zero()),
+        merge: MergeMode::Replace,
+        actor: Actor::service("test").unwrap(),
+        cause: None,
+        ts_ms: 0,
+    };
+    let object = |fields: [(&str, &str); 2]| {
+        PropValue::Object(
+            fields
+                .map(|(key, value)| (key.to_owned(), PropValue::String(value.into())))
+                .into(),
+        )
+    };
+    let (carol, alias) = ("carol@example.com", "sales@example.com");
+    built
+        .accounts_runtime()
+        .set(
+            RecordKey::collection(crate::props::accounts::namespace_name(), carol),
+            object([("email", carol), ("password", "x")]),
+            opts(),
+        )
+        .await
+        .unwrap();
     state
         .aliases_runtime
         .set(
             RecordKey::collection(crate::props::aliases::namespace_name(), alias),
-            PropValue::Object(record.map(|(key, value)| (key.to_owned(), value)).into()),
-            SetOpts {
-                expected_version: Some(Version::zero()),
-                merge: MergeMode::Replace,
-                actor: Actor::service("test").unwrap(),
-                cause: None,
-                ts_ms: 0,
-            },
+            object([("address", alias), ("target", carol)]),
+            opts(),
         )
         .await
         .unwrap();
     let source = draft(state);
     let (first, _) = hold(state, request(source, "300", &[alias])).await;
     let (second, due) = hold(state, request(source, "600", &["bob@example.com"])).await;
-    sql("DELETE FROM accounts WHERE id=3");
+    state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE email=?1", [carol])
+        .unwrap();
     release_all(state, move || due).await.unwrap();
     assert_eq!(
         phases(state),
