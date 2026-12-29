@@ -136,7 +136,7 @@ pub(super) fn chat_row(
         .query_row([id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get(1)?,
+                r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get(4)?,
@@ -169,10 +169,10 @@ pub(super) fn chat_row(
     let stuck = db.prepare_cached(&format!(
         "SELECT l.line_id,l.seq,l.state FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
          WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed') AND l.item_id IS NOT NULL
-           AND (l.state='failed' OR i.received_at<?2) AND {VISIBLE}
+           AND (l.state='failed' OR i.received_at<?2 OR ?3) AND {VISIBLE}
          ORDER BY l.seq DESC LIMIT 1"
     )).map_err(sql)?.query_row(
-        params![id,datetime::Utc::now().timestamp_millis()-if kind=="group"{600_000}else{WAITING_MS}],
+        params![id,datetime::Utc::now().timestamp_millis()-if kind=="group"{600_000}else{WAITING_MS},peer_key.contains('@')],
         |r| Ok(json!({"lineId":r.get::<_, String>(0)?, "seq":r.get::<_, i64>(1)?, "state":r.get::<_, LineState>(2)?})),
     ).optional().map_err(sql)?;
     let mut row = json!({
@@ -184,6 +184,11 @@ pub(super) fn chat_row(
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
     });
+    if peer_key.contains('@')
+        && let Some(seq) = row["stuck"]["seq"].as_i64()
+    {
+        crate::jmap::chat::peer::reason(db, id, seq, &mut row["stuck"])?;
+    }
     if kind == "group" {
         row["parentId"] = json!(
             db.prepare_cached("SELECT parent_id FROM mail_chat_links WHERE chat_id=?1")
@@ -438,7 +443,12 @@ impl SqliteMailStore {
                         params![id,seq]).map_err(sql)?;
                     tx.tx().execute("UPDATE mail_chat_lines SET state=?3 WHERE chat_id=?1 AND seq=?2",
                         params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
-                    if delivered || changed {Some("delivered")}else{
+                    let uncertain=tx.tx().execute(
+                        "UPDATE mail_chat_attempts SET flight=NULL,reason='mayHaveArrived'
+                         WHERE chat_id=?1 AND seq=?2 AND tries>0
+                         -- An earlier try can still arrive after a final refusal.
+                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone'))",params![id,seq]).map_err(sql)?!=0;
+                    if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;
                             for (mailbox,_,_) in tx.item_memberships(&item)?{tx.remove_membership(&item,&mailbox)?;}

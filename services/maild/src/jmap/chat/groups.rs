@@ -447,6 +447,7 @@ impl Home {
     }
 }
 
+pub(crate) mod peer;
 mod queue;
 pub(crate) use queue::{Queues, resume};
 #[inline]
@@ -457,6 +458,23 @@ fn checkpoint(_name: &str) {
         std::fs::write(std::path::Path::new(&path).join("paused"), _name).unwrap();
         loop {
             std::thread::park();
+        }
+    }
+}
+
+// Pause just the first arrival. A second call can pass the same point.
+#[cfg(test)]
+fn hold_once(point: &str) {
+    let Some(root) = std::env::var_os("MAILD_TEST_ROOT") else {
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let held = root.join(format!("{point}.held"));
+    if std::fs::rename(root.join(point), &held).is_ok() {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while held.exists() {
+            assert!(std::time::Instant::now() < end, "stuck at {point}");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -565,8 +583,8 @@ impl Home {
     // completion. No accounts lookup runs inside the store transaction.
     fn complete(&self, account: i32, id: &str) -> Result<()> {
         let pending=self.store.read_chat(account,|db|{
-            db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info
-                WHERE chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
+            db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info JOIN mail_chats USING(chat_id)
+                WHERE kind='group' AND chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
                 .map_err(sql)?.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
