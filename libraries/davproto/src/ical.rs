@@ -236,15 +236,15 @@ pub fn new_legacy_document(
     if let Some(duration) = duration {
         validate_duration(duration)?;
         if component.property("DTEND").is_none() {
-            edits.push((
-                "DURATION",
-                vec![format!(
-                    "DURATION:{}",
-                    duration.as_str().unwrap_or_default()
-                )],
-            ));
+            let duration = if all_day {
+                model::whole_day_duration(duration.as_str())?
+            } else {
+                duration.as_str().unwrap_or_default().to_owned()
+            };
+            edits.push(("DURATION", vec![format!("DURATION:{duration}")]));
         }
     }
+    let mut start_date = None;
     for name in ["DTSTART", "DTEND"] {
         let Some(time) = component.property(name).and_then(WrittenTime::property) else {
             continue;
@@ -261,8 +261,16 @@ pub fn new_legacy_document(
             .instant(&time, false)
             .and_then(|instant| zones.local_at(instant, &template))
             .unwrap_or(template);
-        let time = WrittenTime::from_json(&time.json())
+        let mut time = WrittenTime::from_json(&time.json())
             .ok_or_else(|| anyhow::anyhow!("invalid calendar zone"))?;
+        if let WrittenTime::Date(date) = time {
+            if name == "DTSTART" {
+                start_date = Some(date);
+            } else if start_date == Some(date) {
+                model::validate_end(component, &zones)?;
+                time = WrittenTime::Date(date.tomorrow()?);
+            }
+        }
         edits.push((name, vec![time.line(name)]));
     }
     Ok(doc.patch(component, &edits))

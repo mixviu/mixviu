@@ -137,6 +137,25 @@ async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
 }
 
 #[tokio::test]
+async fn calendar_legacy_all_day_create_writes_at_least_one_whole_day() {
+    let (_dir, db, calendar) = setup().await;
+    let created = event_set(&db, 1, json!({"create":{
+        "duration":{"calendarId":calendar,"start":"2026-06-01T10:00:00Z","showWithoutTime":true,"duration":"PT1H"},
+        "end":{"calendarId":calendar,"start":"2026-06-01T10:00:00Z","showWithoutTime":true,"end":"2026-06-01T11:00:00Z"}
+    }})).await.unwrap();
+    let ids = json!([created["created"]["duration"]["id"], created["created"]["end"]["id"]]);
+    assert!(ids.as_array().unwrap().iter().all(serde_json::Value::is_string), "{created}");
+    let found = event_get(&db, 1, json!({"ids":ids})).await.unwrap();
+    let events = found["list"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_eq!(event["item"]["start"], json!({"date":"2026-06-01"}));
+        assert_eq!(event["item"]["duration"], "P1D");
+        assert_eq!(event["end"], "2026-06-02T00:00:00+00:00");
+    }
+}
+
+#[tokio::test]
 async fn calendar_update_tolerates_unparseable_stored_dates() {
     let (_dir, db, calendar) = setup().await;
     let response = event_set(

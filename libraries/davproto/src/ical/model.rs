@@ -240,33 +240,37 @@ pub(super) fn preserve_end(
 fn date_length(
     kind: &str,
     patch: &Value,
-    previous: Option<String>,
+    start: Option<WrittenTime>,
+    previous: impl FnOnce() -> Option<String>,
     edits: &mut Vec<(&'static str, Vec<String>)>,
 ) -> Result<()> {
     if kind != "VEVENT"
         || !matches!(
-            patch.get("start").and_then(WrittenTime::from_json),
+            patch.get("start").and_then(WrittenTime::from_json).or(start),
             Some(WrittenTime::Date(_))
         )
     {
         return Ok(());
     }
-    let current = patch
-        .get("duration")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or(previous);
-    let seconds = current
-        .as_deref()
+    let current = match patch.get("duration") {
+        Some(value) => value.as_str().map(str::to_owned),
+        None => previous(),
+    };
+    let duration = whole_day_duration(current.as_deref())?;
+    edits.retain(|(property, _)| !matches!(*property, "DTEND" | "DURATION"));
+    edits.push(("DTEND", Vec::new()));
+    edits.push(("DURATION", vec![format!("DURATION:{duration}")]));
+    Ok(())
+}
+
+pub(super) fn whole_day_duration(duration: Option<&str>) -> Result<String> {
+    let seconds = duration
         .map(duration_span)
         .transpose()?
         .map_or(Some(0), span_seconds)
         .context("calendar duration is too long")?;
     let days = (seconds / 86_400 + i64::from(seconds % 86_400 > 0)).max(1);
-    edits.retain(|(property, _)| !matches!(*property, "DTEND" | "DURATION"));
-    edits.push(("DTEND", Vec::new()));
-    edits.push(("DURATION", vec![format!("DURATION:P{days}D")]));
-    Ok(())
+    Ok(format!("P{days}D"))
 }
 
 fn validate_patch(kind: &str, patch: &Value) -> Result<()> {
@@ -700,8 +704,14 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     let zones = Zones::from_document(&doc, zone);
     let mut edits = edit_fields(patch)?;
     preserve_end(master, &zones, &mut edits)?;
-    if patch.get("start").is_some() {
-        date_length(&master.kind, patch, duration(master, &zones), &mut edits)?;
+    if patch.get("start").is_some() || patch.get("duration").is_some() {
+        date_length(
+            &master.kind,
+            patch,
+            time_property(master, "DTSTART"),
+            || duration(master, &zones),
+            &mut edits,
+        )?;
     }
     let mut spans = Vec::new();
     Document::patch_properties(master, &edits, &mut spans);
@@ -872,11 +882,14 @@ fn patch_changes(
                     edits.push(("DTSTAMP", vec![format!("DTSTAMP:{stamp}")]));
                 }
             } else {
-                if let Some(patch) = patch {
+                if let Some(patch) = patch
+                    && (patch.get("start").is_some() || patch.get("duration").is_some())
+                {
                     date_length(
                         &component.kind,
                         patch,
-                        self::duration(component, zones).or_else(|| duration.clone()),
+                        time_property(component, "DTSTART").or(Some(original)),
+                        || self::duration(component, zones).or_else(|| duration.clone()),
                         &mut edits,
                     )?;
                 }
@@ -890,7 +903,7 @@ fn patch_changes(
 
         let uid = master.value("UID").context("recurrence requires UID")?;
         if !cancel && let Some(patch) = patch {
-            date_length(&master.kind, patch, duration.clone(), &mut edits)?;
+            date_length(&master.kind, patch, Some(original.clone()), || duration.clone(), &mut edits)?;
         }
         appended.extend([
             format!("BEGIN:{}", master.kind),
@@ -1083,6 +1096,45 @@ mod tests {
             item_model(&moved).unwrap()["changes"]["2026-01-02T09:00:00"]["patch"]["duration"],
             "P2D"
         );
+    }
+
+    #[test]
+    fn calendar_all_day_duration_uses_the_effective_start_on_create_and_edit() {
+        let raw = create_item(
+            "all-day",
+            &json!({"start":{"date":"2026-01-01"},"duration":"PT1H","rule":"FREQ=DAILY"}),
+            datetime::Utc::now(),
+        )
+        .unwrap();
+        assert_eq!(item_model(&raw).unwrap()["duration"], "P1D");
+        let patch = json!({
+            "duration":"P1DT1H",
+            "changes":{"2026-01-02":{"patch":{"duration":"PT1H"}}}
+        });
+        let edited = patch_item(&raw, &patch).unwrap();
+        let item = item_model(&edited).unwrap();
+        assert_eq!(item["duration"], "P2D");
+        assert_eq!(item["changes"]["2026-01-02"]["patch"]["duration"], "P1D");
+        let edited = patch_item(&edited, &patch).unwrap();
+        assert_eq!(item_model(&edited).unwrap(), item);
+
+        let timed_override = patch_item(&raw, &json!({"changes":{"2026-01-02":{"patch":{
+            "start":{"local":"2026-01-02T10:00:00"},"duration":"PT1H"
+        }}}})).unwrap();
+        let edited = patch_item(&timed_override, &patch).unwrap();
+        assert_eq!(item_model(&edited).unwrap()["changes"]["2026-01-02"]["patch"]["duration"], "PT1H");
+    }
+
+    #[test]
+    fn calendar_span_seconds_handles_jiffs_largest_components() {
+        let span = super::super::Span::new()
+            .weeks(1_043_497)
+            .days(7_304_484)
+            .hours(175_307_616)
+            .minutes(10_518_456_960_i64)
+            .seconds(631_107_417_600_i64);
+        assert_eq!(span_seconds(span), Some(3_155_536_656_000));
+        assert_eq!(span_seconds(-span), Some(-3_155_536_656_000));
     }
 
     #[test]
