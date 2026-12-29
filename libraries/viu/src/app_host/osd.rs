@@ -1298,6 +1298,7 @@ mod tests {
                     body: "{}".into(),
                     headers: Default::default(),
                     caller: None,
+                    generation: 1,
                     reply,
                     close_after_reply: Default::default(),
                     delivery: Default::default(),

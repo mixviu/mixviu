@@ -355,11 +355,11 @@ pub fn sync_ext(f: impl Fn(Vec<Value>) -> MixResult<Value> + 'static) -> ExtFn {
 
 /// Build the Mix `$event` map value from an `IncomingEvent`.
 ///
-/// Shape: `{ command: <string>, headers: <map>, body: <string>, args: <parsed
-/// body | nil> }`. Handlers access fields via `$event.command`,
-/// `$event.headers["topic"]`, `$event.body`, and `$event.args`. The header map
-/// preserves BTreeMap ordering (stable alphabetical), which is what Mix's Map
-/// iteration expects.
+/// Shape: `{ command: <string>, headers: <map>, body: <string>, generation:
+/// <number>, args: <parsed body | nil> }`. Handlers access fields via
+/// `$event.command`, `$event.headers["topic"]`, `$event.body`,
+/// `$event.generation` and `$event.args`. The header map preserves BTreeMap
+/// ordering (stable alphabetical), which is what Mix's Map iteration expects.
 pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     let mut headers_map: IndexMap<String, Value> = IndexMap::new();
     for (k, v) in &event.headers {
@@ -369,6 +369,15 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    // The connection this delivery came over, as the host's `bus.connected`
+    // counts them: the live one, or one that is gone when the delivery was
+    // queued before a drop and drained after. Zero where the host counts
+    // no connections. Reported, never acted on: a script decides what an
+    // old delivery is worth.
+    event_map.insert(
+        "generation".to_string(),
+        Value::Number(event.generation as f64),
+    );
     if let Some(caller) = &event.caller {
         event_map.insert("caller".into(), caller.clone());
     }
@@ -1132,6 +1141,8 @@ pub struct IncomingEvent {
     /// Caller metadata derived by the host from its verified broker delivery.
     pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
+    /// For a supervised connection it is the connection's own count, the one
+    /// `bus.connected` reports, and reaches scripts as `$event.generation`.
     pub generation: u64,
     pub command: String,
     pub headers: BTreeMap<String, String>,
@@ -21150,6 +21161,33 @@ mod event_args_tests {
                 );
             }
             other => panic!("expected Map, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "json")]
+    #[test]
+    fn incoming_event_names_its_connection_generation() {
+        // Every event says which connection delivered it, as a number: the
+        // host's count, or zero where it counts none. Nothing else moves.
+        for generation in [0, 7, u64::MAX] {
+            let ev = IncomingEvent {
+                caller: None,
+                generation,
+                command: "probe.echo".to_string(),
+                headers: BTreeMap::new(),
+                body: r#"{"_0":"hi"}"#.to_string(),
+            };
+            match incoming_event_to_mix_value(&ev) {
+                Value::Map(ref m) => {
+                    assert_eq!(
+                        m.get("generation"),
+                        Some(&Value::Number(generation as f64)),
+                        "generation {generation}"
+                    );
+                    assert_eq!(m.get("command"), Some(&Value::String("probe.echo".into())));
+                }
+                other => panic!("expected Map, got {other:?}"),
+            }
         }
     }
 }

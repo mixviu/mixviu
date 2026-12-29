@@ -165,7 +165,7 @@ $r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
 -- notification cache where the panel has one.
 $event={headers:{},args:{generation:2}}
 $notifications={reconnect:fn($cache)=$cache}
-$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_rejected:false,icons:{},registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
+$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_read_no:0,tray_rejected:false,icons:{},icons_resets:0,registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
 fn empty_icons()={}
 fn fetch_notes() end
 fn start_clock() end

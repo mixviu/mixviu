@@ -486,17 +486,18 @@ impl Host {
         headers: BTreeMap<String, String>,
         reply: Option<Reply>,
     ) {
-        self.dispatch_body(command, body, None, (headers, None), reply);
+        self.dispatch_body(command, body, None, (headers, None, 0), reply);
     }
     fn dispatch_body(
         &mut self,
         command: String,
         mut body: Value,
         raw: Option<String>,
-        metadata: (BTreeMap<String, String>, Option<Value>),
+        // Headers, the verified caller and the connection it came over (0: none).
+        metadata: (BTreeMap<String, String>, Option<Value>, u64),
         reply: Option<Reply>,
     ) {
-        let (mut headers, caller) = metadata;
+        let (mut headers, caller, generation) = metadata;
         if reply.is_none()
             && !headers.contains_key("viu-call")
             && body.is_object()
@@ -527,6 +528,7 @@ impl Host {
             raw.unwrap_or_else(|| body.to_string()),
             headers,
             caller,
+            generation,
         );
         match submitted {
             Ok(seq) => {
@@ -600,7 +602,8 @@ impl Host {
                     // window facility for an undeclared headless command.
                     r.headers.insert("viu-unknown-command".into(), r.command);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(handler, r.args, raw, (r.headers, r.caller), Some(r.reply));
+                    let origin = (r.headers, r.caller, r.generation);
+                    self.dispatch_body(handler, r.args, raw, origin, Some(r.reply));
                     return;
                 }
                 let _ = r.reply.send((
@@ -799,7 +802,8 @@ impl Host {
                     let before = self.runtime.sequence();
                     headers.insert("viu-call".into(), token);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(r.command, r.args, raw, (headers, r.caller), None);
+                    let origin = (headers, r.caller, r.generation);
+                    self.dispatch_body(r.command, r.args, raw, origin, None);
                     let after = self.runtime.sequence();
                     if after != before {
                         self.retained.insert(after, r.deferred);
@@ -1805,7 +1809,9 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self.runtime.notify_with_headers(command, args, n.headers);
+                    let _ = self
+                        .runtime
+                        .notify_delivery(command, args, n.headers, n.generation);
                 }
                 Err(_) => break,
             }

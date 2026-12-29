@@ -159,6 +159,38 @@ end
 }
 
 #[test]
+fn a_delivery_names_its_connection_and_a_local_event_names_none() {
+    let (mut runtime, wakes) = runtime(4);
+    runtime
+        .load(program(
+            r#"
+$ctx = viu_context()
+on inspect
+  send "viu-local" "scenes.model" body={generation: $ctx.generation, value: {connection: $event.generation}}
+end
+"#,
+        ))
+        .unwrap();
+    assert!(next(&runtime, &wakes).error.is_none());
+    // A delivery of connection 3, then a local notice that came over none.
+    runtime
+        .notify_delivery(
+            "inspect".into(),
+            json!({"path":"outputs"}),
+            Default::default(),
+            3,
+        )
+        .unwrap();
+    let done = next(&runtime, &wakes);
+    assert!(done.error.is_none(), "{:?}", done.error);
+    assert_eq!(done.model.unwrap(), json!({"connection": 3}));
+    runtime.notify("inspect".into(), json!({})).unwrap();
+    let done = next(&runtime, &wakes);
+    assert!(done.error.is_none(), "{:?}", done.error);
+    assert_eq!(done.model.unwrap(), json!({"connection": 0}));
+}
+
+#[test]
 fn json_numeric_metadata_keeps_kind_boundaries_and_duplicate_last_value() {
     let (mut runtime, wakes) = runtime(4);
     runtime

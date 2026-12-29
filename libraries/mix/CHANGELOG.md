@@ -37,6 +37,14 @@
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.
 
+- `$event.generation` on every event: a number naming the connection it came
+  over, the same count `bus.connected` reports in `$event.args.generation`.
+  A delivery queued before a drop and drained after the reconnect names the
+  connection that is gone, so a handler can read again instead of believing
+  it; one of the live connection names that. Native events and local notices
+  come over no connection and carry `0`; an unsupervised connection counts
+  as `0` too. Mix drops nothing: an old delivery still reaches its handler.
+
 - Generation-owned monotonic `timer_once`, `interval` and `cancel_timer`, with
   coalesced `timer.tick` delivery, absolute deadlines and timer lint checks.
 
