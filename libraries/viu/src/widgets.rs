@@ -1395,7 +1395,7 @@ impl TextEdits {
         // person has typed it again. Any other value that isn't one of those
         // edits is the owner's own: it can put an accepted line back, also in
         // front of a refused one.
-        let mut returned = "";
+        let mut returned = String::new();
         if answered
             && !owner.is_empty()
             && refused_last
@@ -1405,16 +1405,26 @@ impl TextEdits {
             if let Some(at) = self.pending.iter().position(|text| text == owner) {
                 self.pending.drain(..=at);
             } else if let Some(submit) = refused_last {
-                returned = owner
-                    .strip_suffix(submit.text.as_str())
+                // Behind that line is the refused text or a later edit.
+                let front = self
+                    .pending
+                    .iter()
+                    .chain([&submit.text])
+                    .filter(|text| !text.is_empty())
+                    .filter_map(|text| owner.strip_suffix(text.as_str()))
                     .filter(|front| front.ends_with('\n'))
-                    .unwrap_or_default();
+                    .min_by_key(|front| front.len());
+                if let Some(front) = front {
+                    returned = front.into();
+                } else if self.pending.iter().any(String::is_empty) {
+                    returned = format!("{owner}\n");
+                }
             } else {
                 self.pending.clear();
                 self.next_draft = None;
             }
         }
-        let restored = self.restore(replies, returned);
+        let restored = self.restore(replies, &returned);
         if answered {
             self.next_draft = None;
         }

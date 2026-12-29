@@ -332,14 +332,27 @@ fn editor_keeps_a_refused_line_that_was_typed_again() {
 
 #[test]
 fn editor_keeps_a_returned_line_in_front_of_a_refused_one() {
-    for (typed, shown) in [("", "one\ntwo"), ("three", "one\ntwothree")] {
+    // The owner's draft is the refused text or a later edit, here also an empty one.
+    for (typed, deleted, owner, shown) in [
+        ("", false, "one\ntwo", "one\ntwo"),
+        ("three", false, "one\ntwo", "one\ntwothree"),
+        ("three", false, "one\nthree", "one\ntwothree"),
+        ("x", true, "one\nx", "one\ntwo"),
+        ("x", true, "one", "one\ntwo"),
+    ] {
         let (mut editor, first, second) = two_submits();
-        let mut sent = vec![];
         if !typed.is_empty() {
             editor.tick(vec![Event::Text(typed.into())]);
-            sent.push(json!(shown));
         }
-        editor.owner = "one\ntwo".into();
+        if deleted {
+            editor.tick(tap("Backspace", Modifiers::NONE));
+        }
+        let sent = if typed.is_empty() {
+            vec![]
+        } else {
+            vec![json!(shown)]
+        };
+        editor.owner = owner.into();
         editor.reply(first, true);
         editor.refuse(second);
         assert_eq!(values(&editor.expect_draft(shown), "set"), sent);
