@@ -120,6 +120,58 @@ struct Events {
 }
 
 #[tokio::test]
+async fn calendar_allowed_kinds_sync_and_read_over_jmap() {
+    let f = Fixture::new().await;
+    let calendars = f.call("Calendar/set", json!({"create":{
+        "legacy":{"name":"Existing events"},
+        "mixed":{"name":"Items","allowedKinds":["event","todo","note"]}
+    }})).await;
+    let legacy = calendars["created"]["legacy"]["id"].as_str().unwrap();
+    let mixed = calendars["created"]["mixed"]["id"].as_str().unwrap();
+    let request = |method: &str, calendar: &str, path: &str| {
+        f.client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+            format!("{}/dav/calendars/1/{calendar}/{path}", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+    };
+    for (calendar, accepts_todos) in [(legacy, false), (mixed, true)] {
+        let props = request("PROPFIND", calendar, "").header("Depth", "0").send().await.unwrap();
+        assert_eq!(props.status(), 207);
+        let props = props.text().await.unwrap();
+        assert!(props.contains(r#"<C:comp name="VEVENT"/>"#));
+        assert_eq!(props.contains(r#"<C:comp name="VTODO"/>"#), accepts_todos);
+        assert_eq!(props.contains(r#"<C:comp name="VJOURNAL"/>"#), accepts_todos);
+    }
+    for (component, kind, extra) in [
+        ("VTODO", "todo", "DUE;VALUE=DATE:20270104\r\nCOMPLETED:20270104T100000Z\r\n"),
+        ("VJOURNAL", "note", "DTSTART;VALUE=DATE:20270104\r\n"),
+    ] {
+        let path = format!("{kind}.ics");
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{kind}\r\nDTSTAMP:20261229T100000Z\r\nSUMMARY:Test\r\n{extra}END:{component}\r\nEND:VCALENDAR\r\n");
+        let denied = request("PUT", legacy, &path).body(raw.clone()).send().await.unwrap();
+        assert_eq!(denied.status(), 403);
+        let put = request("PUT", mixed, &path).body(raw.clone()).send().await.unwrap();
+        assert_eq!(put.status(), 201);
+        let get = request("GET", mixed, &path).send().await.unwrap();
+        assert_eq!(get.status(), 200);
+        assert_eq!(get.text().await.unwrap(), raw);
+    }
+    let sync = request("REPORT", mixed, "").body(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#).send().await.unwrap();
+    assert_eq!(sync.status(), 207);
+    let sync = sync.text().await.unwrap();
+    assert!(sync.contains("/todo.ics") && sync.contains("/note.ics"));
+    let report = request("REPORT", mixed, "").body(r#"<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"/></C:comp-filter></C:filter></C:calendar-query>"#).send().await.unwrap();
+    assert_eq!(report.status(), 207);
+    let report = report.text().await.unwrap();
+    assert!(report.contains("/todo.ics") && !report.contains("/note.ics"));
+    let events = f.call("CalendarEvent/get", json!({})).await;
+    let list = events["list"].as_array().unwrap();
+    let todo = list.iter().find(|item| item["kind"] == "todo").unwrap();
+    assert_eq!(todo["item"]["due"]["date"], "2027-01-04");
+    assert_eq!(todo["item"]["done"]["local"], "2027-01-04T10:00:00");
+    assert!(list.iter().any(|item| item["kind"] == "note"));
+}
+
+#[tokio::test]
 async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
     let f = Fixture::new().await;
     let mut streams = Vec::new();

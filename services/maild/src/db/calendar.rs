@@ -29,6 +29,39 @@ pub struct Calendar {
     pub timezone: Option<String>,
     #[serde(rename = "sortOrder")]
     pub sort_order: i32,
+    #[serde(rename = "allowedKinds")]
+    pub allowed_kinds: Vec<&'static str>,
+}
+
+const ITEM_KINDS: [&str; 3] = ["event", "todo", "note"];
+
+#[derive(Debug)]
+pub struct KindNotAllowed;
+
+impl std::fmt::Display for KindNotAllowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this calendar does not allow that item kind")
+    }
+}
+
+impl std::error::Error for KindNotAllowed {}
+
+fn kind_mask(kinds: &[&str]) -> Result<i64> {
+    anyhow::ensure!(!kinds.is_empty(), "calendar must allow at least one item kind");
+    kinds.iter().try_fold(0, |mask, kind| {
+        let bit = ITEM_KINDS.iter().position(|candidate| candidate == kind).context("unknown calendar item kind")?;
+        Ok(mask | (1 << bit))
+    })
+}
+
+fn check_kind(conn: &Connection, calendar: &str, kind: &str) -> Result<()> {
+    let mask: i64 = conn.query_row(
+        "SELECT kinds FROM calendar_item_kind_set WHERE calendar_id = ?1", [calendar], |row| row.get(0),
+    ).optional()?.unwrap_or(1);
+    if mask & kind_mask(&[kind])? == 0 {
+        return Err(KindNotAllowed.into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +101,7 @@ fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
     let alerts_json: Option<String> = row.get(6)?;
     let default_alerts: Option<serde_json::Value> =
         alerts_json.and_then(|s| serde_json::from_str(&s).ok());
+    let mask = row.get::<_, i64>(9)?;
 
     Ok(Calendar {
         id: row.get(0)?,
@@ -79,6 +113,8 @@ fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
         default_alerts,
         timezone: row.get(7)?,
         sort_order: row.get(8)?,
+        allowed_kinds: ITEM_KINDS.into_iter().enumerate()
+            .filter_map(|(bit, kind)| (mask & (1 << bit) != 0).then_some(kind)).collect(),
     })
 }
 
@@ -103,7 +139,8 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
 }
 
 const CAL_COLUMNS: &str =
-    "id, account_id, name, color, description, is_visible, default_alerts, timezone, sort_order";
+    "id, account_id, name, color, description, is_visible, default_alerts, timezone, sort_order,
+     COALESCE((SELECT kinds FROM calendar_item_kind_set WHERE calendar_id = calendars.id), 1)";
 const EVENT_COLUMNS: &str =
     "id, calendar_id, account_id, uid, data, title, start_dt, end_dt, updated_at";
 
@@ -176,7 +213,9 @@ pub async fn create_calendar(
     color: Option<&str>,
     description: Option<&str>,
     timezone: Option<&str>,
+    allowed_kinds: &[&str],
 ) -> Result<Uuid> {
+    let kinds = kind_mask(allowed_kinds)?;
     let conn = conn.clone();
     let name = name.to_string();
     let color = color.map(|s| s.to_string());
@@ -188,11 +227,16 @@ pub async fn create_calendar(
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let id = Uuid::new_v4();
         let id_str = id.to_string();
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO calendars (id, account_id, name, color, description, timezone) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id_str, account_id, name, color, description, timezone],
         )?;
+        if kinds != 1 {
+            tx.execute("INSERT INTO calendar_item_kind_set(calendar_id, kinds) VALUES (?1, ?2)", params![id_str, kinds])?;
+        }
+        tx.commit()?;
         Ok(id)
     })
     .await?
@@ -402,6 +446,7 @@ pub async fn conditional_upsert_event_by_uid(
             return Ok(UpsertOutcome::PreconditionFailed);
         }
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        check_kind(&conn, &cal, parsed.kind)?;
         let start = parsed.start.map(|d| d.to_rfc3339());
         let end = parsed.end.map(|d| d.to_rfc3339());
 
@@ -723,6 +768,7 @@ pub async fn create_event(
             ));
         };
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        check_kind(&conn, &calendar_id_str, parsed.kind)?;
         let title = parsed.title;
         let start_str = parsed.start.map(|d| d.to_rfc3339());
         let end_str = parsed.end.map(|d| d.to_rfc3339());

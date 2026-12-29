@@ -19,7 +19,7 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
             [],
         )
         .unwrap();
-    let calendar = db::calendar::create_calendar(&db.conn, 1, "Test", None, None, None)
+    let calendar = db::calendar::create_calendar(&db.conn, 1, "Test", None, None, None, &["event"])
         .await
         .unwrap();
     (dir, db, calendar)

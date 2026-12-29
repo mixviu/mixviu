@@ -112,11 +112,26 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
 }
 
 pub(super) fn kind(component: &Component) -> &'static str {
-    match component.kind.as_str() {
-        "VTODO" => "todo",
-        "VJOURNAL" => "note",
-        _ => "event",
-    }
+    component_kind(&component.kind).unwrap_or("event")
+}
+
+pub fn component_kind(name: &str) -> Option<&'static str> {
+    ["event", "todo", "note"].into_iter().find(|kind| {
+        dav_component(kind).is_some_and(|component| component.eq_ignore_ascii_case(name))
+    })
+}
+
+pub fn dav_component(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "event" => "VEVENT",
+        "todo" => "VTODO",
+        "note" => "VJOURNAL",
+        _ => return None,
+    })
+}
+
+pub fn read_kind(raw: &str) -> Result<&'static str> {
+    Ok(kind(Document::parse(raw)?.master()?))
 }
 
 pub fn item_model(raw: &str) -> Result<Value> {
@@ -385,12 +400,8 @@ pub fn patch_item(raw: &str, patch: &Value) -> Result<String> {
 }
 
 pub fn create_item(uid: &str, item: &Value, now: datetime::DateTime<datetime::Utc>) -> Result<String> {
-    let kind = match item.get("kind").and_then(Value::as_str).unwrap_or("event") {
-        "event" => "VEVENT",
-        "todo" => "VTODO",
-        "note" => "VJOURNAL",
-        _ => bail!("unknown calendar item kind"),
-    };
+    let kind = dav_component(item.get("kind").and_then(Value::as_str).unwrap_or("event"))
+        .context("unknown calendar item kind")?;
     let uid = esc_text(uid);
     let stamp = now.format("%Y%m%dT%H%M%SZ");
     let blank = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MixViu//maild//EN\r\nBEGIN:{kind}\r\nUID:{uid}\r\nDTSTAMP:{stamp}\r\nEND:{kind}\r\nEND:VCALENDAR\r\n");

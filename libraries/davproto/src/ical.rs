@@ -20,7 +20,7 @@ mod zones;
 pub use model::{create_item, item_model, item_model_in, patch_item};
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 pub use zones::{Zones, utc_time, validate_calendar_zone, weekday, zone_data_version};
-pub use model::{Change, Schedule, item_addresses};
+pub use model::{Change, Schedule, component_kind, dav_component, item_addresses, read_kind};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
 /// in the stored JSCalendar `data`. GET/REPORT return it unchanged for a
@@ -104,6 +104,7 @@ pub fn event_to_ics(
 /// carries the **verbatim** iCal under [`RAW_ICAL_KEY`] for a lossless
 /// round-trip.
 pub struct ParsedEvent {
+    pub kind: &'static str,
     pub uid: Option<String>,
     pub title: Option<String>,
     pub start: Option<DateTime<Utc>>,
@@ -119,7 +120,7 @@ pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
 pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let master = document.master()?;
-    anyhow::ensure!(master.kind == "VEVENT", "expected VEVENT");
+    let kind = model::kind(master);
     let uid = master.value("UID").map(unescape_text);
     let title = master.value("SUMMARY").map(unescape_text);
     let zones = Zones::from_document(&document, calendar_zone);
@@ -139,7 +140,7 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
     if let Some(d) = master.value("DESCRIPTION") {
         data["description"] = serde_json::json!(unescape_text(d));
     }
-    Ok(ParsedEvent { uid, title, start, end, data })
+    Ok(ParsedEvent { kind, uid, title, start, end, data })
 }
 
 fn unescape_text(value: &str) -> String {

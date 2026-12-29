@@ -56,6 +56,7 @@ struct Parsed {
     /// may be absent (one-sided range). Only the first time-range in the
     /// body is honoured — clients send a single VEVENT comp-filter.
     time_range: Option<TimeRange>,
+    calendar_kinds: Vec<&'static str>,
     /// `true` if the XML parser hit an error before EOF. A body whose
     /// root we recognised but whose remainder is malformed must NOT run
     /// a query — otherwise a truncated `<calendar-query>…` would trigger
@@ -89,6 +90,16 @@ fn time_range_attrs(e: &quick_xml::events::BytesStart<'_>) -> TimeRange {
         }
     }
     (start, end)
+}
+
+fn calendar_kind_filter(e: &quick_xml::events::BytesStart<'_>, kinds: &mut Vec<&'static str>) {
+    if let Some(kind) = e.attributes().flatten()
+        .find(|attr| attr.key.as_ref() == b"name")
+        .and_then(|attr| std::str::from_utf8(attr.value.as_ref()).ok().and_then(ical::component_kind))
+        && !kinds.contains(&kind)
+    {
+        kinds.push(kind);
+    }
 }
 
 fn local_name(name: &[u8]) -> String {
@@ -125,6 +136,7 @@ fn parse(body: &[u8]) -> Parsed {
     let mut hrefs = Vec::new();
     let mut sync_token = None;
     let mut time_range = None;
+    let mut calendar_kinds = Vec::new();
     let mut malformed = false;
 
     loop {
@@ -147,13 +159,18 @@ fn parse(body: &[u8]) -> Parsed {
                     "time-range" if time_range.is_none() => {
                         time_range = Some(time_range_attrs(&e));
                     }
+                    "comp-filter" if kind == Kind::CalendarQuery => {
+                        calendar_kind_filter(&e, &mut calendar_kinds);
+                    }
                     _ => {}
                 }
             }
             // `<C:time-range start=… end=…/>` is self-closing in practice.
             Ok(Event::Empty(e)) => {
-                if local_name(e.name().as_ref()) == "time-range" && time_range.is_none() {
-                    time_range = Some(time_range_attrs(&e));
+                match local_name(e.name().as_ref()).as_str() {
+                    "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
+                    "comp-filter" if kind == Kind::CalendarQuery => calendar_kind_filter(&e, &mut calendar_kinds),
+                    _ => {}
                 }
             }
             Ok(Event::Text(t)) => {
@@ -216,6 +233,7 @@ fn parse(body: &[u8]) -> Parsed {
         hrefs,
         sync_token,
         time_range,
+        calendar_kinds,
         malformed,
     }
 }
@@ -326,9 +344,7 @@ const TZ_SLACK: datetime::Duration = datetime::Duration::hours(14);
 /// correctness for the current payloads): the filter runs after the
 /// `MAX_COLLECTION_OBJECTS` fetch (a later-range query on a >cap
 /// calendar could miss members — `warn_if_capped` already flags the
-/// truncation), and the captured time-range is not validated against
-/// its comp-filter context (a VTODO-scoped range would filter VEVENTs;
-/// the store holds only VEVENTs in v1).
+/// truncation).
 fn event_in_range(ev: &CalendarEvent, range: &Option<TimeRange>) -> anyhow::Result<bool> {
     let facts = vevent_facts(&ev.data)?;
     let Some((range_start, range_end)) = range else {
@@ -749,6 +765,12 @@ async fn calendar_report(
             Ok(events) => {
                 super::warn_if_capped(events.len(), "calendar-query REPORT");
                 for ev in &events {
+                    if !parsed.calendar_kinds.is_empty() {
+                        let kind = ical::raw_ical(&ev.data)?.and_then(|raw| ical::read_kind(raw).ok()).unwrap_or("event");
+                        if !parsed.calendar_kinds.contains(&kind) {
+                            continue;
+                        }
+                    }
                     if !event_in_range(ev, &parsed.time_range)? {
                         continue;
                     }

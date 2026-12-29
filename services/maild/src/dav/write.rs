@@ -125,6 +125,11 @@ async fn put_event(
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
         Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
         Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(e) if e.is::<db::calendar::KindNotAllowed>() => (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+            r#"<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-calendar-component/></D:error>"#,
+        ).into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
             super::server_error()

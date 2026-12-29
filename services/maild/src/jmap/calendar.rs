@@ -98,6 +98,12 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
             let color = obj.get("color").and_then(|v| v.as_str());
             let description = obj.get("description").and_then(|v| v.as_str());
             let timezone = obj.get("timezone").and_then(|v| v.as_str());
+            let allowed_kinds = if let Some(kinds) = obj.get("allowedKinds") {
+                kinds.as_array().and_then(|values| values.iter().map(|value| value.as_str()).collect::<Option<Vec<_>>>())
+                    .ok_or_else(|| anyhow::anyhow!("expected an array of calendar kinds"))?
+            } else {
+                vec!["event"]
+            };
 
             match db::calendar::create_calendar(
                 &db.conn,
@@ -106,6 +112,7 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 color,
                 description,
                 timezone,
+                &allowed_kinds,
             )
             .await
             {
