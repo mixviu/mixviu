@@ -232,6 +232,13 @@ impl Session {
                 }
             }
             self.home.release_removed(&rule);
+            if previous
+                .neighbours
+                .iter()
+                .any(|n| !rule.neighbours.contains(n))
+            {
+                self.home.sync_work();
+            }
             // A node that came back while the setting could not be read was
             // turned away, so its timer still runs. Ask each one again.
             let asked = std::mem::take(&mut unreadable);

@@ -331,6 +331,11 @@ impl Home {
                 home,
                 nonce: nonce.parse()?,
             };
+            let rule = self.rule();
+            if !rule.unreadable && !rule.neighbours.contains(&n) {
+                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
+                continue;
+            }
             let since = {
                 let proc = self.process();
                 if proc
@@ -348,10 +353,11 @@ impl Home {
             };
             let mine = self.sid();
             let u = update(&*self.conn()?, &g, &n, since.clone(), &since)?;
+            let sent = u.snapshot.as_ref().map(|s| &s.at).unwrap_or(&at);
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
-                json!({"kind":"group","group":g,"at":at,"mine":mine,"update":u}),
+                json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
             if let Ok(v) = &reply
                 && let Ok(answer) = serde_json::from_value::<At>(v["at"].clone())
@@ -363,8 +369,8 @@ impl Home {
                 }
                 self.process().versions.insert((g.id(), n.clone()), answer);
             }
-            if reply.is_ok_and(|v| v["at"] == json!(at)) {
-                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
+            if reply.is_ok_and(|v| v["at"] == json!(sent)) {
+                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision<=?3 AND (revision<=?4 OR (revision=?3 AND tag=?5))",params![g.id(),n,sent.revision,at.revision,sent.tag])?;
             } else {
                 retry = true
             }

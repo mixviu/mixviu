@@ -162,3 +162,43 @@ async fn test_14_while_away_and_rule_13_only_exact_ack_stops_notice() -> Result<
     assert_eq!(answer == "delivered", arrived);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_03_acknowledge_snapshot_after_home_moves_on() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 2).await?;
+    let closed = snapshot(&b, &id)["at"].clone();
+    let mut extra = add(&id);
+    extra["add"] = json!(["d@gamma.example.com"]);
+    a.send("a", &extra).await?;
+    count(&c, "c", &id, 3).await?;
+    let empty = || {
+        a.db()
+            .query_row("SELECT count(*)=0 FROM chat_mesh_owed", [], |r| {
+                r.get::<_, bool>(0)
+            })
+    };
+    until(async || Ok(empty()?)).await?;
+    // Restore the pending notice as if its answer had been lost.
+    let owe = || {
+        a.db().execute(
+            "INSERT OR REPLACE INTO chat_mesh_owed VALUES(?1,'beta',?2,?3,NULL)",
+            rusqlite::params![
+                id.as_str(),
+                closed["revision"].as_i64(),
+                closed["tag"].as_str()
+            ],
+        )
+    };
+    owe()?;
+    a.send("a", &line(&id, "wake")).await?;
+    until(async || Ok(snapshot(&b, &id)["at"]["revision"] == 3)).await?;
+    until(async || Ok(empty()?)).await?;
+    owe()?;
+    a.neighbours(json!(["gamma"])).await?;
+    until(async || Ok(empty()?)).await?;
+    Ok(())
+}
