@@ -263,7 +263,7 @@ builtin_table! {
     ("values", CapabilityClass::Pure,          "map",     "Return list of map values", contract!((map: map) -> list)),
     ("has_key", CapabilityClass::Pure,         "map",     "Test if map contains a key", contract!((map: map, k: string) -> bool)),
     ("merge", CapabilityClass::Pure,           "map",     "Merge two maps (second wins on conflicts)", contract!((a: map, b: map) -> map)),
-    ("delete", CapabilityClass::Pure,          "map",     "Return map with key removed (to delete a file, use remove(path); for a directory, remove_dir(path))", contract!((map: map, k: string) -> map)),
+    ("delete", CapabilityClass::Pure,          "map",     "Return map with key removed (for files, use remove(path); remove_dir(path) recursively deletes a directory and its contents)", contract!((map: map, k: string) -> map)),
 
     ("read_file", CapabilityClass::FsRead,       "io",      "Read entire file contents as string", contract!((path: string) -> string; failure[raises])),
     ("timer_once", CapabilityClass::Env, "system", "One-shot CLOCK_MONOTONIC timer owned by this evaluator generation; delivers timer.tick {id,tag,missed,due_at,now}. Candidates may prepare timers; retirement closes them", contract!((seconds: number, tag: string) -> string; failure[raises])),
@@ -1562,7 +1562,7 @@ pub(crate) fn arity_hint(name: &str, count: usize) -> Option<&'static str> {
         ),
         ("delete", 1) => Some(
             "delete(map, k) removes a map key; to delete a file, use remove(path) \
-             (or remove_dir(path) for a directory)",
+             (remove_dir(path) recursively deletes a directory and its contents)",
         ),
         _ => None,
     }
