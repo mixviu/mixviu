@@ -2248,7 +2248,11 @@ fn window_menu_key_hands_off_xwayland_focus() {
             _ => {}
         }
     }
-    assert_eq!(presses, [64, 38]);
+    // The press of Alt goes to Xwayland on its Wayland socket and the change of
+    // the focus on the window manager's X11 socket, so either can be served
+    // first. When it is the change, no window is there to get Alt (64).
+    presses.retain(|&key| key != 64);
+    assert_eq!(presses, [38], "only the key after the menu closed");
 }
 
 #[test]
