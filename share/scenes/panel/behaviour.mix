@@ -1313,11 +1313,13 @@ on workspace.changed
 end
 
 on tray.item.added
+  if dead_delivery($event) then return end
   service_seen($TRAY)
   fetch_tray()
   schedule()
 end
 on tray.item.removed
+  if dead_delivery($event) then return end
   service_seen($TRAY)
   fetch_tray()
   schedule()
@@ -1364,6 +1366,7 @@ on apps.changed
 end
 
 on scenes.changed
+  if dead_delivery($event) then return end
   $before = $state.open
   if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
   if not deep_eq($before,$state.open) then schedule() end
