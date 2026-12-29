@@ -558,6 +558,8 @@ fn menu_paste_targets_its_editor_after_the_menu_took_focus() {
     let mut widget = crate::widgets::Widget::new("doc", "editor", "Document", json!(""));
     widget.properties = json!({"native_document":true,"command":{"name":"paste","serial":1}});
     w.ctx.memory_mut(|m| m.surrender_focus(Id::unique(0usize)));
+    assert_eq!(w.ctx.memory(|m| m.focused()), None);
+    // Only the editor is drawn from here on, so only it can take the focus.
     let output = w.ctx.run_ui(RawInput::default(), |ui| {
         widgets.widget(ui, &widget, &json!({}));
     });
