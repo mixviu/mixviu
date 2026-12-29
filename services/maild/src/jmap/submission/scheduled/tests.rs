@@ -286,6 +286,55 @@ async fn local_retry_after_filing_is_idempotent_even_after_recipient_deletes_cop
 }
 
 #[tokio::test]
+async fn local_retry_tracks_mailboxes_after_sieve_filing_order_changes() {
+    use crate::sieve::store::{activate, put};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let person = crate::db::account::get_by_id(&state.db.conn, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    let key = Some(Uuid::new_v4());
+    let deliver = || {
+        queue::deliver_local_bytes(
+            &state.db,
+            &state.mailstore,
+            &person,
+            MESSAGE,
+            "alice@example.com",
+            "bob@example.com",
+            key,
+        )
+    };
+    put(
+        &state.db,
+        2,
+        "filing",
+        r#"require "fileinto"; fileinto "Sent";"#,
+        None,
+    )
+    .await
+    .unwrap();
+    activate(&state.db, 2, "filing").await.unwrap();
+    deliver().await.unwrap();
+    let sent = items(state, 2, MailboxRole::Sent);
+    assert_eq!(sent.len(), 1);
+    put(
+        &state.db,
+        2,
+        "filing",
+        r#"require "fileinto"; fileinto "INBOX"; fileinto "Sent";"#,
+        None,
+    )
+    .await
+    .unwrap();
+    deliver().await.unwrap();
+    assert_eq!(items(state, 2, MailboxRole::Inbox).len(), 1);
+    assert_eq!(items(state, 2, MailboxRole::Sent), sent);
+}
+
+#[tokio::test]
 async fn reopened_holds_catch_up_at_24_hours_and_expire_after_it() {
     let (dir, built) = fixture().await;
     let state = &built.app_state;

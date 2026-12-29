@@ -426,7 +426,7 @@ async fn deliver_inner(
         }
     };
     let mut first = None;
-    for (index, (target, flags, mut tags)) in resolved.into_iter().enumerate() {
+    for (target, flags, mut tags) in resolved {
         // Content publishing tags may only survive a keep in the global
         // filter's original destination, never a user-selected fileinto.
         if target == delivery.default_mailbox {
@@ -449,7 +449,9 @@ async fn deliver_inner(
                 tags,
                 received_at: datetime::Utc::now().timestamp_millis(),
             };
-            let key = key.map(|key| uuid::Uuid::new_v5(&key, format!("file:{index}").as_bytes()));
+            // Resolution folds repeated filings to one occurrence per mailbox.
+            let key =
+                key.map(|key| uuid::Uuid::new_v5(&key, format!("file:{}", target.0).as_bytes()));
             Ok(ms.append_delivery(id, target, message, key)?.0)
         })
         .await?;
