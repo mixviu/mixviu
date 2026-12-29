@@ -153,6 +153,17 @@ $removed=$live.reconcile($page,$view,$mail_emails,[],{"chat-1":{line:true}})
 equal([$removed.page.total,len($removed.page.ids),$removed.refresh],[19,19,false])
 equal($live.reconcile($page,merge($view,{query:"lunch"}),$mail_emails,[row("chat-1",13)],{"chat-1":{line:true}}).refresh,true)
 
+-- Changes in hundreds of chats become one read of the list, not a queue with one entry for each.
+populate(20)
+for $i=1 to 200 tick_chat("server","crowd-"..to_string($i),$i) end
+equal([len(keys($chat_live.queued)),$chat_live.refresh],[200,false])
+tick_chat("server","crowd-201",201)
+equal([$chat_live.queued,$chat_live.refresh],[{},true])
+$asked=len($wire_waiting)
+chat_live_timer($timers["email-chat-events"])
+equal(map(slice($wire_waiting,$asked),fn($id)=$wire_pending[$id].command),["email.list","email.mailboxes"])
+equal([$chat_live.queued,$chat_live.refresh,$chat_live.running],[{},false,nil])
+
 -- Pending batches absorb later events, and opening a stream after reconnect
 -- asks for the pane's range in addition to the ordinary list and counts.
 populate(20)

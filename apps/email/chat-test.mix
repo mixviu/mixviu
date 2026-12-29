@@ -173,6 +173,10 @@ equal(shown().editor.properties.submit_chord,"Shift+Enter")
 equal([shown().editor.properties.rows,shown().editor.properties.max_rows],[2,8])
 equal(shown().editor.properties.placeholder,"Message · Shift+Enter sends")
 equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+-- A direction mark cannot make an address look like another.
+$s.panes[$s.active].to="person\u{202e}@example.com"
+equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+$s.panes[$s.active].to="person@example.com"
 go({kind:"draft",text:"  \n\n "})
 go({kind:"submit",text:current().draft,lineId:"blank"})
 equal(running(),nil)
