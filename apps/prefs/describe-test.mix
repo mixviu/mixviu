@@ -98,6 +98,14 @@ end
 $advanced=filter($appearance.drawers,fn($d)=$d.id=="advanced")[0]
 if not deep_eq(map($advanced.sections[0].rows,fn($r)=$r.key),["appearance.roundness","appearance.contrast","accessibility.reduced_motion"]) then raise("ADVANCED","Only functional accessibility controls belong in Advanced") end
 if any($n.pages,fn($p)=contains(["accessibility","magnifier","osk"],$p.id) or $p.parent=="accessibility") then raise("SIDEBAR","Accessibility pages must not be listed") end
+-- A control without a widget would show its value and could not be changed.
+for $id in map(filter($n.pages,fn($p)=$p.kind=="sections"),fn($p)=$p.id)
+  for $sec in $pages.browser($pages.open_page($state,$id,nil)).sections
+    for $r in $sec.rows
+      if $r.kind=="info" and not contains([nil,"info"],($r.control ?? {}).control) then raise("WIDGET",$id.."/"..$r.id.." can only be read") end
+    end
+  end
+end
 $alias=$pages.open_page($state,"accessibility",nil)
 if $alias.nav.page!="appearance" or $alias.nav.drawer!="advanced" then raise("ALIAS","accessibility must open Appearance Advanced") end
 if not any($n.search_view($state,"accessibility").hits,fn($h)=$h.page=="appearance" and $h.row=="roundness") then raise("ALIAS","Accessibility search must resolve to Advanced") end
