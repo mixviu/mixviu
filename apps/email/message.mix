@@ -104,7 +104,8 @@ fn message_route($reply)
   $f.note=if not $ok then $owned_groups.lookup_note($body.error_code)
     elif $can then "Chat is available."
     elif type($f.choice.to)=="list" then $owned_groups.lookup_note("ROUTE")
-    else $message_reasons.unreachable($body.reason) end
+    elif type($body.reason)=="map" then $message_reasons.unreachable($body.reason)
+    else "Chat can’t reach "..$owned_groups.clean($f.choice.to)..". Send an email instead." end
   if not $f.chosen and $f.text=="" then $f.way=if $can then "chat" else "email" end end
   $chat_state.form=$f
 end
