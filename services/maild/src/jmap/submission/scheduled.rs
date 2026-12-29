@@ -90,7 +90,11 @@ fn due_time(obj: &Value, now: i64) -> Option<(i64, Value)> {
         }
         let value = value.as_str()?;
         let due = if until {
-            if !value.ends_with('Z') || value.as_bytes().get(10) != Some(&b'T') {
+            // The text is stored, and RFC 3339 allows any number of decimals.
+            if value.len() > 40
+                || !value.ends_with('Z')
+                || value.as_bytes().get(10) != Some(&b'T')
+            {
                 return None;
             }
             instant(value)?

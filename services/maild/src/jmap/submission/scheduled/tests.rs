@@ -777,6 +777,17 @@ async fn holding_and_stopping_keeps_only_the_newest_stops() {
     assert!(removed < last["newState"].as_str().unwrap().parse().unwrap());
 }
 
+#[test]
+fn a_send_time_with_endless_decimals_is_refused() {
+    let at = |decimals: usize| {
+        let time = format!("2027-01-15T03:00:00.{}Z", "0".repeat(decimals));
+        let obj = json!({"envelope":{"mailFrom":{"parameters":{"HOLDUNTIL":time}}}});
+        due_time(&obj, instant("2027-01-15T02:00:00Z").unwrap())
+    };
+    assert!(at(9).is_some());
+    assert!(at(100).is_none());
+}
+
 #[tokio::test]
 async fn submission_get_limits_its_ids() {
     let (_dir, built) = fixture().await;
