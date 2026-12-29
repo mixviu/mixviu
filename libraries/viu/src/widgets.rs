@@ -1509,6 +1509,11 @@ impl TextEdits {
         state: Option<&egui::text_edit::TextEditState>,
         tracked: bool,
     ) -> Value {
+        // An empty submit leaves the draft as it is, so its reply changes
+        // nothing. The owner still gets it: there can be more to send than text.
+        if tracked && text.is_empty() {
+            return json!({"text":text,"submit_id":uuid::Uuid::now_v7().to_string()});
+        }
         self.next_draft = Some(String::new());
         self.restored = None;
         if !tracked {
