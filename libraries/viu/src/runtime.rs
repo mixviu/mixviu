@@ -556,7 +556,14 @@ impl Runtime {
         headers: BTreeMap<String, String>,
         generation: u64,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, args.to_string(), false, headers, (None, None), generation)
+        self.submit_body(
+            command,
+            args.to_string(),
+            false,
+            headers,
+            (None, None),
+            generation,
+        )
     }
 
     fn submit_event(
@@ -567,7 +574,14 @@ impl Runtime {
         headers: BTreeMap<String, String>,
         native: Option<NativeContext>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, args.to_string(), is_request, headers, (None, native), 0)
+        self.submit_body(
+            command,
+            args.to_string(),
+            is_request,
+            headers,
+            (None, native),
+            0,
+        )
     }
 
     fn submit_body(

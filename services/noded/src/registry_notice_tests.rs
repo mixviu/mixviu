@@ -96,6 +96,14 @@ fn sorted(mut names: Vec<&str>) -> Json {
     serde_json::json!(names)
 }
 
+/// Whether noded's roster holds `name` right now.
+async fn listed_name(probe: &bus::native_client::NodedClient, name: &str) -> bool {
+    roster(probe)
+        .await
+        .as_array()
+        .is_some_and(|live| live.contains(&json!(name)))
+}
+
 #[tokio::test]
 async fn notice_names_what_registered_again_and_nothing_else() {
     let Some((url, mut changes, comp)) = wired().await else {
@@ -199,7 +207,7 @@ async fn a_session_that_attaches_again_is_listed_once() {
     // leaves the roster. Nothing publishes that.
     term.client().close().await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while roster(&probe).await.as_array().is_some_and(|live| live.contains(&json!(name))) {
+        while listed_name(&probe, &name).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -231,7 +239,7 @@ async fn a_session_that_attaches_again_is_listed_once() {
         (resumed.name.as_str(), resumed.binding_generation),
         (name.as_str(), DecimalU64(2))
     );
-    assert!(roster(&probe).await.as_array().is_some_and(|live| live.contains(&json!(name))));
+    assert!(listed_name(&probe, &name).await);
     no_notice(&mut changes);
     settle().await;
 
@@ -240,7 +248,8 @@ async fn a_session_that_attaches_again_is_listed_once() {
         .await
         .unwrap();
     let listed = registered(&mut changes).await;
-    assert_eq!(listed["new"], sorted(vec!["comp", &name, "other", "third"]));
+    let full = sorted(vec!["comp", &name, "other", "third"]);
+    assert_eq!(listed["new"], full);
     assert_eq!(listed["reregistered"], sorted(vec![&name, "third"]));
     names_only(&listed);
     let wire = listed.to_string();
@@ -253,7 +262,10 @@ async fn a_session_that_attaches_again_is_listed_once() {
         .await
         .unwrap();
     let quiet = registered(&mut changes).await;
-    assert_eq!(quiet["new"], sorted(vec!["comp", "fourth", &name, "other", "third"]));
+    assert_eq!(
+        quiet["new"],
+        sorted(vec!["comp", "fourth", &name, "other", "third"])
+    );
     assert_eq!(quiet["reregistered"], serde_json::json!(["fourth"]));
     names_only(&quiet);
 
@@ -262,7 +274,10 @@ async fn a_session_that_attaches_again_is_listed_once() {
         .call("noded", "noded.list", serde_json::Value::Null)
         .await
         .unwrap();
-    assert!(list.as_array().is_some_and(|rows| rows.contains(&json!(name))));
+    let shown = list
+        .as_array()
+        .is_some_and(|rows| rows.contains(&json!(name)));
+    assert!(shown, "{list}");
     let list = list.to_string();
     assert!(!list.contains(record_id.as_str().unwrap()), "{list}");
     assert!(!list.contains(incarnation.as_str().unwrap()), "{list}");
