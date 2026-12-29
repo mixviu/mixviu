@@ -2,6 +2,10 @@
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
+-- Limits for a chat that gets lines faster than anybody reads them.
+$HELD=300
+$COUNTED=100
+$NAMED=64
 
 fn new($files_enabled=false)
   return {active:nil,focused:false,files_enabled:$files_enabled,picking:nil,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
@@ -78,6 +82,15 @@ fn trim_tail($p)
       $p.more=true
       $p.lower=first($p)-1
     end
+  end
+  return $p
+end
+-- Scrolled up, nothing is trimmed, so every new line would stay. Past the limit this place stays as it is, and
+-- later lines only count as new, as they do beside a match.
+fn hold_place($p)
+  if not $p.bottom and not $p.detached and len($p.lines)>$HELD then
+    $p.detached=true
+    $p.upper=last($p)
   end
   return $p
 end
@@ -222,10 +235,11 @@ fn exact($p,$seq,$line)
   if $seq>$p.lower and (not $p.detached or $seq<=($p.upper ?? 0)) then
     $p.lines=merge_lines($p.lines,[$line])
   end
-  if $seq>$p.new_edge and (not $p.bottom or $p.detached) then
+  if $seq>$p.new_edge and (not $p.bottom or $p.detached) and len(keys($p.arrivals))<$COUNTED then
     $p.arrivals[to_string($seq)]=true
   end
-  return $p
+  -- My own line takes the pane to the end, so it never holds the place.
+  return if $line.mine then $p else hold_place($p) end
 end
 fn send_args($p)
   $line=$p.pending
@@ -401,9 +415,21 @@ fn apply_page($p,$r,$q)
     $rows=if $upper==nil then $r.lines else filter($r.lines,fn($line)=$line.seq<=$upper) end
     $scan.lines=concat($scan.lines,$rows)
     if len($r.lines)>0 then $scan.after=$r.lines[len($r.lines)-1].seq end
-    if $r.more and ($upper==nil or $scan.after<$upper) then
+    $over=$upper==nil and len($scan.lines)>$HELD and $scan.after>=last($p)
+    if $r.more and not $over and ($upper==nil or $scan.after<$upper) then
       $p.scan=$scan
       return $p
+    end
+    if $r.more and $over then
+      if $p.bottom then
+        -- Only the end is shown, so ask for that instead of the rest.
+        $p.scan=nil
+        $p.window=window($p.id,"tail")
+        if ($p.pending ?? {}).seq!=nil then $p.events[to_string($p.pending.seq)]=true end
+        return $p
+      end
+      -- Nobody has asked about the lines after this one yet.
+      $upper=$scan.after
     end
     $p.lines=filter($p.lines,fn($line)=$line.seq<=$scan.lower or ($upper!=nil and $line.seq>$upper))
     $p.lines=merge_lines($p.lines,$scan.lines)
@@ -415,7 +441,7 @@ fn apply_page($p,$r,$q)
     if $p.detached then $p=drop_arrivals($p,$upper ?? 0) else $p.arrivals={} end
     if not $p.bottom and not $p.detached then
       for $line in $scan.lines
-        if $line.seq>$p.new_edge then $p.arrivals[to_string($line.seq)]=true end
+        if $line.seq>$p.new_edge and len(keys($p.arrivals))<$COUNTED then $p.arrivals[to_string($line.seq)]=true end
       end
     end
     for $line in $scan.lines
@@ -423,6 +449,7 @@ fn apply_page($p,$r,$q)
     end
     $p.scan=nil
     $p.loaded=true
+    $p=hold_place($p)
     if $p.bottom and not $p.detached and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
     return $p
   end
@@ -980,6 +1007,13 @@ fn update_pane($s,$e,$now)
         $p.read_tried=0
       elif contains(["line","state"],$e.what) and $shape.seq_ok($e.seq) and $e.seq>0 then
         $p.events[to_string($e.seq)]=true
+        if len(keys($p.events))>$NAMED then
+          -- The same as above: one refresh costs less than a request for each.
+          $p.events={}
+          $p.reload=$p.id!=nil
+          $p.meta_due=$p.id!=nil
+          $p.read_tried=0
+        end
       end
       $s.panes[$slot]=$p
     end
