@@ -484,6 +484,7 @@ mod tests {
                 command: "bus.connected".into(),
                 args: json!({"service":app}),
                 headers: BTreeMap::new(),
+                generation: 1,
             });
             settle(&mut session);
             let snapshot = &session.snapshot["state"]["values"];
@@ -533,6 +534,7 @@ mod tests {
                     args: json!({"schema":1,"binding":binding,"incarnation":"test",
                         "prev":"9007199254740993","revision":"9007199254740994",
                         "changed":{"ced.editor.light":false,"appearance.mode":"dark"}}),
+                    generation: 1,
                 });
                 settle(&mut session);
                 assert_eq!(session.snapshot["state"]["values"][key], false);

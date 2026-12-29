@@ -53,26 +53,37 @@ fn answer($target, $command, $args)
 end
 $r = {call: fn($target, $command, $args) = answer($target, $command, $args),
   arrived: fn($a, $name) = $runtime.arrived($a, $name), event_args: fn($event) = $runtime.event_args($event),
-  read_clock: fn($clock) = $clock, PANEL_CLOCK: merge($runtime.PANEL_CLOCK, {h24: true})}
+  read_clock: fn($clock) = $clock, ready: fn($context) = {ok: true},
+  PANEL_CLOCK: merge($runtime.PANEL_CLOCK, {h24: true})}
 $ctx = {loader: "scenes", name: "panel", generation: 1, citizen: "probe", host: "shell"}
 fn registry_setup()
   $state.ready = true
   $state.notify = $notifications.empty()
   $state.tasks_scope = "all"
   $state.tray = [{icon_name: "example-app"}]
+  -- The first connection, as bus.connected named it.
+  $state.bus_generation = 1
 end
 
 -- A rebuild would resolve the icons; nothing else here draws.
 fn schedule()
   $embed.resolve()
 end
+-- A reconnect's resync reads the roster first; the popup and status reads
+-- and the clock have no part here.
+fn resync()
+  $embed.read()
+  schedule()
+end
+fn sync_popups() end
+fn refresh_status() end
+fn start_clock() end
 -- The shipped handlers reach the task service through these.
 fn asked($name, $body)
-  $embed.resync()
+  if $name == "registry.resync" then $embed.resync() end
 end
 fn start_confirm() end
 fn notification_event($event) end
-fn resync() raise("REGISTRY_FOLD", "a compositor gap must not reach the registry cases") end
 
 fn check($ok, $what)
   if not $ok then raise("PANEL_REGISTRY", $what .. ": " .. json_encode({requests: $requests, services: $state.services, tray_rejected: $state.tray_rejected})) end
@@ -102,8 +113,11 @@ fn arrive($notice, $all)
 end
 
 -- $props: the shipped props.changed handler. $refresh: refresh_registry.
--- $notice: the handler with a noded delivery built from its arguments.
-fn registry_cases($props, $refresh, $notice, $embedded)
+-- $notice: the handler with a noded delivery built from its arguments, the
+-- third being the connection generation the delivery came over (nil: an
+-- older engine, with no such field). $connected: the shipped bus.connected
+-- handler for a connection of the given generation.
+fn registry_cases($props, $refresh, $notice, $connected, $embedded)
   global $embed, $requests, $crossing, $leaving, $icon, $roster
   $embed = $embedded
   -- A roster read: one watch, one read, then every present service again.
@@ -185,5 +199,25 @@ fn registry_cases($props, $refresh, $notice, $embedded)
   $leaving = fn() = $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
   $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
   check(len($state.tray) == 1 and $state.tray[0].icon_name == "after-restart" and not $state.tray_dirty, "an older reply does not replace the icons of a restarted tray")
+  $requests = []
+
+  -- The connection drops and comes back as another one: bus.connected names
+  -- its generation and the panel reads the live roster, tray and all.
+  $connected(2)
+  check($state.bus_generation == 2, "the generation of bus.connected is kept")
+  expect("a reconnect reads the roster and every present service", 3, 2, 1, $cold)
+  check(deep_eq($state.services, $all) and len($state.tray) == 1, "the live roster has the tray")
+  -- A departure of the tray, queued on the connection before the drop and
+  -- delivered after that read, must not put the old roster back: the tray
+  -- stays, and the roster is read once more.
+  $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 1)
+  check(len($state.tray) == 1 and contains($state.services, $TRAY), "a notice from the connection before is not believed")
+  expect("it reads the roster once more instead", 3, 2, 1, $cold)
+  -- An event without the field, from an older engine, reads the roster too.
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, nil)
+  expect("a notice without the field reads the roster", 3, 2, 1, $cold)
+  -- One of the live connection is believed, as before.
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, 2)
+  expect("a notice of the live connection is believed", 3, 0, 0, 0)
   $requests = []
 end
