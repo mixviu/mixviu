@@ -83,7 +83,7 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
     };
     let request = start(BOB_ALIAS, "received");
     let line_id = request["lineId"].as_str().unwrap();
-    let (line, message) = store_sender(
+    let (mut line, message) = store_sender(
         &f.db.conn,
         &f.store,
         &sender,
@@ -107,7 +107,11 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
         .unwrap()
         .unwrap();
     remove_alias(&f, BOB_ALIAS).await;
-    assert_eq!(f.send(f.alice, request).await, json!(line));
+    assert_ne!(line.state, LineState::Delivered);
+    line.state = LineState::Delivered;
+    assert_eq!(f.send(f.alice, request.clone()).await, json!(line));
+    let stored = f.store.chat_replay(f.alice, &chat, line_id).unwrap();
+    assert_eq!(stored.unwrap().line.state, LineState::Delivered);
     assert_eq!(f.copies(f.bob).len(), 1);
 }
 

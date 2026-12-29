@@ -26,26 +26,25 @@ pub(super) fn first_line(
     let Some(chat) = store.chat(sender.account, &id)? else {
         return Ok(None);
     };
-    let Some(stored) = store.chat_replay(sender.account, &chat, line_id)? else {
+    let Some(mut stored) = store.chat_replay(sender.account, &chat, line_id)? else {
         return Ok(None);
     };
     if stored.line.state != LineState::Delivered {
         // A crash can leave the sender's state behind the peer's receipt.
+        // Nothing else repairs it once the alias has moved, so finish it here.
         let peer = {
             let db = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
             member(&db, "chat_key", &chat.peer_key)?
         };
-        let receipt = peer.is_some_and(|peer| {
-            matches!(
-                store.chat_receipt(peer.account, &chat.for_peer(&sender.key), line_id),
-                Ok(true)
-            )
-        });
-        if !receipt {
+        let Some(peer) = peer else {
+            return Ok(None);
+        };
+        if !store.chat_receipt(peer.account, &chat.for_peer(&sender.key), line_id)? {
             return Ok(None);
         }
+        store.finish_chat_line(sender.account, &mut stored.line, LineState::Delivered)?;
     }
     let raw = store.mds().get_blob(&stored.blob)?;
     check_text(&raw, &request.text)?;
