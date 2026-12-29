@@ -157,7 +157,7 @@ impl Update {
                     && tags.insert(&e.at.tag)
                     && Uuid::parse_str(&e.line).is_ok()
                     && (person_ok(&e.actor)
-                        || e.event.is_none()
+                        || matches!(&e.event, None | Some(Change::Remove(_)))
                             && e.actor.key.is_empty()
                             && e.actor.email == format!("maild@{}", g.home)
                             && e.actor.name.is_none())
