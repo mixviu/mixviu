@@ -1140,14 +1140,6 @@ mod tests {
             "app.quit".into(),
             Arc::new(|| {}),
         );
-        let deliver = |caller: &NodedClient| async move {
-            let event = ::bus::BusMessage::new()
-                .with_header("type", "event")
-                .with_header("to", "reader")
-                .with_header("command", "article.changed")
-                .with_body(r#"{"id":42}"#);
-            caller.send_raw(&event).await.unwrap();
-        };
         for generation in 1..=2u64 {
             if generation == 2 {
                 broker.stop();
@@ -1170,7 +1162,12 @@ mod tests {
             let caller = NodedClient::connect_anonymous(&broker.url)
                 .await
                 .unwrap();
-            deliver(&caller).await;
+            let event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(r#"{"id":42}"#);
+            caller.send_raw(&event).await.unwrap();
             let notice = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     match endpoint.notices.try_recv() {
