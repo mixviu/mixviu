@@ -877,15 +877,18 @@ pub(crate) fn draw(
                                 )
                             },
                         );
-                    let response = cell.add_enabled(
-                        item["enabled"] == true,
-                        toolkit::button::IconButton::new(
-                            crate::icons::Icon::from_name(text(item, "icon")).unwrap(),
+                    let client = crate::window_frame::client_of(ui.ctx());
+                    let response = toolkit::titlebar::pointer_only(ui.ctx(), client, || {
+                        cell.add_enabled(
+                            item["enabled"] == true,
+                            toolkit::button::IconButton::new(
+                                crate::icons::Icon::from_name(text(item, "icon")).unwrap(),
+                            )
+                            .titlebar()
+                            .selected(item["checked"] == true)
+                            .tooltip(tip),
                         )
-                        .titlebar()
-                        .selected(item["checked"] == true)
-                        .tooltip(tip),
-                    );
+                    });
                     if item["macro_anchor"] == true || item["id"] == "help.macros" {
                         toolkit::macros::anchor(ui.ctx(), response.rect);
                     }

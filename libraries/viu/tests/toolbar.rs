@@ -33,6 +33,59 @@ citizen: toolbar
     assert_eq!(anchor, Some(view.geometry["root.command.help.macros"]));
 }
 
+/// The icons of a client-side title bar are for the pointer, as its menus and
+/// captions are. With a server title bar the strip is part of the content.
+#[test]
+fn tab_stops_on_the_icon_bar_only_outside_a_client_title_bar() {
+    let source = r#"---
+scene: 1
+name: icon-bar
+citizen: toolbar
+---
+```mix
+{root:{widget:"control",definition:{id:"root",kind:"command-bar",label:"",initial:[{id:"sidebar",label:"Sidebar",enabled:true,icon:"panel-left"},{id:"search",label:"Search",enabled:true,icon:"search"}],properties:{style:"gold"}}}}
+```
+"#;
+    for client in [true, false] {
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), client));
+        let mut stops = std::collections::BTreeSet::new();
+        for frame in 0..8 {
+            let events = if frame % 2 == 1 {
+                vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1040.0, 38.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+            stops.extend(ctx.memory(|m| m.focused()).map(|id| format!("{id:?}")));
+        }
+        assert!(view.geometry.contains_key("root.command.sidebar"));
+        let expected = if client { 0 } else { 2 };
+        assert_eq!(stops.len(), expected, "client {client}: {stops:?}");
+    }
+}
+
 #[test]
 fn toolbar_reserves_end_actions_and_omits_whole_optional_groups() {
     let source = r#"---
