@@ -659,12 +659,13 @@ impl Home {
             id: id.to_string(),
             topic: wire.topic,
             peer_key: wire.from.key.clone(),
+            addresses: Default::default(),
         };
         let line = wire.id.to_string();
         let filed = result("filed", "ok");
         if self
             .store
-            .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
+            .chat_receipt(target.account, &chat, &line)?
         {
             if !full {
                 let _people = self.people();
@@ -690,7 +691,7 @@ impl Home {
         let _lane = self.store.groups.lane(target.account);
         if self
             .store
-            .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
+            .chat_receipt(target.account, &chat, &line)?
         {
             let _people = self.people();
             remember(&*self.conn()?, &wire.from)?;

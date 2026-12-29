@@ -344,19 +344,30 @@ fn targets_from_value(value: &PropValue) -> Result<Vec<String>> {
 /// Exact alias lookup only: catch-alls never grant a sender identity.
 async fn resolve_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec<String>>> {
     for addr in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
-        if let Some(targets) = lookup_targets(runtime, &addr).await? {
+        if let Some(targets) = lookup_targets(runtime.store().as_ref(), &addr).await? {
             return Ok(Some(targets));
         }
     }
     Ok(None)
 }
 
-async fn lookup_targets(runtime: &Arc<Runtime>, addr: &str) -> Result<Option<Vec<String>>> {
+/// Chat addresses name one local person. Look up only the exact key.
+pub(crate) async fn chat_target(store: &dyn PropertyStore, addr: &str) -> Result<Option<String>> {
+    if !crate::smtp::envelope::valid_address(addr, false) {
+        return Ok(None);
+    }
+    Ok(lookup_targets(store, addr)
+        .await?
+        .filter(|targets| targets.len() == 1)
+        .and_then(|targets| targets.into_iter().next()))
+}
+
+async fn lookup_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<Vec<String>>> {
     let key = RecordKey::collection(namespace_name(), canon(addr));
     // `store().get()` yields a snapshot whose `.value` is the `Record`;
     // the record's own `.value` is the `PropValue` body. NotFound is a
     // clean "not an alias"; any other error is transient.
-    let snap = match runtime.store().get(&key).await {
+    let snap = match store.get(&key).await {
         Ok(s) => s,
         Err(::props::store::StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("aliases store read failed: {e}")),

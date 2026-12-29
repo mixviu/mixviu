@@ -19,7 +19,7 @@ use crate::{
     files::{self, FileError},
     mailstore::{
         EmailImport, MailStore, SqliteMailStore, account_id_to_setid,
-        chat::{Chat, Line, LineState, Refusal, StoredLine},
+        chat::{Chat, Line, LineState, PairAddresses, Refusal, StoredLine},
         files::{ChatFile, RECORD_TYPE, record},
     },
     props::domains,
@@ -31,6 +31,8 @@ pub(crate) use groups::peer;
 pub(crate) use groups::{Queues, resume};
 mod methods;
 pub(super) use methods::{call, mixed_query, people};
+mod person;
+use person::{AliasUnavailable, admitted_addresses, check_binding, owns_address, person};
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -62,6 +64,8 @@ struct Existing {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Start {
     to: String,
+    #[serde(default)]
+    from: Option<String>,
     #[serde(default)]
     topic: String,
     line_id: Uuid,
@@ -217,6 +221,12 @@ fn refused(err: anyhow::Error) -> Refused {
 }
 
 fn classify(err: anyhow::Error) -> SetError {
+    if err.is::<AliasUnavailable>() {
+        return SetError {
+            error_type: "serverUnavailable".into(),
+            description: Some(err.to_string()),
+        };
+    }
     let file_error = match err.downcast_ref::<FileError>() {
         Some(FileError::Unavailable) => Some("serverUnavailable"),
         Some(FileError::Share | FileError::Space) => Some("overQuota"),
@@ -257,6 +267,7 @@ pub(super) async fn create(
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
         return Err(invalid("Chat create accepts only the chat property.").into());
     }
+    // Groups resolve mailbox addresses only, before the local pair path.
     if let Some(answer) = groups::create(db, store, domains, account, &entry[PROPERTY]).await {
         return answer;
     }
@@ -425,7 +436,7 @@ async fn send(
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let sender = member(&db, "id", account)?;
         let peer = match &request {
-            Request::Start(args) => member(&db, "email", args.to.to_ascii_lowercase())?,
+            Request::Start(_) => None,
             Request::Existing(_) => member(
                 &db,
                 "chat_key",
@@ -439,16 +450,42 @@ async fn send(
     // On the address path both group lookups and the allowlist check use
     // the requested address even when there was no matching account.
     let sender = sender.ok_or(Refusal::Recipient)?;
-    let address = match &request {
-        Request::Start(args) => args.to.to_ascii_lowercase(),
-        Request::Existing(_) => peer
-            .as_ref()
-            .map_or_else(String::new, |p| p.address.clone()),
+    let (to, from, peer) = match &request {
+        Request::Start(args) => {
+            let resolved = person(db, domains, &args.to).await?;
+            let to = resolved.as_ref().map_or_else(
+                || crate::props::aliases::canon(&args.to),
+                |p| p.address.clone(),
+            );
+            let from = args
+                .from
+                .as_deref()
+                .map(crate::props::aliases::canon)
+                .filter(|from| from != &sender.address);
+            (to, from, resolved.map(|p| p.mailbox))
+        }
+        Request::Existing(_) => {
+            let addresses = existing.as_ref().map(|chat| &chat.addresses);
+            let to = addresses
+                .and_then(|addresses| addresses.theirs.clone())
+                .or_else(|| peer.as_ref().map(|p| p.address.clone()))
+                .unwrap_or_default();
+            (
+                to,
+                addresses.and_then(|addresses| addresses.mine.clone()),
+                peer,
+            )
+        }
     };
-    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
+    if !admitted_addresses(domains, &sender, from.as_deref(), &to, peer.as_ref()).await? {
         return Err(Refusal::Recipient.into());
     }
     let peer = peer.ok_or(Refusal::Recipient)?;
+    let addresses = PairAddresses {
+        mine: from,
+        theirs: (to != peer.address).then_some(to),
+    };
+    verify_addresses(db, domains, &sender, &peer, &addresses).await?;
 
     let mut outgoing = Outgoing {
         conn: db.conn.clone(),
@@ -457,6 +494,7 @@ async fn send(
         peer,
         request,
         existing,
+        addresses,
         line_id,
         attached: None,
     };
@@ -473,6 +511,16 @@ async fn send(
         .await??;
         let (sender, peer) = (&outgoing.sender, &outgoing.peer);
         outgoing.attached = Some(attach(store, sender, peer, stored, named).await?);
+        let addresses = &outgoing.addresses;
+        if *addresses != PairAddresses::default() {
+            let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
+            if !admitted_addresses(domains, sender, addresses.mine.as_deref(), to, Some(peer))
+                .await?
+            {
+                return Err(Refusal::Recipient.into());
+            }
+            verify_addresses(db, domains, sender, peer, addresses).await?;
+        }
     }
 
     // The pins go along: they must last until both copies are filed, also
@@ -488,6 +536,24 @@ async fn send(
     line
 }
 
+async fn verify_addresses(
+    db: &Db,
+    domains: &::props::Runtime,
+    sender: &Member,
+    peer: &Member,
+    addresses: &PairAddresses,
+) -> Result<()> {
+    let (mine, theirs) = tokio::join!(
+        owns_address(db, domains, sender, addresses.mine.as_deref()),
+        owns_address(db, domains, peer, addresses.theirs.as_deref()),
+    );
+    if mine? && theirs? {
+        Ok(())
+    } else {
+        Err(Refusal::Recipient.into())
+    }
+}
+
 /// One line between its checks and its two copies.
 struct Outgoing {
     conn: Arc<Mutex<Connection>>,
@@ -496,6 +562,7 @@ struct Outgoing {
     peer: Member,
     request: Request,
     existing: Option<Chat>,
+    addresses: PairAddresses,
     line_id: String,
     attached: Option<Attached>,
 }
@@ -506,18 +573,33 @@ impl Outgoing {
             Request::Existing(_) => Ok(self.existing.clone().ok_or(Refusal::Recipient)?),
             Request::Start(args) => {
                 let (account, key) = (self.sender.account, &self.peer.key);
-                let id = if args.topic.is_empty() {
-                    standing_id(&self.sender.key, key)
-                } else {
-                    self.store
-                        .chat_for_first_line(account, Some(key), &args.topic, &self.line_id, None)?
-                        .unwrap_or_else(|| Uuid::new_v4().to_string())
-                };
-                Ok(Chat {
+                let addresses = &self.addresses;
+                let to = addresses.theirs.as_deref().unwrap_or(&self.peer.address);
+                let id = self
+                    .store
+                    .chat_for_first_line(
+                        account,
+                        Some(key),
+                        &args.topic,
+                        &self.line_id,
+                        to,
+                        addresses.mine.as_deref(),
+                    )?
+                    .unwrap_or_else(|| {
+                        if args.topic.is_empty() {
+                            standing_pair_id(&self.sender, &self.peer, addresses)
+                        } else {
+                            Uuid::new_v4().to_string()
+                        }
+                    });
+                let chat = Chat {
                     id,
                     peer_key: key.clone(),
                     topic: args.topic.clone(),
-                })
+                    addresses: addresses.clone(),
+                };
+                check_binding(&self.store, &self.sender, &self.peer, &chat)?;
+                Ok(chat)
             }
         }
     }
@@ -548,6 +630,19 @@ fn standing_id(a: &str, b: &str) -> String {
     let mut keys = [a, b];
     keys.sort_unstable();
     Uuid::new_v5(&Uuid::NAMESPACE_OID, keys.join(":").as_bytes()).to_string()
+}
+
+fn standing_pair_id(sender: &Member, peer: &Member, addresses: &PairAddresses) -> String {
+    if addresses == &PairAddresses::default() {
+        return standing_id(&sender.key, &peer.key);
+    }
+    let mut pair = [
+        addresses.mine.as_deref().unwrap_or(&sender.address),
+        addresses.theirs.as_deref().unwrap_or(&peer.address),
+    ];
+    pair.sort_unstable();
+    let name = format!("chat-addresses\0{}\0{}", pair[0], pair[1]);
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes()).to_string()
 }
 
 fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
@@ -611,7 +706,9 @@ fn store_sender(
         return Ok((stored.line, Some(message)));
     }
 
-    let raw = compose(sender, peer, &chat.topic, text, files)?;
+    let from = chat.addresses.mine.as_deref().unwrap_or(&sender.address);
+    let to = chat.addresses.theirs.as_deref().unwrap_or(&peer.address);
+    let raw = compose_addresses(from, to, &chat.topic, text, files)?;
     if raw.len() > store.max_message_size {
         return Err(Refusal::TooLarge.into());
     }
@@ -673,7 +770,7 @@ fn deliver(
     store: &SqliteMailStore,
     sender: &Member,
     peer: &Member,
-    mut chat: Chat,
+    chat: Chat,
     line: &mut Line,
     message: EmailImport,
     attached: Option<&Attached>,
@@ -681,10 +778,10 @@ fn deliver(
     if !peer_exists(conn, peer)? {
         return store.finish_chat_line(sender.account, line, LineState::Failed);
     }
-    chat.peer_key.clone_from(&sender.key);
+    let chat = chat.for_peer(&sender.key);
     // Without their pins they get no copy, unless an earlier try gave them one.
     if attached.is_some_and(|attached| !attached.ready)
-        && !store.chat_receipt(peer.account, &chat, &sender.key, &line.line_id)?
+        && !store.chat_receipt(peer.account, &chat, &line.line_id)?
     {
         return store.finish_chat_line(sender.account, line, LineState::Failed);
     }
@@ -733,6 +830,16 @@ fn compose(
     text: &str,
     files: &[ChatFile],
 ) -> Result<Vec<u8>> {
+    compose_addresses(&sender.address, &peer.address, topic, text, files)
+}
+
+fn compose_addresses(
+    from: &str,
+    to: &str,
+    topic: &str,
+    text: &str,
+    files: &[ChatFile],
+) -> Result<Vec<u8>> {
     let mut body = encoded_part(
         ContentType::new("text/plain").attribute("charset", "utf-8"),
         text,
@@ -741,17 +848,17 @@ fn compose(
         let record = encoded_part(ContentType::new(RECORD_TYPE), &record(files))?;
         body = MimePart::new("multipart/mixed", vec![body, record]);
     }
-    for address in [&sender.address, &peer.address] {
+    for address in [from, to] {
         email::header_value(address).map_err(|_| Refusal::Recipient)?;
         if address.contains(['<', '>', ',', ':', ';', '(', ')']) {
             return Err(Refusal::Recipient.into());
         }
     }
     let mut raw = Vec::new();
-    let message_id = format!("{}@{}", Uuid::new_v4(), domain(&sender.address));
+    let message_id = format!("{}@{}", Uuid::new_v4(), domain(from));
     MessageBuilder::new()
-        .from(sender.address.as_str())
-        .to(peer.address.as_str())
+        .from(from)
+        .to(to)
         .subject(if topic.is_empty() { "Chat" } else { topic })
         .message_id(message_id.as_str())
         .body(body)

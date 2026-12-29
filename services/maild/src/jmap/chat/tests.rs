@@ -151,6 +151,7 @@ impl Fixture {
             id: standing_id(&sender.key, &peer.key),
             peer_key: peer.key.clone(),
             topic: String::new(),
+            addresses: Default::default(),
         };
         let (line, message) = store_sender(
             &self.db.conn,
@@ -217,6 +218,7 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod aliases_cases;
 mod attached;
 mod people;
 mod small_groups;
@@ -378,6 +380,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             id: Uuid::new_v4().to_string(),
             peer_key: peer.key.clone(),
             topic: "Lunch".into(),
+            addresses: Default::default(),
         };
         let (mut line, message) = store_sender(
             &sending.db.conn,

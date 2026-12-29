@@ -75,8 +75,7 @@ fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<Strin
     .map_err(sql)
 }
 
-const CONTACT_MAIL: &str =
-    "SELECT DISTINCT item_id FROM mail_addresses
+const CONTACT_MAIL: &str = "SELECT DISTINCT item_id FROM mail_addresses
      WHERE visible AND email IN (SELECT value FROM json_each(?1))";
 
 #[derive(Default)]
@@ -205,18 +204,20 @@ impl SqliteMailStore {
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
             let headers = if marked {
                 let mut stmt = db.prepare_cached(
-                    "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,topic,newest_seq FROM mail_chats
+                    "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,
+                            topic,newest_seq,peer_address FROM mail_chats
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
                 ).map_err(sql)?;
                 let headers = stmt.query_map([], |r| Ok((
-                    r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
+                    r.get::<_,String>(0)?,mailbox_key(r.get(1)?),r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
+                    r.get::<_,Option<String>>(4)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
                 headers
             } else {
                 Vec::new()
             };
-            if headers.iter().any(|(_,key,_,_)| !asked.contains(key)) {
-                return Ok(Err(headers.into_iter().map(|(_,key,_,_)| key).collect()));
+            if headers.iter().any(|(_,key,_,_,alias)| alias.is_none() && !asked.contains(key)) {
+                return Ok(Err(headers.into_iter().filter_map(|(_,key,_,_,alias)| alias.is_none().then_some(key)).collect()));
             }
             let multiple = query.person.as_ref().is_some_and(|p| p.len() > 1);
             let (scope,mail_source,mail_where) = match &query.person {
@@ -247,11 +248,11 @@ impl SqliteMailStore {
                 None => (None,None),
             };
             if marked {
-                for (chat_id,peer_key,topic,newest) in headers {
-                    let peer = peer_map.get(&peer_key);
+                for (chat_id,peer_key,topic,newest,alias) in headers {
+                    let peer = if alias.is_none() { peer_map.get(&peer_key) } else { None };
                     // A folder-wide action compares the state across views.
                     peer_key.hash(&mut peer_state);
-                    peer.map(|p| &p.email).hash(&mut peer_state);
+                    alias.as_ref().or_else(|| peer.map(|p| &p.email)).hash(&mut peer_state);
                     if let Some(group)=peer.and_then(|p|p.group.as_ref()){
                         group.hash(&mut peer_state);
                         if let (Some(text),Some(hits))=(&query.text,&mut matches) {
@@ -265,7 +266,11 @@ impl SqliteMailStore {
                     let match_seq = matches.as_ref().and_then(|hits| hits.get(&chat_id)).copied();
                     if matches.is_some() && match_seq.is_none() { continue; }
                     if let Some((id,seq,at)) = newest_visible(&db,&chat_id,newest)? {
-                        let previous_address = if peer.is_none() { historical_address(&db,&id)? } else { None };
+                        let previous_address = match alias {
+                            Some(alias) => Some(alias),
+                            None if peer.is_none() => historical_address(&db,&id)?,
+                            None => None,
+                        };
                         let sender = peer.map(|p| p.email.as_str()).or(previous_address.as_deref())
                             .unwrap_or_default().to_ascii_lowercase();
                         if let Some(person) = &query.person {
@@ -336,7 +341,7 @@ impl SqliteMailStore {
                 if let Some(n) = ordinal {
                     let c = &candidates[n as usize];
                     if let Some(mut row) = chat_row(&db,&c.chat_id,Some((c.seq,c.at)),c.match_seq,false)? {
-                        let peer = peer_map.get(&c.peer_key);
+                        let peer = if row.addresses.theirs.is_none() { peer_map.get(&c.peer_key) } else { None };
                         row.row["peer"] = json!({
                             "email":peer.map(|p| &p.email).or(c.previous_address.as_ref()),
                             "name":peer.and_then(|p| p.name.as_ref())
