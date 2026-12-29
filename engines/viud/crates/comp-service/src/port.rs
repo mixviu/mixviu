@@ -1323,7 +1323,7 @@ async fn worker_loop<F, Fut, C>(
                     local_caller, delivery.protected_recipient(), own_uid);
                 let command = delivery.into_command();
                 if crate::chrome::enabled() && command.is_topic_delivery() {
-                    let _ = chrome_sender.try_send(bus::IncomingCommand {
+                    crate::chrome::deliver(&chrome_sender, bus::IncomingCommand {
                         generation: command.generation, from: command.from.clone(),
                         command: command.command.clone(), id: command.id.clone(),
                         args: command.args.clone(), body: command.body.clone(), headers: command.headers.clone(),
