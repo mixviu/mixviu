@@ -339,6 +339,12 @@ mod tests {
         for (name, fields, expected_status, expected_index) in [
             ("master", "DTSTART:20270102T100000Z\r\n", StatusCode::CREATED, Some("complete")),
             ("detached", "RECURRENCE-ID;TZID=Australia/Sydney:20270101T100000\r\nDTSTART;TZID=Australia/Sydney:20270102T100000\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("long-duration", "DTSTART:20270102T100000Z\r\nDURATION:P733D\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("long-end", "DTSTART:20270102T100000Z\r\nDTEND:20300102T100000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("reversed", "DTSTART:20270102T100000Z\r\nDTEND:20270102T090000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("no-start", "", StatusCode::CREATED, Some("unsupportedRule")),
+            ("event-due", "DTSTART:20270102T100000Z\r\nDUE:20270102T110000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            ("event-completed", "DTSTART:20270102T100000Z\r\nCOMPLETED:20270102T110000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
             ("no-colon", "DTSTART:20270102T100000Z\r\nBROKEN\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
             ("control", "SUMMARY:bad\u{0001}text\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
             ("bad-nesting", "BEGIN:VALARM\r\nDTSTART:20270102T100000Z\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
@@ -367,6 +373,9 @@ mod tests {
             assert_eq!(found["list"][0]["data"][davproto::ical::RAW_ICAL_KEY], raw);
             assert_eq!(found["list"][0]["item"]["recurrenceStatus"], status);
         }
+        let over_size = vec![b' '; davproto::ical::MAX_ITEM_BYTES + 1];
+        let response = put_event(&db, 1, &calendar.to_string(), "oversize", &HeaderMap::new(), &over_size).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[test]

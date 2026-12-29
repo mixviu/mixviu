@@ -53,6 +53,7 @@ impl Schedule {
         let doc = Document::parse(raw)?;
         let master = doc.master()?;
         let zones = Zones::from_document(&doc, calendar_zone);
+        validate_item(&doc, master, &zones)?;
         let start = time_property(master, "DTSTART").or_else(|| time_property(master, "DUE"));
         let rule = master.value("RRULE").map(str::to_owned);
         let mut unsupported = master
