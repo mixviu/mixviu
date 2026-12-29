@@ -404,3 +404,24 @@ async fn rule_23_closed_answer_covers_other_tag() -> Result<()> {
     assert_eq!(calls(&b, LIST), 1);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_02_ordinary_line_at_departure() -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.send("a", &add(&id)).await?;
+    count(&b, "d", &id, 1).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 3).await?;
+    let mut v = packet(&a, &b, &id);
+    v["to"] = json!([who(&b, B)["key"]]);
+    v["line"]["from"] = who(&c, C);
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    v["for"] = greet(&peer, BETA).await?;
+    let r = peer.client().call(BETA, LINE, v).await?;
+    assert_eq!(r["reason"], "receiver", "{r}");
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
+    Ok(())
+}

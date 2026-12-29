@@ -33,7 +33,9 @@ fn excluded(
         return Some("ended");
     }
     if !s.seats.iter().any(|m| {
-        m.who.key == to && m.joined <= at.revision && m.left.is_none_or(|v| v == at.revision)
+        m.who.key == to
+            && m.joined <= at.revision
+            && m.left.is_none_or(|v| change && v == at.revision)
     }) {
         return Some("receiver");
     }
