@@ -230,6 +230,8 @@ async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()
     let id = open(&a, &b, &c).await?;
     let a_legacy = a.root.join("legacy-for-beta");
     let b_legacy = b.root.join("legacy-for-alpha");
+    a.mail.stop();
+    b.mail.stop();
     fs::write(&a_legacy, "")?;
     fs::write(&b_legacy, "")?;
     for server in [&a, &b] {
@@ -237,8 +239,14 @@ async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()
     }
     tokio::try_join!(a.start(""), b.start(""))?;
     for (server, peer) in [(&a, "beta"), (&b, "alpha")] {
-        let capture = server.root.join(format!("{peer}-{HELLO}"));
-        until(async || Ok(capture.exists())).await?;
+        let capture = server.root.join(format!("{peer}-{HELLO}.answer"));
+        until(async || {
+            Ok(fs::read(&capture)
+                .ok()
+                .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                .is_some_and(|answer| answer == json!({"allowed":true})))
+        })
+        .await?;
     }
     let pair = a.send("a", &start(B, "pair during rollback")).await?;
     count(&b, "b", &pair["chatId"], 1).await?;

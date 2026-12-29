@@ -119,6 +119,19 @@ impl Home {
             }
             return;
         }
+        #[cfg(test)]
+        if command == "maild.peer.hello"
+            && let Ok(reply) = answer
+            && let Some(root) = std::env::var_os("MAILD_TEST_ROOT")
+        {
+            let root = std::path::Path::new(&root);
+            if root.join("capture").exists() {
+                let _ = std::fs::write(
+                    root.join(format!("{node}-{command}.answer")),
+                    reply.to_string(),
+                );
+            }
+        }
         if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());
             if let Err(code) = &answer {
