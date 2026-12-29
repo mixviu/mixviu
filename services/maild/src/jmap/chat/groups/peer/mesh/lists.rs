@@ -171,13 +171,21 @@ fn update(
     Ok(result)
 }
 
+fn list_bounds(home: &str) -> anyhow::Error {
+    Refusal::Peer("bounds".into(), home.into()).into()
+}
+
 impl Update {
-    pub(super) fn parse(value: Value) -> Result<Self> {
-        anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIST_BYTES, "bounds");
-        Ok(serde_json::from_value(value)?)
+    fn parse(value: Value, home: &str) -> Result<Self> {
+        anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIST_BYTES, list_bounds(home));
+        serde_json::from_value(value).map_err(|_| list_bounds(home))
     }
 
     fn validate(&self, g: &Group, local: &str) -> Result<()> {
+        self.validate_content(g, local).map_err(|_| list_bounds(g.node()))
+    }
+
+    fn validate_content(&self, g: &Group, local: &str) -> Result<()> {
         anyhow::ensure!(
             self.since.well_formed()
                 && self.log.len() <= LIST_ENTRIES
@@ -295,7 +303,12 @@ fn install(
             return Ok(old.at);
         }
         Some(s) => {
-            anyhow::ensure!(u.since.revision == 0 || known(&tx, &id, &u.since)?);
+            if u.since.revision != 0 && !known(&tx, &id, &u.since)? {
+                if requested == Some(&u.since) && old.at != u.since {
+                    anyhow::bail!("later");
+                }
+                return Err(list_bounds(g.node()));
+            }
             if let Some(fetch) = staging {
                 let count = tx.query_row(
                     "SELECT count(*) FROM chat_mesh_list_entries WHERE fetch_id=?1",
@@ -307,7 +320,7 @@ fn install(
                 }
             }
             if u.next.is_some() {
-                let fetch = staging.ok_or_else(|| anyhow!("bounds"))?;
+                let fetch = staging.ok_or_else(|| list_bounds(g.node()))?;
                 for e in u.log {
                     tx.execute(
                         "INSERT INTO chat_mesh_list_entries(fetch_id,record) VALUES(?1,?2)",
@@ -518,7 +531,7 @@ impl ListFetch {
             // while the home was serving this list.
             anyhow::ensure!(since == &page.since, "later");
             if prior != &snapshot {
-                return Err(Refusal::Peer("bounds".into(), home.into()).into());
+                return Err(list_bounds(home));
             }
         }
         self.snapshot = Some((page.since.clone(), snapshot));
@@ -527,7 +540,7 @@ impl ListFetch {
             return Ok(true);
         };
         if self.pages >= LIST_PAGES || !self.cursors.insert(next.clone()) {
-            return Err(Refusal::Peer("bounds".into(), home.into()).into());
+            return Err(list_bounds(home));
         }
         self.body["tip"] = tip;
         self.body["after"] = json!(next);
@@ -605,7 +618,7 @@ impl Home {
         if !g.valid(&self.rule(), caller) {
             return Ok(json!({"error":"home"}));
         }
-        let u = Update::parse(b["update"].clone())?;
+        let u = Update::parse(b["update"].clone(), caller)?;
         let current = {
             let db = self.conn()?;
             let current = Snapshot::read(&db, &g.id())?;
@@ -806,7 +819,10 @@ impl Home {
                     g.node().into(),
                 )
             })?;
-        Update::parse(reply)
+        if reply["error"] == "session" {
+            anyhow::bail!("later");
+        }
+        Update::parse(reply, g.node())
     }
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
@@ -1314,19 +1330,16 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
         let mut bad = input.clone();
         bad["log"][1]["at"] = json!(s.at);
         *bad.pointer_mut(field).unwrap() = invalid;
-        assert!(
-            install(
+        let error = install(
                 &mut db,
                 &g,
                 "beta",
-                Update::parse(bad)?,
+                Update::parse(bad, "alpha")?,
                 &s.at,
                 Some(&At::default()),
                 None,
-            )
-            .is_err(),
-            "{field}"
-        );
+            ).unwrap_err();
+        assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"), "{field}");
         assert!(Snapshot::read(&db, &g.id())?.is_none());
         assert_eq!(
             db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
@@ -1336,8 +1349,29 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
     }
     let mut oversized = input;
     oversized["extra"] = json!("x".repeat(LIST_BYTES));
-    assert!(Update::parse(oversized).is_err());
+    for reply in [oversized, json!({"log":"unreadable"})] {
+        let error = Update::parse(reply, "alpha").err().unwrap();
+        assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"));
+    }
+    list_test_mailbox(&db, &e.actor)?;
+    let mut page = input_page(&s);
+    page.since = e.at;
+    let error = install(&mut db, &g, "beta", page, &s.at, Some(&At::default()), None).unwrap_err();
+    assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, _)) if code=="bounds"));
+    db.execute_batch("DROP TABLE chat_mesh")?;
+    let error = install(&mut db, &g, "beta", input_page(&s), &s.at, None, None).unwrap_err();
+    assert!(error.downcast_ref::<rusqlite::Error>().is_some());
     Ok(())
+}
+
+#[cfg(test)]
+fn input_page(snapshot: &Snapshot) -> Update {
+    Update {
+        snapshot: Some(snapshot.clone()),
+        since: At::default(),
+        log: vec![],
+        next: None,
+    }
 }
 
 #[test]
