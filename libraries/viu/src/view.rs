@@ -1403,10 +1403,13 @@ impl SceneView {
                         }
                         let groups=active.iter().map(|(_,group)|*group).collect::<Vec<_>>();
                         let rectangles=design::title_band::layout(area.width(),&groups);
-                        for ((child,_),rect) in active.into_iter().zip(rectangles) {
-                            let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
-                            self.child_rect(ui,child,rect,nodes,route,depth,events);
-                        }
+                        let ctx=ui.ctx().clone();
+                        toolkit::titlebar::pointer_only(&ctx,crate::window_frame::client_of(&ctx),|| {
+                            for ((child,_),rect) in active.into_iter().zip(rectangles) {
+                                let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
+                                self.child_rect(ui,child,rect,nodes,route,depth,events);
+                            }
+                        });
                         ui.allocate_rect(area,Sense::hover());
                     },
                     "split"=>self.split(ui,&key,node,nodes,route,depth,events),

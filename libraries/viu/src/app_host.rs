@@ -4441,10 +4441,11 @@ mod tests {
             dispatched
         }
 
-        fn click(&mut self, target: &str) {
+        fn click(&mut self, target: &str) -> usize {
             let pos = self.host.view.geometry[target].center();
+            let mut dispatched = 0;
             for pressed in [true, false] {
-                self.frame(vec![
+                dispatched += self.frame(vec![
                     egui::Event::PointerMoved(pos),
                     egui::Event::PointerButton {
                         pos,
@@ -4454,6 +4455,7 @@ mod tests {
                     },
                 ]);
             }
+            dispatched
         }
 
         fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> usize {
@@ -4664,23 +4666,36 @@ end
         }
         assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
         app.frame(vec![]);
-        let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        assert_eq!(app.key(Key::Num1, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.key(Key::F, Modifiers::SHIFT), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.key(Key::F, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], false);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.click("gold-toolbar.command.actual"), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+
+        let picture_rect = app.host.view.geometry["picture"];
         let focused_rect = |app: &HostedApp| {
             app.ctx
                 .memory(|m| m.focused())
                 .and_then(|id| app.ctx.read_response(id))
                 .map(|r| r.rect)
         };
-        for _ in 0..24 {
-            app.key(Key::Tab, Modifiers::NONE);
-            if focused_rect(&app) == Some(actual) {
-                break;
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut reached_picture = false;
+            for _ in 0..8 {
+                app.key(Key::Tab, modifiers);
+                if let Some(rect) = focused_rect(&app) {
+                    assert_eq!(rect, picture_rect);
+                    reached_picture = true;
+                }
             }
+            assert!(reached_picture, "{modifiers:?}");
         }
-        assert_eq!(focused_rect(&app), Some(actual));
-        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
-        assert_eq!(app.host.model["viewer_state"]["actual"], true);
-        assert_eq!(app.host.model["fullscreen"], false);
 
         app.host.view.request_focus("picture").unwrap();
         app.frame(vec![]);
