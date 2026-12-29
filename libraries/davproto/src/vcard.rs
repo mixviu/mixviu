@@ -407,6 +407,9 @@ pub fn inspect_vcf(vcf: &str) -> ParsedContact {
             }
             _ => {
                 if let Some((map, field)) = map_property(&line.name) {
+                    if line.name == "PHOTO" && !properties::photo_has_link(value) {
+                        continue;
+                    }
                     let item = parse_item(&line, field);
                     if item.is_null() {
                         continue;

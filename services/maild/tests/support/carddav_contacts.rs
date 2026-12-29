@@ -758,3 +758,17 @@ async fn large_group_and_card_size_limit() {
     assert_eq!(put(&f, &url(&f, &b, "size"), oversized).await.status(), 413);
     assert!(card(&f, "size").await.is_null());
 }
+
+#[tokio::test]
+async fn inline_photo_fits_in_the_raw_card_alone() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let raw = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:large-photo\r\nFN:Photo\r\nPHOTO;ENCODING=b;TYPE=JPEG:{}\r\nPHOTO;VALUE=uri:https://example.com/photo.jpg\r\nEND:VCARD\r\n", "A".repeat(1_200_000));
+    let endpoint = url(&f,&b,"large-photo");
+    assert_eq!(put(&f,&endpoint,raw).await.status(),201);
+    let contact = card(&f,"large-photo").await;
+    assert_eq!(contact["media"].as_object().unwrap().len(),1);
+    assert_eq!(contact["media"]["default"]["uri"], "https://example.com/photo.jpg");
+    let saved = get(&f,&endpoint).await;
+    assert!(saved.contains(&"A".repeat(1_200_000)));
+}

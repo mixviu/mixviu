@@ -7,7 +7,7 @@ use super::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::properties::{parameter, phone_type};
+use super::properties::{parameter, phone_type, photo_has_link};
 
 /// Match repeatable properties by value first so reordering or deleting an
 /// item does not change its JSContact key. Match remaining edits in wire order.
@@ -388,6 +388,11 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             .filter_map(|(i, line)| {
                 let line = ContentLine::parse(line)?;
                 if map_property(&line.name)?.0 != key {
+                    return None;
+                }
+                if line.name == "PHOTO" && !photo_has_link(line.value)
+                    && !old_items.iter().any(|(_, item)| item["uri"].as_str() == Some(line.value))
+                {
                     return None;
                 }
                 let value = parse_item(&line, field);

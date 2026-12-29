@@ -54,6 +54,10 @@ fn uri_scheme(value: &str) -> Option<&str> {
     .then_some(scheme)
 }
 
+pub(super) fn photo_has_link(value: &str) -> bool {
+    uri_scheme(value).is_some_and(|scheme| !scheme.eq_ignore_ascii_case("data"))
+}
+
 fn encode_uri(value: &str, opaque: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
