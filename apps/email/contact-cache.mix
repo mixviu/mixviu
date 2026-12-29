@@ -8,7 +8,7 @@ fn capability()
 end
 fn supported($session)
   $raw=($session ?? {}).raw ?? {}
-  return (((($raw.accounts ?? {})[$session.account ?? ""] ?? {}).accountCapabilities) ?? {})[capability()]!=nil
+  return (((($raw.accounts ?? {})[($session ?? {}).account ?? ""] ?? {}).accountCapabilities) ?? {})[capability()]!=nil
 end
 fn address_list($card)
   $out=[];$seen={}

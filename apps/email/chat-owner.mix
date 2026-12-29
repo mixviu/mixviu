@@ -512,7 +512,6 @@ fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
   if $args.account!=nil and (type($args.account)!="string" or $args.account!=$active) then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
-  if $command=="email.people" then return people_snapshot($active) end
   if $command=="email.person.show" then
     if not contains(keys($args),"email") then return wire_refuse("INVALID_ARGUMENT","Supply an address or null for Inbox.") end
     return person_show($active,$args.email)

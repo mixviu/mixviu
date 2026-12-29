@@ -149,6 +149,7 @@ fn push_event($event,$now)
     else
       $push.refusals=0;$push.auth_wait=false
       $push.opened_at=$now;$push.last_error=nil;push_state("live",$now)
+      if $push.reconnects>0 and $push_contact_cache.supported(push_session()) then contacts_refresh($push.account) end
       if not $push.background and $push.reconnects>0 and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
       if not $push.background or $push.reconnects>0 then push_catchup() end
       if $push.chat and not $push.background then push_chat_reconnected($push.account,$push.epoch) end

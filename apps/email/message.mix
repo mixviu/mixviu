@@ -48,7 +48,7 @@ end
 fn message_new($args,$defer=false)
   global $chat_state,$mode,$wire_open_targets,$mail_selection,$mail_focus,$mail_everything,$pane
   if wire_entry($active)==nil then return wire_refuse("UNKNOWN_ACCOUNT","Select an account.") end
-  $to=$args.to ?? ($wire_data[$active] ?? {}).person ?? ""
+  $to=$args.to ?? ($wire_data[$active] ?? {}).person_to ?? ($wire_data[$active] ?? {}).person ?? ""
   if type($to)=="list" and all($to,fn($item)=type($item)=="string") then $to=join($to,", ") end
   $way=$args.way
   if $way!=nil and not contains(["chat","email"],$way) then return wire_refuse("INVALID_ARGUMENT","Choose chat or email.") end

@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals wire_chat_owner contact_display contact_tree_name
+-- lint: globals contacts_available contacts_find contacts_filter contacts_home contacts_index contact_cache form_open
 -- lint: globals active wire_data wire_sessions wire_entry wire_start wire_refuse wire_open_targets wire_list_targets
 -- lint: globals tree_open chat_view revision outline_row surface_account surface_address chat_owner_close
 -- lint: globals message_new wire_clear_mailbox boxes box mail_sort mail_selection mail_focus mail_everything
@@ -12,7 +14,7 @@ fn people_enabled($id)
   return $chat_view.availability($wire_sessions[$id]).people==true
 end
 fn people_open($id)
-  return $people_seen[$id]!=true or (contains($tree_open,$id) and contains($tree_open,$id.."/people"))
+  return $people_seen[$id]!=true or (contains($tree_open,$id) and contains($tree_open,$id.."/contacts"))
 end
 -- A name is one line. Leave the right-hand number to the tree, even
 -- when a display name ends in a count or contains directional controls.
@@ -34,20 +36,30 @@ fn people_short($p,$list)
   return if len($twin)<2 then $near else $label end
 end
 fn people_rows($id,$data)
-  $key=$id.."/people"
-  $out=[outline_row($key,1,"People","users",true)]
+  $key=$id.."/contacts"
+  $out=[outline_row($key,1,"Contacts","contact",true)]
   if not contains($tree_open,$key) then return $out end
+  $merged={};$order=[]
   for $p in $data.people ?? []
-    push($out,outline_row($id.."/person/"..$p.email,2,people_short($p,$data.people),"user",false,$p.unread))
+    $card=contacts_find($p.email)
+    $key=($card ?? {}).key ?? lower($p.email)
+    if $merged[$key]==nil then
+      $name=if $card==nil then people_short($p,$data.people) else contact_tree_name($card) end
+      $row=outline_row($id.."/person/"..((($card ?? {}).emails ?? [])[0] ?? $p.email),2,$name,"user",false,0)
+      $row.weak=$card==nil
+      $merged[$key]=$row
+      push($order,$key)
+    end
+    $merged[$key].count=$merged[$key].count+$p.unread
   end
-  if $data.people_more and ($data.people_limit ?? 20)<100 then push($out,outline_row($id.."/more",2,"Show more","chevron-down")) end
+  for $key in slice($order,0,20) push($out,$merged[$key]) end
+  push($out,outline_row($id.."/all-contacts",2,"All contacts","contact"))
   return $out
 end
-fn people_read($id,$now,$more=false)
+fn people_read($id,$now)
   global $wire_data
   if not people_enabled($id) or not people_open($id) then return end
   $d=$wire_data[$id] ?? {}
-  if $more then $d.people_limit=100 end
   $delay=ceil((($d.people_at ?? ($now-5))+5-$now)*1000)
   if $delay>0 then
     if $d.people_due==nil then
@@ -57,7 +69,7 @@ fn people_read($id,$now,$more=false)
     $wire_data[$id]=$d
     return
   end
-  $q={op:"people",purpose:"people",ticket:uuid(),account:$id,args:{limit:$d.people_limit ?? 20}}
+  $q={op:"people",purpose:"people",ticket:uuid(),account:$id,args:{limit:20}}
   $wire_data[$id]=merge($d,{people_at:$now,people_due:nil,people_ticket:$q.ticket})
   wire_start("chat.pane",{account:$id,request:$q},nil,"chat-pane")
 end
@@ -74,17 +86,20 @@ fn people_answer($q,$result)
   $list=$result.body.people
   $wire_data[$id].people=$list
   $shown=$wire_data[$id].person
-  if $shown!=nil then
+  if $shown!=nil and contacts_find($shown)==nil then
     $current=filter($list,fn($row)=lower($row.email)==lower($shown))[0]
     if $current!=nil then $wire_data[$id].person_name=people_label($current) end
   end
   $wire_data[$id].people_more=$result.body.more
   $wire_data[$id].people_ticket=nil
-  if $people_seen[$id]!=true and len($list)>0 then
-    $people_seen[$id]=true
-    $tree_open=unique(concat($tree_open,[$id,$id.."/people"]))
-  end
+  if len($list)>0 or contacts_available($id) then contacts_open_once($id) end
   $revision=$revision+1
+end
+fn contacts_open_once($id)
+  global $people_seen,$tree_open
+  if $people_seen[$id]==true then return end
+  $people_seen[$id]=true
+  $tree_open=unique(concat($tree_open,[$id,$id.."/contacts"]))
 end
 fn people_toggle($key)
   global $tree_open,$people_seen
@@ -92,14 +107,9 @@ fn people_toggle($key)
   $id=$parts[0]
   $opening=not contains($tree_open,$key)
   $tree_open=if $opening then concat($tree_open,[$key]) else filter($tree_open,fn($k)=$k!=$key) end
-  if not people_enabled($id) then return end
-  if $parts[1]=="people" then $people_seen[$id]=true end
-  if $opening and (len($parts)==1 or $parts[1]=="people") then people_read($id,time()) end
-end
-fn people_snapshot($id)
-  if not people_enabled($id) then return wire_refuse("DISABLED","People is unavailable.") end
-  $d=$wire_data[$id] ?? {}
-  return {rc:0,body:{account:$id,people:$d.people ?? [],more:$d.people_more ?? false,email:$d.person}}
+  if not people_enabled($id) and not ($wire_chat_owner and contacts_available($id)) then return end
+  if $parts[1]=="contacts" then $people_seen[$id]=true end
+  if $opening and (len($parts)==1 or $parts[1]=="contacts") then people_read($id,time()) end
 end
 -- Reconnecting to a server without People brings back its normal Inbox.
 fn people_unavailable($id)
@@ -117,7 +127,7 @@ fn person_show($id,$address)
   global $wire_data,$box,$rows,$message,$mail_emails,$mail_selection,$mail_focus,$mail_everything,$revision
   global $mode,$search_text,$offset,$total,$mail_sort,$wire_open_targets,$wire_list_targets
   if $address==nil then return surface_address($id) end
-  if not people_enabled($id) then return wire_refuse("DISABLED","People is unavailable.") end
+  if not people_enabled($id) and not contacts_available($id) then return wire_refuse("DISABLED","Contacts are unavailable.") end
   try
     $parsed=$people_addresses.decode($address)
     if len($parsed)!=1 or $parsed[0].email!=$address or byte_length($address)>255 then raise("INVALID_ARGUMENT","Invalid address.") end
@@ -128,6 +138,12 @@ fn person_show($id,$address)
   $inbox=$chat_view.inbox($d.boxes ?? [])
   if $inbox==nil then return wire_refuse("DISABLED","No Inbox.") end
   $person=filter($d.people ?? [],fn($p)=lower($p.email)==lower($address))[0] ?? {email:$address}
+  $card=contacts_find($address)
+  $addresses=($card ?? {}).emails ?? [$person.email]
+  $primary=$addresses[0]
+  $last=filter(reverse($d.written ?? []),fn($row)=any($addresses,fn($email)=lower($email)==lower($row.email)))[0]
+  $to=($last ?? {}).email ?? $primary
+  $name=if $card==nil then people_label($person) else contact_display($card) end
   $selected=surface_account($id,false)
   if $selected.rc!=0 then return $selected end
   chat_owner_close()
@@ -137,10 +153,11 @@ fn person_show($id,$address)
   $mode="mail";$search_text="";$mail_sort={column:"date",order:"descending"}
   $box=$inbox;$rows=[];$message=nil;$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false
   $revision=$revision+1;$total=0;$offset=0
-  $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$person.email,person_name:people_label($person),
+  $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$primary,person_to:$to,person_addresses:$addresses,person_name:$name,
     chat_show:"all",mixed:nil,emails:[],message:nil,total:0,offset:0,list_args:{},select_waiting:false,select_state:nil})
   message_new({},true)
   -- One lookup once the clicking stops: the timer is shared, and maild allows 30 a minute.
   if ($chat_state.form ?? {}).deferred and $chat_state.form.text=="" then message_check(true) end
+  if not people_enabled($id) or len($addresses)>10 then return {rc:0,body:{email:$primary}} end
   return wire_start("email.list",{account:$id,mailbox:$inbox,limit:$mail_settings.page_size},nil,"list")
 end

@@ -218,7 +218,7 @@ fn apply_email($id,$origin,$args={})
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
-  if contains(["email.people","email.person.show"],$id) then return chat_owner_command($id,$args) end
+  if $id=="email.person.show" then return chat_owner_command($id,$args) end
   if $id=="mail.chat" then return message_from_mail($message) end
   if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
   if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
@@ -528,9 +528,6 @@ end
 on email.calendar.select
   $r=surface_parent($event.args.account ?? $active,$event.args.id,true);publish_email();reply($r.rc,json_encode($r.body))
 end
-on email.book.select
-  $r=surface_parent($event.args.account ?? $active,$event.args.id,false);publish_email();reply($r.rc,json_encode($r.body))
-end
 on email.attachment.save
   $r=wire_start("email.attachment.save",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
@@ -583,28 +580,24 @@ on email.event.delete
   $r=wire_start("email.event.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
-on email.books
-  $r=wire_start("email.books",$event.args,$event);reply($r.rc,json_encode($r.body))
-end
-
 on email.contacts
-  $r=wire_start("email.contacts",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contacts",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.get
-  $r=wire_start("email.contact.get",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.get",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.create
-  $r=wire_start("email.contact.create",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.create",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.update
-  $r=wire_start("email.contact.update",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.update",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contact.delete
-  $r=wire_start("email.contact.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contact_command("email.contact.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
 on email.contacts.suggest
@@ -624,10 +617,6 @@ end
 fn chat_bus($command,$args)
   $out=chat_owner_command($command,$args)
   publish_email()
-  reply($out.rc,json_encode($out.body))
-end
-on email.people
-  $out=chat_owner_command("email.people",$event.args)
   reply($out.rc,json_encode($out.body))
 end
 on email.person.show

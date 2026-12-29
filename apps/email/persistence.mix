@@ -30,7 +30,8 @@ fn config_load()
     -- Rows start folded and only opened ones are saved. Files from when they
     -- started open list the folded ones as false, which adds nothing here.
     $people_seen=$ui.people_seen ?? {}
-    $active=$ui.account ?? "";$tree_open=filter(keys($ui.expanded ?? {}),fn($key)=$ui.expanded[$key]==true)
+    $active=$ui.account ?? ""
+    $tree_open=unique(map(filter(keys($ui.expanded ?? {}),fn($key)=$ui.expanded[$key]==true),fn($key)=if ends_with($key,"/people") then before($key,"/people").."/contacts" else $key end))
     if $schema==1 then
       if $v.account!=nil then
         $old=$v.account

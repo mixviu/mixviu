@@ -178,7 +178,7 @@ fn dispatch($entry,$session,$op,$args,$transport)
     return merge($shape.page($parts[0],$page),{parent:get_answer($parts[1],$ids).list[0]})
   end
   if $op=="people" then
-    if not $support.people then raise("CAPABILITY_CHANGED","People is unavailable.") end
+    if not $support.people then raise("CAPABILITY_CHANGED","Contact history is unavailable.") end
     $shape.need($shape.seq_ok($args.limit) and $args.limit>=1 and $args.limit<=100)
     $r=exchange($entry,$session,[["Chat/people",{limit:$args.limit}]],false,1049600,$transport)[0]
     $shape.need(type($r.more)=="bool" and type($r.people)=="list" and len($r.people)<=$args.limit)
