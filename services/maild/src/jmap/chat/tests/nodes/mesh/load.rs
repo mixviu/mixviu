@@ -3,6 +3,30 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_divider_with_no_recipient_is_finished() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    b.mail.stop();
+    let key = format!("{}@beta.example.com", Uuid::new_v4());
+    b.db().execute(
+        "INSERT INTO chat_mesh_dividers SELECT position,?2 FROM chat_mesh_log WHERE chat_id=?1",
+        [id.as_str().unwrap(), &key],
+    )?;
+    b.start("").await?;
+    until(async || {
+        Ok(b.db().query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_dividers WHERE member_key=?1)",
+            [&key],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
     let (mut a, b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;

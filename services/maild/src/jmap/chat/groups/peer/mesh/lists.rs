@@ -518,8 +518,7 @@ impl Home {
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
             let db = self.conn()?;
-            let Some(m) = member(&db, "chat_key", bare(key))? else {
-                anyhow::ensure!(removed(&db, bare(key))?);
+            let Some(m) = member(&db, "chat_key", bare(key))?.filter(|m| person(m).key == key) else {
                 return Ok(());
             };
             (
@@ -527,7 +526,6 @@ impl Home {
                 m,
             )
         };
-        anyhow::ensure!(person(&m).key == key);
         let account = m.account;
         if self.store.read_chat(account, |db| {
             db.query_row(
