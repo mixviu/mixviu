@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Local chat sidecars. A receipt remains after its message is expunged.
+
+use super::*;
+use serde::Serialize;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail_chats (
+    chat_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'pair',
+    peer_key TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    archived_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
+    ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
+CREATE TABLE IF NOT EXISTS mail_chat_lines (
+    chat_id TEXT NOT NULL REFERENCES mail_chats(chat_id),
+    seq INTEGER NOT NULL,
+    line_id TEXT NOT NULL,
+    item_id TEXT UNIQUE REFERENCES item(id) ON DELETE SET NULL,
+    mine INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (chat_id, seq),
+    UNIQUE (chat_id, mine, line_id)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_box (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    container_id TEXT NOT NULL
+);";
+
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    Recipient,
+    Discarded,
+    OlderLine,
+    DifferentText,
+    Blocked,
+    TooLarge,
+    OverQuota,
+    Rate,
+    AmbiguousLine,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
+            Self::Discarded => "This line was discarded.",
+            Self::OlderLine => "Only your newest line can be retried.",
+            Self::DifferentText => "This lineId is already used with different text.",
+            Self::Blocked => "Retry the previous line first.",
+            Self::TooLarge => "Chat line is too large. Write an email instead.",
+            Self::OverQuota => "Account mail quota exceeded.",
+            Self::Rate => "Chat is limited to 60 lines a minute.",
+            Self::AmbiguousLine => "Use the chat id to retry this lineId.",
+        })
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LineState {
+    Waiting,
+    Delivered,
+    Failed,
+}
+
+impl LineState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for LineState {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "waiting" => Ok(Self::Waiting),
+            "delivered" => Ok(Self::Delivered),
+            "failed" => Ok(Self::Failed),
+            _ => Err(rusqlite::types::FromSqlError::Other(
+                "invalid chat line state".into(),
+            )),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Chat {
+    pub id: String,
+    pub peer_key: String,
+    pub topic: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Line {
+    pub id: String,
+    pub chat_id: String,
+    pub seq: i64,
+    pub line_id: String,
+    pub state: LineState,
+}
+
+pub(crate) struct StoredLine {
+    pub line: Line,
+    pub blob: BlobHash,
+}
+
+fn sql(error: rusqlite::Error) -> mds::Error {
+    mds::Error::Other(error.to_string())
+}
+
+fn has_schema(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mail_chats')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn mailbox(tx: &mut mds::SqliteSetTx<'_>) -> mds::Result<ContainerId> {
+    let id: Option<String> = tx
+        .tx()
+        .query_row(
+            "SELECT c.id FROM mail_chat_box b JOIN container c ON c.id=b.container_id WHERE b.id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if let Some(id) = id {
+        return parse_container_id(&id);
+    }
+
+    let named: Option<String> = tx
+        .tx()
+        .query_row(
+            "SELECT id FROM container WHERE parent_id IS NULL AND name='Chat'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let id = match named {
+        Some(id) => parse_container_id(&id)?,
+        None => {
+            let attrs = ContainerAttrs {
+                special_use: None,
+                subscribed: false,
+                extra: serde_json::json!({}),
+            };
+            let id = tx.create_container_named(None, "Chat", &attrs)?;
+            imap_allocate_uidvalidity(tx.tx(), &id)?;
+            id
+        }
+    };
+    tx.tx()
+        .execute(
+            "INSERT INTO mail_chat_box VALUES (1,?1)
+         ON CONFLICT(id) DO UPDATE SET container_id=excluded.container_id",
+            [id.0.to_string()],
+        )
+        .map_err(sql)?;
+    Ok(id)
+}
+
+fn parse_container_id(id: &str) -> mds::Result<ContainerId> {
+    Uuid::parse_str(id)
+        .map(ContainerId)
+        .map_err(|err| mds::Error::Other(err.to_string()))
+}
+
+fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM mail_chat_lines l
+            WHERE l.chat_id=?1 AND l.mine=1 AND l.state IN ('waiting','failed')
+              AND EXISTS(SELECT 1 FROM membership m WHERE m.item_id=l.item_id)
+              AND NOT EXISTS(
+                SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
+                WHERE m.item_id=l.item_id AND json_extract(c.attrs, '$.special_use')=?2
+              )
+         )",
+        params![chat_id, SPECIAL_USE_TRASH],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+impl SqliteMailStore {
+    fn read_chat<T: Default>(
+        &self,
+        account: AccountId,
+        read: impl FnOnce(&rusqlite::Connection) -> mds::Result<T>,
+    ) -> mds::Result<T> {
+        match self.mds.with_set_read(&account_id_to_setid(account), |db| {
+            if has_schema(db)? {
+                read(db)
+            } else {
+                Ok(T::default())
+            }
+        }) {
+            Err(mds::Error::SetNotFound(_)) => Ok(T::default()),
+            result => result,
+        }
+    }
+
+    pub(crate) fn chat(&self, account: AccountId, id: &str) -> Result<Option<Chat>> {
+        Ok(self.read_chat(account, |db| {
+            db.query_row(
+                "SELECT peer_key, topic FROM mail_chats WHERE chat_id=?1 AND kind='pair'",
+                [id],
+                |row| {
+                    Ok(Chat {
+                        id: id.into(),
+                        peer_key: row.get(0)?,
+                        topic: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)
+        })?)
+    }
+
+    // With the address form, a repeated first send of a topic must find the
+    // chat even when the first response was lost. Different lines start
+    // separate chats, including when their topics match.
+    pub(crate) fn chat_for_first_line(
+        &self,
+        account: AccountId,
+        peer_key: &str,
+        topic: &str,
+        line_id: &str,
+    ) -> Result<Option<String>> {
+        let ids = self.read_chat(account, |db| {
+            let mut stmt = db.prepare(
+                "SELECT c.chat_id FROM mail_chats c JOIN mail_chat_lines l ON l.chat_id=c.chat_id
+                 WHERE c.kind='pair' AND c.peer_key=?1 AND c.topic=?2 AND l.mine=1 AND l.line_id=?3 LIMIT 2",
+            ).map_err(sql)?;
+            stmt.query_map(params![peer_key, topic, line_id], |row| row.get::<_, String>(0))
+                .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+        })?;
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(id.clone())),
+            _ => Err(Refusal::AmbiguousLine.into()),
+        }
+    }
+
+    pub(crate) fn chat_retry(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        line_id: &str,
+    ) -> Result<Option<StoredLine>> {
+        let row = self.read_chat(account, |db| {
+            db.query_row(
+                "SELECT l.seq, l.item_id, l.state, i.blob_hash, NOT EXISTS (
+                    SELECT 1 FROM mail_chat_lines newer
+                    WHERE newer.chat_id=l.chat_id AND newer.mine=1 AND newer.seq>l.seq
+                 )
+                 FROM mail_chat_lines l JOIN mail_chats c ON c.chat_id=l.chat_id
+                 LEFT JOIN item i ON i.id=l.item_id
+                 WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2
+                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4",
+                params![chat.id, line_id, chat.peer_key, chat.topic],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, LineState>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, bool>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql)
+        })?;
+        let Some((seq, id, state, hash, newest)) = row else {
+            return Ok(None);
+        };
+        let id = id.ok_or(Refusal::Discarded)?;
+        if !newest {
+            return Err(Refusal::OlderLine.into());
+        }
+        let blob = hash
+            .as_deref()
+            .and_then(blob::from_hex)
+            .ok_or_else(|| anyhow!("chat line has an invalid blob hash"))?;
+        Ok(Some(StoredLine {
+            line: Line {
+                id,
+                chat_id: chat.id.clone(),
+                seq,
+                line_id: line_id.into(),
+                state,
+            },
+            blob,
+        }))
+    }
+
+    /// Check before writing a new blob. Filing repeats both checks under
+    /// the write transaction because email can be moved or appended meanwhile.
+    pub(crate) fn chat_sender_space(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        quota: u64,
+        size: u64,
+    ) -> Result<()> {
+        if self.read_chat(account, |db| blocked(db, &chat.id))? {
+            return Err(Refusal::Blocked.into());
+        }
+        if quota > 0 {
+            let has_space = match self.mds.with_set_read(&account_id_to_setid(account), |db| {
+                has_mail_quota(db, quota, size)
+            }) {
+                Err(mds::Error::SetNotFound(_)) => size <= quota,
+                result => result?,
+            };
+            if !has_space {
+                return Err(Refusal::OverQuota.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_chat_item(&self, account: AccountId, item: ItemId) -> Result<bool> {
+        Ok(self.read_chat(account, |db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE item_id=?1)",
+                [item.0.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+        })?)
+    }
+
+    /// File one copy. For a peer receipt, a tombstone is sufficient proof
+    /// of delivery and deliberately carries no item id.
+    pub(crate) fn file_chat_copy(
+        &self,
+        account: AccountId,
+        quota: u64,
+        chat: &Chat,
+        line_id: &str,
+        message: &EmailImport,
+        mine: bool,
+    ) -> Result<Option<Line>> {
+        let set = match self.ensure_account_set(account) {
+            Ok(set) => set,
+            Err(err) => match err.downcast_ref::<mds::Error>() {
+                Some(mds::Error::SetAlreadyExists { set }) => *set,
+                _ => return Err(err),
+            },
+        };
+        let result = self.with_mail_tx(account, !mine, &set, |tx| {
+            tx.tx().execute_batch(SCHEMA).map_err(sql)?;
+            let owner: Option<bool> = tx.tx().query_row(
+                "SELECT peer_key=?2 AND kind='pair' AND topic=?3 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, chat.peer_key, chat.topic],
+                |row| row.get(0),
+            ).optional().map_err(sql)?;
+            if owner == Some(false) {
+                return Ok(Err(Refusal::Recipient));
+            }
+            if !mine && tx.tx().query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_chat_lines WHERE chat_id=?1 AND mine=0 AND line_id=?2)",
+                params![chat.id, line_id],
+                |row| row.get::<_, bool>(0),
+            ).map_err(sql)? {
+                return Ok(Ok(None));
+            }
+            if mine && blocked(tx.tx(), &chat.id)? {
+                return Ok(Err(Refusal::Blocked));
+            }
+            let size = self.mds.blob_size(&message.blob)?;
+            if size > self.max_message_size as u64 {
+                return Ok(Err(Refusal::TooLarge));
+            }
+            if !has_mail_quota(tx.tx(), quota, size)? {
+                return Ok(Err(Refusal::OverQuota));
+            }
+            if owner.is_none() {
+                tx.tx().execute(
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic) VALUES (?1,?2,?3)",
+                    params![chat.id, chat.peer_key, chat.topic],
+                ).map_err(sql)?;
+            }
+            let mailbox = mailbox(tx)?;
+            let (item, _) = self.append_in_tx(tx, account, mailbox, message, false)?;
+            let seq = tx.tx().query_row(
+                "UPDATE mail_chats SET last_seq=last_seq+1 WHERE chat_id=?1 RETURNING last_seq",
+                [&chat.id],
+                |row| row.get(0),
+            ).map_err(sql)?;
+            let state = if mine { LineState::Waiting } else { LineState::Delivered };
+            let id = item.0.to_string();
+            tx.tx().execute(
+                "INSERT INTO mail_chat_lines(chat_id,seq,line_id,item_id,mine,state) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![chat.id, seq, line_id, id, mine, state.as_str()],
+            ).map_err(sql)?;
+            Ok(Ok(Some(Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state })))
+        })?;
+        Ok(result?)
+    }
+
+    pub(crate) fn finish_chat_line(
+        &self,
+        account: AccountId,
+        line: &mut Line,
+        state: LineState,
+    ) -> Result<()> {
+        line.state = self.mds.with_set_tx(&account_id_to_setid(account), |tx| {
+            tx.tx().query_row(
+                "UPDATE mail_chat_lines SET state=CASE WHEN state='delivered' THEN state ELSE ?3 END
+                 WHERE chat_id=?1 AND seq=?2 AND mine=1 RETURNING state",
+                params![line.chat_id, line.seq, state.as_str()],
+                |row| row.get(0),
+            ).map_err(sql)
+        })?;
+        Ok(())
+    }
+}

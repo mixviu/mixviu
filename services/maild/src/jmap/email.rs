@@ -1686,6 +1686,7 @@ fn parse_keyword_filter(v: &serde_json::Value, field: &str) -> Result<KeywordFil
 pub async fn set(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
+    domains_runtime: &::props::Runtime,
     account_id: i32,
     args: serde_json::Value,
     classifier: &Arc<DefaultClassifier>,
@@ -1730,6 +1731,17 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
+            if entry.get(super::chat::PROPERTY).is_some() {
+                match super::chat::create(db, mailstore, domains_runtime, account_id, entry).await {
+                    Ok(line) => {
+                        created_map.insert(client_id.clone(), line);
+                    }
+                    Err(error) => {
+                        not_created.insert(client_id.clone(), serde_json::to_value(error)?);
+                    }
+                }
+                continue;
+            }
             // `Email/set create` is non-idempotent: two `create`
             // entries for the same blob produce two distinct emails
             // (matches both RFC 8621 default semantics and the
@@ -2570,7 +2582,7 @@ fn canonical_retrain_stamp(item_id: ItemId) -> String {
 }
 
 /// Refuse control bytes before any client value becomes a MIME header.
-fn header_value(value: &str) -> Result<&str> {
+pub(super) fn header_value(value: &str) -> Result<&str> {
     if value.contains(['\r', '\n', '\0']) {
         anyhow::bail!("invalidProperties: header value contains CR, LF or NUL");
     }
@@ -4575,6 +4587,11 @@ mod tests {
         }
         let backend: Arc<dyn StorageBackend> = Arc::new(SingleConn(bay_conn));
         let classifier = Arc::new(DefaultClassifier::new(ClassifierConfig::default(), backend));
+        let domains = ::props::Runtime::new(
+            "maild",
+            crate::props::domains::spec(::props::hooks::Hooks::noop()),
+            Arc::new(::props::memory::MemoryStore::new("maild")),
+        );
 
         // ---- Case 1: top-level whole-object `keywords` replacement.
         let id_str = item_id.0.to_string();
@@ -4583,7 +4600,7 @@ mod tests {
                 id_str.clone(): { "keywords": { "$seen": true } }
             }
         });
-        let resp = set(&db, &mailstore, account_id, args, &classifier)
+        let resp = set(&db, &mailstore, &domains, account_id, args, &classifier)
             .await
             .unwrap();
         let not_updated = resp
@@ -4612,7 +4629,7 @@ mod tests {
                 id_str.clone(): { "keywords/$seen": true }
             }
         });
-        let resp = set(&db, &mailstore, account_id, args, &classifier)
+        let resp = set(&db, &mailstore, &domains, account_id, args, &classifier)
             .await
             .unwrap();
         let not_updated = resp

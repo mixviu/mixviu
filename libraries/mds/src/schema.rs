@@ -306,6 +306,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn data_migration_preserves_unknown_item_sidecar() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        set_pragmas(&conn).unwrap();
+        conn.execute_batch(DATA_V1_SQL).unwrap();
+        conn.pragma_update(None, "user_version", 1u32).unwrap();
+        conn.pragma_update(None, "application_id", DATA_APPLICATION_ID)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO item (id, blob_hash, size_bytes, received_at)
+             VALUES ('line-item', 'deadbeef', 42, 0);
+             CREATE TABLE extension_receipts (
+                 id TEXT PRIMARY KEY, item_id TEXT REFERENCES item(id) ON DELETE SET NULL
+             );
+             INSERT INTO extension_receipts VALUES ('receipt', 'line-item');",
+        )
+        .unwrap();
+
+        apply_data_migrations(&mut conn).unwrap();
+        let item = || {
+            conn.query_row(
+                "SELECT item_id FROM extension_receipts WHERE id='receipt'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(item().as_deref(), Some("line-item"));
+        conn.execute("DELETE FROM item WHERE id='line-item'", [])
+            .unwrap();
+        assert_eq!(item(), None);
+    }
+
     /// Simulate an existing v1 database (built by a prior release that
     /// only knew about `v1.sql`), write representative rows in every
     /// v1 table, then run the current migration runner and verify

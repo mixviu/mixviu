@@ -4,6 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 pub mod calendar;
+mod chat;
 pub mod contact;
 pub mod contact_card;
 pub mod email;
@@ -205,6 +206,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    // Advertise version 1 of the chat capability here once Chat/get and Chat/set are available.
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -476,7 +478,9 @@ async fn dispatch(
         "Email/get" => email::get(db, mailstore, account_id, args).await,
         "Email/query" => email::query(db, mailstore, account_id, args).await,
         "Email/queryChanges" => email::query_changes(db, mailstore, account_id, args).await,
-        "Email/set" => email::set(db, mailstore, account_id, args, classifier).await,
+        "Email/set" => {
+            email::set(db, mailstore, domains_runtime, account_id, args, classifier).await
+        }
         "Email/changes" => email::changes(mailstore, account_id, args).await,
         "Email/import" => email::import(db, mailstore, account_id, args).await,
 

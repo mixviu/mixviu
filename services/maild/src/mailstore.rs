@@ -20,6 +20,7 @@
 
 mod blobs;
 pub(crate) use blobs::parse_hash;
+pub(crate) mod chat;
 pub mod expiry;
 pub mod retrain;
 mod search;
@@ -1670,6 +1671,7 @@ pub struct SqliteMailStore {
     mds: Arc<SqliteCasMds>,
     authserv_id: String,
     delivery_results: Option<String>,
+    pub(crate) max_message_size: usize,
     push: Arc<std::sync::RwLock<Option<crate::jmap::StateChannels>>>,
 }
 
@@ -1895,6 +1897,7 @@ impl SqliteMailStore {
             mds,
             authserv_id: hostname.into(),
             delivery_results: None,
+            max_message_size: 25 * 1024 * 1024,
             push: Arc::default(),
         }
     }
@@ -1910,6 +1913,7 @@ impl SqliteMailStore {
             mds: self.mds.clone(),
             authserv_id: host.into(),
             delivery_results: Some(results),
+            max_message_size: self.max_message_size,
             push: Arc::clone(&self.push),
         }
     }
@@ -2633,6 +2637,218 @@ fn find_or_new_thread_id_in_tx(
         }
     }
     Ok(Uuid::new_v4().to_string())
+}
+
+fn has_mail_quota(db: &rusqlite::Connection, quota: u64, size: u64) -> mds::Result<bool> {
+    if quota == 0 {
+        return Ok(true);
+    }
+    // Count each live email once. Upload staging items have no envelope.
+    let used: i64 = db.query_row(
+        "SELECT COALESCE(SUM(i.size_bytes), 0) FROM item i JOIN mail_envelopes e ON e.item_id = i.id
+         WHERE EXISTS (SELECT 1 FROM membership m WHERE m.item_id = i.id)",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| mds::Error::Other(e.to_string()))?;
+    let used =
+        u64::try_from(used).map_err(|_| mds::Error::Other("negative mail storage size".into()))?;
+    Ok(used.saturating_add(size) <= quota)
+}
+
+impl SqliteMailStore {
+    fn append_in_tx(
+        &self,
+        tx: &mut mds::SqliteSetTx<'_>,
+        account: AccountId,
+        mailbox: ContainerId,
+        message: &EmailImport,
+        threaded: bool,
+    ) -> mds::Result<(ItemId, MembershipUid)> {
+        let mds = &self.mds;
+        let blob = message.blob;
+        let envelope = &message.envelope;
+        let initial_keywords = message.flags;
+        let initial_tags = &message.tags;
+        let received_at = message.received_at;
+        // Initial user keywords applied to the new membership atomically
+        // with the create (mds `insert_membership` writes the tags column
+        // in the same tx). Empty for the common no-user-keyword create.
+        let initial_tags: Vec<String> = initial_tags.clone().into();
+        let to_json = serde_json::to_string(&envelope.to)
+            .map_err(|e| mds::Error::Other(format!("serialize envelope.to: {e}")))?;
+        let cc_json = serde_json::to_string(&envelope.cc)
+            .map_err(|e| mds::Error::Other(format!("serialize envelope.cc: {e}")))?;
+        let bcc_json = serde_json::to_string(&envelope.bcc)
+            .map_err(|e| mds::Error::Other(format!("serialize envelope.bcc: {e}")))?;
+        let reply_to_json = serde_json::to_string(&envelope.reply_to)
+            .map_err(|e| mds::Error::Other(format!("serialize envelope.reply_to: {e}")))?;
+
+        // `mds.blob_size` and `mds.blob_exists` (below) are pure
+        // `fs::metadata` / `Path::exists` calls — they do **not**
+        // re-enter the per-set `Mutex` that `with_set_tx` holds, so
+        // calling them inside the closure is safe per the re-entry
+        // rule (which only forbids `Mds` *mutation* methods).
+        // Capture the blob size INSIDE the closure so a GC Pass 2
+        // that started after our entry is serialized against
+        // `add_staging_item`'s blobs_db UPSERT below.
+        // `add_staging_item` takes the size as input — the
+        // primitive itself does not stat the file.
+        let blob_size = mds.blob_size(&blob).map_err(|e| match e {
+            mds::Error::BlobNotFound(_) => mds::Error::BlobNotFound(blob::hex(&blob)),
+            other => other,
+        })?;
+
+        let (item_id, placement) = tx
+            .add_staging_item(&mailbox, &blob, blob_size, initial_keywords, &initial_tags)
+            .map_err(|e| match e {
+                mds::Error::ContainerNotFound(_) => {
+                    mds::Error::Other(format!("mailbox not found: {mailbox}", mailbox = mailbox.0))
+                }
+                other => other,
+            })?;
+
+        // Defensive re-stat after `add_staging_item`. If a GC Pass
+        // 2 ran between our entry and `add_blob_ref_in_tx`, it
+        // would have deleted the CAS file and the `blob` row;
+        // `add_blob_ref_in_tx`'s UPSERT then re-created the row
+        // (with our `blob_size`) but cannot re-create the file.
+        // Catch that here — the per-set tx's blobs_db writes are
+        // not yet committed, so returning an error rolls back
+        // every write atomically: the re-inserted `blob` row, the
+        // bumped `refcount`, the `blob_ref`, the `item`, and the
+        // initial `membership`. The blob row going back to absent
+        // is the load-bearing piece — GC's next pass then sees no
+        // row at all and the dangling row scenario does not arise.
+        // Any *future* GC Pass 2 sees refcount ≥ 1 from our
+        // committed UPSERT and skips.
+        if !mds.blob_exists(&blob)? {
+            return Err(mds::Error::BlobNotFound(blob::hex(&blob)));
+        }
+
+        // Override the auto-assigned `received_at` (now_ms) with
+        // the caller-supplied timestamp. Matches IMAP `INTERNALDATE`
+        // / JMAP `receivedAt` semantics — the caller knows when the
+        // server received this message; mds doesn't.
+        let updated = tx
+            .tx()
+            .execute(
+                "UPDATE item SET received_at = ?1 WHERE id = ?2",
+                params![received_at, item_id.0.to_string()],
+            )
+            .map_err(|e| mds::Error::Other(format!("update item.received_at: {e}")))?;
+        if updated != 1 {
+            return Err(mds::Error::Other(format!(
+                "update item.received_at: expected 1 row, got {updated}"
+            )));
+        }
+
+        let normalized_subject = subject::normalize_subject(&envelope.subject);
+        let inserted = tx
+            .tx()
+            .execute(
+                "INSERT INTO mail_envelopes \
+             (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
+              reply_to_addrs, subject, date_ts, message_id, \
+              normalized_subject) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    item_id.0.to_string(),
+                    envelope.from,
+                    to_json,
+                    cc_json,
+                    bcc_json,
+                    reply_to_json,
+                    envelope.subject,
+                    envelope.date,
+                    envelope.message_id,
+                    normalized_subject,
+                ],
+            )
+            .map_err(|e| mds::Error::Other(format!("insert mail_envelopes: {e}")))?;
+        if inserted != 1 {
+            return Err(mds::Error::Other(format!(
+                "insert mail_envelopes: expected 1 row, got {inserted}"
+            )));
+        }
+
+        if threaded {
+            let thread_id =
+                find_or_new_thread_id_in_tx(tx, account, &message.in_reply_to, &envelope.subject)?;
+            let inserted = tx
+                .tx()
+                .execute(
+                    "INSERT INTO mail_threads (item_id, account_id, thread_id) \
+                 VALUES (?1, ?2, ?3)",
+                    params![item_id.0.to_string(), account, thread_id],
+                )
+                .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
+            if inserted != 1 {
+                return Err(mds::Error::Other(format!(
+                    "insert mail_threads: expected 1 row, got {inserted}"
+                )));
+            }
+        }
+
+        // mail_search FTS5 projection — Phase 8e gate 2. Synchronous
+        // write inside this `with_set_tx` so the row commits
+        // atomically with `item` / `mail_envelopes` / `mail_threads`.
+        // `mds.get_blob` is a `fs::read` against the CAS root and
+        // does not re-enter the per-set mutex; if it fails (GC race
+        // squeezed between `blob_exists` above and here, or a
+        // transient fs error) we fall back to indexing the envelope-
+        // only columns rather than dropping the search row entirely.
+        // A missing FTS row would make the message permanently
+        // un-findable until a `mail_search rebuild` admin command
+        // runs — far worse than a row that lacks `body_text`.
+        // Acceptance bar (`_tasks/2026-05-04-maild-phase-8e.spec.mix`)
+        // calls out FTS overhead measurement as a follow-up before
+        // declaring 8e done; not bench-gating here keeps the
+        // synchronous-write semantics the spec demands.
+        let raw_body = mds.get_blob(&blob).unwrap_or_else(|e| {
+            warn!(
+                item_id = %item_id.0,
+                blob = %blob::hex(&blob),
+                err = %e,
+                "mail_search: blob load failed inside with_set_tx; indexing envelope only"
+            );
+            Vec::new()
+        });
+        let projection = build_search_projection(envelope, &raw_body);
+        let inserted = tx
+            .tx()
+            .execute(
+                "INSERT INTO mail_search \
+             (item_id, account_id, headers, subject, body_text, normalized_addrs) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    item_id.0.to_string(),
+                    account,
+                    projection.headers,
+                    projection.subject,
+                    projection.body_text,
+                    projection.normalized_addrs,
+                ],
+            )
+            .map_err(|e| mds::Error::Other(format!("insert mail_search: {e}")))?;
+        if inserted != 1 {
+            return Err(mds::Error::Other(format!(
+                "insert mail_search: expected 1 row, got {inserted}"
+            )));
+        }
+
+        // Read the destination container's seq_validity in the
+        // same tx that produced the membership row, so the returned
+        // (uid, uid_validity) pair is read-consistent with the
+        // freshly-inserted membership.seq — surfaces UIDPLUS
+        // APPENDUID without a second mds round-trip.
+        let uid_validity = tx.container_seq_validity(&mailbox)?;
+        let uid = MembershipUid {
+            container_id: mailbox,
+            uid: placement.seq.0 as u64,
+            uid_validity,
+        };
+        Ok((item_id, uid))
+    }
 }
 
 impl MailStore for SqliteMailStore {
@@ -4304,195 +4520,11 @@ impl MailStore for SqliteMailStore {
             message.blob = self.delivery_blob(message.blob)?;
         }
         let set = account_id_to_setid(account);
-        let mds = &self.mds;
         let result = self.with_mail_tx(account, true, &set, |tx| {
-            let mut results = Vec::with_capacity(messages.len());
-            for message in &messages {
-                let blob = message.blob;
-                let envelope = &message.envelope;
-                let in_reply_to = &message.in_reply_to;
-                let initial_keywords = message.flags;
-                let initial_tags = &message.tags;
-                let received_at = message.received_at; // Initial user keywords applied to the new membership atomically
-                // with the create (mds `insert_membership` writes the tags column
-                // in the same tx). Empty for the common no-user-keyword create.
-                let initial_tags: Vec<String> = initial_tags.clone().into();
-                let to_json = serde_json::to_string(&envelope.to)
-                    .map_err(|e| mds::Error::Other(format!("serialize envelope.to: {e}")))?;
-                let cc_json = serde_json::to_string(&envelope.cc)
-                    .map_err(|e| mds::Error::Other(format!("serialize envelope.cc: {e}")))?;
-                let bcc_json = serde_json::to_string(&envelope.bcc)
-                    .map_err(|e| mds::Error::Other(format!("serialize envelope.bcc: {e}")))?;
-                let reply_to_json = serde_json::to_string(&envelope.reply_to)
-                    .map_err(|e| mds::Error::Other(format!("serialize envelope.reply_to: {e}")))?;
-                let in_reply_to: Vec<String> = in_reply_to.to_vec();
-
-                // `mds.blob_size` and `mds.blob_exists` (below) are pure
-                // `fs::metadata` / `Path::exists` calls — they do **not**
-                // re-enter the per-set `Mutex` that `with_set_tx` holds, so
-                // calling them inside the closure is safe per the re-entry
-                // rule (which only forbids `Mds` *mutation* methods).
-                // Capture the blob size INSIDE the closure so a GC Pass 2
-                // that started after our entry is serialized against
-                // `add_staging_item`'s blobs_db UPSERT below.
-                // `add_staging_item` takes the size as input — the
-                // primitive itself does not stat the file.
-                let blob_size = mds.blob_size(&blob).map_err(|e| match e {
-                    mds::Error::BlobNotFound(_) => mds::Error::BlobNotFound(blob::hex(&blob)),
-                    other => other,
-                })?;
-
-                let (item_id, placement) = tx
-                    .add_staging_item(&mailbox, &blob, blob_size, initial_keywords, &initial_tags)
-                    .map_err(|e| match e {
-                        mds::Error::ContainerNotFound(_) => mds::Error::Other(format!(
-                            "mailbox not found: {mailbox}",
-                            mailbox = mailbox.0
-                        )),
-                        other => other,
-                    })?;
-
-                // Defensive re-stat after `add_staging_item`. If a GC Pass
-                // 2 ran between our entry and `add_blob_ref_in_tx`, it
-                // would have deleted the CAS file and the `blob` row;
-                // `add_blob_ref_in_tx`'s UPSERT then re-created the row
-                // (with our `blob_size`) but cannot re-create the file.
-                // Catch that here — the per-set tx's blobs_db writes are
-                // not yet committed, so returning an error rolls back
-                // every write atomically: the re-inserted `blob` row, the
-                // bumped `refcount`, the `blob_ref`, the `item`, and the
-                // initial `membership`. The blob row going back to absent
-                // is the load-bearing piece — GC's next pass then sees no
-                // row at all and the dangling row scenario does not arise.
-                // Any *future* GC Pass 2 sees refcount ≥ 1 from our
-                // committed UPSERT and skips.
-                if !mds.blob_exists(&blob)? {
-                    return Err(mds::Error::BlobNotFound(blob::hex(&blob)));
-                }
-
-                // Override the auto-assigned `received_at` (now_ms) with
-                // the caller-supplied timestamp. Matches IMAP `INTERNALDATE`
-                // / JMAP `receivedAt` semantics — the caller knows when the
-                // server received this message; mds doesn't.
-                let updated = tx
-                    .tx()
-                    .execute(
-                        "UPDATE item SET received_at = ?1 WHERE id = ?2",
-                        params![received_at, item_id.0.to_string()],
-                    )
-                    .map_err(|e| mds::Error::Other(format!("update item.received_at: {e}")))?;
-                if updated != 1 {
-                    return Err(mds::Error::Other(format!(
-                        "update item.received_at: expected 1 row, got {updated}"
-                    )));
-                }
-
-                let normalized_subject = subject::normalize_subject(&envelope.subject);
-                let inserted = tx
-                    .tx()
-                    .execute(
-                        "INSERT INTO mail_envelopes \
-                     (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
-                      reply_to_addrs, subject, date_ts, message_id, \
-                      normalized_subject) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                        params![
-                            item_id.0.to_string(),
-                            envelope.from,
-                            to_json,
-                            cc_json,
-                            bcc_json,
-                            reply_to_json,
-                            envelope.subject,
-                            envelope.date,
-                            envelope.message_id,
-                            normalized_subject,
-                        ],
-                    )
-                    .map_err(|e| mds::Error::Other(format!("insert mail_envelopes: {e}")))?;
-                if inserted != 1 {
-                    return Err(mds::Error::Other(format!(
-                        "insert mail_envelopes: expected 1 row, got {inserted}"
-                    )));
-                }
-
-                let thread_id =
-                    find_or_new_thread_id_in_tx(tx, account, &in_reply_to, &envelope.subject)?;
-                let inserted = tx
-                    .tx()
-                    .execute(
-                        "INSERT INTO mail_threads (item_id, account_id, thread_id) \
-                     VALUES (?1, ?2, ?3)",
-                        params![item_id.0.to_string(), account, thread_id],
-                    )
-                    .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
-                if inserted != 1 {
-                    return Err(mds::Error::Other(format!(
-                        "insert mail_threads: expected 1 row, got {inserted}"
-                    )));
-                }
-
-                // mail_search FTS5 projection — Phase 8e gate 2. Synchronous
-                // write inside this `with_set_tx` so the row commits
-                // atomically with `item` / `mail_envelopes` / `mail_threads`.
-                // `mds.get_blob` is a `fs::read` against the CAS root and
-                // does not re-enter the per-set mutex; if it fails (GC race
-                // squeezed between `blob_exists` above and here, or a
-                // transient fs error) we fall back to indexing the envelope-
-                // only columns rather than dropping the search row entirely.
-                // A missing FTS row would make the message permanently
-                // un-findable until a `mail_search rebuild` admin command
-                // runs — far worse than a row that lacks `body_text`.
-                // Acceptance bar (`_tasks/2026-05-04-maild-phase-8e.spec.mix`)
-                // calls out FTS overhead measurement as a follow-up before
-                // declaring 8e done; not bench-gating here keeps the
-                // synchronous-write semantics the spec demands.
-                let raw_body = mds.get_blob(&blob).unwrap_or_else(|e| {
-                    warn!(
-                        item_id = %item_id.0,
-                        blob = %blob::hex(&blob),
-                        err = %e,
-                        "mail_search: blob load failed inside with_set_tx; indexing envelope only"
-                    );
-                    Vec::new()
-                });
-                let projection = build_search_projection(envelope, &raw_body);
-                let inserted = tx
-                    .tx()
-                    .execute(
-                        "INSERT INTO mail_search \
-                     (item_id, account_id, headers, subject, body_text, normalized_addrs) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            item_id.0.to_string(),
-                            account,
-                            projection.headers,
-                            projection.subject,
-                            projection.body_text,
-                            projection.normalized_addrs,
-                        ],
-                    )
-                    .map_err(|e| mds::Error::Other(format!("insert mail_search: {e}")))?;
-                if inserted != 1 {
-                    return Err(mds::Error::Other(format!(
-                        "insert mail_search: expected 1 row, got {inserted}"
-                    )));
-                }
-
-                // Read the destination container's seq_validity in the
-                // same tx that produced the membership row, so the returned
-                // (uid, uid_validity) pair is read-consistent with the
-                // freshly-inserted membership.seq — surfaces UIDPLUS
-                // APPENDUID without a second mds round-trip.
-                let uid_validity = tx.container_seq_validity(&mailbox)?;
-                let uid = MembershipUid {
-                    container_id: mailbox,
-                    uid: placement.seq.0 as u64,
-                    uid_validity,
-                };
-                results.push((item_id, uid));
-            }
-            Ok(results)
+            messages
+                .iter()
+                .map(|message| self.append_in_tx(tx, account, mailbox, message, true))
+                .collect()
         });
 
         match result {
@@ -6259,17 +6291,8 @@ impl SqliteMailStore {
                 other => other,
             })?;
 
-            if quota > 0 {
-                // Count each live email once regardless of its memberships;
-                // temporary upload items have no envelope and consume no mail quota.
-                let used: i64 = tx.tx().query_row(
-                    "SELECT COALESCE(SUM(i.size_bytes), 0) FROM item i JOIN mail_envelopes e ON e.item_id = i.id WHERE EXISTS (SELECT 1 FROM membership m WHERE m.item_id = i.id)",
-                    [], |row| row.get(0),
-                ).map_err(|e| mds::Error::Other(e.to_string()))?;
-                let used = u64::try_from(used).map_err(|_| mds::Error::Other("negative mail storage size".into()))?;
-                if used.saturating_add(blob_size) > quota {
-                    return Err(mds::Error::Other("overQuota: account mail quota exceeded".into()));
-                }
+            if !has_mail_quota(tx.tx(), quota, blob_size)? {
+                return Err(mds::Error::Other("overQuota: account mail quota exceeded".into()));
             }
 
             let (item_id, placements) = tx

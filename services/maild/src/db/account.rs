@@ -8,6 +8,34 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
+pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='chat_key')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute("ALTER TABLE accounts ADD COLUMN chat_key TEXT", [])?;
+    }
+
+    // SQLite generates the key even if an older maild inserts the row after a rollback.
+    // The version nibble is 4 and the variant nibble is one of 8, 9, a, b.
+    let uuid = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+        substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (random() & 3) + 1, 1) ||
+        substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))";
+    tx.execute_batch(&format!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS accounts_chat_key ON accounts(chat_key);
+         UPDATE accounts SET chat_key = {uuid} WHERE chat_key IS NULL;
+         CREATE TRIGGER IF NOT EXISTS accounts_new_chat_key AFTER INSERT ON accounts
+         WHEN NEW.chat_key IS NULL BEGIN
+             UPDATE accounts SET chat_key = {uuid} WHERE id = NEW.id;
+         END;"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct Account {
     pub id: i32,
