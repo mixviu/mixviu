@@ -58,11 +58,15 @@ impl Window {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let mut input = RawInput {
+        let input = RawInput {
             focused: !events.contains(&Event::WindowFocused(false)),
             events,
             ..Default::default()
         };
+        self.frame_input(input);
+    }
+
+    fn frame_input(&mut self, mut input: RawInput) {
         eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
         for event in &input.events {
             if let Event::PasteImage(image) = event {
@@ -130,7 +134,8 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
     let (started, ready) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let mut events = EventLoop::<State>::try_new().unwrap();
-        let mut state = State(Reads::new(answers, Arc::new(|| {})));
+        let (tx, rx) = mpsc::channel();
+        let mut state = State(Reads::new(tx, Arc::new(|| {})));
         Reads::start(
             &events.handle(),
             &mut state,
@@ -148,6 +153,11 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
                 .dispatch(Some(Duration::from_secs(1)), &mut state)
                 .unwrap();
         }
+        let reply = rx.try_recv().unwrap();
+        if image && let Ok(event) = &reply.result {
+            assert!(matches!(event, Event::PasteImage(_)), "worker must decode the image");
+        }
+        answers.send(reply).unwrap();
     });
     ready.recv_timeout(Duration::from_secs(3)).unwrap();
     if data.is_none() {
@@ -263,7 +273,13 @@ fn live_answers_in_order_even_when_second_key_arrives_with_first_answer() {
 }
 
 fn release(key: Key) -> Event {
-    Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 #[test]
@@ -271,10 +287,17 @@ fn blur_replays_typing_before_clearing_keys() {
     let mut w = Window::new();
     w.frame(vec![paste(), Event::Text("ab".into())]);
     let id = w.read();
-    w.frame(vec![Event::Text("c".into()), key(Key::K, Modifiers::NONE), Event::ModifiersChanged(Modifiers::CTRL)]);
+    w.frame(vec![
+        Event::Text("c".into()),
+        key(Key::K, Modifiers::NONE),
+        Event::ModifiersChanged(Modifiers::CTRL),
+    ]);
     w.frame(vec![Event::WindowFocused(false)]);
     assert_eq!(w.fields, ["abc", ""]);
-    assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+    assert!(
+        w.ctx
+            .input(|i| !i.key_down(Key::K) && i.modifiers.is_none())
+    );
     w.answer(id, Ok("late"));
     w.frame(vec![Event::WindowFocused(true)]);
     assert_eq!(w.fields, ["abc", ""]);
@@ -283,31 +306,55 @@ fn blur_replays_typing_before_clearing_keys() {
 #[test]
 fn programmatic_focus_change_keeps_typing_and_key_release_with_original_field() {
     let mut w = Window::new();
-    w.frame(vec![key(Key::K, Modifiers::NONE), Event::ModifiersChanged(Modifiers::CTRL)]);
-    w.frame(vec![paste(), release(Key::K), Event::ModifiersChanged(Modifiers::NONE), Event::Text("abc".into())]);
+    w.frame(vec![
+        key(Key::K, Modifiers::NONE),
+        Event::ModifiersChanged(Modifiers::CTRL),
+    ]);
+    w.frame(vec![
+        paste(),
+        release(Key::K),
+        Event::ModifiersChanged(Modifiers::NONE),
+        Event::Text("abc".into()),
+    ]);
     let id = w.read();
     w.focus(1);
     w.frame(vec![Event::Text("d".into())]);
     w.answer(id, Ok("late"));
     w.frame(vec![]);
     assert_eq!(w.fields, ["abc", "d"]);
-    assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+    assert!(
+        w.ctx
+            .input(|i| !i.key_down(Key::K) && i.modifiers.is_none())
+    );
 }
 
 fn press(pos: egui::Pos2, button: egui::PointerButton) -> Event {
-    Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE }
+    Event::PointerButton {
+        pos,
+        button,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 #[test]
 fn typing_precedes_click_tab_or_escape() {
     for key_event in [None, Some(Key::Tab), Some(Key::Escape)] {
         let mut w = Window::new();
-        let pos = w.ctx.read_response(Id::unique(1usize)).unwrap().rect.center();
+        let pos = w
+            .ctx
+            .read_response(Id::unique(1usize))
+            .unwrap()
+            .rect
+            .center();
         let mut events = vec![paste(), Event::Text("x".into())];
         if let Some(k) = key_event {
             events.push(key(k, Modifiers::NONE));
         } else {
-            events.extend([Event::PointerMoved(pos), press(pos, egui::PointerButton::Primary)]);
+            events.extend([
+                Event::PointerMoved(pos),
+                press(pos, egui::PointerButton::Primary),
+            ]);
         }
         w.frame(events);
         w.answer(w.read(), Ok("late"));
@@ -321,20 +368,48 @@ fn middle_click_matches_immediate_primary_in_either_field() {
     for target in [1usize, 0] {
         let mut w = Window::new();
         let mut baseline = Window::new();
-        let pos = w.ctx.read_response(Id::unique(target)).unwrap().rect.center();
-        let click = vec![Event::PointerMoved(pos), press(pos, egui::PointerButton::Middle)];
+        let pos = w
+            .ctx
+            .read_response(Id::unique(target))
+            .unwrap()
+            .rect
+            .center();
+        let click = vec![
+            Event::PointerMoved(pos),
+            press(pos, egui::PointerButton::Middle),
+        ];
         // Main's egui-winit supplies the press and text in the same batch.
-        baseline.ctx.run_ui(RawInput {
-            events: [click.clone(), vec![Event::MiddleClickPaste {pos, text:"primary".into()}]].concat(),
-            ..Default::default()
-        }, |ui| {
-            for (i, field) in baseline.fields.iter_mut().enumerate() {
-                ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
-            }
-        }).drop_without_applying_deltas();
+        baseline
+            .ctx
+            .run_ui(
+                RawInput {
+                    events: [
+                        click.clone(),
+                        vec![Event::MiddleClickPaste {
+                            pos,
+                            text: "primary".into(),
+                        }],
+                    ]
+                    .concat(),
+                    ..Default::default()
+                },
+                |ui| {
+                    for (i, field) in baseline.fields.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
         assert_eq!(baseline.fields[target], "primary");
         w.frame(click);
-        let Ok(Request::Read { id, primary:true, images:false }) = w.requests.try_recv() else { panic!("no primary read") };
+        let Ok(Request::Read {
+            id,
+            primary: true,
+            images: false,
+        }) = w.requests.try_recv()
+        else {
+            panic!("no primary read")
+        };
         w.answer(id, Ok("primary"));
         w.frame(vec![]);
         assert_eq!(w.fields, baseline.fields, "target {target}");
@@ -362,9 +437,12 @@ fn dead_worker_releases_text_and_platform_requests() {
     assert_eq!(w.fields[0], "typed");
     let (worker, _requests) = channel::channel();
     let (mut clipboard, answers) = Clipboard::with_worker(worker);
-    clipboard.read(42, false);
+    clipboard.read(&w.ctx, 42, false);
     drop(answers);
-    assert!(matches!(clipboard.take().as_slice(), [(42, Err(ReadError::Failed(_)))]));
+    assert!(matches!(
+        clipboard.take(&w.ctx).as_slice(),
+        [(42, Err(ReadError::Failed(_)))]
+    ));
 }
 
 #[test]
@@ -382,7 +460,12 @@ fn deadline_frees_silent_read_and_ignores_its_late_reply() {
     w.frame(vec![paste(), Event::Text("typed".into())]);
     let first = w.read();
     assert!(rx.try_recv().is_ok(), "missing window deadline");
+    let (worker, _requests) = channel::channel();
+    let (mut platform, _answers) = Clipboard::with_worker(worker);
+    let ctx = Context::default();
+    platform.read(&ctx, 1, false);
     std::thread::sleep(timeout + Duration::from_secs(1));
+    assert_eq!(platform.take(&ctx), vec![(1, Err(ReadError::TimedOut))]);
     w.frame(vec![paste()]);
     let second = w.read();
     w.answer(first, Ok("late"));
@@ -395,7 +478,11 @@ fn deadline_frees_silent_read_and_ignores_its_late_reply() {
 fn unanswered_child_repaint_cannot_block_root() {
     let mut w = Window::new();
     let child = egui::ViewportId::from_hash_of("child");
-    let mut raw = RawInput { viewport_id:child, events:vec![key(Key::Paste, Modifiers::NONE)], ..Default::default() };
+    let mut raw = RawInput {
+        viewport_id: child,
+        events: vec![key(Key::Paste, Modifiers::NONE)],
+        ..Default::default()
+    };
     raw.viewports.insert(child, Default::default());
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     w.answer(w.read(), Ok("child"));
@@ -405,6 +492,7 @@ fn unanswered_child_repaint_cannot_block_root() {
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     assert!(raw.events.is_empty());
     w.answer(w.read(), Ok("root"));
-    w.frame(vec![]);
+    // The minimised child stays registered but never gets another pass.
+    w.frame_input(raw);
     assert_eq!(w.fields[0], "root");
 }

@@ -24,7 +24,7 @@ pub struct Clipboard {
     rx: Receiver<Answer>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The read in flight: its id and the pane it pastes into.
-    pending: Option<(u64, u64)>,
+    pending: Option<(u64, u64, std::time::Instant)>,
     next: u64,
     paste: Option<paste::Pending>,
     // An answered child may have stopped drawing. It no longer owns the worker.
@@ -105,7 +105,7 @@ impl Clipboard {
     /// Read the clipboard or the primary selection for `pane`; the text
     /// arrives through [`Clipboard::take`]. A read while one is in flight is
     /// answered [`ReadError::Busy`] at once.
-    pub fn read(&mut self, pane: u64, primary: bool) {
+    pub fn read(&mut self, ctx: &egui::Context, pane: u64, primary: bool) {
         self.next += 1;
         let id = self.next;
         if self.pending.is_some() || self.paste.is_some() {
@@ -130,7 +130,7 @@ impl Clipboard {
             );
             return;
         }
-        self.pending = Some((id, pane));
+        self.pending = Some((id, pane, paste::deadline(ctx)));
     }
 
     /// Answer a read for `pane` here, without the worker.
@@ -140,20 +140,25 @@ impl Clipboard {
     }
 
     /// The reads that have finished, oldest first.
-    pub fn take(&mut self) -> Vec<Pasted> {
-        self.collect();
+    pub fn take(&mut self, ctx: &egui::Context) -> Vec<Pasted> {
+        self.collect(ctx);
         std::mem::take(&mut self.completed)
     }
 
-    fn collect(&mut self) {
+    fn collect(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
+        let waiting = self.pending.is_some();
+        if let Some((_, pane, _)) = self.pending.take_if(|(_, _, deadline)| std::time::Instant::now() >= *deadline) {
+            eprintln!("viu: clipboard read timed out waiting for worker");
+            self.completed.push((pane, Err(ReadError::TimedOut)));
+        }
         loop {
             let answer = match self.rx.try_recv() {
                 Ok(answer) => answer,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     let failed = || ReadError::Failed("the clipboard worker stopped".into());
-                    if let Some((_, pane)) = self.pending.take() {
+                    if let Some((_, pane, _)) = self.pending.take() {
                         self.completed.push((pane, Err(failed())));
                     }
                     if let Some(paste) = &mut self.paste {
@@ -178,7 +183,7 @@ impl Clipboard {
                 continue;
             }
             match self.pending {
-                Some((id, pane)) if id == answer.id => {
+                Some((id, pane, _)) if id == answer.id => {
                     self.pending = None;
                     self.completed.push((pane, result));
                 }
@@ -186,6 +191,9 @@ impl Clipboard {
                 // never counted): nothing to paste.
                 _ => {}
             }
+        }
+        if waiting && self.pending.is_none() {
+            paste::clear_deadline(ctx);
         }
     }
 }
@@ -208,10 +216,10 @@ mod tests {
     fn a_read_in_flight_never_blocks_the_window() {
         let (worker, requests) = sctk::reexports::calloop::channel::channel();
         let (mut clipboard, answers) = Clipboard::with_worker(worker);
-        clipboard.read(7, true);
-        clipboard.read(8, false);
-        assert_eq!(clipboard.take(), vec![(8, Err(ReadError::Busy))]);
         let ctx = egui::Context::default();
+        clipboard.read(&ctx, 7, true);
+        clipboard.read(&ctx, 8, false);
+        assert_eq!(clipboard.take(&ctx), vec![(8, Err(ReadError::Busy))]);
         clipboard.write(&ctx, "copied".into(), false);
         let sent: Vec<Request> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
         assert!(matches!(
@@ -232,9 +240,9 @@ mod tests {
                 result: Ok(egui::Event::Paste("text".into())),
             })
             .unwrap();
-        assert_eq!(clipboard.take(), vec![(7, Ok("text".into()))]);
-        clipboard.read(9, false);
-        assert!(clipboard.take().is_empty(), "a new read may start");
+        assert_eq!(clipboard.take(&ctx), vec![(7, Ok("text".into()))]);
+        clipboard.read(&ctx, 9, false);
+        assert!(clipboard.take(&ctx).is_empty(), "a new read may start");
     }
 
     /// A copy the worker refused (no keyboard focus) is reported, not
@@ -243,7 +251,8 @@ mod tests {
     fn a_refused_copy_is_reported_without_ending_a_read() {
         let (worker, _requests) = sctk::reexports::calloop::channel::channel();
         let (mut clipboard, answers) = Clipboard::with_worker(worker);
-        clipboard.read(7, false);
+        let ctx = egui::Context::default();
+        clipboard.read(&ctx, 7, false);
         answers
             .send(Answer {
                 id: WRITE_ANSWER,
@@ -251,7 +260,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            clipboard.take(),
+            clipboard.take(&ctx),
             vec![(WRITE_ANSWER, Err(ReadError::NoFocus))]
         );
         answers
@@ -260,6 +269,6 @@ mod tests {
                 result: Ok(egui::Event::Paste("text".into())),
             })
             .unwrap();
-        assert_eq!(clipboard.take(), vec![(7, Ok("text".into()))]);
+        assert_eq!(clipboard.take(&ctx), vec![(7, Ok("text".into()))]);
     }
 }

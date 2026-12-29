@@ -2,23 +2,25 @@
 //! Native events only. Driver events already contain the caller's text and
 //! are appended after this hook, never interpreted as requests to the OS.
 use super::{Clipboard, ReadError, Request};
+use crate::terminal::{selection_worker::READ_TIMEOUT, view::pane_target};
 use egui::{Context, Event, Id, Key, Pos2, RawInput, ViewportId};
 use raw_window_handle::HasDisplayHandle;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use crate::terminal::{selection_worker::READ_TIMEOUT, view::pane_target};
 
 #[derive(Default)]
 struct PastePass {
     deadline: Option<Instant>,
-    replay: Option<(ViewportId, Id, Option<Id>)>,
+    replay: Option<(ViewportId, Id, Option<Id>, usize)>,
 }
 
 impl egui::Plugin for PastePass {
-    fn debug_name(&self) -> &'static str { "paste" }
+    fn debug_name(&self) -> &'static str {
+        "paste"
+    }
 
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-        if let Some((viewport, old, _)) = self.replay
+        if let Some((viewport, old, _, count)) = self.replay
             && viewport == ui.ctx().viewport_id()
         {
             // A programmatic focus change already took effect. Route the
@@ -27,7 +29,13 @@ impl egui::Plugin for PastePass {
                 ui.memory_mut(|m| m.request_focus(old));
             } else {
                 // Key state has been updated. Don't type into another field.
-                ui.input_mut(|i| i.events.retain(|e| matches!(e, Event::Key {pressed:false,..} | Event::ModifiersChanged(_))));
+                ui.input_mut(|i| {
+                    let mut index = 0;
+                    i.events.retain(|e| {
+                        index += 1;
+                        index > count || matches!(e, Event::Key { pressed: false, .. } | Event::ModifiersChanged(_))
+                    });
+                });
                 self.replay = None;
             }
         }
@@ -35,9 +43,15 @@ impl egui::Plugin for PastePass {
 
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         let viewport = ui.ctx().viewport_id();
-        if let Some((owner, old, new)) = self.replay && owner == viewport {
+        if let Some((owner, old, new, _)) = self.replay
+            && owner == viewport
+        {
             ui.memory_mut(|m| {
-                if let Some(id) = new { m.request_focus(id); } else { m.surrender_focus(old); }
+                if let Some(id) = new {
+                    m.request_focus(id);
+                } else {
+                    m.surrender_focus(old);
+                }
             });
             self.replay = None;
         }
@@ -50,9 +64,22 @@ impl egui::Plugin for PastePass {
         // egui keeps only the earliest wake. Preserve the same absolute
         // deadline across intervening frames without requesting a poll.
         if let Some(at) = self.deadline {
-            ui.ctx().request_repaint_after_for(at.saturating_duration_since(Instant::now()), ViewportId::ROOT);
+            ui.ctx().request_repaint_after_for(
+                at.saturating_duration_since(Instant::now()),
+                ViewportId::ROOT,
+            );
         }
     }
+}
+
+pub(super) fn deadline(ctx: &Context) -> Instant {
+    let at = Instant::now() + READ_TIMEOUT + Duration::from_millis(250);
+    ctx.plugin_or_default::<PastePass>().lock().deadline = Some(at);
+    at
+}
+
+pub(super) fn clear_deadline(ctx: &Context) {
+    ctx.plugin_or_default::<PastePass>().lock().deadline = None;
 }
 
 pub(super) struct Pending {
@@ -94,7 +121,9 @@ fn focus(ctx: &Context, raw: &RawInput) -> Option<Id> {
 
 impl Clipboard {
     pub fn window(cc: &eframe::CreationContext<'_>) -> Self {
-        let Some(window) = cc.winit_window().cloned() else { return Self::none() };
+        let Some(window) = cc.winit_window().cloned() else {
+            return Self::none();
+        };
         let ctx = cc.egui_ctx.clone();
         // Before begin_pass, Memory can still refer to a different child.
         ctx.plugin_or_default::<PastePass>();
@@ -128,8 +157,7 @@ impl Clipboard {
             eprintln!("viu: clipboard worker stopped");
             return;
         }
-        let deadline = Instant::now() + READ_TIMEOUT + Duration::from_millis(250);
-        ctx.plugin_or_default::<PastePass>().lock().deadline = Some(deadline);
+        let deadline = deadline(ctx);
         self.paste = Some(Pending {
             id,
             deadline,
@@ -150,46 +178,72 @@ impl Clipboard {
     fn deliver(&mut self, ctx: &Context, raw: &mut RawInput, p: &mut Pending) {
         let current = focus(ctx, raw);
         let changed = p.primary.is_none() && current != p.focus;
-        p.cancelled |= changed || !raw.focused || raw.events.iter().any(changes_target);
-        if p.cancelled && !p.held.is_empty() {
-            // egui processes Tab, Escape and pointer focus before TextEdit
-            // sees any text. Give the held batch a pass of its own first.
-            if changed || raw.events.iter().any(|e| changes_target(e) && !matches!(e, Event::WindowFocused(false))) {
-                self.defer(ctx, raw.viewport_id, std::mem::take(&mut raw.events));
-                if changed && let Some(old) = p.focus {
-                    ctx.plugin_or_default::<PastePass>().lock().replay = Some((p.viewport,old,current));
-                }
-            }
+        p.cancelled |= changed || !raw.focused;
+        // While waiting, handle a click or Tab in input order below. A
+        // ready result must also check this pass before injecting anything.
+        if p.answer.is_some() && raw.events.iter().any(changes_target) {
+            p.cancelled = true;
         }
-        if !p.cancelled && p.answer.is_none() { return; }
+        if !p.held.is_empty() && changed {
+            self.defer(ctx, raw.viewport_id, std::mem::take(&mut raw.events));
+            if let Some(old) = p.focus {
+                ctx.plugin_or_default::<PastePass>().lock().replay =
+                    Some((p.viewport, old, current, p.held.len()));
+            }
+        } else if p.cancelled && !p.held.is_empty()
+            && let Some(index) = raw.events.iter().position(|e| changes_target(e) && !matches!(e, Event::WindowFocused(false)))
+        {
+            // egui applies Escape and pointer focus before a TextEdit
+            // sees the batch. Finish earlier typing in its own pass.
+            self.defer(ctx, raw.viewport_id, raw.events.split_off(index));
+        }
+        if !p.cancelled && p.answer.is_none() {
+            return;
+        }
         let event = match (p.primary, p.answer.take()) {
             _ if p.cancelled => None,
             (_, Some(Ok(Event::Paste(text)))) if text.is_empty() => None,
-            (Some(pos), Some(Ok(Event::Paste(text)))) => Some(Event::MiddleClickPaste { pos, text }),
+            (Some(pos), Some(Ok(Event::Paste(text)))) => {
+                Some(Event::MiddleClickPaste { pos, text })
+            }
             (None, Some(Ok(event))) => Some(event),
             _ => None,
         };
-        raw.events.splice(0..0, event.into_iter().chain(p.held.drain(..)));
+        raw.events
+            .splice(0..0, event.into_iter().chain(p.held.drain(..)));
     }
 
     fn complete(&mut self, ctx: &Context, raw: &mut RawInput) {
-        self.ready.retain(|id,_| raw.viewports.contains_key(id));
+        self.ready.retain(|id, result| {
+            let Some(info) = raw.viewports.get(id) else { return false };
+            result.cancelled |= info.visible() == Some(false)
+                || info.focused == Some(false)
+                || Instant::now() >= result.deadline
+                || *id != raw.viewport_id && raw.events.contains(&Event::WindowFocused(true));
+            !info.close_requested()
+        });
         if let Some(mut p) = self.ready.remove(&raw.viewport_id) {
             self.deliver(ctx, raw, &mut p);
         }
-        if self.paste.is_none() {return;}
-        self.collect();
+        if self.paste.is_none() {
+            return;
+        }
+        self.collect(ctx);
         let mut p = self.paste.take().unwrap();
-        if Instant::now() >= p.deadline && p.answer.is_none() {
+        if Instant::now() >= p.deadline && !matches!(p.answer, Some(Err(_))) {
             eprintln!("viu: clipboard read timed out waiting for worker");
             p.answer = Some(Err(ReadError::TimedOut));
         }
         let done = p.answer.is_some();
         if done {
-            ctx.plugin_or_default::<PastePass>().lock().deadline = None;
+            clear_deadline(ctx);
         }
-        if let Some(info) = raw.viewports.get(&p.viewport).filter(|v| !v.close_requested()) {
-            p.cancelled |= info.minimized == Some(true) || info.focused == Some(false);
+        if let Some(info) = raw
+            .viewports
+            .get(&p.viewport)
+            .filter(|v| !v.close_requested())
+        {
+            p.cancelled |= info.visible() == Some(false) || info.focused == Some(false);
             if raw.viewport_id == p.viewport {
                 self.deliver(ctx, raw, &mut p);
             } else {
@@ -206,14 +260,19 @@ impl Clipboard {
             p.cancelled = true;
             p.held.clear();
         }
-        if !done { self.paste = Some(p); }
+        if !done {
+            self.paste = Some(p);
+        }
     }
 
     pub fn input(&mut self, ctx: &Context, raw: &mut RawInput) {
+        if self.pending.is_some() {
+            self.collect(ctx);
+        }
         if !self.later.is_empty() {
-            self.later.retain(|id,_| raw.viewports.contains_key(id));
+            self.later.retain(|id, _| raw.viewports.contains_key(id));
             if let Some(events) = self.later.remove(&raw.viewport_id) {
-                raw.events.splice(0..0,events);
+                raw.events.splice(0..0, events);
             }
         }
         if self.paste.is_some() || !self.ready.is_empty() {
@@ -281,7 +340,8 @@ impl Clipboard {
                 pos,
                 ..
             } = event
-                && !pane_target(ctx, raw.viewport_id, None, Some(pos)) && self.paste.is_none()
+                && !pane_target(ctx, raw.viewport_id, None, Some(pos))
+                && self.paste.is_none()
             {
                 self.start(ctx, raw, Some(pos));
             } else if let Some(p) = &mut self.paste
@@ -294,7 +354,11 @@ impl Clipboard {
                         if !p.held.is_empty() {
                             raw.events.append(&mut p.held);
                             if !matches!(event, Event::WindowFocused(false)) {
-                                self.defer(ctx, raw.viewport_id, std::iter::once(event).chain(events).collect());
+                                self.defer(
+                                    ctx,
+                                    raw.viewport_id,
+                                    std::iter::once(event).chain(events).collect(),
+                                );
                                 break;
                             }
                         }

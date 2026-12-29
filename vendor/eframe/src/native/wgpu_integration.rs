@@ -1349,14 +1349,8 @@ mod paste_tests {
 
     fn input(ctx: &egui::Context) -> egui_winit::State {
         let display = crate::CreationContext::_new_kittest(ctx.clone());
-        let mut state = egui_winit::State::new(
-            ctx.clone(),
-            ViewportId::ROOT,
-            &display,
-            None,
-            None,
-            None,
-        );
+        let mut state =
+            egui_winit::State::new(ctx.clone(), ViewportId::ROOT, &display, None, None, None);
         state.set_clipboard_shortcuts(false);
         state
     }
