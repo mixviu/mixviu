@@ -123,6 +123,10 @@ pub(super) fn install(
     tx.commit()?;
     Ok(s.at)
 }
+enum ListWork {
+    Notice(Group, At),
+    Removal(Group, String),
+}
 impl Home {
     pub(super) fn list_call(
         &self,
@@ -309,7 +313,7 @@ impl Home {
             let owed=db.prepare("SELECT home,nonce,node,o.revision,o.tag FROM chat_mesh_owed o JOIN chat_mesh USING(chat_id)")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,At{revision:r.get(3)?,tag:r.get(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             (tasks, owed)
         };
-        let mut retry = self.ghosts()?;
+        let mut retry = false;
         let mut blocked = HashSet::new();
         for (pos, k, id, data) in tasks {
             if blocked.contains(&k)
@@ -326,10 +330,52 @@ impl Home {
                 params![pos, k],
             )?;
         }
+        let mut lanes = HashMap::<String, Vec<ListWork>>::new();
         for (home, nonce, n, at) in owed {
             let g = Group {
                 home,
                 nonce: nonce.parse()?,
+            };
+            lanes.entry(n).or_default().push(ListWork::Notice(g, at));
+        }
+        for (g, key) in self.ghosts()? {
+            lanes
+                .entry(g.node().into())
+                .or_default()
+                .push(ListWork::Removal(g, key));
+        }
+        let rt = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| -> Result<()> {
+            let mut workers = Vec::new();
+            for (n, rows) in lanes {
+                let handle = rt.clone();
+                workers.push(scope.spawn(move || {
+                    let _guard = handle.enter();
+                    self.sync_node(n, rows)
+                }));
+            }
+            for worker in workers {
+                retry |= worker.join().expect("list worker")?;
+            }
+            Ok(())
+        })?;
+        Ok(retry)
+    }
+    fn sync_node(&self, n: String, rows: Vec<ListWork>) -> Result<bool> {
+        let mut retry = false;
+        for row in rows {
+            let (g, at) = match row {
+                ListWork::Removal(g, key) => {
+                    if self.park_lists(&n) {
+                        break;
+                    }
+                    if !self.report_removal(&g, key)? {
+                        retry |= !self.park_lists(&n);
+                        break;
+                    }
+                    continue;
+                }
+                ListWork::Notice(g, at) => (g, at),
             };
             let rule = self.rule();
             if !rule.unreadable && !rule.neighbours.contains(&n) {
@@ -362,8 +408,9 @@ impl Home {
                 "maild.peer.group",
                 json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
-            if reply.is_err() && self.park_lists(&n) {
-                continue;
+            if reply.is_err() {
+                retry |= !self.park_lists(&n);
+                break;
             }
             if let Ok(v) = &reply
                 && let Ok(answer) = serde_json::from_value::<At>(v["at"].clone())

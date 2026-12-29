@@ -188,6 +188,9 @@ impl Home {
                         let _ = writeln!(log, "{command}");
                     }
                 }
+                if root.join(format!("stall-{node}-{command}")).exists() {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
                 if command == "maild.peer.line" && root.join("delay-line").exists() {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                 }

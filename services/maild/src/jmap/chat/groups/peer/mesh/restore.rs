@@ -238,7 +238,7 @@ impl Home {
         self.sync_work();
         Ok(())
     }
-    pub(super) fn ghosts(&self) -> Result<bool> {
+    pub(super) fn ghosts(&self) -> Result<Vec<(Group, String)>> {
         let pending = {
             let db = self.conn()?;
             db.execute("INSERT OR IGNORE INTO chat_mesh_removed
@@ -258,42 +258,45 @@ impl Home {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let mut retry = false;
-        for (home, nonce, k) in pending {
-            let g = Group {
-                home,
-                nonce: nonce.parse()?,
+        pending
+            .into_iter()
+            .map(|(home, nonce, k)| {
+                Ok((
+                    Group {
+                        home,
+                        nonce: nonce.parse()?,
+                    },
+                    k,
+                ))
+            })
+            .collect()
+    }
+    pub(super) fn report_removal(&self, g: &Group, k: String) -> Result<bool> {
+        let local = self.local_node()?;
+        if local == g.node() {
+            self.remove_keys(g, &local, std::slice::from_ref(&k))?
+        } else {
+            let at = Snapshot::read(&*self.conn()?, &g.id())?
+                .unwrap_or_default()
+                .at;
+            let body = json!({"group":g,"kind":"group","at":at,"removed":[k]});
+            let Ok(v) = self.call_peer(g.node(), "maild.peer.list", body) else {
+                return Ok(false);
             };
-            let local = self.local_node()?;
-            if local == g.node() {
-                self.remove_keys(&g, &local, std::slice::from_ref(&k))?
-            } else {
-                let at = Snapshot::read(&*self.conn()?, &g.id())?
-                    .unwrap_or_default()
-                    .at;
-                if self.park_lists(g.node()) {
-                    continue;
-                }
-                let body = json!({"group":g,"kind":"group","at":at,"removed":[k]});
-                let Ok(v) = self.call_peer(g.node(), "maild.peer.list", body) else {
-                    retry |= !self.park_lists(g.node());
-                    continue;
-                };
-                install(
-                    &mut *self.conn()?,
-                    &g,
-                    &local,
-                    serde_json::from_value(v)?,
-                    &at,
-                    true,
-                )?;
-            }
-            self.conn()?.execute(
-                "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",
-                params![g.id(), k],
+            install(
+                &mut *self.conn()?,
+                g,
+                &local,
+                serde_json::from_value(v)?,
+                &at,
+                true,
             )?;
         }
-        Ok(retry)
+        self.conn()?.execute(
+            "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",
+            params![g.id(), k],
+        )?;
+        Ok(true)
     }
 }
 #[test]

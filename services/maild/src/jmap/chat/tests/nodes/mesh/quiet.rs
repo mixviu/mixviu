@@ -319,3 +319,53 @@ async fn fix_06_retry_hello_after_first_unanswered_group() -> Result<()> {
     until(async || Ok(calls(&a, GROUP) == 5)).await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_07_slow_neighbour_does_not_block_another() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    until(async || {
+        Ok(a.db()
+            .query_row("SELECT count(*)=0 FROM chat_mesh_owed", [], |r| r.get(0))?)
+    })
+    .await?;
+    let stall = a.root.join("stall-beta-maild.peer.group");
+    fs::write(&stall, "")?;
+    for _ in 0..12 {
+        let nonce = Uuid::new_v4();
+        let chat = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("alpha.example.com:{nonce}").as_bytes(),
+        )
+        .to_string();
+        a.db().execute("INSERT INTO chat_mesh SELECT ?1,home,?2,revision,tag,snapshot FROM chat_mesh WHERE chat_id=?3",rusqlite::params![chat,nonce.to_string(),id.as_str()])?;
+        a.db().execute("INSERT INTO chat_mesh_owed SELECT chat_id,'beta',revision,tag,NULL FROM chat_mesh WHERE chat_id=?1",[chat])?;
+    }
+    a.db().execute("INSERT INTO chat_mesh_owed SELECT chat_id,'gamma',revision,tag,NULL FROM chat_mesh WHERE chat_id=?1",[id.as_str()])?;
+    trace(&a)?;
+    fs::write(a.root.join("capture"), "")?;
+    // Trigger one pass without queuing any more notices.
+    let mut b = b;
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    peer.client()
+        .call(
+            ALPHA,
+            LIST,
+            json!({"v":1,"kind":"group","group":group(&a,&id),"at":snapshot(&a,&id)["at"]}),
+        )
+        .await?;
+    until(async || Ok(a.root.join("beta-maild.peer.group").exists())).await?;
+    sleep(Duration::from_millis(800)).await;
+    assert_eq!(calls(&a, GROUP), 2);
+    assert!(a.db().query_row(
+        "SELECT count(*)=0 FROM chat_mesh_owed WHERE node='gamma'",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(calls(&a, GROUP), 2);
+    fs::remove_file(stall)?;
+    Ok(())
+}
