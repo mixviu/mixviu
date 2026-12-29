@@ -109,35 +109,85 @@ async fn get(
         return Err(error("requestTooLarge", "Too many chat IDs."));
     }
     let store = store.clone();
+    let view = tokio::task::spawn_blocking(move || store.chat_rows(account, ids)).await??;
+    let distinct_aliases: BTreeSet<_> = view
+        .alias_pairs
+        .iter()
+        .flat_map(|(_, addresses)| [&addresses.mine, &addresses.theirs].into_iter().flatten())
+        .collect();
+    let mut targets = HashMap::new();
+    for alias in distinct_aliases {
+        let target = crate::props::aliases::chat_target(domains.store().as_ref(), alias)
+            .await
+            .ok()
+            .flatten();
+        targets.insert(alias.clone(), target);
+    }
     let conn = db.conn.clone();
-    let (view, viewer, peers, lists) = tokio::task::spawn_blocking(move || {
-        let view = store.chat_rows(account, ids)?;
+    let (view, viewer, peers, lists, alias_owners) = tokio::task::spawn_blocking(move || {
         let keys = view
             .peer_keys
             .iter()
             .chain(view.alias_pairs.iter().map(|(key, _)| key))
             .collect::<BTreeSet<_>>();
-        let keys = serde_json::to_string(&keys)?;
+        let emails: BTreeSet<_> = targets
+            .iter()
+            .flat_map(|(alias, target)| std::iter::once(alias).chain(target))
+            .flat_map(|address| address_spellings(address))
+            .collect();
         let conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
-        let peers = conn
+        let accounts = conn
             .prepare_cached(
                 "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                     substr(password,1,1)='!' FROM accounts
-             WHERE chat_key IN (SELECT value FROM json_each(?1))",
+                 WHERE chat_key IN (SELECT value FROM json_each(?1))
+                    OR email IN (SELECT value FROM json_each(?2)) OR id=?3",
             )?
-            .query_map([keys], member_row)?
-            .map(|row| row.map(|peer| (peer.key.clone(), peer)))
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            .query_map(
+                params![
+                    serde_json::to_string(&keys)?,
+                    serde_json::to_string(&emails)?,
+                    account
+                ],
+                member_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let by_email: HashMap<_, _> = accounts
+            .iter()
+            .map(|member| (member.address.as_str(), &member.key))
+            .collect();
+        let owner = |address| {
+            address_spellings(address)
+                .iter()
+                .find_map(|address| by_email.get(address.as_str()).copied())
+        };
+        let alias_owners: HashMap<_, _> = targets
+            .into_iter()
+            .filter_map(|(alias, target)| {
+                let target = target?;
+                let key = owner(&alias).or_else(|| owner(&target))?;
+                Some((alias, key.clone()))
+            })
+            .collect();
+        let viewer = accounts
+            .iter()
+            .find(|member| member.account == account)
+            .cloned()
+            .ok_or(Refusal::Recipient)?;
+        let peers = accounts
+            .into_iter()
+            .filter(|member| keys.contains(&member.key))
+            .map(|member| (member.key.clone(), member))
+            .collect::<HashMap<_, _>>();
         let mut lists = HashMap::new();
         for key in &view.peer_keys {
             if let Some(id) = key.strip_prefix(':') {
                 lists.insert(id.to_string(), groups::summary(&conn, account, id)?);
             }
         }
-        Ok::<_, anyhow::Error>((view, viewer, peers, lists))
+        Ok::<_, anyhow::Error>((view, viewer, peers, lists, alias_owners))
     })
     .await??;
 
@@ -200,8 +250,14 @@ async fn get(
                     .mine
                     .as_deref()
                     .is_none_or(|from| group_of(from) == own_group)
-                && owns_address(db, domains, &viewer, addresses.mine.as_deref()).await?
-                && owns_address(db, domains, peer, addresses.theirs.as_deref()).await?;
+                && addresses
+                    .mine
+                    .as_ref()
+                    .is_none_or(|from| alias_owners.get(from) == Some(&viewer.key))
+                && addresses
+                    .theirs
+                    .as_ref()
+                    .is_none_or(|to| alias_owners.get(to) == Some(&peer.key));
         }
         key.hash(&mut digest);
         addresses.hash(&mut digest);

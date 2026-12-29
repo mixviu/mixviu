@@ -356,6 +356,8 @@ pub(crate) async fn chat_target(store: &dyn PropertyStore, addr: &str) -> Result
     if !crate::smtp::envelope::valid_address(addr, false) {
         return Ok(None);
     }
+    #[cfg(test)]
+    CHAT_TARGET_READS.with(|reads| reads.set(reads.get() + 1));
     let Some(value) = enabled_alias(store, addr).await? else {
         return Ok(None);
     };
@@ -373,6 +375,11 @@ pub(crate) async fn chat_target(store: &dyn PropertyStore, addr: &str) -> Result
         return Ok(Some(canon(target)));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHAT_TARGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 async fn lookup_targets(store: &dyn PropertyStore, addr: &str) -> Result<Option<Vec<String>>> {

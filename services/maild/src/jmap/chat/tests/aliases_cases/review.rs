@@ -201,3 +201,61 @@ async fn chat_malformed_aliases_take_the_unknown_address_path() {
     }
     assert!(f.copies(f.bob).is_empty());
 }
+
+#[tokio::test]
+async fn chat_get_reads_each_alias_once_and_contains_a_record_failure() {
+    use ::props::sqlite::{JsonValuesMapping, SqliteStore};
+
+    let mut f = Fixture::new().await;
+    let path = f.root.path().join("chat-props.db");
+    let store = Arc::new(SqliteStore::new("maild", Connection::open(&path).unwrap()).unwrap());
+    let domains_spec = domains::spec(Hooks::new(domains::DomainsHooks::new()));
+    store
+        .register_namespace(
+            &domains_spec,
+            Arc::new(JsonValuesMapping::new(domains::namespace_name())),
+        )
+        .unwrap();
+    store
+        .register_namespace(
+            &aliases::spec(Hooks::noop()),
+            Arc::new(JsonValuesMapping::new(aliases::namespace_name())),
+        )
+        .unwrap();
+    f.domains = Arc::new(Runtime::new("maild", domains_spec, store));
+    both_aliases(&f).await;
+    let second_alias = "second@example.net";
+    alias(&f, second_alias, &[BOB], true).await;
+    let ordinary = f.send(f.alice, start(BOB, "ordinary")).await;
+    let mut first = start(BOB_ALIAS, "first pair");
+    first["from"] = json!(ALICE_ALIAS);
+    let first = f.send(f.alice, first).await;
+    let mut second = start(second_alias, "second pair");
+    second["from"] = json!(ALICE_ALIAS);
+    let second = f.send(f.alice, second).await;
+    let get = |ids| f.chat_call(f.alice, "Chat/get", json!({"ids":ids}));
+    let ids = json!([first["chatId"],second["chatId"],ordinary["chatId"]]);
+    aliases::CHAT_TARGET_READS.with(|reads| reads.set(0));
+    let before = get(ids.clone()).await.unwrap();
+    aliases::CHAT_TARGET_READS.with(|reads| assert_eq!(reads.get(), 3));
+    assert_eq!(before["list"][0]["peer"]["available"], true);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE __props_values SET value_json='broken json' WHERE namespace=?1 AND key=?2",
+        params![aliases::NAMESPACE, BOB_ALIAS],
+    )
+    .unwrap();
+    aliases::CHAT_TARGET_READS.with(|reads| reads.set(0));
+    let after = get(ids).await.unwrap();
+    aliases::CHAT_TARGET_READS.with(|reads| assert_eq!(reads.get(), 3));
+    assert_eq!(after["list"][0]["peer"]["available"], false);
+    assert_eq!(after["list"][1]["peer"]["available"], true);
+    assert_eq!(after["list"][2]["peer"]["available"], true);
+
+    aliases::CHAT_TARGET_READS.with(|reads| reads.set(0));
+    let subset = get(json!([second["chatId"]])).await.unwrap();
+    aliases::CHAT_TARGET_READS.with(|reads| assert_eq!(reads.get(), 3));
+    assert_eq!(subset["state"], after["state"]);
+    assert_eq!(subset["list"][0], after["list"][1]);
+}
