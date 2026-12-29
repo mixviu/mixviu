@@ -212,14 +212,22 @@ pub(crate) async fn run(
     };
     // After a dropped delivery: how many older ones are still queued.
     let mut lost: Option<usize> = None;
+    // The next loss is made up for no sooner than this. A program that keeps
+    // the queue full must not keep this worker reading.
+    let mut lost_rest: Option<std::time::Instant> = None;
     #[cfg(test)]
     let mut checkpoints: Vec<IncomingCommand> = Vec::new();
     loop {
-        if lost == Some(0) {
-            // Whatever was dropped, a notice or a title bar change, is newer
-            // than all that was queued before it. Those are taken now, so
-            // none of them can undo this read.
+        if lost == Some(0) && lost_rest.is_none_or(|at| std::time::Instant::now() >= at) {
+            // Whatever was dropped, a notice, a title bar change or a
+            // setting, is newer than all that was queued before it. Those are
+            // taken now, so none of them can undo this read.
             lost = None;
+            lost_rest = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+            // None while a read is under way: it is then done once more.
+            if let Some(next) = consumer.lost() {
+                work = Some(next);
+            }
             bars_dirty.extend(TARGETS.lock().unwrap().iter().cloned());
             presentation_retry = None;
             presentation_delay = std::time::Duration::from_secs(1);
@@ -432,6 +440,7 @@ pub(crate) async fn run(
             .into_iter()
             .chain(registry_retry.filter(|_| generation.is_some()))
             .chain(presentation_retry.filter(|_| generation.is_some()))
+            .chain(lost_rest.filter(|_| lost == Some(0)))
             .min();
         #[cfg(test)]
         if !registry_dirty
@@ -1490,8 +1499,28 @@ mod tests {
         ]);
         deliver(&desk.hints, change);
         desk.app.wait("example-app.ui.titlebar.form", 2).await;
+        // The settings come through the same queue, so they are read again too.
+        desk.settings.wait("settings.get", 2).await;
         desk.settle_behind().await;
         desk.assert_calls(2, 2).await;
+    }
+    #[tokio::test]
+    async fn a_queue_that_is_kept_full_leads_to_one_read_a_second() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::start().await;
+        let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
+        let start = std::time::Instant::now();
+        for reads in 2..=3 {
+            while desk.hints.capacity() > 0 {
+                deliver(&desk.hints, hint(unrelated.clone(), false));
+            }
+            deliver(&desk.hints, hint(unrelated.clone(), false));
+            desk.noded.wait("noded.list", reads).await;
+        }
+        // The first read came after `start`, the second a second after it.
+        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        desk.settle_behind().await;
+        desk.assert_calls(3, 3).await;
     }
     #[tokio::test]
     async fn arrivals_hold_no_name_that_is_no_target() {
