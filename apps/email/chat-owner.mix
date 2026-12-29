@@ -10,6 +10,7 @@ $owned_chat_view=require("chat-view.mix")
 $owned_chat_live=require("chat-live.mix")
 $owned_chat_files=require("chat-files.mix")
 -- lint: ignore MIX-W2401
+include "contacts-owner.mix"
 include "message.mix"
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true

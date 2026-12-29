@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals composer_suggest_completed message_suggested chat_state
+-- lint: globals wire_data wire_entries entries active wire_entry wire_sessions wire_start wire_refuse mail_settings
+$contact_cache=require("contact-cache.mix")
+$contact_suggest=require("suggest.mix")
+ $contact_addresses=require("addresses.mix")
+$contact_args=require("arguments.mix")
+$contacts_index={rows:{},addresses:{},groups:{},cards:{}}
+$contacts_serial=0
+fn contacts_home()
+  $id=$mail_settings.contacts_home ?? $mail_settings.default_account
+  if $id!=nil and wire_entry($id)!=nil then return $id end
+  return (filter($entries,fn($entry)=$entry.enabled!=false)[0] ?? {}).id
+end
+fn contacts_rebuild()
+  global $contacts_index
+  $contacts_index=$contact_cache.join_cards($entries,$wire_data,contacts_home())
+end
+fn contacts_refresh($id)
+  global $wire_data,$contacts_serial
+  if not $contact_cache.supported($wire_sessions[$id]) then return end
+  $contacts_serial=$contacts_serial+1
+  $d=$wire_data[$id] ?? {}
+  $wire_data[$id]=merge($d,{contacts_ticket:$contacts_serial})
+  -- One outstanding job per account. A later event marks the answer obsolete
+  -- and its completion starts one replacement read.
+  if $d.contacts_loading then return end
+  $wire_data[$id].contacts_loading=true
+  $r=wire_start("contacts.cache",{account:$id,ticket:$contacts_serial},nil,"contacts-cache")
+  if $r.rc!=0 then $wire_data[$id].contacts_loading=false end
+end
+fn contacts_disconnect($id)
+  global $wire_data
+  if ($wire_data[$id] ?? {}).contacts_loading then
+    $wire_data[$id].contacts_loading=false
+    $wire_data[$id].contacts_ticket=nil
+  end
+end
+fn contacts_written($id,$args)
+  global $wire_data
+  if $wire_data[$id]==nil then return end
+  $address_rows=[]
+  try
+    for $field in ["to","cc","bcc"] $address_rows=concat($address_rows,$contact_addresses.field($args,$field)) end
+  catch $bad
+    return
+  end
+  $recent=concat($wire_data[$id].written ?? [],map($address_rows,fn($a)=merge($a,{writtenAt:time()})))
+  $wire_data[$id].written=slice($recent,max(0,len($recent)-200))
+end
+fn contacts_received($job,$answer,$current)
+  global $wire_data
+  $id=$job.account
+  $d=$wire_data[$id] ?? {}
+  if not $current then
+    if $d.contacts_ticket==$job.args.ticket then $wire_data[$id].contacts_loading=false end
+    return
+  end
+  $wire_data[$id].contacts_loading=false
+  if $d.contacts_ticket!=$job.args.ticket then contacts_refresh($id);return end
+  if $answer.rc!=0 then return end
+  $wire_data[$id].contact_cards=$answer.body.cards
+  $wire_data[$id].contacts_more=$answer.body.more
+  contacts_rebuild()
+end
+fn contacts_recent()
+  $recent=[]
+  for $entry in $entries
+    if $entry.enabled==false then continue end
+    $data=$wire_data[$entry.id] ?? {}
+    $recent=concat($recent,$data.written ?? [],$data.people ?? [],$data.recent ?? [])
+  end
+  return sort_by($recent,fn($a)=-($a.writtenAt ?? 0))
+end
+fn contacts_matches($text,$present=[],$limit=8,$extra=[])
+  return $contact_suggest.joined($contacts_index,$extra,contacts_recent(),$text,$limit,$present)
+end
+fn contacts_bus_suggest($args)
+  try
+    $query=trim($contact_args.required($args,"text"))
+    $limit=min(50,max(1,$contact_args.number($args,"limit") ?? 8))
+    return {rc:0,body:{suggestions:contacts_matches($query,[],$limit)}}
+  catch $message
+    return wire_refuse("INVALID_ARGUMENT",$message)
+  end
+end
+fn contacts_can_suggest()
+  return len(keys($contacts_index.rows))>0 or len(contacts_recent())>0 or any($entries,fn($entry)=$contact_cache.supported($wire_sessions[$entry.id]))
+end
+fn contacts_have_overflow()
+  return any($entries,fn($entry)=$entry.enabled!=false and ($wire_data[$entry.id] ?? {}).contacts_more==true)
+end
+fn contacts_overflow_answer($job,$answer)
+  if $answer.rc!=0 then return end
+  $rows=[]
+  for $card in $answer.body.cards ?? []
+    if $card.kind!="group" then push($rows,{extra:true,name:$contact_cache.display_name(($card.name ?? {}).full ?? ""),emails:$contact_cache.address_list($card)}) end
+  end
+  if $job.args.window!=nil then composer_suggest_completed($job.args,$rows)
+  else message_suggested($job.args,$rows) end
+end
+fn contacts_overflow($query,$tag)
+  if len($query)<2 then return end
+  for $entry in $entries
+    if $entry.enabled!=false and ($wire_data[$entry.id] ?? {}).contacts_more then
+      wire_start("contacts.cache",merge($tag,{account:$entry.id,text:$query,limit:30}),nil,"contacts-overflow")
+    end
+  end
+end

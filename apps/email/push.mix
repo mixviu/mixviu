@@ -2,9 +2,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
--- lint: globals people_read
+-- lint: globals people_read contacts_refresh push_contact_cache
 -- lint: globals push_chat_event push_chat_reconnected
 $email_protocol_transport={tokens:{},ambiguous:true}
+$push_contact_cache=require("contact-cache.mix")
 $push_protocol=require("protocol.mix")
 $push_chat_wire=require("chat-wire.mix")
 $push_chat_live=require("chat-live.mix")
@@ -55,6 +56,7 @@ fn push_open($now)
   $push.chat=$push_chat_wire.support($s).read
   try
     $types=if $push.chat then "Mailbox,Email,EmailDelivery,Chat" else "Mailbox,Email,EmailDelivery" end
+    if $push_contact_cache.supported($s) then $types=$types..",ContactCard,AddressBook" end
     $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:$types,closeafter:"no",ping:"30"})
     $request=$push_protocol.request($e,$push_protocol.endpoint($e,$url),"GET","",$s.token)
   catch $error
@@ -163,9 +165,15 @@ fn push_event($event,$now)
     elif $event.event=="state" then
       try
         $change=json_parse($event.data)
-        if type($change.changed)=="map" and contains(keys($change.changed),(push_session() ?? {}).account) then
-          if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
-          push_catchup()
+        $state=($change.changed ?? {})[(push_session() ?? {}).account]
+        if type($state)=="map" then
+          if $state.ContactCard!=nil or $state.AddressBook!=nil then
+            if $push_contact_cache.supported(push_session()) then contacts_refresh($push.account) end
+          end
+          if len(keys($state))==0 or any(keys($state),fn($kind)=contains(["Email","Mailbox","EmailDelivery"],$kind)) then
+            if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
+            push_catchup()
+          end
         end
       catch $invalid
         -- Malformed or unrelated notifications never change mail data.
