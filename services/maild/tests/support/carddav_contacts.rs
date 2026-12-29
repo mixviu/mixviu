@@ -355,6 +355,33 @@ async fn exact_etag_allows_deletions_from_either_vcard_view() {
     }
 }
 
+#[tokio::test]
+async fn legacy_set_edits_the_indexed_lines_and_creates_missing_maps() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "indexed");
+    let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:indexed\r\nFN:Example\r\nEMAIL:keep@example.com\r\nEMAIL;PREF=1:replace@example.com\r\nTEL:111\r\nTEL;PREF=1:222\r\nORG:Keep Co\r\nORG;PREF=1:Replace Co\r\nEND:VCARD\r\n";
+    assert_eq!(put(&f,&endpoint,raw).await.status(), 201);
+    let existing = card(&f,"indexed").await;
+    let id = existing["id"].as_str().unwrap();
+    let result = f.call("Contact/set", json!({"update":{id:{"email":"edited@example.com","phone":"333","company":"Edited Co"}}})).await;
+    assert!(result["updated"].get(id).is_some(), "{result}");
+    let edited = get(&f,&endpoint).await;
+    for line in ["EMAIL:keep@example.com", "EMAIL;PREF=1:edited@example.com", "TEL:111", "TEL;PREF=1:333", "ORG:Keep Co", "ORG;PREF=1:Edited Co"] {
+        assert!(edited.lines().any(|actual| actual == line), "{line}: {edited}");
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    f.built.app_state.db.conn.lock().unwrap().execute(
+        "INSERT INTO contacts(id,account_id,addressbook_id,uid,data,email,company) VALUES(?1,1,?2,'bare','{}','bare@example.com','Bare Co')",
+        [&id, &b],
+    ).unwrap();
+    let result = f.call("Contact/set",json!({"update":{&id:{"email":"new@example.com","company":"New Co"}}})).await;
+    assert!(result["updated"].get(&id).is_some(), "{result}");
+    let bare = card(&f,"bare").await;
+    assert_eq!(bare["emails"]["default"]["address"],"new@example.com");
+    assert_eq!(bare["organizations"]["default"]["name"],"New Co");
+}
+
 async fn sync(f: &Fixture, b: &str, state: &str) -> String {
     let response = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(),
         format!("{}/dav/addressbooks/1/{b}/", f.url))

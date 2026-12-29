@@ -834,6 +834,8 @@ pub async fn conditional_upsert_contact_by_uid(
         if !precond.allows(current_etag, existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
+        let exact_match = matches!(&precond.if_match, Some(crate::db::IfClause::Tags(tags))
+            if current_etag.is_some_and(|tag| tags.iter().any(|candidate| candidate == tag)));
         if existing.is_none() {
             let elsewhere: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
@@ -885,8 +887,6 @@ pub async fn conditional_upsert_contact_by_uid(
                 // A first blind replacement of a generated card, or a PUT of
                 // a downgraded view, may omit properties the client never used.
                 let converted = previous_view.as_ref() != previous;
-                let exact_match = matches!(&precond.if_match, Some(crate::db::IfClause::Tags(tags))
-                    if current_etag.is_some_and(|tag| tags.iter().any(|candidate| candidate == tag)));
                 let complete = data["uid"].is_string()
                     && (exact_match || (!converted && vcard::raw_vcard(&stored)?.is_some()));
                 vcard::merge_dav_edit(&mut stored, &previous_view, &data, complete)?;

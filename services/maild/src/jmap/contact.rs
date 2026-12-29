@@ -414,52 +414,44 @@ pub async fn contact_set(
             let email = patch_email.or(cur.email.as_deref());
             let company = patch_company.or(cur.company.as_deref());
 
-            let mut data = cur.data.clone();
+            let raw = vcard::raw_vcard(&cur.data)?;
+            let mut prior = cur.data.clone();
+            let slots = [
+                ("emails", "address", cur.email.as_deref(), patch_email),
+                ("organizations", "name", cur.company.as_deref(), patch_company),
+                ("phones", "number", vcard::preferred(&cur.data, "phones", "number"), patch_phone),
+            ];
+            if let Some(raw) = raw && slots.iter().any(|(map, _, _, edit)| edit.is_some() && prior[map].is_null()) {
+                let parsed = vcard::inspect_vcf(raw).data;
+                for (map, _, _, edit) in slots {
+                    if edit.is_some() && prior[map].is_null() && parsed[map].is_object() {
+                        prior[map] = parsed[map].clone();
+                    }
+                }
+            }
+            let mut data = prior.clone();
             if let Some(fname) = patch_full {
                 if !data["name"].is_object() {
                     data["name"] = serde_json::json!({});
                 }
                 data["name"]["full"] = fname.into();
             }
-            if let Some(p) = patch_phone {
-                vcard::set_primary_phone(&mut data, p)?;
-            }
-            for (map, field, before, edit) in [
-                ("emails", "address", cur.email.as_deref(), patch_email),
-                (
-                    "organizations",
-                    "name",
-                    cur.company.as_deref(),
-                    patch_company,
-                ),
-            ] {
-                if let Some(edit) = edit
-                    && let Some(items) =
-                        data.get_mut(map).and_then(serde_json::Value::as_object_mut)
-                {
-                    let key = items
-                        .iter()
-                        .find(|(_, item)| item[field].as_str() == before)
-                        .or_else(|| items.iter().next())
-                        .map(|(key, _)| key.clone());
-                    if let Some(key) = key
-                        && let Some(item) = items
-                            .get_mut(&key)
-                            .and_then(serde_json::Value::as_object_mut)
-                    {
-                        item.insert(field.into(), edit.into());
-                    }
-                }
+            for (map, field, indexed, edit) in slots {
+                let Some(edit) = edit else { continue };
+                let preferred = indexed.or_else(|| vcard::preferred(&prior, map, field));
+                let key = prior[map].as_object().and_then(|items| {
+                    items.iter().find(|(_, item)| item[field].as_str() == preferred)
+                        .or_else(|| items.iter().next()).map(|(key, _)| key.as_str())
+                }).unwrap_or("default");
+                data[map][key][field] = edit.into();
             }
             // Patch only the changed lines of the verbatim vCard, keeping
             // its other lines, so DAV clients see the edit too.
-            if let Some(raw) = vcard::raw_vcard(&data)? {
-                let patched =
-                    vcard::patch_vcf(raw, patch_full, patch_email, patch_company, patch_phone);
-                data[vcard::RAW_VCARD_KEY] = serde_json::Value::String(patched);
-                if let Some(object) = data.as_object_mut() {
-                    object.remove(vcard::LEGACY_VCARD_KEY);
-                }
+            if let Some(raw) = raw {
+                let object = data.as_object_mut().unwrap();
+                object.remove(vcard::RAW_VCARD_KEY);
+                object.remove(vcard::LEGACY_VCARD_KEY);
+                data[vcard::RAW_VCARD_KEY] = vcard::patch_card(raw, &prior, &data)?.into();
             }
             if db::contact::update_contact(
                 &db.conn, account_id, id, &data, full_name, email, company,
