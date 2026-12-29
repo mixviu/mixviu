@@ -49,8 +49,8 @@ band:{widget:"band",children:["menu","title-actions"],groups:{
   menu:{preferred:300,minimum:300,align:"left",order:0},
   "title-actions":{preferred:120,minimum:120,align:"right",order:1}}},
 menu:{widget:"control",on_intent:"probe.menu",definition:{id:"menu",kind:"menubar",label:"",properties:{style:"gold",header_icon:"monitor"},initial:[
-  {label:"File",children:[{id:"file.open",label:"Open",enabled:true}]},
-  {label:"View",children:[{id:"view.refresh",label:"Refresh",enabled:true}]}]}},
+  {id:"file",label:"File",enabled:true,children:[{id:"file.open",label:"Open",enabled:true}]},
+  {id:"view",label:"View",enabled:true,children:[{id:"view.refresh",label:"Refresh",enabled:true}]}]}},
 "title-actions":{widget:"control",on_intent:"probe.icon",definition:{id:"title-actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
   {id:"sidebar",label:"Title sidebar",enabled:true,icon:"panel-left"},
   {id:"search",label:"Title search",enabled:true,icon:"search"}]}},
