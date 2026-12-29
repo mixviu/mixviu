@@ -245,6 +245,53 @@ fn editor_retains_the_next_draft_across_a_delayed_clear() {
 }
 
 #[test]
+fn editor_restores_an_immediately_refused_submit() {
+    let mut editor = Editor::new("café", shift_submit(), 2);
+    let submit = editor.tick(tap("Enter", Modifiers::SHIFT));
+    assert_eq!(values(&submit, "submit"), [json!("café")]);
+    assert_eq!(editor.caret(), 0);
+
+    editor.widget.properties["submit_refusal"] = json!(1);
+    let (_, output) = editor.show(vec![]);
+    assert!(output.shapes.iter().any(
+        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "café")
+    ));
+    output.drop_without_applying_deltas();
+    assert_eq!(editor.caret(), 4);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text("!".into())]), "set"),
+        [json!("café!")]
+    );
+}
+
+#[test]
+fn editor_restores_a_delayed_refusal_before_later_keys() {
+    let mut editor = Editor::new("first", shift_submit(), 5);
+    let submit = editor.tick(tap("Enter", Modifiers::SHIFT));
+    assert_eq!(values(&submit, "submit"), [json!("first")]);
+    let edits = editor.tick(vec![Event::Text(" and".into())]);
+    assert_eq!(values(&edits, "set"), [json!(" and")]);
+    for _ in 0..30 {
+        let (_, output) = editor.show(vec![]);
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == " and")
+        ));
+        output.drop_without_applying_deltas();
+    }
+
+    editor.widget.properties["submit_refusal"] = json!(1);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text(" last".into())]), "set"),
+        [json!("first and last")]
+    );
+    assert_eq!(editor.caret(), 14);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text("!".into())]), "set"),
+        [json!("first and last!")]
+    );
+}
+
+#[test]
 fn editor_typing_back_to_the_stale_owner_keeps_later_edits() {
     let mut editor = Editor::new("", json!({"rows":2}), 0);
     editor.tick(vec![Event::Text("a".into())]);
