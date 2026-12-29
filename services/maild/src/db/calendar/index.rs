@@ -324,7 +324,7 @@ fn scan_batch(
     let mut stmt = tx.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
                     e.start_dt, e.end_dt, e.updated_at, c.timezone, i.generation, i.expansion
-             FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+             FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
              LEFT JOIN calendar_item_index i ON i.event_id = e.id
              WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
     )?;
@@ -548,13 +548,13 @@ fn read_page(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
          WHERE i.generation = ?1 AND i.expansion = 'limit' AND e.account_id = ?2
          AND (?3 IS NULL OR e.calendar_id = ?3)
-         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.address = ?4)))",
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address = ?4)))",
         params![range.generation, account, calendar, person], |row| row.get(0),
     )?;
     if filter.after.is_none() && filter.before.is_none() {
         let source = if person.is_some() {
             "calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
-             WHERE p.account_id = ?1 AND p.address = ?3 AND (?2 IS NULL OR e.calendar_id = ?2)"
+             WHERE p.account_id = ?1 AND e.account_id = ?1 AND p.address = ?3 AND (?2 IS NULL OR e.calendar_id = ?2)"
         } else {
             "calendar_events e WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2) AND ?3 IS NULL"
         };
@@ -600,7 +600,7 @@ fn read_page(
     let earliest = after.saturating_sub(range.max_duration);
     let filter_sql = "o.account_id = ?1 AND o.generation = ?2 AND o.instant >= ?3 AND o.instant < ?4
         AND (o.instant >= ?5 OR o.end_at > ?5) AND (?6 IS NULL OR o.calendar_id = ?6)
-        AND (?7 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = o.event_id AND p.address = ?7))";
+        AND (?7 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = o.event_id AND p.account_id = o.account_id AND p.address = ?7))";
     page.total = conn.query_row(
         &format!(
             "SELECT COUNT(DISTINCT o.event_id) FROM calendar_item_occurrence o WHERE {filter_sql}"
@@ -694,7 +694,7 @@ fn read_outside_window(
     let mut stmt = conn.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
                 e.start_dt, e.end_dt, e.updated_at, c.timezone
-         FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+         FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
          WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2)",
     )?;
     let mut rows = stmt.query(params![account, filter.calendar])?;
@@ -1005,6 +1005,46 @@ async fn calendar_outside_window_reads_documents_while_zone_rebuild_is_pending()
     let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
     assert!(page.pending);
     assert!(page.ids.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_query_joins_are_scoped_to_the_account() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts(id,email,password) VALUES
+             (1,'a@example.org','unused'), (2,'b@example.org','unused');
+         INSERT INTO calendars(id,account_id,name) VALUES ('ours',1,'Ours'), ('theirs',2,'Theirs');",
+    ).unwrap();
+    let mut range = window(&conn, 1).unwrap();
+    range.ready = true;
+    let day = range.before + 30 * DAY;
+    let start = datetime::DateTime::<datetime::Utc>::from_timestamp(day, 0).unwrap();
+    for (id, account, calendar) in [("mine", 1, "ours"), ("other", 2, "theirs"), ("wrong-calendar", 1, "theirs")] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{}\r\nATTENDEE:mailto:a@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            start.format("%Y%m%dT%H%M%SZ")
+        );
+        conn.execute(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,?2,?3,?1,?4)",
+            params![id, calendar, account, serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()],
+        ).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO calendar_item_person(event_id,address,account_id) VALUES
+             ('mine','a@example.org',1), ('other','a@example.org',1);",
+    ).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let person = Filter { person: Some("a@example.org".into()), ..Filter::default() };
+    let page = read_page(&conn, 1, &range, &person, None, 10, deadline).unwrap();
+    assert_eq!(page.ids, ["mine"]);
+    assert_eq!(page.total, 1);
+
+    let outside = Filter { after: Some(day), before: Some(day + DAY), ..person };
+    let page = read_page(&conn, 1, &range, &outside, None, 10, deadline).unwrap();
+    assert_eq!(page.ids, ["mine"]);
+    assert_eq!(page.total, 1);
 }
 
 #[cfg(all(test, not(debug_assertions)))]
