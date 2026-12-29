@@ -218,7 +218,7 @@ async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()
     }
     fs::remove_file(a_legacy)?;
     fs::remove_file(b_legacy)?;
-    tokio::try_join!(a.start(""), b.start(""))?;
+    b.start("").await?;
     count(&b, "d", &id, 1).await?;
     until(async || {
         Ok(b.lines("b", &id)

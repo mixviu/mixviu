@@ -546,6 +546,7 @@ impl Home {
     fn sync_node(&self, n: String, rows: Vec<ListWork>) -> Result<bool> {
         let mut retry = false;
         let mut calls = 0;
+        let mut asked = false;
         for row in rows {
             let (g, at) = match row {
                 ListWork::Removal(g, key) => {
@@ -597,7 +598,10 @@ impl Home {
                 }
             };
             let Some(since) = since else {
-                self.hello(&n);
+                if !asked {
+                    self.hello(&n);
+                    asked = true;
+                }
                 retry = true;
                 continue;
             };

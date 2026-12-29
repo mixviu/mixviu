@@ -288,7 +288,9 @@ impl Session {
         let caller = cmd.caller();
         let result = if self.over_limit(&caller, false) {
             // Reserve a few replies so an in-flight call can learn the new ID.
-            if matches!(command.as_str(), "maild.peer.line" | "maild.peer.change") {
+            if matches!(command.as_str(), "maild.peer.line" | "maild.peer.change")
+                && !self.over_limit(&caller, true)
+            {
                 match self.handle(&cmd, true).await {
                     Ok(reply) if reply["error"] == "session" => Ok(reply),
                     _ => Err("rate"),
@@ -424,8 +426,7 @@ impl Session {
         if !rule.neighbours.is_empty() && !self.identity().await.ok_or("later")?.enforce {
             return Err("policy");
         }
-        let caller = cmd.caller();
-        let Caller::Remote(peer) = caller else {
+        let Caller::Remote(peer) = cmd.caller() else {
             return Err("remoteOnly");
         };
         if !rule.neighbours.contains(&peer.node) {
@@ -477,7 +478,6 @@ impl Session {
         if let Ok(b) = &body
             && b["v"] == 1
             && let Some(reply) = self.home.stale(&cmd.command().command, b)
-            && (!reserve || !self.over_limit(&caller, true))
         {
             return Ok(reply);
         }

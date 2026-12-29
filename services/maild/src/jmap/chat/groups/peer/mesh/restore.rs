@@ -129,10 +129,9 @@ impl Home {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let next = (claims.len() > HELLO_CLAIMS_PER_ROUND).then(|| {
-            claims.pop();
-            claims.last().unwrap().0.clone()
-        });
+        let next = (claims.len() > HELLO_CLAIMS_PER_ROUND)
+            .then(|| claims[HELLO_CLAIMS_PER_ROUND - 1].0.clone());
+        claims.truncate(HELLO_CLAIMS_PER_ROUND);
         let claims = claims
             .into_iter()
             .map(|(_, nonce, at)| {
