@@ -340,10 +340,7 @@ fn editor_keeps_a_returned_line_behind_an_older_refused_one() {
         editor.owner = owner.into();
         editor.refuse(first);
         editor.reply(second, true);
-        assert_eq!(
-            values(&editor.expect_draft(shown), "set"),
-            [json!(shown)]
-        );
+        assert_eq!(values(&editor.expect_draft(shown), "set"), [json!(shown)]);
         assert!(editor.expect_draft(shown).is_empty());
     }
 }
