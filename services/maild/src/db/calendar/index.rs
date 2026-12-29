@@ -956,14 +956,12 @@ async fn calendar_index_ten_thousand_repeating_events_under_20_ms() {
         [],
     )
     .unwrap();
-    let start = "20261224T180000Z";
+    let start = datetime::Utc::now();
+    let seconds = start.timestamp() + 7 * DAY;
+    let start = start.format("%Y%m%dT%H%M%SZ");
     let raw = format!(
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:repeat\r\nDTSTART:{start}\r\nDURATION:PT15M\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     );
-    let seconds = "2026-12-31T18:00:00Z"
-        .parse::<datetime::DateTime<datetime::Utc>>()
-        .unwrap()
-        .timestamp();
     let filter = || Filter {
         after: Some(seconds),
         before: Some(seconds + 3600),
