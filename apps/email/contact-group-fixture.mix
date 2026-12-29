@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "composer.mix"
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$contact_cache.capability()]={}
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$contact_cache.capability()]={}
+$book="12345678-1234-1234-1234-123456789abc"
+$wire_data.one.books=[{id:$book,name:"Contacts"}]
+$wire_data.two.books=[{id:$book,name:"Contacts"}]
+$mail_settings.default_account="two"
+$cards=[]
+for $i=1 to 7
+  push($cards,{id:"c"..$i,uid:"uid"..$i,kind:"individual",name:{full:"Member "..$i},emails:{a:{address:"member"..$i.."@example.com"}}})
+end
+$me_card={id:"self",uid:"self",kind:"individual",name:{full:"Self"},emails:{x:{address:$me.email}}}
+$no_address={id:"blank",uid:"blank",kind:"individual",name:{full:"No address"}}
+$wire_data.one.contact_cards=concat($cards,[$me_card,$no_address])
+$family={id:"family",uid:"g",kind:"group",name:{full:"Family"},members:{uid1:true,uid2:true}}
+$wire_data.two.contact_cards=[$family]
+contacts_rebuild()
+fn change_group($group)
+  global $wire_data
+  $wire_data.two.contact_cards=[$group]
+  contacts_rebuild()
+end
+fn group_button($item="start")
+  return $owned_chat_scene.model(merge($chat_state,{form:group_display_form($chat_state.form)}))[$item]
+end
+fn group_press($button)
+  return chat_owner_intent({id:$button.id,context:$button.properties.context,action:"activate"})
+end
+fn group_jobs($purpose)
+  return filter(values($wire_pending),fn($job)=$job.purpose==$purpose)
+end
+fn group_check_done($changed=nil)
+  for $j in group_jobs("group-check")
+    $cards=filter($wire_data[$j.account].contact_cards,fn($c)=contains($j.args.ids,$c.id))
+    if $changed!=nil and $j.account=="two" then $cards=[$changed] end
+    finish_job($j,{cards:$cards})
+  end
+end
+fn new_group_message($way)
+  chat_owner_close()
+  global $message_drafts
+  $message_drafts={}
+  equal(message_new({group:"family",way:$way,subject:"Lunch",text:"Friday?"}).rc,0)
+end
+fn route_answer($available)
+  $lookup=filter(values($wire_pending),fn($job)=($job.args.request ?? {}).op=="lookup")
+  finish_job($lookup[len($lookup)-1],{available:$available,chatId:nil})
+end

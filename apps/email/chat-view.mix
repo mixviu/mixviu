@@ -4,6 +4,7 @@ $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
+$message_view=require("message-view.mix")
 $shape=require("chat-shape.mix")
 
 fn availability($session)
@@ -153,8 +154,7 @@ fn chat_row($account,$r,$date)
   $markers=["message-square"]
   -- maild goes on trying a line for another machine. Only an operator can end a refusal.
   if $r.stuck!=nil and (not $shape.waits($r.stuck) or $r.stuck.reason.code=="notAllowed") then push($markers,"circle-alert") end
-  return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
-    cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
+  return $message_view.row($chat.key($account,$r.id),substr($topic,0,1023),substr($peer,0,1023),$date,$r.unread>0,$markers)
 end
 -- A chat’s date is when it started, though its newest line decides its place.
 fn rows($account,$mixed,$mail_rows,$date)

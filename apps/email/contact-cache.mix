@@ -39,7 +39,9 @@ fn older_addresses($entry,$session,$cards,$batch,$transport)
   try
     while $at<min(len($bare),1000)
       $ids=slice($bare,$at,$at+$batch)
-      for $card in $protocol.call($entry,$session,"Contact/get",{ids:$ids},$transport).list ?? []
+      $page=$protocol.call($entry,$session,"Contact/get",{ids:$ids},$transport)
+      if $page.accountId!=$session.account then break end
+      for $card in $page.list ?? []
         if contains($ids,$card.id) then $found[$card.id]={email:$card.email,name:$card.fullName ?? $card.full_name} end
       end
       $at=$at+$batch
@@ -57,6 +59,7 @@ end
 fn read_cards($entry,$session,$args,$transport=nil)
   $filter={}
   if $args.text!=nil then $filter.text=$args.text end
+  if $args.email!=nil then $filter.email=$args.email end
   $limit=$args.limit ?? 5000
   $query=$protocol.call($entry,$session,"ContactCard/query",{filter:$filter,limit:$limit,calculateTotal:true},$transport)
   if $query.accountId!=$session.account or type($query.ids)!="list" or len($query.ids)>$limit or len(unique($query.ids))!=len($query.ids) then raise("SERVER","Invalid contacts list.") end
@@ -76,11 +79,41 @@ fn read_cards($entry,$session,$args,$transport=nil)
   $cards=older_addresses($entry,$session,$cards,$batch,$transport)
   return {cards:$cards,more:($query.total ?? 0)>$limit}
 end
+fn by_address($entry,$session,$email,$transport=nil)
+  $key=lower($email)
+  $answer=read_cards($entry,$session,{email:$email,limit:100},$transport)
+  $found=filter($answer.cards,fn($c)=$c.kind!="group" and $c.uid!=nil and any(address_list($c),fn($a)=lower($a)==$key))[0]
+  if $found!=nil then return $found end
+  try
+    $ids=$protocol.call($entry,$session,"Contact/query",{filter:{text:$email},limit:100},$transport).ids ?? []
+    if len($ids)==0 then return nil end
+    -- ContactCard still supplies the UID and kind. Contact/get fills in the
+    -- old DAV address when ContactCard leaves that property empty.
+    $cards=check_cards($entry,$session,$ids,$transport).cards
+    return filter($cards,fn($c)=$c.kind!="group" and $c.uid!=nil and any(address_list($c),fn($a)=lower($a)==$key))[0]
+  catch $legacy_unavailable
+    return nil
+  end
+end
+fn check_cards($entry,$session,$ids,$transport=nil)
+  $limit=min(250,$protocol.object_limit($session,"maxObjectsInGet"))
+  $rows=[];$state=nil;$at=0
+  while $at<len($ids)
+    $keys=slice($ids,$at,$at+$limit)
+    $part=$protocol.call($entry,$session,"ContactCard/get",{ids:$keys,properties:["id","uid","addressBookIds","name","emails","kind","members"]},$transport)
+    if ($part.accountId!=$session.account or type($part.list)!="list" or len($part.list)!=len($keys) or
+        not deep_eq(sort(map($part.list,fn($card)=$card.id)),sort($keys)) or ($state!=nil and $state!=$part.state)) then
+      raise("STALE","The group changed.")
+    end
+    $rows=concat($rows,$part.list);$state=$part.state;$at=$at+$limit
+  end
+  return {cards:older_addresses($entry,$session,$rows,$limit,$transport)}
+end
 fn card_key($account,$id)
   return json_encode([$account,$id])
 end
 fn join_cards($entries,$data,$home)
-  $joined={};$by_address={};$groups={};$cards={}
+  $joined={};$by_address={};$groups={};$cards={};$uids={}
   for $e in sort_by(filter($entries,fn($entry)=$entry.enabled!=false),fn($entry)=[$entry.id!=$home,$entry.id])
     for $raw in ($data[$e.id] ?? {}).contact_cards ?? []
       $key=card_key($e.id,$raw.id)
@@ -88,6 +121,7 @@ fn join_cards($entries,$data,$home)
         name:display_name(($raw.name ?? {}).full ?? ""),emails:address_list($raw),data:$raw}
       $cards[$key]=$row
       if $raw.kind=="group" then $groups[$key]=$row;continue end
+      if type($row.uid)=="string" and $row.uid!="" then $uids[$row.uid]=concat($uids[$row.uid] ?? [],[$row]) end
       $matches=unique(filter(map($row.emails,fn($email)=$by_address[lower($email)]),fn($key)=$key!=nil))
       if len($matches)==0 then
         $joined[$key]=$row
@@ -107,5 +141,5 @@ fn join_cards($entries,$data,$home)
       for $email in $joined[$key].emails $by_address[lower($email)]=$key end
     end
   end
-  return {rows:$joined,addresses:$by_address,groups:$groups,cards:$cards}
+  return {rows:$joined,addresses:$by_address,groups:$groups,cards:$cards,uids:$uids}
 end

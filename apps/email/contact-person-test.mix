@@ -61,4 +61,7 @@ $wire_sessions.one.raw.accounts.server.accountCapabilities[$cap]=nil
 show_person($ann.email)
 equal($owned_chat_scene.model($chat_state).has_way,false)
 equal($chat_state.form.to,"b@example.com")
+fn config_save()=true
+equal(contacts_home_set({account:"one"}).body.account,"one")
+equal(contacts_home_set({account:nil}).body.account,"two")
 print("Joined person, history, unread sum, source editing, home and mail-only view pass")

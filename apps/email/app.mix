@@ -93,6 +93,7 @@ include "forms.mix"
 include "dialog.mix"
 include "persistence.mix"
 include "chat-owner.mix"
+$chat_contacts_enabled=true
 if not $fixture then config_load() end
 if not $fixture then composer_load_drafts() end
 publish_email()
@@ -236,6 +237,8 @@ fn apply_email($id,$origin,$args={})
   elif $id=="mail.compose" or $id=="compose.new" then
     if not $fixture then $opened=composer_open({});publish_email();return $opened else $view="Compose" end
   elif $id=="calendar.new_event" then $out=form_open("event");publish_email();return $out
+  elif $id=="contacts.use_home" then return contacts_home_set({account:$active})
+  elif $id=="contacts.new_group" then return group_dialog_open("create")
   elif $id=="contacts.new_contact" then $out=form_open("contact");publish_email();return $out
   elif $id=="mail.print" then return wire_start("email.print",{},nil,"print")
   elif $id=="mail.delete" then $out=selection_act("delete");publish_email();return $out
@@ -491,6 +494,12 @@ on email.mailbox.select
   $r=surface_mailbox($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.panel.action
+  if starts_with($event.args.id,"mail.add_contact.") then
+    $r=message_contact_add($event.args.id);publish_email();reply($r.rc,json_encode($r.body));return
+  end
+  if starts_with($event.args.id,"group.") then
+    $r=group_dialog_open(after($event.args.id,"group."));publish_email();reply($r.rc,json_encode($r.body));return
+  end
   $r=execute_email($event.args.id,"panel");reply($r.rc,json_encode($r.body))
 end
 on email.mailboxes
@@ -526,7 +535,7 @@ on email.mode
   $r=surface_mode($event.args.name);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.calendar.select
-  $r=surface_parent($event.args.account ?? $active,$event.args.id,true);publish_email();reply($r.rc,json_encode($r.body))
+  $r=surface_calendar($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.attachment.save
   $r=wire_start("email.attachment.save",$event.args,$event);reply($r.rc,json_encode($r.body))
@@ -580,10 +589,28 @@ on email.event.delete
   $r=wire_start("email.event.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
+on email.contacts.home
+  $r=contacts_home_set($event.args);publish_email();reply($r.rc,json_encode($r.body))
+end
 on email.contacts
   $r=contact_command("email.contacts",$event.args,$event);reply($r.rc,json_encode($r.body))
 end
 
+on email.group.intent
+  $r=group_dialog_intent($event.args);publish_email();reply($r.rc,json_encode($r.body))
+end
+on email.group.create
+  $r=group_command("email.group.create",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.update
+  $r=group_command("email.group.update",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.delete
+  $r=group_command("email.group.delete",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+on email.group.get
+  $r=group_command("email.group.get",$event.args);reply($r.rc,json_encode($r.body))
+end
 on email.contact.get
   $r=contact_command("email.contact.get",$event.args,$event);reply($r.rc,json_encode($r.body))
 end

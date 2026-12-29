@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- lint: globals active mode pane wire_data wire_chat_owner wire_sessions wire_refuse contacts_index
 -- lint: globals contact_display contacts_find contacts_filter contacts_home contacts_available contact_cache
+-- lint: globals chat_owner_close
 -- lint: globals people_enabled form_open person_show message_intent chat_state chat_owner_visible message_new
 -- lint: globals table_cell outline_row surface_account wire_entry
 $contact_detail=nil
@@ -11,6 +12,7 @@ fn contacts_show($account)
   global $mode,$pane,$contact_detail
   $result=surface_account($account,false)
   if $result.rc!=0 then return $result end
+  if chat_owner_visible() then chat_owner_close() end
   $mode="contacts"
   $pane="list"
   $contact_detail=nil

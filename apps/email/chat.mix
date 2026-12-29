@@ -144,7 +144,11 @@ end
 fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
-  if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
+  if $p.pending!=nil then
+    $shape.need(same_message($p.pending,$line))
+    $p=remember_contact_receipt($p,$line)
+  end
+  if type($line.reason)!="string" then $p.outbound_seen=true end
   -- maild owns the delivery queue of a group and of another machine. Once
   -- filed, the line lives in the document. Only unacknowledged writes need Retry.
   if $line.state=="delivered" or $p.group==true or $shape.kept($line) then
@@ -155,6 +159,22 @@ fn observe($p,$line)
     $p.pending=merge($prior,merge($line,{files:$line.files ?? [],expired:$prior.expired ?? false}))
     if $prior.state=="unknown" and $line.state=="waiting" then $p.pending.state="unknown" end
   end
+  return $p
+end
+-- Only a line matched to our outstanding send may start contact saving.
+-- Reading somebody else's line or replaying the thread never does.
+fn remember_contact_receipt($p,$line)
+  $pending=$p.pending
+  if $p.id==nil or $pending.membership or $pending.contact_receipt==true or type($line.reason)=="string" then return $p end
+  $target=$pending.target ?? {}
+  $new_group=$p.group and $line.seq==1 and type($target.to)=="list" and $pending.from_contact_group!=true
+  if $p.group and not $new_group then return $p end
+  $to=$target.to ?? $p.to
+  $emails=if type($to)=="list" then $to else [$to] end
+  if not $p.group and ($p.outbound_seen or any($p.lines,fn($old)=$old.mine and $old.seq<$line.seq)) then return $p end
+  $p.contact_receipt={kind:"save-contact",account:$p.account,id:$p.id,seq:$line.seq,group:$new_group,
+    emails:$emails,topic:$target.topic ?? $p.topic}
+  $p.pending.contact_receipt=true
   return $p
 end
 fn replace_pending($p,$seq)
@@ -974,7 +994,7 @@ fn update_pane($s,$e,$now)
     if $line.pending==nil then
       $s.form=merge($form,{note:"Can’t send this line."})
     else
-      $s.panes[$slot].pending=$line.pending
+      $s.panes[$slot].pending=merge($line.pending,{from_contact_group:$form.group!=nil})
       $s.panes[$slot].mutation="send"
       $s.panes[$slot].message_form=$form
     end
@@ -1089,6 +1109,10 @@ fn update_pane($s,$e,$now)
     if $p.pending==nil and len($p.recoveries ?? [])>0 then
       $p.pending=merge($p.recoveries[0],{deadline:nil})
       $p.recoveries=slice($p.recoveries,1)
+    end
+    if $p.contact_receipt!=nil then
+      push($effects,$p.contact_receipt)
+      $p.contact_receipt=nil
     end
     if $p.id==nil or $s.routes[key($p.account,$p.id)]==$slot then
       $s.panes[$slot]=$p

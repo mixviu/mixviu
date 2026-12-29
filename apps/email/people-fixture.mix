@@ -9,7 +9,7 @@ include "chat-owner.mix"
 include "chat-group-fixture.mix"
 $server=require("chat-wire.mix")
 $active="one";$mode="mail";$ctx={pid:1}
-$entries=[{id:"one",name:"One",user:$me.email},{id:"two",name:"Two",user:"second@example.com"}]
+$entries=[{id:"one",name:"One",user:$me.email},{id:"two",name:"Two",user:"second@example.com"},{id:"connecting",name:"Connecting",user:"connecting@example.com"}]
 $boxes=[{id:"in",role:"inbox",name:"Inbox"},{id:"archive",role:"archive",name:"Archive"}]
 $box="in";$message=nil;$mailbox="Inbox";$revision=0;$total=0;$offset=0;$rows=[];$status="";$fixture=false
 $push={account:"one",epoch:1};$wire_running={a:true,b:true,c:true,d:true};$timers=[]
@@ -18,6 +18,8 @@ $wire_sessions.one=$session
 $wire_sessions.two=merge($session,{account:"second",raw:{capabilities:$session.raw.capabilities,accounts:{second:$session.raw.accounts.server}}})
 $wire_views={one:{state:"ready"},two:{state:"ready"}}
 $wire_data={one:{boxes:$boxes,box:$box},two:{boxes:$boxes,box:$box}}
+$dav_card={id:"dav",uid:"dav",kind:"individual"}
+$dav_wire_card={id:"dav",uid:"dav",fullName:"Dav Reader",email:"dav@example.com"}
 $person={name:"Ann",email:$ann.email,unread:3,newestAt:"2026-12-29T03:12:00Z"}
 $bob_row=merge($person,{name:"Bob",email:$bob.email})
 -- lint: ignore MIX-W2313

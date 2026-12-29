@@ -30,6 +30,11 @@ equal(len(keys($contacts_index.rows)),3)
 finish_job(last_job(),{cards:[$home],more:false})
 equal(len(keys($contacts_index.rows)),3)
 equal(contacts_matches("a")[0].name,"Amy Other")
+contacts_refresh("one")
+contacts_received(last_job(),{rc:10,body:{error_code:"SERVER",message:"Unavailable"}},true)
+equal(contacts_matches("a")[0].name,"Amy Other")
+$next=last_job()
+finish_job($next,{cards:[$a,$b,$c],more:false})
 contacts_written("one",{to:"a@example.com"})
 equal(map(contacts_matches("z"),fn($r)=$r.email),["a@example.com","pa@example.com"])
 $push.account="one";$push.id="event"
@@ -62,20 +67,31 @@ $asked=[];$no_older=false
 $server_cards=fn($packet)
   $call=$packet.methodCalls[0];$args=$call[1]
   push($asked,$call[0])
-  $plain=[{id:"new",uid:"new",name:{full:"New Card"},emails:{a:{address:"new@example.com"}}},{id:"old",uid:"old"},{id:"g",uid:"g",kind:"group",name:{full:"Team"},members:{new:true}}]
-  $body=if $call[0]=="ContactCard/query" then {accountId:"server",ids:["new","old","g"],total:3}
+  $plain=[{id:"new",uid:"new",name:{full:"New Card"},emails:{a:{address:"new@example.com"}}},$dav_card,{id:"g",uid:"g",kind:"group",name:{full:"Team"},members:{new:true}}]
+  $body=if $call[0]=="ContactCard/query" then {accountId:"server",ids:["new","dav","g"],total:3}
     elif $call[0]=="ContactCard/get" then {accountId:"server",state:"1",list:$plain}
-    else {accountId:"server",state:"1",list:[{id:"old",uid:"old",email:"old@example.com",fullName:"Old Card"}]} end
+    else {accountId:"server",state:"1",list:[$dav_wire_card]} end
   if $no_older and $call[0]=="Contact/get" then return {status:200,body:json_encode({methodResponses:[["error",{type:"unknownMethod"},$call[2]]]})} end
   return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
 end
 $read=require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards
-equal(map($read,fn($c)=[$c.name.full,map(values($c.emails ?? {}),fn($e)=$e.address)]),[["New Card",["new@example.com"]],["Old Card",["old@example.com"]],["Team",[]]])
+equal(map($read,fn($c)=[$c.name.full,map(values($c.emails ?? {}),fn($e)=$e.address)]),[["New Card",["new@example.com"]],["Dav Reader",["dav@example.com"]],["Team",[]]])
 equal($asked,["ContactCard/query","ContactCard/get","Contact/get"])
 $no_older=true
 equal(len(require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards),3)
 -- Before an account has connected it has no session.
 equal(require("contact-cache.mix").supported(nil),false)
-$wire_sessions={}
+equal($wire_sessions.connecting,nil)
+equal($contact_cache.supported($wire_sessions.connecting),false)
+$active="connecting"
+equal(people_enabled($active),false)
 equal(type(contacts_can_suggest()),"bool")
+$active="one"
+$wire_sessions.connecting={account:"new-server",raw:{accounts:{"new-server":{accountCapabilities:{}}}}}
+$wire_sessions.connecting.raw.accounts["new-server"].accountCapabilities[$contacts_cap]={}
+$before=$tree_open
+contacts_refresh("connecting")
+finish_job(last_job(),{cards:[$dav_card],more:false})
+equal($tree_open,$before)
+equal($people_seen.connecting,nil)
 print("Joined cache, home, ranking, events, one letter and stale completions pass")

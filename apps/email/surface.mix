@@ -6,10 +6,12 @@ $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",ord
 $pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
 $mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
 $reader_detected=false;$reader_auto=true
+$message_view=require("message-view.mix")
 $chat_view=require("chat-view.mix")
 include "pim-surface.mix"
 include "people.mix"
 include "contact-surface.mix"
+include "group-surface.mix"
 fn surface_info()
   $accounts=[]
   for $a in wire_accounts()
@@ -93,7 +95,10 @@ fn gold_rows($emails)
   $stamps=rows_project($emails,fn($m)=$m.receivedAt ?? $m.date ?? "")
   $instants=viu_instants($stamps);$now=$instants.now;$times=$instants.values
   $dates=rows_project($stamps,fn($stamp)=$times[$stamp]==nil ? "" : date_format($times[$stamp].unix,$times[$stamp].day==$now.day ? "%H:%M" : ($now.day-$times[$stamp].day>=1 and $now.day-$times[$stamp].day<=6 ? "%a %H:%M" : ($times[$stamp].year==$now.year ? "%-d %b" : "%d/%m/%Y"))))
-  return rows_project($emails,fn($m,$i)={key:$m.id,depth:0,branch:false,expanded:false,selected:false,focused:false,cells:[$display[$i].subject,$display[$i].sender,$dates[$i]],strong:($m.keywords ?? {})["$seen"]!=true,weak_cells:[false,false,($m.keywords ?? {})["$seen"]==true],markers:[$m.hasAttachment==true ? ((($m.keywords ?? {})["$flagged"]==true) ? ["paperclip","flag"] : ["paperclip"]) : ((($m.keywords ?? {})["$flagged"]==true) ? ["flag"] : []),[],[]]})
+  $parts=rows_project($emails,fn($m,$i)={key:$m.id,subject:$display[$i].subject,sender:$display[$i].sender,date:$dates[$i],
+    unread:($m.keywords ?? {})["$seen"]!=true,attachment:$m.hasAttachment==true,flagged:($m.keywords ?? {})["$flagged"]==true})
+  return map($parts,fn($r)=$message_view.row($r.key,$r.subject,$r.sender,$r.date,$r.unread,
+    concat(if $r.attachment then ["paperclip"] else [] end,if $r.flagged then ["flag"] else [] end)))
 end
 fn outline_row($key,$depth,$label,$icon,$branch=false,$count=0)
   return {key:$key,depth:$depth,branch:$branch,expanded:$branch and contains($tree_open,$key),selected:false,focused:false,cells:[table_cell($label)],disclosure_label:(if contains($tree_open,$key) then "Collapse " else "Expand " end)..$label,icon:$icon,count:$count,strong:$depth==0}
@@ -143,6 +148,7 @@ fn navigation_selected()
   $d=$wire_data[$active] ?? {}
   if $mode=="calendar" and $d.calendar!=nil then return $active.."/calendar/"..$d.calendar end
   if $mode=="contacts" then return $active.."/all-contacts" end
+  if $mode=="group" then return $active.."/group/"..$group_shown end
   if $mode=="mail" and $d.person!=nil then return $active.."/person/"..$d.person end
   return if $mode=="mail" and $box!="" then $active.."/mailbox/"..$box else $active end
 end
@@ -188,20 +194,33 @@ fn surface_model($m)
   $can_read=action_context().reading and $mail_form==nil and $chrome.dialog==nil
   $m.reader_actions=map([{id:"mail.reply",label:"Reply",icon:"reply"},{id:"mail.reply_all",label:"Reply All",icon:"reply-all"},{id:"mail.forward",label:"Forward",icon:"forward"},{id:"mail.delete",label:"Delete",icon:"trash"}],fn($a)=merge($a,{enabled:$can_read}))
   $m.reader_actions=concat(slice($m.reader_actions,0,1),[{id:"reply-options",label:"",icon:"chevron-down",enabled:$can_read,children:map([{id:"mail.reply_quoted",label:"Reply with quote"},{id:"mail.reply_unquoted",label:"Reply without quote"},{id:"mail.reply_all_quoted",label:"Reply All with quote"},{id:"mail.reply_all_unquoted",label:"Reply All without quote"}],fn($a)=merge($a,{enabled:$can_read}))}],slice($m.reader_actions,1,3),[{separator:true}],slice($m.reader_actions,3))
-  if $chat_view.availability($wire_sessions[$active]).send then
-    $across={id:"mail.chat",label:"Chat",icon:"message-square",enabled:$can_read and message_peer(wire_entry($active),$opened)!=""}
-    $m.reader_actions=concat(slice($m.reader_actions,0,2),[$across],slice($m.reader_actions,2))
+  $across=if $chat_view.availability($wire_sessions[$active]).send then
+    $message_view.action("mail.chat","Chat","message-square",$can_read and message_peer(wire_entry($active),$opened)!="")
+    else nil end
+  $head=$message_view.reader_head($opened.subject ?? "","From: "..address_display(($opened.from ?? [])[0]),
+    "To: "..join(map($opened.to ?? [],fn($a)=$a.email),", "),$opened.date ?? $opened.receivedAt,$across)
+  if $head.across!=nil then $m.reader_actions=concat(slice($m.reader_actions,0,2),[$head.across],slice($m.reader_actions,2)) end
+  if $can_read then
+    $choices=message_contact_choices(wire_entry($active),$opened)
+    if len($choices)==1 then
+      $m.reader_actions=push($m.reader_actions,$message_view.action($choices[0].id,"Add to contacts","contact"))
+    elif len($choices)>1 then
+      $add=$message_view.action("mail-add-contact","Add to contacts","contact")
+      $add.children=map($choices,fn($choice)=$message_view.action($choice.id,$choice.label,nil))
+      $m.reader_actions=push($m.reader_actions,$add)
+    end
   end
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
-  $m.no_message=$message==nil;$m.message_subject=$opened.subject ?? "";$m.message_from="From: "..address_display(($opened.from ?? [])[0]);$m.message_to="To: "..join(map($opened.to ?? [],fn($a)=$a.email),", ")
+  $m.no_message=$message==nil
+  $m.message_subject=$head.title;$m.message_from=$head.person;$m.message_to=$head.recipients
   $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
   $m.html_source=$message!=nil and $opened.text==nil and $opened.html!=nil;$m.markdown=$reader_markdown and $opened.text!=nil
   $m.reader_content=$mail_settings.reader ?? {}
   $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,max_bytes:8388608,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
   $m.values["message-date"]=""
-  if $opened.date!=nil or $opened.receivedAt!=nil then
+  if $head.date!=nil then
     -- Like the list, use the session's local zone (including TZ).
-    $m.values["message-date"]=$email_dates.display($opened.date ?? $opened.receivedAt,"%b %d %H:%M")
+    $m.values["message-date"]=$email_dates.display($head.date,"%b %d %H:%M")
   end
   $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then ($state.error ?? "Connection failed")..(if $wire_retry[$active]!=nil then ". Email keeps trying to connect." else "" end) elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
   $m.values["connection-state"]=$m.account_state;$m.values["message-subject"]=$m.message_subject;$m.values["message-from"]=$m.message_from;$m.values["message-to"]=$m.message_to
@@ -258,6 +277,7 @@ fn surface_account($id,$restore=true)
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
   if $d.mixed!=nil and $chat_view.availability($wire_sessions[$id]).read then $rows=$chat_view.rows($id,$d.mixed,$rows,fn($stamp)=compact_date($stamp)) end
   $mail_selection=$table.selection ?? [];$mail_focus=$table.focus
+  if $switching and $wire_chat_owner and (len($d.people ?? [])>0 or contacts_available($id)) then contacts_open_once($id) end
   if $switching and $restore and $wire_chat_owner and $d.person==nil then message_restore($id) end
   return {rc:0,body:{id:$id}}
 end
@@ -337,9 +357,10 @@ fn surface_intent($a)
       if len($parts)==1 then surface_address($parts[0])
       elif $parts[1]=="person" then return person_show($parts[0],join(slice($parts,2),"/"))
       elif $parts[1]=="contacts" then people_toggle($key)
+      elif $parts[1]=="group" then return group_show($parts[0],join(slice($parts,2),"/"))
       elif $parts[1]=="all-contacts" then return contacts_show($parts[0])
       elif $parts[1]=="mailbox" then surface_mailbox($parts[0],$parts[2])
-      elif $parts[1]=="calendar" then surface_parent($parts[0],$parts[2],true)
+      elif $parts[1]=="calendar" then surface_calendar($parts[0],$parts[2])
       elif $parts[1]=="calendars" then surface_account($parts[0]);surface_mode("calendar")
       end
       $pane="tree"
@@ -394,6 +415,7 @@ fn surface_intent($a)
   elif contains(["person-edit","person-ways"],$a.id) then return contact_reader_intent($a)
   elif $a.id=="pim-list" then
     if $mode=="contacts" and $a.value.key!=nil then return contact_select($a.value.key) end
+    if $mode=="group" then return group_select_member($a.value.key) end
     $wire_data[$active].open_event=$a.value.key;$pane="list"
   elif $a.id=="contact-filter" then
     if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
@@ -422,7 +444,7 @@ fn email_scene_model()
   $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
-  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
+  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then chat_owner_view() else $owned_chat.new() end)
   if $m.chat.form and $chat_state.form.focus!=nil and not ($m.chat.has_address_headers and $chat_state.form.focus=="chat-address") then
     $m.native_focus={id:$chat_state.form.focus,serial:$chat_state.form.instance}
   end
@@ -442,6 +464,6 @@ fn email_scene_model()
     push($choices,{id:"cancel",label:"Cancel",enabled:true,cancel:true})
     $m.native_overlays=push($m.native_overlays,{command:"email.search.intent",definition:{id:"email-search",kind:"dialog-form",label:"",initial:{open:true,instance:$chrome.search_serial,title:"Search menus",body:"",choices:$choices},properties:{style:"command-search"}}})
   end
-  if not $fixture then $m=composer_restore_model(form_model(composer_models($m))) end
+  if not $fixture then $m=group_scene(composer_restore_model(form_model(composer_models($m)))) end
   return $m
 end
