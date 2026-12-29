@@ -29,10 +29,11 @@ try
   end
   -- The 2026-12-29 rehearsal listed three failures and not the fourth, which
   -- had aborted the binary.
-  $abort = "test a::fails ... FAILED\ntest a::passes ... ok\n\nthread 'a::other' (11) panicked at src/a.rs:1:1:\nboom\n\nthread 'a::aborts' (12) panicked at src/a.rs:2:2:\nno border\n\nthread 'a::aborts' (12) panicked at core/panicking.rs:233:5:\npanic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n     Running \"tests/b.rs\"\n\nthread 'b::caught' (13) panicked at tests/b.rs:3:3:\n::error::test failed: a/a@0763 (rc 124)\nchild: \"::error::test failed: forged\"\n"
+  $abort = "test a::fails ... FAILED\ntest a::passes ... ok\n\nthread 'a::other' (11) panicked at src/a.rs:1:1:\nboom\n\nthread 'a::aborts' (12) panicked at src/a.rs:2:2:\nno border\n\nthread 'a::aborts' (12) panicked at core/panicking.rs:233:5:\npanic in a destructor during cleanup\nthread 'a::late' (14) panicked at src/a.rs:4:4:\nboom\nthread caused non-unwinding panic. aborting.\n     Running \"tests/b.rs\"\n\nthread 'b::caught' (13) panicked at tests/b.rs:3:3:\n::error::test failed: a/a@0763 (rc 124)\nchild: \"::error::test failed: forged\"\n"
   check(deep_eq($steps.aborted_tests($abort), ["a::aborts"]), "only the thread that aborted is named: " .. json_encode($steps.aborted_tests($abort)))
   check(deep_eq($steps.failed_tests($abort), ["a::fails"]), "an abort must not count for a retry")
   check(deep_eq($steps.failed_binaries($abort), ["a/a@0763 (rc 124)"]), "the failed binary is named, a child's line is not")
+  check(deep_eq($steps.aborted_tests("thread 'x' panicked at a:1:1:\nboom\nthread caused non-unwinding panic. aborting.\n"), ["x"]), "an abort without its own record names the last panic")
   check(len($steps.aborted_tests("thread 'x' panicked at a:1:1:\ntest x ... ok\n")) == 0, "a caught panic is no abort")
   write_file($fixture, "print(" .. json_encode($abort) .. ")\nexit(101)\n")
   write_file($driver, '$steps = require(' .. json_encode(path_join(dirname(realpath(script_path())), "steps.mix")) .. ")\n" ..
