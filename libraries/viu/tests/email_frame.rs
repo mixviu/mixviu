@@ -661,9 +661,20 @@ end
         panes <= status + 1.0,
         "the compact pane ends at {panes}, the status line starts at {status}"
     );
-    assert!(view.geometry["places-pane"].width() > 150.0);
-    assert!(view.geometry["message-list"].width() > 400.0);
-    assert!(view.geometry["reader-pane"].width() > 300.0);
+    // Folders, list and reader start at 20, 30 and 50 percent of the window.
+    // Each part measured here is a little narrower than its pane.
+    let whole = view.geometry["workspace"].width();
+    for (id, share) in [
+        ("places-pane", 0.2),
+        ("message-list", 0.3),
+        ("reader-pane", 0.5),
+    ] {
+        let got = view.geometry[id].width() / whole;
+        assert!(
+            (share - 0.05..share + 0.01).contains(&got),
+            "{id} has {got} of {whole} points, not {share}"
+        );
+    }
     assert!(view.geometry.contains_key("emails"));
     assert!(
         view.geometry

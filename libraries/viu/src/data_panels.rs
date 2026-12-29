@@ -4,8 +4,8 @@
 use crate::widgets::{Intent, Widget, whole};
 use egui::{Rect, Ui, Vec2};
 use serde_json::{Value, json};
-use toolkit::tooltip::TooltipResponse as _;
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse as _;
 
 pub const KINDS: &[&str] = &[
     "block-list",

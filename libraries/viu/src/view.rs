@@ -114,14 +114,15 @@ pub struct SceneView {
 }
 
 /// What `panes` last drew: the window's width, the shares in the scene, the
-/// shares in use, and what the panels measured.
+/// shares in use, and those reported since the scene last had them.
 #[derive(Clone)]
 struct PaneShares {
     width: f32,
     narrow: bool,
+    right_visible: bool,
     ports: [f32; 2],
     shares: [f32; 2],
-    measured: [f32; 2],
+    told: Vec<[f32; 2]>,
 }
 
 impl SceneView {
@@ -2589,28 +2590,53 @@ impl SceneView {
             num(node, "left_fraction").unwrap_or(0.18),
             num(node, "right_fraction").unwrap_or(0.42),
         ];
-        let shares_id = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-shares"));
+        let right_visible = node.ports.get("right_visible") != Some(&Value::Bool(false));
+        let viewport = ui.ctx().viewport_id();
+        let panel_ids = if narrow {
+            ["left-narrow", "right-narrow"]
+        } else {
+            ["left", "right"]
+        }
+        .map(|side| egui::Id::unique((viewport, key, side)));
+        // Whether somebody moves one of these two dividers, by pointer or
+        // through accessibility. The ID is the one egui gives a panel's edge.
+        let resized = panel_ids.iter().any(|panel| {
+            use egui::accesskit::Action;
+            let edge = ui
+                .scope_id()
+                .with_salt(egui::IdSalt::new(*panel))
+                .with("__resize");
+            ui.ctx()
+                .read_response(edge)
+                .is_some_and(|r| r.dragged() || r.drag_stopped())
+                || ui.input(|i| {
+                    [Action::Increment, Action::Decrement, Action::SetValue]
+                        .into_iter()
+                        .any(|action| i.has_accesskit_action_request(edge, action))
+                })
+        });
+        let shares_id = egui::Id::unique((viewport, key, "pane-shares"));
         let last = ui.data(|d| d.get_temp::<PaneShares>(shares_id));
-        let (held, released) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+        let near = |a: [f32; 2], b: [f32; 2]| (0..2).all(|i| (a[i] - b[i]).abs() <= 0.005);
         let mut shares = match &last {
-            // The scene repeats what it was told, or what it said before.
+            // The scene says what it said before, or repeats a report.
             Some(last)
-                if held
+                if resized
                     || last.ports == ports
-                    || (0..2).all(|i| (last.shares[i] - ports[i]).abs() <= 0.005) =>
+                    || near(last.shares, ports)
+                    || last.told.iter().any(|told| near(*told, ports)) =>
             {
                 last.shares
             }
             _ => ports,
         };
         let place = last.as_ref().is_none_or(|last| {
-            (last.width - width).abs() > 0.1 || last.narrow != narrow || last.shares != shares
+            (last.width - width).abs() > 0.1
+                || last.narrow != narrow
+                || last.right_visible != right_visible
+                || last.shares != shares
         });
-        let mut left_panel = egui::Panel::left(egui::Id::unique((
-            ui.ctx().viewport_id(),
-            key,
-            if narrow { "left-narrow" } else { "left" },
-        )))
+        let mut left_panel = egui::Panel::left(panel_ids[0])
         .resizable(true)
         .default_size(width * shares[0])
         .frame(left_frame);
@@ -2633,16 +2659,12 @@ impl SceneView {
             self.pane(ui, children[0], nodes, route, depth, events)
         });
         let mut measured = [left.response.rect.width() / width.max(1.0), shares[1]];
-        if node.ports.get("right_visible") != Some(&Value::Bool(false)) {
+        if right_visible {
             let remaining = ui.available_width();
-            let mut right_panel = egui::Panel::right(egui::Id::unique((
-                ui.ctx().viewport_id(),
-                key,
-                if narrow { "right-narrow" } else { "right" },
-            )))
-            .resizable(true)
-            .default_size(remaining * shares[1])
-            .frame(right_frame);
+            let mut right_panel = egui::Panel::right(panel_ids[1])
+                .resizable(true)
+                .default_size(remaining * shares[1])
+                .frame(right_frame);
             if narrow {
                 let range = node
                     .ports
@@ -2670,13 +2692,19 @@ impl SceneView {
             });
         // Only a drag changes a share. A width that content or a small window
         // forced on a panel is nobody's choice.
-        if !place
-            && (held || released)
-            && last.is_some_and(|last| {
-                (0..2).any(|i| (last.measured[i] - measured[i]).abs() * width > 0.5)
-            })
-        {
+        if resized && !place {
             shares = measured;
+        }
+        // The scene answers a report some frames later, when a drag has gone on.
+        let moved = !narrow && !near(shares, ports);
+        let mut told = last.map(|last| last.told).unwrap_or_default();
+        if !moved {
+            told.clear();
+        } else if told.last() != Some(&shares) {
+            if told.len() == 256 {
+                told.remove(0);
+            }
+            told.push(shares);
         }
         ui.data_mut(|d| {
             d.insert_temp(
@@ -2684,14 +2712,14 @@ impl SceneView {
                 PaneShares {
                     width,
                     narrow,
+                    right_visible,
                     ports,
                     shares,
-                    measured,
+                    told,
                 },
             );
         });
         if !narrow {
-            let moved = (0..2).any(|i| (shares[i] - ports[i]).abs() > 0.005);
             self.layout_measured(
                 ui,
                 node,

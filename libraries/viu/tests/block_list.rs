@@ -10,6 +10,8 @@ struct List {
     rows: Vec<Value>,
     time: f64,
     measuring: bool,
+    /// Every text painted in the last frame.
+    painted: Vec<String>,
 }
 
 fn row(id: &str, lines: usize) -> Value {
@@ -72,7 +74,36 @@ fn icon_choices_stand_left_of_the_aside() {
     sent.extend(list.frame(vec![press(false)]));
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].action, "choose");
-    assert_eq!(sent[0].value, json!({"item":"file","choice":"save","value":{"file":3}}));
+    assert_eq!(
+        sent[0].value,
+        json!({"item":"file","choice":"save","value":{"file":3}})
+    );
+}
+
+#[test]
+fn the_aside_and_the_icons_have_tooltips() {
+    let mut list = List::new(0, json!({}));
+    let full = "Monday 28 December 2026, 21:18:07";
+    list.rows = vec![
+        json!({"id":"file","kind":"text","text":"Ann","aside":"21:18","aside_tip":full,
+            "choices":[{"id":"save","label":"Save plan.pdf","icon":"download","value":{}}]}),
+    ];
+    for _ in 0..3 {
+        list.frame(vec![]);
+    }
+    let shows = |list: &List, tip: &str| list.painted.iter().any(|text| text == tip);
+    for (part, tip) in [("aside", full), ("save", "Save plan.pdf")] {
+        assert!(
+            !shows(&list, tip),
+            "{tip} shows before the pointer is there"
+        );
+        let at = list.widgets.geometry[&format!("blocks.file.{part}")].center();
+        // A tooltip waits 0.6 s, which is 36 frames here.
+        for _ in 0..45 {
+            list.frame(vec![Event::PointerMoved(at)]);
+        }
+        assert!(shows(&list, tip), "{part}: {:?}", list.painted);
+    }
 }
 
 #[test]
@@ -106,6 +137,7 @@ impl List {
             rows: (0..count).map(|i| row(&i.to_string(), i % 7 + 1)).collect(),
             time: 0.0,
             measuring: false,
+            painted: Vec::new(),
         }
     }
 
@@ -113,27 +145,33 @@ impl List {
         self.time += 1.0 / 60.0;
         let model = json!({"values":{"blocks":self.rows}});
         let mut intents = Vec::new();
-        self.ctx
-            .run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
-                    time: Some(self.time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let mut scope = egui::UiBuilder::new();
-                    if self.measuring {
-                        scope = scope.sizing_pass();
-                    }
-                    self.widgets.begin_frame();
-                    ui.scope_builder(scope, |ui| {
-                        intents.extend(self.widgets.widget(ui, &self.widget, &model));
-                    });
-                    self.widgets.finish_frame().unwrap();
-                },
-            )
-            .drop_without_applying_deltas();
+        let mut output = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut scope = egui::UiBuilder::new();
+                if self.measuring {
+                    scope = scope.sizing_pass();
+                }
+                self.widgets.begin_frame();
+                ui.scope_builder(scope, |ui| {
+                    intents.extend(self.widgets.widget(ui, &self.widget, &model));
+                });
+                self.widgets.finish_frame().unwrap();
+            },
+        );
+        self.painted = std::mem::take(&mut output.shapes)
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
         intents
     }
 
