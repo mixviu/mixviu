@@ -274,11 +274,11 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
             json!({"to":to,"topic":topic,"lineId":line_id}),
         )
     };
-    // Leave room for Alice's three misses. Recovery hits consume no slot.
+    // Leave room for Alice's three misses and later recovery hits.
     {
         let conn = f.db.conn.lock().unwrap();
         let now = datetime::Utc::now().timestamp_millis();
-        for _ in 0..27 {
+        for _ in 0..26 {
             conn.execute(
                 "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
                 params![f.alice, now],
@@ -355,7 +355,7 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
                 |r| r.get(0),
             )
             .unwrap();
-    assert_eq!(rate, 30);
+    assert_eq!(rate, 29);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

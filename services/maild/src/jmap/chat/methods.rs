@@ -542,6 +542,14 @@ async fn lookup(
             .and_then(|id| id.parse::<Uuid>().ok())
             .ok_or_else(|| arguments("Supply a topic and UUID lineId together."))?
             .to_string();
+        let conn = db.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn
+                .lock()
+                .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            require_lookup_slot(&conn, account, datetime::Utc::now().timestamp_millis())
+        })
+        .await??;
         let store = store.clone();
         let key = person(db, domains, &address).await.map(|peer| {
             peer.filter(|peer| peer.address == peer.mailbox.address)
@@ -640,9 +648,19 @@ fn reserve_lookup(conn: &mut Connection, account: i32) -> Result<()> {
         "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
         params![account, now - 60_000],
     )?;
-    let used = tx.query_row(
-        "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
-        [account],
+    require_lookup_slot(&tx, account, now)?;
+    tx.execute(
+        "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
+        params![account, now],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn require_lookup_slot(conn: &Connection, account: i32, now: i64) -> Result<()> {
+    let used = conn.query_row(
+        "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at>?2",
+        params![account, now - 60_000],
         |r| r.get::<_, i64>(0),
     )?;
     if used >= 30 {
@@ -651,11 +669,6 @@ fn reserve_lookup(conn: &mut Connection, account: i32) -> Result<()> {
             "Chat lookup is limited to 30 requests a minute.",
         ));
     }
-    tx.execute(
-        "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
-        params![account, now],
-    )?;
-    tx.commit()?;
     Ok(())
 }
 

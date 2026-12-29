@@ -95,8 +95,9 @@ An explicit `from` must belong to your mailbox.
 
 `Chat/lookup` takes the same `to` and optional `from`. Use `topic` and
 `lineId` together to recover a chat after losing the response to its first
-send. These recovery lookups count towards the 30 per minute unless they find
-your own chat. A standing chat has no topic and belongs to one pair of
+send. A recovery hit uses no slot while the account is below the limit of 30
+lookups per minute. Once the limit is reached, every lookup returns `rateLimit`.
+A standing chat has no topic and belongs to one pair of
 addresses and the mailboxes behind them.
 Writing to `sales@example.org` and to its mailbox starts two standing chats.
 A contact with both addresses can query both in one mixed `Email/query`
