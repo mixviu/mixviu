@@ -212,9 +212,13 @@ fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
 }
 
 #[test]
-fn a_shown_mode_is_saved_while_another_edge_is_in_flight() {
+fn a_shown_mode_is_saved_unless_that_choice_is_in_flight() {
     // The bottom edge shows pinned on this display; docked is stored.
-    for (in_flight, queued) in [("left", 1), ("bottom", 0)] {
+    for (edge, mode, queued) in [
+        ("left", PanelMode::Pinned, 1),
+        ("bottom", PanelMode::Hidden, 1),
+        ("bottom", PanelMode::Pinned, 0),
+    ] {
         let state = managed_state(false);
         let mut state = state.lock().unwrap();
         two_outputs(&mut state);
@@ -224,13 +228,13 @@ fn a_shown_mode_is_saved_while_another_edge_is_in_flight() {
             .unwrap();
         assert_eq!(state.stored_mode("bottom"), Some(PanelMode::Docked));
         state.mode_flight = Some(Flight {
-            edges: vec![in_flight.into()],
+            choices: vec![(edge.into(), mode)],
             revision: None,
             incarnation: "first".into(),
             deadline: Instant::now() + Duration::from_secs(3),
         });
         state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
-        assert_eq!(state.mode_writes.len(), queued, "{in_flight} in flight");
+        assert_eq!(state.mode_writes.len(), queued, "{edge} {mode:?} in flight");
     }
 }
 
