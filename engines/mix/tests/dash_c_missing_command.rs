@@ -20,6 +20,15 @@
 //! pinned here: the bug rows must report 127, and every Mix reading that
 //! must survive — `nil`, builtins, subtraction, calls, refusals, script
 //! files, `mix -` — is pinned unchanged.
+//!
+//! Round 2 extends the same disease to real command lines: when the head
+//! is followed by `--` with a letter or digit glued to it, the Mix reading
+//! is a discarded String and a comment that swallows the REST of the line,
+//! so `nosuchcmd --check src/main.rs`, `nosuchcmd --x 2>&1 | tail -5`,
+//! `nosuchcmd --x && echo done` and `nosuchcmd --x > out.txt` all exited
+//! 0 in silence. That shape is a command whatever follows; a space after
+//! `--` (`nosuchcmd -- some words`) is how a person writes a Mix comment
+//! and stays Mix.
 
 use std::fs;
 use std::io::Write;
@@ -305,4 +314,129 @@ fn legitimate_mix_pipes_still_pipe() {
     let out = run_c_with_system_path(dir.path(), "print(\"x\") | head -1");
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
+}
+
+/// Round 2: the glued `--option` shape. A missing bareword head followed by
+/// `--` with a letter or digit glued to it is a command whatever follows —
+/// paths, redirects, chains, globs, quotes — because the Mix reading is a
+/// discarded String and a comment that swallows the rest of the line, so
+/// nothing useful is lost. The `tail` stub prints a marker if it ever runs:
+/// stage 0's spawn failure must win before any downstream stage speaks.
+#[test]
+fn long_option_shapes_report_command_not_found() {
+    let dir = temp_dir("longopt");
+    install_command(dir.path(), "tail", "printf 'TAIL-STUB\\n'");
+
+    for line in [
+        "nosuchcmd --check src/main.rs",
+        "nosuchcmd --x 2>&1",
+        "nosuchcmd --x 2>&1 | tail -5",
+        "nosuchcmd --x && echo done",
+        "nosuchcmd --file=a.b c.d",
+        "nosuchcmd --x \"$HOME\"",
+        "nosuchcmd --x *.rs",
+    ] {
+        missing(&run_c(dir.path(), line), line, "nosuchcmd");
+    }
+}
+
+/// Round 2: `nosuchcmd --x > out.txt` must not leave a file that looks
+/// like a result. The redirect target is opened before the spawn, so
+/// `out.txt` is created and left EMPTY — exactly what bash does with the
+/// same line — and the spawn failure still reports 127 with the command
+/// named. An empty file carries no result; the exit code tells the truth.
+#[test]
+fn long_option_redirect_leaves_no_result_file() {
+    let dir = temp_dir("longopt-redirect");
+    let line = "nosuchcmd --x > out.txt";
+    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
+        .args(["-c", line])
+        .env("MIX_STATS", "off")
+        .env_remove("MIXRC")
+        .env("HOME", isolated_home(dir.path()))
+        .env("PATH", dir.path())
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run mix -c");
+    missing(&out, line, "nosuchcmd");
+    let meta = fs::metadata(dir.path().join("out.txt"))
+        .expect("out.txt exists: the redirect opens it before the spawn fails");
+    assert_eq!(
+        meta.len(),
+        0,
+        "out.txt must be empty — created-but-empty is not a result"
+    );
+}
+
+/// The rule's carve-out: a space after `--` is how a person writes a Mix
+/// comment, so `nosuchcmd -- some words` stays Mix — discarded text, exit
+/// 0, nothing on either stream. A trailing `--` (no words after it) keeps
+/// the command reading the simple-command scanner gave it.
+#[test]
+fn spaced_dash_dash_stays_mix_trailing_is_a_command() {
+    let dir = temp_dir("dashdash");
+    let line = "nosuchcmd -- some words";
+    let out = run_c(dir.path(), line);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "line: {line}\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "line: {line}\nstdout: {:?}", out.stdout);
+    assert!(out.stderr.is_empty(), "line: {line}\nstderr: {:?}", out.stderr);
+
+    missing(&run_c(dir.path(), "nosuchcmd --"), "nosuchcmd --", "nosuchcmd");
+}
+
+/// Retention: a newline ends the comment's physical line — real Mix code
+/// may follow — so the glued-`--option` rule does not reach across it. A
+/// multi-line `-c` program whose first line is the option shape still runs
+/// its Mix code (the first line stays a discarded String + comment).
+#[test]
+fn multiline_program_with_option_first_line_still_runs() {
+    let dir = temp_dir("multiline");
+    let out = run_c(dir.path(), "nosuchcmd --x\nprint(1)");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+}
+
+/// Retention: the shapes that already answered 127 before round 2 keep
+/// answering it — the new rule must not regress them.
+#[test]
+fn round_two_retained_shapes_keep_reporting_127() {
+    let dir = temp_dir("retained2");
+    for (line, name) in [
+        ("nosuchcmd src/main.rs", "nosuchcmd"),
+        ("nosuchcmd -v src/main.rs", "nosuchcmd"),
+        ("nosuchcmd 2>&1", "nosuchcmd"),
+        ("cd /tmp && nosuchcmd --x", "nosuchcmd"),
+    ] {
+        missing(&run_c(dir.path(), line), line, name);
+    }
+
+    // `echo a; nosuchcmd --x b/c` needs a real `echo`: run with the
+    // inherited PATH. The first piece prints, the second reports 127.
+    let line = "echo a; nosuchcmd --x b/c";
+    let out = run_c_with_system_path(dir.path(), line);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(127),
+        "line: {line}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout, "a\n", "line: {line}\nstdout:\n{stdout}");
+    assert!(
+        stderr.contains("nosuchcmd: No such file or directory"),
+        "line: {line}\nstderr:\n{stderr}"
+    );
 }
