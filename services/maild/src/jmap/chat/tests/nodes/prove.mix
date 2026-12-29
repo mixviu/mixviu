@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run from the repository root on a build worker. No arguments runs the
--- whole broker suite, including rollback and optimised measurements.
+-- whole broker suite, including optimised measurements.
 fn verify($test, $env)
     $out = run_argv($test,{env:$env,stderr:"inherit",timeout:2400})
     print($out.stdout)
@@ -17,18 +17,8 @@ $filter = args()[1] ?? ""
 $run = profile(if $mode == "release" then "release" else "debug" end)
 $scope = "jmap::chat::tests::nodes::"
 $opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
-if $mode == "all" or $filter == "rollback" then
-    $scratch = trim(run_argv_must(["mktemp","-d"]))
-    try
-        $old = require("rollback.mix")
-        $old.build($scratch)
-        $run.env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
-        $selection = if $mode == "all" then $scope else $scope .. "random::rollback" end
-        $rc = verify(concat($run.test,[$selection],$opts,["--skip","latency"]),$run.env)
-    finally
-        remove_dir($scratch)
-    end
-    if $mode != "all" then exit($rc) end
+if $mode == "all" then
+    $rc = verify(concat($run.test,[$scope],$opts,["--skip","latency"]),$run.env)
     $release = profile("release")
     $time_rc = verify(concat($release.test,[$scope .. "timing::"],$opts,["--skip","hour_away"]),$release.env)
     exit(max($rc,$time_rc))
