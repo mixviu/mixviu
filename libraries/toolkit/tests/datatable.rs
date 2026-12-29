@@ -489,6 +489,8 @@ fn columns_fit_the_table_after_the_window_changes() {
     };
     for width in [720.0, 360.0, 1200.0, 400.0] {
         show(&mut h, width);
+        // And in the frames after, when egui has the widths again.
+        show(&mut h, width);
     }
     let share = show(&mut h, 1200.0) / 1200.0;
     assert!((share - 0.3).abs() < 0.03, "{share}");
@@ -554,7 +556,8 @@ fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
         }
         h.step();
         let moved = heads(&h)[1].left() - edge.x;
-        assert!((moved - 0.4 * step as f32).abs() < 6.0, "{step}: {moved}");
+        // egui calls it a drag after six points.
+        assert!((moved - 0.4 * step as f32).abs() < 8.0, "{step}: {moved}");
     }
     // The window changes in the frame of the release, too.
     h.set_size(vec2(1100.0, 260.0));
