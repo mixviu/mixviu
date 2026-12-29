@@ -318,8 +318,10 @@ fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Valu
 /// intact and persist the resolved key so it survives subsequent deletions.
 pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -> Result<()> {
     let path = format!("$.{PENDING_MEMBERS}");
+    // Bulk imports into large accounts repeat this JSON scan for every new contact.
     let mut query = c.prepare_cached(
         "SELECT id, data FROM contacts WHERE account_id=?1 AND json_valid(data)
+         AND json_type(data,?2)='object'
          AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3)",
     )?;
     let mut rows = query.query(params![account, path, uid])?;
@@ -328,13 +330,13 @@ pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -
         let id: String = row.get(0)?;
         let raw: String = row.get(1)?;
         let mut data: serde_json::Value = serde_json::from_str(&raw)?;
-        let mut pending = data
+        let Some(Value::Object(mut pending)) = data
             .as_object_mut()
-            .unwrap()
-            .remove(PENDING_MEMBERS)
-            .unwrap();
-        let pending = pending.as_object_mut().unwrap();
-        if let Some(members) = data["members"].as_object_mut() {
+            .and_then(|card| card.remove(PENDING_MEMBERS))
+        else {
+            continue;
+        };
+        if let Some(members) = data.get_mut("members").and_then(Value::as_object_mut) {
             pending.retain(|uri, local| {
                 if *local == uid {
                     if let Some(value) = members.remove(uri) {
@@ -858,17 +860,16 @@ pub async fn conditional_upsert_contact_by_uid(
                         params![id_str, account_id],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )?;
-                let mut stored: serde_json::Value = serde_json::from_str(&old)?;
+                let prior = serde_json::from_str::<Value>(&old).ok().filter(Value::is_object);
+                let mut stored = prior.clone().unwrap_or_else(|| json!({}));
                 let previous = davproto::vcard::contact_to_vcf(
                     &uid, old_name.as_deref(), old_email.as_deref(), old_company.as_deref(), &stored,
                 )?;
                 use davproto::vcard::{self, Version};
                 let incoming = vcard::raw_vcard(&data)?.unwrap_or_default().to_owned();
-                let version = if incoming.lines().any(|line| line.eq_ignore_ascii_case("VERSION:3.0")) {
-                    Version::V3
-                } else { Version::V4 };
+                let version = Version::of(&incoming).unwrap_or_default();
                 let previous_view = vcard::convert_version(&previous, version);
-                if incoming == previous_view {
+                if prior.is_some() && incoming == previous_view {
                     return Ok(UpsertOutcome::Unchanged);
                 }
                 if let Some(mut pending) = data.as_object_mut().unwrap().remove(PENDING_MEMBERS) {
@@ -889,13 +890,16 @@ pub async fn conditional_upsert_contact_by_uid(
                 let converted = previous_view.as_ref() != previous;
                 let complete = data["uid"].is_string()
                     && (exact_match || (!converted && vcard::raw_vcard(&stored)?.is_some()));
-                vcard::merge_dav_edit(&mut stored, &previous_view, &data, complete)?;
-                if !complete || converted {
-                    let prior: serde_json::Value = serde_json::from_str(&old)?;
-                    stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
-                    stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
-                    let patched = vcard::patch_card(&previous, &prior, &stored)?;
-                    stored[vcard::RAW_VCARD_KEY] = vcard::preserve_unmapped(&incoming, &patched).into();
+                if let Some(prior) = prior {
+                    vcard::merge_dav_edit(&mut stored, &previous_view, &data, complete)?;
+                    if !complete || converted {
+                        stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
+                        stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
+                        let patched = vcard::patch_card(&previous, &prior, &stored)?;
+                        stored[vcard::RAW_VCARD_KEY] = vcard::preserve_unmapped(&incoming, &patched).into();
+                    }
+                } else {
+                    stored = data.clone();
                 }
                 if let Some(pending) = data.get(PENDING_MEMBERS) {
                     stored[PENDING_MEMBERS] = pending.clone();

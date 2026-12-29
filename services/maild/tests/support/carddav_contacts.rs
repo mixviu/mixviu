@@ -327,10 +327,20 @@ async fn exact_etag_allows_deletions_from_either_vcard_view() {
 
     let f = Fixture::new().await;
     let b = book(&f).await;
-    for (uid, stored, viewed) in [("from-three", Version::V3, Version::V4), ("from-four", Version::V4, Version::V3)] {
+    for (uid, stored, viewed) in [
+        ("from-three", Version::V3, Version::V4),
+        ("from-four", Version::V4, Version::V3),
+    ] {
         let endpoint = url(&f, &b, uid);
-        let original = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:;;;;\r\nEMAIL;PREF=2:keep@example.com\r\nEMAIL:remove@example.com\r\nTEL:123\r\nORG:Remove Co\r\nNOTE:Remove note\r\nX-KEEP:yes\r\nEND:VCARD\r\n");
-        let created = put(&f, &endpoint, convert_version(&original, stored).into_owned()).await;
+        let original = format!(
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:;;;;\r\nEMAIL;PREF=2:keep@example.com\r\nEMAIL:remove@example.com\r\nTEL:123\r\nORG:Remove Co\r\nNOTE:Remove note\r\nX-KEEP:yes\r\nEND:VCARD\r\n"
+        );
+        let created = put(
+            &f,
+            &endpoint,
+            convert_version(&original, stored).into_owned(),
+        )
+        .await;
         assert_eq!(created.status(), 201);
         let tag = &created.headers()["etag"];
         let collection = format!("{}/dav/addressbooks/1/{b}/", f.url);
@@ -338,19 +348,47 @@ async fn exact_etag_allows_deletions_from_either_vcard_view() {
             .basic_auth("alice@example.com", Some("password"))
             .body(format!(r#"<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><C:address-data version="{}"/></D:prop><D:href>/dav/addressbooks/1/{b}/{uid}.vcf</D:href></C:addressbook-multiget>"#, viewed.as_str()))
             .send().await.unwrap().text().await.unwrap();
-        let card = xml.split_once("<CR:address-data>").unwrap().1.split_once("</CR:address-data>").unwrap().0;
+        let card = xml
+            .split_once("<CR:address-data>")
+            .unwrap()
+            .1
+            .split_once("</CR:address-data>")
+            .unwrap()
+            .0;
         assert!(card.contains(&format!("VERSION:{}", viewed.as_str())));
-        let body = card.lines().filter(|line| !line.contains("remove@example.com") && !line.starts_with("TEL:") && !line.starts_with("ORG:") && !line.starts_with("NOTE:")).collect::<Vec<_>>().join("\r\n") + "\r\n";
-        let edited = f.client.put(&endpoint).basic_auth("alice@example.com", Some("password"))
-            .header("If-Match", tag).body(body).send().await.unwrap();
+        let body = card
+            .lines()
+            .filter(|line| {
+                !line.contains("remove@example.com")
+                    && !line.starts_with("TEL:")
+                    && !line.starts_with("ORG:")
+                    && !line.starts_with("NOTE:")
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n";
+        let edited = f
+            .client
+            .put(&endpoint)
+            .basic_auth("alice@example.com", Some("password"))
+            .header("If-Match", tag)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(edited.status(), 204);
         assert_ne!(&edited.headers()["etag"], tag);
         let saved = get(&f, &endpoint).await;
-        for deleted in ["remove@example.com", "TEL:", "ORG:", "NOTE:"] { assert!(!saved.contains(deleted), "{saved}"); }
+        for deleted in ["remove@example.com", "TEL:", "ORG:", "NOTE:"] {
+            assert!(!saved.contains(deleted), "{saved}");
+        }
         assert!(saved.contains("X-KEEP:yes"));
         assert!(saved.contains("keep@example.com"));
         if stored == Version::V4 {
-            assert_eq!(parse_vcf(&saved).unwrap().data["emails"]["default"]["pref"], 2);
+            assert_eq!(
+                parse_vcf(&saved).unwrap().data["emails"]["default"]["pref"],
+                2
+            );
         }
     }
 }
@@ -361,25 +399,40 @@ async fn legacy_set_edits_the_indexed_lines_and_creates_missing_maps() {
     let b = book(&f).await;
     let endpoint = url(&f, &b, "indexed");
     let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:indexed\r\nFN:Example\r\nEMAIL:keep@example.com\r\nEMAIL;PREF=1:replace@example.com\r\nTEL:111\r\nTEL;PREF=1:222\r\nORG:Keep Co\r\nORG;PREF=1:Replace Co\r\nEND:VCARD\r\n";
-    assert_eq!(put(&f,&endpoint,raw).await.status(), 201);
-    let existing = card(&f,"indexed").await;
+    assert_eq!(put(&f, &endpoint, raw).await.status(), 201);
+    let existing = card(&f, "indexed").await;
     let id = existing["id"].as_str().unwrap();
     let result = f.call("Contact/set", json!({"update":{id:{"email":"edited@example.com","phone":"333","company":"Edited Co"}}})).await;
     assert!(result["updated"].get(id).is_some(), "{result}");
-    let edited = get(&f,&endpoint).await;
-    for line in ["EMAIL:keep@example.com", "EMAIL;PREF=1:edited@example.com", "TEL:111", "TEL;PREF=1:333", "ORG:Keep Co", "ORG;PREF=1:Edited Co"] {
-        assert!(edited.lines().any(|actual| actual == line), "{line}: {edited}");
+    let edited = get(&f, &endpoint).await;
+    for line in [
+        "EMAIL:keep@example.com",
+        "EMAIL;PREF=1:edited@example.com",
+        "TEL:111",
+        "TEL;PREF=1:333",
+        "ORG:Keep Co",
+        "ORG;PREF=1:Edited Co",
+    ] {
+        assert!(
+            edited.lines().any(|actual| actual == line),
+            "{line}: {edited}"
+        );
     }
     let id = uuid::Uuid::new_v4().to_string();
     f.built.app_state.db.conn.lock().unwrap().execute(
         "INSERT INTO contacts(id,account_id,addressbook_id,uid,data,email,company) VALUES(?1,1,?2,'bare','{}','bare@example.com','Bare Co')",
         [&id, &b],
     ).unwrap();
-    let result = f.call("Contact/set",json!({"update":{&id:{"email":"new@example.com","company":"New Co"}}})).await;
+    let result = f
+        .call(
+            "Contact/set",
+            json!({"update":{&id:{"email":"new@example.com","company":"New Co"}}}),
+        )
+        .await;
     assert!(result["updated"].get(&id).is_some(), "{result}");
-    let bare = card(&f,"bare").await;
-    assert_eq!(bare["emails"]["default"]["address"],"new@example.com");
-    assert_eq!(bare["organizations"]["default"]["name"],"New Co");
+    let bare = card(&f, "bare").await;
+    assert_eq!(bare["emails"]["default"]["address"], "new@example.com");
+    assert_eq!(bare["organizations"]["default"]["name"], "New Co");
 }
 
 async fn sync(f: &Fixture, b: &str, state: &str) -> String {
@@ -763,12 +816,53 @@ async fn large_group_and_card_size_limit() {
 async fn inline_photo_fits_in_the_raw_card_alone() {
     let f = Fixture::new().await;
     let b = book(&f).await;
-    let raw = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:large-photo\r\nFN:Photo\r\nPHOTO;ENCODING=b;TYPE=JPEG:{}\r\nPHOTO;VALUE=uri:https://example.com/photo.jpg\r\nEND:VCARD\r\n", "A".repeat(1_200_000));
-    let endpoint = url(&f,&b,"large-photo");
-    assert_eq!(put(&f,&endpoint,raw).await.status(),201);
-    let contact = card(&f,"large-photo").await;
-    assert_eq!(contact["media"].as_object().unwrap().len(),1);
-    assert_eq!(contact["media"]["default"]["uri"], "https://example.com/photo.jpg");
-    let saved = get(&f,&endpoint).await;
+    let raw = format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:large-photo\r\nFN:Photo\r\nPHOTO;ENCODING=b;TYPE=JPEG:{}\r\nPHOTO;VALUE=uri:https://example.com/photo.jpg\r\nEND:VCARD\r\n",
+        "A".repeat(1_200_000)
+    );
+    let endpoint = url(&f, &b, "large-photo");
+    assert_eq!(put(&f, &endpoint, raw).await.status(), 201);
+    let contact = card(&f, "large-photo").await;
+    assert_eq!(contact["media"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        contact["media"]["default"]["uri"],
+        "https://example.com/photo.jpg"
+    );
+    let saved = get(&f, &endpoint).await;
     assert!(saved.contains(&"A".repeat(1_200_000)));
+}
+
+#[tokio::test]
+async fn put_repairs_invalid_json_and_ignores_malformed_pending_members() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    {
+        let c = f.built.app_state.db.conn.lock().unwrap();
+        for (uid, data) in [
+            ("corrupt", "not JSON"),
+            ("unrelated", r#"{"mix:davPendingMembers":"arriving"}"#),
+        ] {
+            c.execute(
+                "INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES(?1,1,?2,?3,?4)",
+                rusqlite::params![uuid::Uuid::new_v4().to_string(), b, uid, data],
+            )
+            .unwrap();
+        }
+    }
+    let endpoint = url(&f, &b, "corrupt");
+    assert_eq!(put(&f,&endpoint,"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:corrupt\r\nFN:Repaired\r\nEMAIL:repaired@example.com\r\nEND:VCARD\r\n").await.status(),204);
+    assert_eq!(
+        card(&f, "corrupt").await["emails"]["default"]["address"],
+        "repaired@example.com"
+    );
+    assert_eq!(
+        put(
+            &f,
+            &url(&f, &b, "arriving"),
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:arriving\r\nFN:Arriving\r\nEND:VCARD\r\n"
+        )
+        .await
+        .status(),
+        201
+    );
 }

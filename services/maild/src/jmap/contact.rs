@@ -418,10 +418,24 @@ pub async fn contact_set(
             let mut prior = cur.data.clone();
             let slots = [
                 ("emails", "address", cur.email.as_deref(), patch_email),
-                ("organizations", "name", cur.company.as_deref(), patch_company),
-                ("phones", "number", vcard::preferred(&cur.data, "phones", "number"), patch_phone),
+                (
+                    "organizations",
+                    "name",
+                    cur.company.as_deref(),
+                    patch_company,
+                ),
+                (
+                    "phones",
+                    "number",
+                    vcard::preferred(&cur.data, "phones", "number"),
+                    patch_phone,
+                ),
             ];
-            if let Some(raw) = raw && slots.iter().any(|(map, _, _, edit)| edit.is_some() && prior[map].is_null()) {
+            if let Some(raw) = raw
+                && slots
+                    .iter()
+                    .any(|(map, _, _, edit)| edit.is_some() && prior[map].is_null())
+            {
                 let parsed = vcard::inspect_vcf(raw).data;
                 for (map, _, _, edit) in slots {
                     if edit.is_some() && prior[map].is_null() && parsed[map].is_object() {
@@ -439,10 +453,16 @@ pub async fn contact_set(
             for (map, field, indexed, edit) in slots {
                 let Some(edit) = edit else { continue };
                 let preferred = indexed.or_else(|| vcard::preferred(&prior, map, field));
-                let key = prior[map].as_object().and_then(|items| {
-                    items.iter().find(|(_, item)| item[field].as_str() == preferred)
-                        .or_else(|| items.iter().next()).map(|(key, _)| key.as_str())
-                }).unwrap_or("default");
+                let key = prior[map]
+                    .as_object()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .find(|(_, item)| item[field].as_str() == preferred)
+                            .or_else(|| items.iter().next())
+                            .map(|(key, _)| key.as_str())
+                    })
+                    .unwrap_or("default");
                 data[map][key][field] = edit.into();
             }
             // Patch only the changed lines of the verbatim vCard, keeping

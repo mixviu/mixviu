@@ -138,6 +138,16 @@ fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
                 }
             }
             for (key, value) in new {
+                if key == "components"
+                    && let (Some(before), Some(after), Some(existing)) = (
+                        old.get(key).and_then(Value::as_array),
+                        value.as_array(),
+                        target.get_mut(key).and_then(Value::as_array_mut),
+                    )
+                {
+                    merge_components(before, after, existing);
+                    continue;
+                }
                 apply_delta(
                     old.get(key).unwrap_or(&Value::Null),
                     value,
@@ -148,6 +158,45 @@ fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
         }
         _ => *target = new.clone(),
     }
+}
+
+fn merge_components(before: &[Value], after: &[Value], existing: &mut Vec<Value>) {
+    fn by_kind(parts: &[Value]) -> HashMap<&str, Vec<&Value>> {
+        let mut kinds: HashMap<_, Vec<_>> = HashMap::new();
+        for part in parts {
+            if let Some(kind) = part["kind"].as_str() {
+                kinds.entry(kind).or_default().push(part);
+            }
+        }
+        kinds
+    }
+    let before = by_kind(before);
+    let after_kinds = by_kind(after);
+    let changed = |kind: &str| before.get(kind) != after_kinds.get(kind);
+    let mut replaced = HashSet::new();
+    let mut result = Vec::new();
+    for part in std::mem::take(existing) {
+        if let Some(kind) = part["kind"].as_str()
+            && changed(kind)
+        {
+            if replaced.insert(kind.to_owned())
+                && let Some(parts) = after_kinds.get(kind)
+            {
+                result.extend(parts.iter().map(|part| (*part).clone()));
+            }
+        } else {
+            result.push(part);
+        }
+    }
+    for part in after {
+        if part["kind"]
+            .as_str()
+            .is_some_and(|kind| changed(kind) && !replaced.contains(kind))
+        {
+            result.push(part.clone());
+        }
+    }
+    *existing = result;
 }
 
 /// Apply a DAV edit to the JSContact projection, retaining IDs and fields
@@ -326,14 +375,20 @@ fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
     };
     for (key, value) in previous.parameters() {
         if key.eq_ignore_ascii_case("TYPE") {
-            let additional: Vec<_> = value.split(',').map(|part| part.trim_matches('"')).filter(|part| {
-                let kind = part.to_ascii_lowercase();
-                !matches!(kind.as_str(), "home" | "work" | "pref")
-                    && (previous.name != "TEL" || phone_type(&kind).is_none())
-                    && !next.parameters().filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
-                        .flat_map(|(_, values)| values.split(','))
-                        .any(|supplied| supplied.trim_matches('"').eq_ignore_ascii_case(part))
-            }).collect();
+            let additional: Vec<_> = value
+                .split(',')
+                .map(|part| part.trim_matches('"'))
+                .filter(|part| {
+                    let kind = part.to_ascii_lowercase();
+                    !matches!(kind.as_str(), "home" | "work" | "pref")
+                        && (previous.name != "TEL" || phone_type(&kind).is_none())
+                        && !next
+                            .parameters()
+                            .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
+                            .flat_map(|(_, values)| values.split(','))
+                            .any(|supplied| supplied.trim_matches('"').eq_ignore_ascii_case(part))
+                })
+                .collect();
             if !additional.is_empty() {
                 header.push_str(&format!(";TYPE={}", parameter(&additional.join(","))));
             }
@@ -373,10 +428,14 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     let mut changes = Map::new();
     let mut append = Vec::new();
     let unfolded = unfold(raw);
-    let legacy = unfolded.lines().any(|line| line.eq_ignore_ascii_case("VERSION:3.0"));
+    let legacy = Version::of(&unfolded) == Some(Version::V3);
     let render_item = |prop, item: &Value| {
         let line = property_lines(prop, item)?;
-        Some(if legacy { project_property(&ContentLine::parse(&line)?, Version::V3) } else { line })
+        Some(if legacy {
+            project_property(&ContentLine::parse(&line)?, Version::V3)
+        } else {
+            line
+        })
     };
     for &(key, prop, field) in MAPS {
         if old[key] == new[key] {
@@ -396,8 +455,11 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
                 if map_property(&line.name)?.0 != key {
                     return None;
                 }
-                if line.name == "PHOTO" && !photo_has_link(line.value)
-                    && !old_items.iter().any(|(_, item)| item["uri"].as_str() == Some(line.value))
+                if line.name == "PHOTO"
+                    && !photo_has_link(line.value)
+                    && !old_items
+                        .iter()
+                        .any(|(_, item)| item["uri"].as_str() == Some(line.value))
                 {
                     return None;
                 }
@@ -461,7 +523,11 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             if !changed(&parsed.name) {
                 return None;
             }
-            let rendered = if legacy { project_property(&parsed, Version::V3) } else { line.to_owned() };
+            let rendered = if legacy {
+                project_property(&parsed, Version::V3)
+            } else {
+                line.to_owned()
+            };
             Some((parsed.name, rendered))
         })
         .collect();
@@ -550,8 +616,12 @@ mod tests {
         let new = json!({"uid":"a","name":{"full":"New","components":[
             {"kind":"surname","value":"Family"},{"kind":"given","value":"New"}
         ]}});
-        let result = patch_card(raw,&old,&new).unwrap();
-        assert_eq!(result, raw.replace(":Old\r\n",":New\r\n").replace(";Old;;;", ";New;;;"));
+        let result = patch_card(raw, &old, &new).unwrap();
+        assert_eq!(
+            result,
+            raw.replace(":Old\r\n", ":New\r\n")
+                .replace(";Old;;;", ";New;;;")
+        );
     }
 
     #[test]
@@ -562,8 +632,13 @@ mod tests {
         let mut new = old.clone();
         new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
         new["phones"]["default"]["number"] = json!("222");
-        let result = patch_card(raw,&old,&new).unwrap();
-        assert!(result.lines().any(|line| line == "TEL;TYPE=work,cell;TYPE=\"X-Desk\":222"), "{result}");
+        let result = patch_card(raw, &old, &new).unwrap();
+        assert!(
+            result
+                .lines()
+                .any(|line| line == "TEL;TYPE=work,cell;TYPE=\"X-Desk\":222"),
+            "{result}"
+        );
     }
 
     #[test]
@@ -576,16 +651,53 @@ mod tests {
         new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
         new["phones"]["default"]["number"] = json!("222");
         new["addresses"]["default"]["components"][2]["value"] = json!("New Town");
-        let patched = patch_card(raw,&old,&new).unwrap();
-        let v4 = contact_to_vcf("a",None,None,None,&new).unwrap();
-        let converted = convert_version(&v4,Version::V3);
+        let patched = patch_card(raw, &old, &new).unwrap();
+        let v4 = contact_to_vcf("a", None, None, None, &new).unwrap();
+        let converted = convert_version(&v4, Version::V3);
         for vcard in [patched.as_str(), converted.as_ref()] {
             assert!(vcard.contains("TEL;TYPE=PREF:222"), "{vcard}");
             assert!(!vcard.contains("PREF="), "{vcard}");
-            let address = vcard.lines().filter_map(ContentLine::parse).find(|line| line.name == "ADR").unwrap();
-            assert_eq!(split_escaped(address.value,';'), ["", "", "First Street,Second Street", "New Town", "", "", ""]);
+            let address = vcard
+                .lines()
+                .filter_map(ContentLine::parse)
+                .find(|line| line.name == "ADR")
+                .unwrap();
+            assert_eq!(
+                split_escaped(address.value, ';'),
+                ["", "", "First Street,Second Street", "New Town", "", "", ""]
+            );
         }
-        let address = v4.lines().filter_map(ContentLine::parse).find(|line| line.name == "ADR").unwrap();
-        assert_eq!(split_escaped(address.value,';').len(),18);
+        let address = v4
+            .lines()
+            .filter_map(ContentLine::parse)
+            .find(|line| line.name == "ADR")
+            .unwrap();
+        assert_eq!(split_escaped(address.value, ';').len(), 18);
+    }
+
+    #[test]
+    fn folded_version_is_detected_without_a_second_version_line() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.\r\n 0\r\nFN:Test\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n";
+        assert_eq!(Version::of(raw), Some(Version::V3));
+        let converted = crate::vcard::convert_version(raw, Version::V4);
+        assert_eq!(converted.matches("VERSION:").count(), 1);
+        assert!(converted.contains("VERSION:4.0\r\n"));
+        assert!(converted.contains("\r\nKIND:group\r\n"));
+        assert_eq!(crate::vcard::convert_version(raw, Version::V3), raw);
+    }
+
+    #[test]
+    fn changing_a_visible_name_component_keeps_extensions_of_the_four_view() {
+        let stored = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:a\r\nFN:Example\r\nN:Family,Other;Old;;;;Other;\r\nEND:VCARD\r\n";
+        let viewed = crate::vcard::convert_version(stored, Version::V3);
+        let mut data = parse_vcf(stored).unwrap().data;
+        let incoming = parse_vcf(&viewed.replace(";Old;", ";New;")).unwrap();
+        merge_dav_edit(&mut data, &viewed, &incoming.data, true).unwrap();
+        assert_eq!(
+            data["name"]["components"],
+            json!([
+                {"kind":"surname","value":"Family"}, {"kind":"given","value":"New"}, {"kind":"surname2","value":"Other"}
+            ])
+        );
     }
 }
