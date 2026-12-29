@@ -674,7 +674,7 @@ async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_re
         count(state, "SELECT count(*) FROM scheduled_queue_payloads"),
         0
     );
-    assert_eq!(accept().await.unwrap().unwrap()["undoStatus"], "pending");
+    assert_eq!(accept().await.unwrap().unwrap().0["undoStatus"], "pending");
 }
 
 #[tokio::test]
@@ -710,10 +710,67 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result["undoStatus"], "pending");
+    assert_eq!(result.0["undoStatus"], "pending");
     assert_eq!(
         release_due(state, move || due).await.unwrap(),
         Outcome::Released
+    );
+}
+
+#[tokio::test]
+async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
+    use rusqlite::ffi;
+    use std::{ffi::{CStr, c_void}, sync::atomic::{AtomicUsize, Ordering}};
+
+    struct Trace<'a> {
+        db: &'a Db,
+        reads: Box<AtomicUsize>,
+    }
+    impl Drop for Trace<'_> {
+        fn drop(&mut self) {
+            let conn = self.db.conn.lock().unwrap();
+            // SAFETY: unregister under the connection lock before freeing reads.
+            unsafe { ffi::sqlite3_trace_v2(conn.handle(), 0, None, std::ptr::null_mut()) };
+        }
+    }
+    unsafe extern "C" fn record(
+        _: std::ffi::c_uint,
+        context: *mut c_void,
+        statement: *mut c_void,
+        _: *mut c_void,
+    ) -> std::ffi::c_int {
+        // SAFETY: SQLite supplies a live statement and the guard owns context.
+        let sql = unsafe { ffi::sqlite3_sql(statement.cast()) };
+        if !sql.is_null()
+            && unsafe { CStr::from_ptr(sql) }.to_bytes().starts_with(b"SELECT COALESCE(MAX(id), 0) FROM changelog")
+        {
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::Relaxed);
+        }
+        0
+    }
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let mut args = request(draft(state), "300", &["bob@example.com"]);
+    args["create"]["b"] = args["create"]["a"].clone();
+    let mut trace = Trace { db: &state.db, reads: Box::new(AtomicUsize::new(0)) };
+    {
+        let conn = state.db.conn.lock().unwrap();
+        // SAFETY: the guard owns the stable callback pointer until deregistration.
+        let rc = unsafe {
+            ffi::sqlite3_trace_v2(conn.handle(), ffi::SQLITE_TRACE_STMT, Some(record),
+                std::ptr::from_mut(&mut *trace.reads).cast())
+        };
+        assert_eq!(rc, ffi::SQLITE_OK);
+    }
+    let response = apply(state, args).await;
+    let reads = trace.reads.load(Ordering::Relaxed);
+    drop(trace);
+    assert_eq!(reads, 1, "only oldState may be read");
+    assert_eq!(response["oldState"], "0");
+    assert_eq!(response["created"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        response["newState"],
+        changelog::current_state(&state.db.conn, 1, KIND).await.unwrap()
     );
 }
 

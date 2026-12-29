@@ -550,9 +550,8 @@ fn history(
     Ok(())
 }
 
-fn change(tx: &Connection, account: i32, id: Uuid, operation: &str) -> Result<()> {
-    changelog::record_tx(tx, account, KIND, id, operation)?;
-    Ok(())
+fn change(tx: &Connection, account: i32, id: Uuid, operation: &str) -> Result<i64> {
+    Ok(changelog::record_tx(tx, account, KIND, id, operation)?)
 }
 
 fn cancel_status(tx: &Connection, account: i32, id: &str) -> Result<Option<String>> {
@@ -565,7 +564,7 @@ fn cancel_status(tx: &Connection, account: i32, id: &str) -> Result<Option<Strin
         .optional()?)
 }
 
-fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
+fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<i64> {
     let key = id.to_string();
     let due = tx.query_row(
         "UPDATE scheduled_submissions SET phase='stopped', snapshot=NULL, hold_reason=NULL, filing=''
@@ -581,7 +580,7 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
     change(tx, account, id, "updated")
 }
 
-fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) -> Result<Value> {
+fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) -> Result<(Value, i64)> {
     if hold.due <= now {
         return Err(invalid_time().into());
     }
@@ -632,8 +631,8 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) 
             hold.parameters.to_string(),hold.thread],
     )?;
     history(tx, &id, "held", now, hold.due, None)?;
-    change(tx, account, hold.id, "created")?;
-    Ok(json!({"id":id,"sendAt":send_at,"undoStatus":"pending","threadId":hold.thread}))
+    let state = change(tx, account, hold.id, "created")?;
+    Ok((json!({"id":id,"sendAt":send_at,"undoStatus":"pending","threadId":hold.thread}), state))
 }
 
 fn set_error(error: anyhow::Error) -> Value {
@@ -685,7 +684,7 @@ pub(in crate::jmap) async fn set(
         plans.push((key, replacement, obj));
     }
     let expected = args["ifInState"].as_str().map(str::to_owned);
-    let (old, mut updated, mut not_updated) = queue::enqueue_transaction(db, move |tx| {
+    let (old, mut last_write, mut updated, mut not_updated) = queue::enqueue_transaction(db, move |tx| {
         let old = changelog::current_state_conn(tx, account, KIND)?;
         if expected.is_some_and(|expected| expected != old) {
             return Err(super::JmapMethodError {
@@ -697,6 +696,7 @@ pub(in crate::jmap) async fn set(
         let now = Utc::now().timestamp_millis();
         let mut updated = Map::new();
         let mut not_updated = Map::new();
+        let mut last_write = None;
         for (id, patch) in updates {
             let status = cancel_status(tx, account, &id)?;
             let failure = if patch != json!({"undoStatus":"canceled"}) {
@@ -712,12 +712,12 @@ pub(in crate::jmap) async fn set(
                 not_updated.insert(id, failure);
             } else {
                 if status.as_deref() == Some("pending") {
-                    cancel(tx, account, id.parse()?, now)?;
+                    last_write = Some(cancel(tx, account, id.parse()?, now)?);
                 }
                 updated.insert(id, json!({"undoStatus":"canceled"}));
             }
         }
-        Ok(((old, updated, not_updated), false))
+        Ok(((old, last_write, updated, not_updated), false))
     })
     .await?;
     if !updated.is_empty() {
@@ -742,8 +742,9 @@ pub(in crate::jmap) async fn set(
             .into()),
         };
         match commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await {
-            Ok(Ok(result)) => {
+            Ok(Ok((result, state))) => {
                 created.insert(key, result);
+                last_write = Some(state);
                 if let Some(id) = replacement {
                     updated.insert(id.to_string(), json!({"undoStatus":"canceled"}));
                 }
@@ -768,7 +769,7 @@ pub(in crate::jmap) async fn set(
         .filter_map(Value::as_str)
         .map(|id| (id.to_owned(), json!({"type":"forbidden"})))
         .collect();
-    let new = changelog::current_state(&db.conn, account, KIND).await?;
+    let new = last_write.map(|id| id.to_string()).unwrap_or_else(|| old.clone());
     let mut response = json!({"accountId":account.to_string(),"oldState":old,"newState":new});
     for (key, values) in [
         ("created", created),
@@ -790,7 +791,7 @@ async fn commit_hold(
     replacement: Option<Uuid>,
     hold: Result<Hold>,
     byte_limit: i64,
-) -> Result<std::result::Result<Value, (Uuid, Value)>> {
+) -> Result<HoldCommit> {
     queue::enqueue_transaction(db, move |tx| {
         let now = Utc::now().timestamp_millis();
         if let Some(id) = replacement {
@@ -808,6 +809,8 @@ async fn commit_hold(
     })
     .await
 }
+
+type HoldCommit = std::result::Result<(Value, i64), (Uuid, Value)>;
 
 async fn move_candidates(
     db: &Db,
