@@ -367,7 +367,7 @@ mod tests {
         drop(authority);
         let (_, reopened) = Store::open(dir.path(), &binding).unwrap();
         let threshold = &reopened.values["scouts.a.check"]["when"][0]["value"];
-        assert!(threshold.is_f64(), "90.0 stays a float, not 90");
+        assert_eq!(*threshold, json!(90), "a whole float is kept as an integer");
         assert_eq!(reopened.values, expected);
     }
 
