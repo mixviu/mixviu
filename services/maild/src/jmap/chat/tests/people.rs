@@ -170,14 +170,13 @@ async fn people_timings() {
             }
         }
     }
-    fn report(label: &str, mut times: Vec<f64>) {
+    fn report(label: &str, mut times: Vec<f64>) -> (f64, f64) {
         times.sort_by(f64::total_cmp);
         let n = times.len();
-        println!(
-            "{label} n={n} median_ms={:.4} p95_ms={:.4}",
-            times[n / 2],
-            times[(95 * n).div_ceil(100) - 1]
-        );
+        let median = times[n / 2];
+        let p95 = times[(95 * n).div_ceil(100) - 1];
+        println!("{label} n={n} median_ms={median:.4} p95_ms={p95:.4}");
+        (median, p95)
     }
     let mut mixed = Vec::new();
     let mut people = Vec::new();
@@ -226,9 +225,14 @@ async fn people_timings() {
     }
     report("person", mixed);
     report("Chat/people", people);
-    report("person (10 addresses)", contact);
-    report("person (10 addresses, search)", contact_search);
-    report("person (10 addresses, common search)", contact_common_search);
+    for (label, times) in [
+        ("person (10 addresses)", contact),
+        ("person (10 addresses, search)", contact_search),
+        ("person (10 addresses, common search)", contact_common_search),
+    ] {
+        let (median, p95) = report(label, times);
+        assert!(median < 50. && p95 < 100., "{label} exceeded the timing target");
+    }
     let mut writes = Vec::new();
     for letter in incoming.into_iter().take(1001) {
         let now = Instant::now();

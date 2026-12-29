@@ -75,6 +75,69 @@ fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<Strin
     .map_err(sql)
 }
 
+const CONTACT_MAIL: &str =
+    "SELECT DISTINCT item_id FROM mail_addresses
+     WHERE visible AND email IN (SELECT value FROM json_each(?1))";
+
+#[derive(Default)]
+struct ContactHits {
+    mail: HashSet<String>,
+    chats: HashMap<String, i64>,
+}
+
+fn contact_hits(
+    db: &rusqlite::Connection,
+    scope: &str,
+    term: &str,
+    marked: bool,
+    mode: MixedMode,
+) -> mds::Result<ContactHits> {
+    if term.is_empty() {
+        return Ok(ContactHits::default());
+    }
+    let mut sources = Vec::new();
+    if mode != MixedMode::Chats {
+        let exclude = if marked {
+            "WHERE NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"
+        } else {
+            ""
+        };
+        sources.push(format!(
+            "SELECT item_id,NULL,NULL FROM ({CONTACT_MAIL}) m {exclude}"
+        ));
+    }
+    if marked && mode != MixedMode::Mail {
+        sources.push(format!(
+            "SELECT l.item_id,l.chat_id,l.seq FROM mail_chat_lines l WHERE {VISIBLE}"
+        ));
+    }
+    if sources.is_empty() {
+        return Ok(ContactHits::default());
+    }
+
+    // Search once and retain only hits that can appear on the page.
+    let eligible = sources.join(" UNION ALL ");
+    let mut stmt = db
+        .prepare_cached(&format!(
+            "WITH eligible(item_id,chat_id,seq) AS MATERIALIZED ({eligible})
+             SELECT e.item_id,e.chat_id,e.seq FROM mail_search
+             JOIN eligible e USING(item_id) WHERE mail_search MATCH ?2"
+        ))
+        .map_err(sql)?;
+    let mut rows = stmt.query(params![scope, term]).map_err(sql)?;
+    let mut hits = ContactHits::default();
+    while let Some(row) = rows.next().map_err(sql)? {
+        if let Some(chat_id) = row.get::<_, Option<String>>(1).map_err(sql)? {
+            let seq = row.get(2).map_err(sql)?;
+            let latest = hits.chats.entry(chat_id).or_insert(seq);
+            *latest = (*latest).max(seq);
+        } else {
+            hits.mail.insert(row.get(0).map_err(sql)?);
+        }
+    }
+    Ok(hits)
+}
+
 impl SqliteMailStore {
     pub(crate) fn mixed_page(
         &self,
@@ -140,12 +203,7 @@ impl SqliteMailStore {
             let term = query.text.as_deref().map(mds::container::fts_match_expr);
             let mut candidates = Vec::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
-            if marked {
-                let mut matches = if query.mode == MixedMode::Mail {
-                    None
-                } else {
-                    term.as_deref().map(|term| chat_hits(&db,term)).transpose()?
-                };
+            let headers = if marked {
                 let mut stmt = db.prepare_cached(
                     "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,topic,newest_seq FROM mail_chats
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
@@ -153,9 +211,42 @@ impl SqliteMailStore {
                 let headers = stmt.query_map([], |r| Ok((
                     r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-                if headers.iter().any(|(_,key,_,_)| !asked.contains(key)) {
-                    return Ok(Err(headers.into_iter().map(|(_,key,_,_)| key).collect()));
+                headers
+            } else {
+                Vec::new()
+            };
+            if headers.iter().any(|(_,key,_,_)| !asked.contains(key)) {
+                return Ok(Err(headers.into_iter().map(|(_,key,_,_)| key).collect()));
+            }
+            let multiple = query.person.as_ref().is_some_and(|p| p.len() > 1);
+            let (scope,mail_source,mail_where) = match &query.person {
+                Some(person) => {
+                    let available = addresses::available(&db)?;
+                    if multiple {
+                        let scope = if available {
+                            Some(serde_json::to_string(person).map_err(|err| mds::Error::Other(err.to_string()))?)
+                        } else {
+                            None
+                        };
+                        (scope,format!("({CONTACT_MAIL}) m"),String::from("1"))
+                    } else {
+                        (person.first().filter(|_| available).cloned(),
+                         "mail_addresses m".into(), String::from("m.email=?1 AND m.visible"))
+                    }
                 }
+                None => (inbox,"membership m".into(),String::from("m.container_id=?1")),
+            };
+            let scoped_hits = match (multiple,scope.as_deref(),term.as_deref()) {
+                (true,Some(scope),Some(term)) => Some(contact_hits(&db,scope,term,marked,query.mode)?),
+                _ => None,
+            };
+            let (mail_hits,mut matches) = match scoped_hits {
+                Some(hits) => (Some(hits.mail),(query.mode != MixedMode::Mail).then_some(hits.chats)),
+                None if marked && query.mode != MixedMode::Mail =>
+                    (None,term.as_deref().map(|term| chat_hits(&db,term)).transpose()?),
+                None => (None,None),
+            };
+            if marked {
                 for (chat_id,peer_key,topic,newest) in headers {
                     let peer = peer_map.get(&peer_key);
                     // A folder-wide action compares the state across views.
@@ -191,28 +282,14 @@ impl SqliteMailStore {
                     }
                 }
             }
-
-            let (scope,mail_source,mut mail_where) = if let Some(person) = &query.person {
-                let available = addresses::available(&db)?;
-                if person.len() == 1 {
-                    (person.first().filter(|_| available).cloned(),
-                     "mail_addresses m", String::from("m.email=?1 AND m.visible"))
-                } else {
-                    let scope = if available {
-                        Some(serde_json::to_string(person).map_err(|err| mds::Error::Other(err.to_string()))?)
-                    } else {
-                        None
-                    };
-                    // Both the count and page start from distinct item IDs.
-                    (scope, "(SELECT DISTINCT item_id FROM mail_addresses
-                             WHERE visible AND email IN (SELECT value FROM json_each(?1))) m",
-                     String::from("1"))
-                }
+            let (scope,mail_source,mut mail_where,mail_term) = if let Some(hits) = mail_hits {
+                let scope = serde_json::to_string(&hits).map_err(|err| mds::Error::Other(err.to_string()))?;
+                (Some(scope),"(SELECT value item_id FROM json_each(?1)) m".into(),String::from("1"),None)
             } else {
-                (inbox,"membership m",String::from("m.container_id=?1"))
+                (scope,mail_source,mail_where,term.as_deref())
             };
             if marked { mail_where.push_str(" AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"); }
-            match term.as_deref() {
+            match mail_term {
                 Some("") => mail_where.push_str(" AND 0"),
                 Some(_) => mail_where.push_str(" AND m.item_id IN (SELECT item_id FROM mail_search WHERE mail_search MATCH ?2)"),
                 None => {}
@@ -220,7 +297,7 @@ impl SqliteMailStore {
             let mail_total: i64 = if query.mode == MixedMode::Chats || scope.is_none() { 0 } else {
                 db.prepare_cached(&format!("SELECT COUNT(*) FROM {mail_source} WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
-                        rusqlite::params_from_iter([scope.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
+                        rusqlite::params_from_iter([scope.as_deref(),mail_term].into_iter().take(if mail_term.is_some_and(|t| !t.is_empty()) {2} else {1})),
                         |r| r.get(0),
                     ).map_err(sql)?
             };
