@@ -121,3 +121,44 @@ async fn group_edits_keep_missing_and_nested_members_and_allow_empty_groups() {
     assert!(raw.contains("KIND:group") && raw.contains("X-KEEP:yes") && !raw.contains("MEMBER:"), "{raw}");
     assert_eq!(card(&f, "group").await["members"], json!({}));
 }
+
+#[tokio::test]
+async fn negotiated_vcard_three_group_round_trip() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let collection = format!("{}/dav/addressbooks/1/{b}/", f.url);
+    let endpoint = url(&f, &b, "group3");
+    let members = json!({"mailto:a@example.com":true,"mailto:b@example.com":true,
+        "mailto:c@example.com":true,"mailto:d@example.com":true,"mailto:e@example.com":true});
+    f.call("ContactCard/set", json!({"create":{"g":{
+        "uid":"group3","kind":"group","members":members,"addressBookIds":{&b:true}
+    }}})).await;
+    let advertised = f.client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &collection)
+        .header("Depth", "0").basic_auth("alice@example.com", Some("password"))
+        .send().await.unwrap().text().await.unwrap();
+    assert!(advertised.contains("version=\"3.0\"") && advertised.contains("version=\"4.0\""), "{advertised}");
+    let report = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &collection)
+        .basic_auth("alice@example.com", Some("password"))
+        .body(format!(r#"<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:">
+            <D:prop><D:getetag/><C:address-data content-type="text/vcard" version="3.0"/></D:prop>
+            <D:href>/dav/addressbooks/1/{b}/group3.vcf</D:href></C:addressbook-multiget>"#))
+        .send().await.unwrap();
+    assert_eq!(report.status(), 207);
+    let xml = report.text().await.unwrap();
+    let start = xml.find("BEGIN:VCARD").unwrap();
+    let end = start + xml[start..].find("</CR:address-data>").unwrap();
+    let wire = &xml[start..end];
+    assert!(wire.contains("VERSION:3.0\r\n") && wire.contains("X-ADDRESSBOOKSERVER-KIND:group"), "{wire}");
+    assert_eq!(wire.lines().filter(|line| line.starts_with("X-ADDRESSBOOKSERVER-MEMBER:")).count(), 5);
+    let edit = wire.replace("X-ADDRESSBOOKSERVER-MEMBER:mailto:c@example.com\r\n", "");
+    assert_eq!(put(&f, &endpoint, edit.clone()).await.status(), 204);
+    assert_eq!(put(&f, &url(&f,&b,"import3"), edit.replace("UID:group3", "UID:import3")).await.status(), 201);
+    let mut expected = members;
+    expected.as_object_mut().unwrap().remove("mailto:c@example.com");
+    for uid in ["group3", "import3"] {
+        let card = card(&f, uid).await;
+        assert_eq!(card["members"], expected);
+        let v4 = get(&f, &url(&f, &b, uid)).await;
+        assert!(v4.contains("VERSION:4.0") && v4.contains("\r\nMEMBER:mailto:a@example.com"), "{v4}");
+    }
+}

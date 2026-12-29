@@ -570,7 +570,13 @@ pub async fn conditional_upsert_contact_by_uid(
                 let previous = davproto::vcard::contact_to_vcf(
                     &uid, old_name.as_deref(), old_email.as_deref(), old_company.as_deref(), &stored,
                 )?;
-                if davproto::vcard::raw_vcard(&data)? == Some(previous.as_str()) {
+                use davproto::vcard::{self, Version};
+                let incoming = vcard::raw_vcard(&data)?.unwrap_or_default().to_owned();
+                let version = if incoming.lines().any(|line| line.eq_ignore_ascii_case("VERSION:3.0")) {
+                    Version::V3
+                } else { Version::V4 };
+                let previous_view = vcard::convert_version(&previous, version);
+                if incoming == previous_view {
                     return Ok(UpsertOutcome::Updated(id));
                 }
                 if let Some(mut pending) = data.as_object_mut().unwrap().remove(PENDING_MEMBERS) {
@@ -586,7 +592,13 @@ pub async fn conditional_upsert_contact_by_uid(
                         data[PENDING_MEMBERS] = pending;
                     }
                 }
-                davproto::vcard::merge_dav_edit(&mut stored, &previous, &data)?;
+                vcard::merge_dav_edit(&mut stored, &previous_view, &data)?;
+                if version == Version::V3 && previous_view.as_ref() != previous {
+                    let prior: serde_json::Value = serde_json::from_str(&old)?;
+                    stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
+                    stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
+                    stored[vcard::RAW_VCARD_KEY] = vcard::patch_card(&previous, &prior, &stored)?.into();
+                }
                 if let Some(pending) = data.get(PENDING_MEMBERS) {
                     stored[PENDING_MEMBERS] = pending.clone();
                 } else {

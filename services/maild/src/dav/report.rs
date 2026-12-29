@@ -56,6 +56,7 @@ struct Parsed {
     /// may be absent (one-sided range). Only the first time-range in the
     /// body is honoured — clients send a single VEVENT comp-filter.
     time_range: Option<TimeRange>,
+    address_data: Option<vcard::Version>,
     /// `true` if the XML parser hit an error before EOF. A body whose
     /// root we recognised but whose remainder is malformed must NOT run
     /// a query — otherwise a truncated `<calendar-query>…` would trigger
@@ -125,6 +126,7 @@ fn parse(body: &[u8]) -> Parsed {
     let mut hrefs = Vec::new();
     let mut sync_token = None;
     let mut time_range = None;
+    let mut address_data = None;
     let mut malformed = false;
 
     loop {
@@ -147,13 +149,16 @@ fn parse(body: &[u8]) -> Parsed {
                     "time-range" if time_range.is_none() => {
                         time_range = Some(time_range_attrs(&e));
                     }
+                    "address-data" => address_data = Some(address_data_version(&e)),
                     _ => {}
                 }
             }
             // `<C:time-range start=… end=…/>` is self-closing in practice.
             Ok(Event::Empty(e)) => {
-                if local_name(e.name().as_ref()) == "time-range" && time_range.is_none() {
-                    time_range = Some(time_range_attrs(&e));
+                match local_name(e.name().as_ref()).as_str() {
+                    "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
+                    "address-data" => address_data = Some(address_data_version(&e)),
+                    _ => {}
                 }
             }
             Ok(Event::Text(t)) => {
@@ -216,7 +221,16 @@ fn parse(body: &[u8]) -> Parsed {
         hrefs,
         sync_token,
         time_range,
+        address_data,
         malformed,
+    }
+}
+
+fn address_data_version(element: &quick_xml::events::BytesStart<'_>) -> vcard::Version {
+    if element.attributes().flatten().any(|attr| attr.key.as_ref() == b"version" && attr.value.as_ref() == b"3.0") {
+        vcard::Version::V3
+    } else {
+        vcard::Version::V4
     }
 }
 
@@ -627,12 +641,12 @@ async fn addressbook_sync(
             continue;
         }
         let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
-        let (_, etag) = contact_vcf_etag(c)?;
-        out.push_str(&xml::object_listing(
-            &href,
-            &etag,
-            "text/vcard; charset=utf-8",
-        ));
+        let (vcf, etag) = contact_vcf_etag(c)?;
+        if let Some(version) = parsed.address_data {
+            out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
+        } else {
+            out.push_str(&xml::object_listing(&href, &etag, "text/vcard; charset=utf-8"));
+        }
         live_hrefs.insert(href);
     }
 
@@ -787,6 +801,7 @@ async fn addressbook_report(
 
     let mut out = String::new();
 
+    let version = parsed.address_data.unwrap_or_default();
     if parsed.kind == Kind::AddressbookMultiget {
         if parsed.hrefs.len() > super::MAX_MULTIGET_HREFS {
             tracing::warn!(
@@ -808,7 +823,7 @@ async fn addressbook_report(
                     {
                         Ok(Some(c)) => {
                             let (vcf, etag) = contact_vcf_etag(&c)?;
-                            out.push_str(&xml::object_with_data(h, &etag, ADDR_DATA, &vcf));
+                            out.push_str(&xml::object_with_data(h, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
                         }
                         Ok(None) => out.push_str(&xml::object_not_found(h)),
                         Err(error) => return Err(error),
@@ -831,7 +846,7 @@ async fn addressbook_report(
                 for c in &contacts {
                     let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
                     let (vcf, etag) = contact_vcf_etag(c)?;
-                    out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcf));
+                    out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcard::convert_version(&vcf, version)));
                 }
             }
             Err(e) => {

@@ -163,6 +163,10 @@ pub fn addressbook_collection(
     format!(
         "<D:response><D:href>/dav/addressbooks/{account}/{id}/</D:href><D:propstat><D:prop>\
          <D:resourcetype><D:collection/><CR:addressbook/></D:resourcetype>\
+         <CR:supported-address-data>\
+         <CR:address-data-type content-type=\"text/vcard\" version=\"3.0\"/>\
+         <CR:address-data-type content-type=\"text/vcard\" version=\"4.0\"/>\
+         </CR:supported-address-data>\
          <D:displayname>{name}</D:displayname>\
          <CS:getctag>{ctag}</CS:getctag>\
          <D:sync-token>{sync_token}</D:sync-token>\

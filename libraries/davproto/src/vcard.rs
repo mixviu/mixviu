@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 
 mod properties;
 mod edits;
+mod version;
 pub use edits::{merge_dav_edit, patch_card};
+pub use version::{Version, convert_version};
 use properties::{ContentLine, MAPS, map_property, member_uri, parse_item, property_lines};
 pub use properties::local_member_uid;
 

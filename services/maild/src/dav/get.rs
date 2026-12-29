@@ -102,7 +102,7 @@ async fn addressbook_object(
                 &c.data,
             );
             Ok(body_response(
-                vcf.into_bytes(),
+                vcard::convert_version(&vcf, vcard::Version::V4).as_bytes().to_vec(),
                 "text/vcard; charset=utf-8",
                 &etag,
             ))
