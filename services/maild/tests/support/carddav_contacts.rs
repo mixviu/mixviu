@@ -39,6 +39,16 @@ async fn get(f: &Fixture, url: &str) -> String {
         .unwrap()
 }
 
+async fn put_matched(f: &Fixture, url: &str, tag: &reqwest::header::HeaderValue, body: String) -> reqwest::Response {
+    f.client.put(url)
+        .basic_auth("alice@example.com", Some("password"))
+        .header("If-Match", tag)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
 async fn card(f: &Fixture, uid: &str) -> Value {
     let ids = f
         .call("ContactCard/query", json!({"filter":{"uid":uid}}))
@@ -318,6 +328,26 @@ async fn negotiated_vcard_three_group_round_trip() {
             v4.contains("VERSION:4.0") && v4.contains("\r\nMEMBER:mailto:a@example.com"),
             "{v4}"
         );
+    }
+}
+
+#[tokio::test]
+async fn exact_etag_updates_inline_photos_from_another_version() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "photo-edit");
+    let template = |version, photo| format!(
+        "BEGIN:VCARD\r\nVERSION:{version}\r\nUID:photo-edit\r\nFN:Example\r\nN:;;;;\r\n{photo}END:VCARD\r\n"
+    );
+    let mut response = put(&f, &endpoint, template("3.0", "")).await;
+    assert_eq!(response.status(), 201);
+    for photo in ["PHOTO;ENCODING=b:AAAA\r\n", "PHOTO;ENCODING=b:BBBB\r\n", ""] {
+        let previous = response.headers()["etag"].clone();
+        response = put_matched(&f, &endpoint, &previous, template("4.0", photo)).await;
+        assert_eq!(response.status(), 204);
+        assert_ne!(response.headers()["etag"], previous);
+        let saved = get(&f, &endpoint).await;
+        assert_eq!(saved.lines().find(|line| line.starts_with("PHOTO")), (!photo.is_empty()).then(|| photo.trim_end()));
     }
 }
 

@@ -895,8 +895,7 @@ pub async fn conditional_upsert_contact_by_uid(
                     if !complete || converted {
                         stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
                         stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
-                        let patched = vcard::patch_card(&previous, &prior, &stored)?;
-                        stored[vcard::RAW_VCARD_KEY] = vcard::preserve_unmapped(&incoming, &patched).into();
+                        stored[vcard::RAW_VCARD_KEY] = vcard::patch_dav_card(&previous, &prior, &stored, &incoming, complete)?.into();
                     }
                 } else {
                     stored = data.clone();

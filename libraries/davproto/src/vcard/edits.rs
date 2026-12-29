@@ -362,6 +362,71 @@ pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
     out
 }
 
+/// Patch an edited DAV view into the stored version. Some properties only
+/// have a wire representation, so the JSContact delta cannot carry them.
+pub fn patch_dav_card(
+    raw: &str,
+    old: &Value,
+    new: &Value,
+    incoming: &str,
+    complete: bool,
+) -> anyhow::Result<String> {
+    let patched = patch_card(raw, old, new)?;
+    let patched = preserve_unmapped(incoming, &patched);
+    let inline_photo = |line: &ContentLine<'_>| line.name == "PHOTO" && !photo_has_link(line.value);
+    Ok(replace_view_lines(&patched, incoming, complete, inline_photo))
+}
+
+fn replace_view_lines(
+    stored: &str,
+    incoming: &str,
+    complete: bool,
+    select: impl Fn(&ContentLine<'_>) -> bool,
+) -> String {
+    let version = Version::of(stored).unwrap_or_default();
+    let view = unfold(incoming);
+    let source = unfold(stored);
+    let mut replacements: VecDeque<_> = view
+        .lines()
+        .filter_map(ContentLine::parse)
+        .filter(&select)
+        .map(|line| project_property(&line, version))
+        .collect();
+    if replacements.is_empty() && !complete {
+        return stored.to_owned();
+    }
+    let mut out = String::with_capacity(stored.len());
+    for line in source.lines() {
+        let mut replacement = Some(line);
+        if let Some(property) = ContentLine::parse(line) {
+            if select(&property) {
+                if let Some(value) = replacements.pop_front() {
+                    out.push_str(&value);
+                    out.push_str("\r\n");
+                    continue;
+                }
+                if complete {
+                    replacement = None;
+                }
+            } else if property.name == "END" {
+                for value in replacements.drain(..) {
+                    out.push_str(&value);
+                    out.push_str("\r\n");
+                }
+            }
+        }
+        if let Some(line) = replacement {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    if out == source {
+        stored.to_owned()
+    } else {
+        out
+    }
+}
+
 fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
     let Some(next) = ContentLine::parse(next) else {
         return next.into();
