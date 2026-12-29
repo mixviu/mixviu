@@ -92,9 +92,11 @@ impl Home {
                 return Ok(None);
             }
         }
-        if prior.is_none() && let Some(id)=self.mesh_submit(account,&value,&hash)?{
-            self.wake(account,&id);
-            return self.answer(account,&id,&line).map(Some);
+        if prior.is_none()
+            && let Some(id) = self.mesh_submit(account, &value, &hash)?
+        {
+            self.wake(account, &id);
+            return self.answer(account, &id, &line).map(Some);
         }
         let (pins, files) = if prior.is_none() {
             let named = named_files(&value["files"]).ok_or(Refusal::Files)?;

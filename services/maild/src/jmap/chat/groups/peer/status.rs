@@ -121,7 +121,11 @@ impl Home {
                 "awaySince":r.get::<_,Option<i64>>(2)?,"lastAnswer":r.get::<_,Option<i64>>(3)?,"reason":r.get::<_,Option<String>>(4)?
             }))).optional()?.unwrap_or(json!({"incoming":null,"outgoing":null,"reason":"unknown"}));
             let reasons = waiting.remove(&node).unwrap_or_default();
-            row["listsWaiting"]=json!(db.query_row("SELECT count(*) FROM chat_mesh_owed WHERE node=?1",[&node],|r|r.get::<_,i64>(0))?);
+            row["listsWaiting"] = json!(db.query_row(
+                "SELECT count(*) FROM chat_mesh_owed WHERE node=?1",
+                [&node],
+                |r| r.get::<_, i64>(0)
+            )?);
             row["node"] = json!(node);
             row["waiting"] = json!(reasons.values().sum::<i64>());
             row["reasons"] = json!(reasons);

@@ -3,297 +3,670 @@
 use super::*;
 mod author;
 mod delivery;
-mod withdraw;
 mod lists;
+mod withdraw;
 pub(super) use delivery::budget;
 mod restore;
 use lists::*;
 use restore::heard;
-use std::collections::{BTreeSet,HashMap,HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(super) fn failure(v:&Value)->Option<&'static str>{
- if v["error"]=="session"{return Some("session")}
- if v["yes"]==false{return Some("consent")}
- ["never","consent","ended","changed","left","full","rate","unknown","later","divider","locked","list","sender","receiver","record","tooLarge","withdrawn","notAllowed","mailboxFull"].into_iter().find(|s|v["reason"]==*s)
+pub(super) fn failure(v: &Value) -> Option<&'static str> {
+    if v["error"] == "session" {
+        return Some("session");
+    }
+    if v["yes"] == false {
+        return Some("consent");
+    }
+    [
+        "never",
+        "consent",
+        "ended",
+        "changed",
+        "left",
+        "full",
+        "rate",
+        "unknown",
+        "later",
+        "divider",
+        "locked",
+        "list",
+        "sender",
+        "receiver",
+        "record",
+        "tooLarge",
+        "withdrawn",
+        "notAllowed",
+        "mailboxFull",
+    ]
+    .into_iter()
+    .find(|s| v["reason"] == *s)
 }
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct At { revision:i64, tag:String }
+struct At {
+    revision: i64,
+    tag: String,
+}
 impl At {
- fn valid(&self, base:i64)->bool {
-   (0..(1_i64<<53)).contains(&self.revision) && self.revision<=base+1000 &&
-   if self.revision==0 {self.tag.is_empty()} else {Uuid::parse_str(&self.tag).is_ok()}
- }
+    fn valid(&self, base: i64) -> bool {
+        (0..(1_i64 << 53)).contains(&self.revision)
+            && self.revision <= base + 1000
+            && if self.revision == 0 {
+                self.tag.is_empty()
+            } else {
+                Uuid::parse_str(&self.tag).is_ok()
+            }
+    }
 }
-#[derive(Clone,Serialize,Deserialize)]
-struct Group { home:String, nonce:Uuid }
+#[derive(Clone, Serialize, Deserialize)]
+struct Group {
+    home: String,
+    nonce: Uuid,
+}
 impl Group {
- fn id(&self)->String {public_id(&self.home,&self.nonce.to_string())}
- fn node(&self)->&str {self.home.split('.').next().unwrap_or_default()}
- fn valid(&self, rule:&Rule, source:&str)->bool {
-    self.nonce.get_version_num()==4 && rule.node(&self.home)==Some(source)
- }
-}
-fn node(p:&Person)->&str {domain(&p.key).split('.').next().unwrap_or_default()}
-fn bare(key:&str)->&str { key.split('@').next().unwrap_or_default() }
-fn person(m:&Member)->Person {let mut p=Person::from(m);p.key=full_key(&m.key,&m.address);p}
-#[derive(Clone,Serialize,Deserialize)]
-struct SeatInfo { who:Person, joined:i64, left:Option<i64> }
-#[derive(Clone,Default,Serialize,Deserialize)]
-struct Snapshot { at:At, seats:Vec<SeatInfo>, topic:String, parent:Option<String>, ended:bool }
-pub(in crate::jmap::chat::groups) fn summary(db:&Connection,id:&str,viewer:&Member)->Result<Option<Value>>{
- let Some(s)=Snapshot::read(db,id)? else{return Ok(None)};
- let me=person(viewer);
- let left=s.ended||!s.has(&me.key);
- let mut members=vec![];
- if !left{
-   for p in s.active(){
-     let available=if node(p)==node(&me){member(db,"chat_key",bare(&p.key))?.is_some_and(|m|!m.locked)}else{true};
-     members.push(json!({"id":public_id(id,&p.key),"name":p.name,"email":p.email,"me":p.key==me.key,"available":available}));
-   }
- }
- let home=author::lookup_group(db,id)?.unwrap().node().to_owned();
- Ok(Some(json!({"members":members,"revision":s.at.revision,"tag":s.at.tag,"left":left,"ended":s.ended,"home":home,
- "peer":{"email":null,"name":null,"available":members.len()>1}})))
-}
-pub(in crate::jmap::chat::groups) fn addresses(db:&Connection,id:&str)->Result<Option<HashMap<String,String>>>{
- Ok(Snapshot::read(db,id)?.map(|s|s.seats.into_iter().map(|m|(m.who.key,m.who.email)).collect()))
-}
-impl Home{
- pub(in crate::jmap::chat::groups) fn check_remote(&self,account:i32,to:&[String])->Result<bool>{
-   let rule=self.rule();
-   if !to.iter().any(|a|rule.node(domain(&a.to_ascii_lowercase())).is_some_and(|n|rule.neighbours.contains(n))){return Ok(false)}
-   let m=member(&*self.conn()?,"id",account)?.ok_or(Refusal::Recipient)?;
-   let actor=person(&m);
-   let b=Proposal{group:Group{home:domain(&m.address).into(),nonce:Uuid::new_v4()},actor,line:Uuid::new_v4().to_string(),seen:At::default(),event:Change::Start(self.candidates(&m,to)?),topic:String::new(),parent:None};
-   let ps=b.proposed(&Snapshot::default()).map_err(|_|Refusal::Recipient)?;
-   if let Some(n)=self.gather(&b,&ps)?{return Err(Refusal::Peer("consent".into(),n).into())}
-   Ok(true)
- }
-}
-impl Snapshot {
- fn read(db:&Connection,id:&str)->Result<Option<Self>>{
-   db.query_row("SELECT snapshot FROM chat_mesh WHERE chat_id=?1",[id],|r|r.get::<_,String>(0)).optional()?.map(|s|serde_json::from_str(&s).map_err(Into::into)).transpose()
- }
- fn active(&self)->impl Iterator<Item=&Person>{ self.seats.iter().filter(|s|s.left.is_none()).map(|s|&s.who) }
- fn has(&self,key:&str)->bool{self.active().any(|p|p.key==key)}
- fn save(&self,db:&Connection,g:&Group)->Result<()>{
-   db.execute("INSERT OR REPLACE INTO chat_mesh VALUES(?1,?2,?3,?4,?5,?6)",params![g.id(),g.home,g.nonce.to_string(),self.at.revision,self.at.tag,serde_json::to_string(self)?])?;
-   Ok(())
- }
-}
-#[derive(Clone,Serialize,Deserialize)]
-struct Entry {at:At, actor:Person,line:String,event:Option<Change>,who:Vec<Person>}
-impl Entry {
- fn write(&self,db:&Connection,g:&Group,local:&str)->Result<()>{
-   if db.execute("INSERT OR IGNORE INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",params![g.id(),self.at.tag,self.at.revision,serde_json::to_string(self)?])?==0{return Ok(())}
-   let pos=db.last_insert_rowid();
-   for p in self.who.iter().filter(|p|node(p)==local){
-     db.execute("INSERT INTO chat_mesh_dividers VALUES(?1,?2)",params![pos,p.key])?;
-   }
-   Ok(())
- }
-}
-#[derive(Clone,Serialize,Deserialize)]
-struct Proposal { group:Group, actor:Person,line:String,seen:At,event:Change,topic:String,parent:Option<String> }
-#[derive(Clone,Serialize,Deserialize)]
-struct Verdict { at:At,to:Vec<Person>,reason:Option<String>,node:String }
-impl Proposal {
- fn valid(&self,rule:&Rule,caller:&str,local:&str)->bool{
-   let ps=match &self.event{Change::Start(ps)|Change::Add(ps)|Change::Remove(ps)=>ps};
-   self.group.valid(rule,local) && valid_sender(&self.actor,caller,rule) &&
-   Uuid::parse_str(&self.line).is_ok() && !ps.is_empty() && ps.len()<=LIMIT &&
-   self.topic.chars().count()<=MAX_TOPIC_CHARS && email::header_value(&self.topic).is_ok() &&
-   ps.iter().all(|p|valid_sender(p,node(p),rule)) &&
-   (!matches!(self.event,Change::Start(_)) || caller==local && domain(&self.actor.key)==self.group.home)
- }
- fn proposed(&self,s:&Snapshot)->std::result::Result<Vec<Person>,&'static str>{
-   let mut set:Vec<_>=s.active().cloned().collect();
-   if matches!(self.event,Change::Start(_)){
-     if s.at.revision!=0{return Err("changed")}
-     set.push(self.actor.clone());
-   } else if s.ended || s.at.revision==0 {return Err("ended")}
-   else if !s.seats.iter().any(|m|m.who.key==self.actor.key && m.who.email==self.actor.email && m.left.is_none() && m.joined<=self.seen.revision){return Err("left")}
-   let mut keys:HashSet<_>=set.iter().map(|p|p.key.clone()).collect();
-   match &self.event{
-    Change::Start(add)|Change::Add(add)=>{
-     for p in add{
-      if !keys.insert(p.key.clone()){return Err("changed")}
-      set.push(p.clone());
-     }
-     if set.len()>LIMIT{return Err("full")}
+    fn id(&self) -> String {
+        public_id(&self.home, &self.nonce.to_string())
     }
-    Change::Remove(out)=>for p in out {
-      if !keys.remove(&p.key) || !set.iter().any(|q|q.key==p.key&&q.email==p.email){return Err("changed")}
+    fn node(&self) -> &str {
+        self.home.split('.').next().unwrap_or_default()
     }
-   }
-   Ok(set)
- }
-}
-fn decision(db:&Connection,b:&Proposal,digest:&str)->Result<Option<Verdict>>{
- let row=db.query_row("SELECT digest,answer FROM chat_mesh_decisions WHERE chat_id=?1 AND actor=?2 AND line_id=?3",params![b.group.id(),b.actor.key,b.line],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
- if let Some((old,v))=row{anyhow::ensure!(old==digest,"differentRequest");return Ok(Some(serde_json::from_str(&v)?))}
- Ok(None)
-}
-fn commit(db:&Connection,g:&Group,s:&mut Snapshot,actor:Person,line:String,event:Option<Change>,who:Vec<Person>)->Result<()>{
- s.at=At{revision:s.at.revision+1,tag:Uuid::new_v4().to_string()};
- let rev=s.at.revision;
- match &event{
- Some(Change::Start(_)|Change::Add(_))=>{
-  for p in &who{
-    if !s.has(&p.key){
-     s.seats.retain(|m|m.who.key!=p.key);
-     s.seats.push(SeatInfo{who:p.clone(),joined:rev,left:None});
+    fn valid(&self, rule: &Rule, source: &str) -> bool {
+        self.nonce.get_version_num() == 4 && rule.node(&self.home) == Some(source)
     }
-  }
- }
- Some(Change::Remove(out))=>for m in &mut s.seats{
-    if out.iter().any(|p|p.key==m.who.key){m.left=Some(rev)}
- },
- None=>{}
- }
- s.save(db,g)?;
- for n in who.iter().map(node).collect::<BTreeSet<_>>(){
-   if n!=g.node(){
-    let closed=(!s.active().any(|p|node(p)==n)).then(now_ms);
-    db.execute("INSERT OR REPLACE INTO chat_mesh_owed VALUES(?1,?2,?3,?4,?5)",params![g.id(),n,rev,s.at.tag,closed])?;
-   }
- }
- Entry{at:s.at.clone(),actor,line,event,who}.write(db,g,g.node())
+}
+fn node(p: &Person) -> &str {
+    domain(&p.key).split('.').next().unwrap_or_default()
+}
+fn bare(key: &str) -> &str {
+    key.split('@').next().unwrap_or_default()
+}
+fn person(m: &Member) -> Person {
+    let mut p = Person::from(m);
+    p.key = full_key(&m.key, &m.address);
+    p
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct SeatInfo {
+    who: Person,
+    joined: i64,
+    left: Option<i64>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Snapshot {
+    at: At,
+    seats: Vec<SeatInfo>,
+    topic: String,
+    parent: Option<String>,
+    ended: bool,
+}
+pub(in crate::jmap::chat::groups) fn summary(
+    db: &Connection,
+    id: &str,
+    viewer: &Member,
+) -> Result<Option<Value>> {
+    let Some(s) = Snapshot::read(db, id)? else {
+        return Ok(None);
+    };
+    let me = person(viewer);
+    let left = s.ended || !s.has(&me.key);
+    let mut members = vec![];
+    if !left {
+        for p in s.active() {
+            let available = if node(p) == node(&me) {
+                member(db, "chat_key", bare(&p.key))?.is_some_and(|m| !m.locked)
+            } else {
+                true
+            };
+            members.push(json!({"id":public_id(id,&p.key),"name":p.name,"email":p.email,"me":p.key==me.key,"available":available}));
+        }
+    }
+    let home = author::lookup_group(db, id)?.unwrap().node().to_owned();
+    Ok(Some(
+        json!({"members":members,"revision":s.at.revision,"tag":s.at.tag,"left":left,"ended":s.ended,"home":home,
+ "peer":{"email":null,"name":null,"available":members.len()>1}}),
+    ))
+}
+pub(in crate::jmap::chat::groups) fn addresses(
+    db: &Connection,
+    id: &str,
+) -> Result<Option<HashMap<String, String>>> {
+    Ok(Snapshot::read(db, id)?.map(|s| {
+        s.seats
+            .into_iter()
+            .map(|m| (m.who.key, m.who.email))
+            .collect()
+    }))
 }
 impl Home {
- fn consent(&self,local:&str,people:&[Person])->Result<bool>{
-   let rule=self.rule();
-   if rule.unreadable || rule.chat_group.is_empty() || people.len()>LIMIT || !people.iter().any(|p|node(p)==local){return Ok(false)}
-   for p in people{
-    if !valid_sender(p,node(p),&rule) || (node(p)!=local && !rule.neighbours.contains(node(p))){return Ok(false)}
-    if node(p)!=local{continue}
-    let Some(m)=member(&*self.conn()?,"chat_key",bare(&p.key))? else{return Ok(false)};
-    if m.locked || m.address!=p.email || tokio::runtime::Handle::current().block_on(group(&self.domains,domain(&p.email)))?!=rule.chat_group{return Ok(false)}
-    for q in people.iter().filter(|q|q.key!=p.key){
-      if !crate::submission_guard::recipients_allowed(m.allowed.as_deref(),std::slice::from_ref(&q.email))?{return Ok(false)}
+    pub(in crate::jmap::chat::groups) fn check_remote(
+        &self,
+        account: i32,
+        to: &[String],
+    ) -> Result<bool> {
+        let rule = self.rule();
+        if !to.iter().any(|a| {
+            rule.node(domain(&a.to_ascii_lowercase()))
+                .is_some_and(|n| rule.neighbours.contains(n))
+        }) {
+            return Ok(false);
+        }
+        let m = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
+        let actor = person(&m);
+        let b = Proposal {
+            group: Group {
+                home: domain(&m.address).into(),
+                nonce: Uuid::new_v4(),
+            },
+            actor,
+            line: Uuid::new_v4().to_string(),
+            seen: At::default(),
+            event: Change::Start(self.candidates(&m, to)?),
+            topic: String::new(),
+            parent: None,
+        };
+        let ps = b
+            .proposed(&Snapshot::default())
+            .map_err(|_| Refusal::Recipient)?;
+        if let Some(n) = self.gather(&b, &ps)? {
+            return Err(Refusal::Peer("consent".into(), n).into());
+        }
+        Ok(true)
     }
-   }
-   Ok(true)
- }
- fn gather(&self,b:&Proposal,people:&[Person])->Result<Option<String>>{
-   let required=match &b.event{Change::Start(ps)|Change::Add(ps)=>ps, Change::Remove(_)=>return Ok(None)};
-   let local=b.group.node();
-   if people.iter().any(|p|node(p)==local)&& !self.consent(local,people)?{return Ok(Some(local.into()))}
-   let handle=tokio::runtime::Handle::current();
-   let denied=std::thread::scope(|scope|{
-     let mut tasks=vec![];
-     for n in people.iter().map(node).collect::<BTreeSet<_>>(){
-      if n==local{continue}
-      let rt=handle.clone();
-      tasks.push(scope.spawn(move ||{
-       let _guard=rt.enter();
-       let answer=self.call_peer(n,"maild.peer.consent",json!({"kind":"group","group":b.group,"people":people}));
-       let yes=match answer{Ok(v)=>v["yes"]==true,Err("away")=> !required.iter().any(|p|node(p)==n),_=>false};
-       (!yes).then(||n.to_owned())
-      }));
-     }
-     tasks.into_iter().find_map(|t|t.join().expect("consent worker"))
-   });
-   Ok(denied)
- }
- fn decide(&self,b:&Proposal,never:bool)->Result<Verdict>{
-   let id=b.group.id();
-   let digest=blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
-   if !never && decision(&*self.conn()?,b,&digest)?.is_none(){heard(&mut *self.conn()?,&b.group,&b.seen)?}
-   loop{
-    let mut s={
-     let db=self.conn()?;
-     if let Some(v)=decision(&db,b,&digest)?{return Ok(v)}
-     Snapshot::read(&db,&id)?.unwrap_or_default()
+}
+impl Snapshot {
+    fn read(db: &Connection, id: &str) -> Result<Option<Self>> {
+        db.query_row(
+            "SELECT snapshot FROM chat_mesh WHERE chat_id=?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|s| serde_json::from_str(&s).map_err(Into::into))
+        .transpose()
+    }
+    fn active(&self) -> impl Iterator<Item = &Person> {
+        self.seats
+            .iter()
+            .filter(|s| s.left.is_none())
+            .map(|s| &s.who)
+    }
+    fn has(&self, key: &str) -> bool {
+        self.active().any(|p| p.key == key)
+    }
+    fn save(&self, db: &Connection, g: &Group) -> Result<()> {
+        db.execute(
+            "INSERT OR REPLACE INTO chat_mesh VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                g.id(),
+                g.home,
+                g.nonce.to_string(),
+                self.at.revision,
+                self.at.tag,
+                serde_json::to_string(self)?
+            ],
+        )?;
+        Ok(())
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    at: At,
+    actor: Person,
+    line: String,
+    event: Option<Change>,
+    who: Vec<Person>,
+}
+impl Entry {
+    fn write(&self, db: &Connection, g: &Group, local: &str) -> Result<()> {
+        if db.execute(
+            "INSERT OR IGNORE INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",
+            params![
+                g.id(),
+                self.at.tag,
+                self.at.revision,
+                serde_json::to_string(self)?
+            ],
+        )? == 0
+        {
+            return Ok(());
+        }
+        let pos = db.last_insert_rowid();
+        for p in self.who.iter().filter(|p| node(p) == local) {
+            db.execute(
+                "INSERT INTO chat_mesh_dividers VALUES(?1,?2)",
+                params![pos, p.key],
+            )?;
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Proposal {
+    group: Group,
+    actor: Person,
+    line: String,
+    seen: At,
+    event: Change,
+    topic: String,
+    parent: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Verdict {
+    at: At,
+    to: Vec<Person>,
+    reason: Option<String>,
+    node: String,
+}
+impl Proposal {
+    fn valid(&self, rule: &Rule, caller: &str, local: &str) -> bool {
+        let ps = match &self.event {
+            Change::Start(ps) | Change::Add(ps) | Change::Remove(ps) => ps,
+        };
+        self.group.valid(rule, local)
+            && valid_sender(&self.actor, caller, rule)
+            && Uuid::parse_str(&self.line).is_ok()
+            && !ps.is_empty()
+            && ps.len() <= LIMIT
+            && self.topic.chars().count() <= MAX_TOPIC_CHARS
+            && email::header_value(&self.topic).is_ok()
+            && ps.iter().all(|p| valid_sender(p, node(p), rule))
+            && (!matches!(self.event, Change::Start(_))
+                || caller == local && domain(&self.actor.key) == self.group.home)
+    }
+    fn proposed(&self, s: &Snapshot) -> std::result::Result<Vec<Person>, &'static str> {
+        let mut set: Vec<_> = s.active().cloned().collect();
+        if matches!(self.event, Change::Start(_)) {
+            if s.at.revision != 0 {
+                return Err("changed");
+            }
+            set.push(self.actor.clone());
+        } else if s.ended || s.at.revision == 0 {
+            return Err("ended");
+        } else if !s.seats.iter().any(|m| {
+            m.who.key == self.actor.key
+                && m.who.email == self.actor.email
+                && m.left.is_none()
+                && m.joined <= self.seen.revision
+        }) {
+            return Err("left");
+        }
+        let mut keys: HashSet<_> = set.iter().map(|p| p.key.clone()).collect();
+        match &self.event {
+            Change::Start(add) | Change::Add(add) => {
+                for p in add {
+                    if !keys.insert(p.key.clone()) {
+                        return Err("changed");
+                    }
+                    set.push(p.clone());
+                }
+                if set.len() > LIMIT {
+                    return Err("full");
+                }
+            }
+            Change::Remove(out) => {
+                for p in out {
+                    if !keys.remove(&p.key)
+                        || !set.iter().any(|q| q.key == p.key && q.email == p.email)
+                    {
+                        return Err("changed");
+                    }
+                }
+            }
+        }
+        Ok(set)
+    }
+}
+fn decision(db: &Connection, b: &Proposal, digest: &str) -> Result<Option<Verdict>> {
+    let row=db.query_row("SELECT digest,answer FROM chat_mesh_decisions WHERE chat_id=?1 AND actor=?2 AND line_id=?3",params![b.group.id(),b.actor.key,b.line],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+    if let Some((old, v)) = row {
+        anyhow::ensure!(old == digest, "differentRequest");
+        return Ok(Some(serde_json::from_str(&v)?));
+    }
+    Ok(None)
+}
+fn commit(
+    db: &Connection,
+    g: &Group,
+    s: &mut Snapshot,
+    actor: Person,
+    line: String,
+    event: Option<Change>,
+    who: Vec<Person>,
+) -> Result<()> {
+    s.at = At {
+        revision: s.at.revision + 1,
+        tag: Uuid::new_v4().to_string(),
     };
-    anyhow::ensure!(b.seen.valid(s.at.revision),"bounds");
-    let proposed=b.proposed(&s);
-    let mut n=b.group.node().to_owned();
-    let reason=if never{Some("never")}else{match &proposed{
-       Err(code)=>Some(*code),
-       Ok(set)=>self.gather(b,set)?.map(|denied|{n=denied;"consent"})
-    }};
-    checkpoint("mesh-consented");
-    let mut db=self.conn()?;
-    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if let Some(v)=decision(&tx,b,&digest)?{return Ok(v)}
-    if Snapshot::read(&tx,&id)?.unwrap_or_default().at!=s.at{continue}
-    let mut to=Vec::new();
-    if reason.is_none(){
-       if matches!(b.event,Change::Start(_)){s.topic=b.topic.clone();s.parent=b.parent.clone();}
-       let who=proposed.map_err(|e|anyhow!(e))?;
-       to=who.iter().filter(|p|p.key!=b.actor.key).cloned().collect();
-       commit(&tx,&b.group,&mut s,b.actor.clone(),b.line.clone(),Some(b.event.clone()),who)?;
+    let rev = s.at.revision;
+    match &event {
+        Some(Change::Start(_) | Change::Add(_)) => {
+            for p in &who {
+                if !s.has(&p.key) {
+                    s.seats.retain(|m| m.who.key != p.key);
+                    s.seats.push(SeatInfo {
+                        who: p.clone(),
+                        joined: rev,
+                        left: None,
+                    });
+                }
+            }
+        }
+        Some(Change::Remove(out)) => {
+            for m in &mut s.seats {
+                if out.iter().any(|p| p.key == m.who.key) {
+                    m.left = Some(rev)
+                }
+            }
+        }
+        None => {}
     }
-    let v=Verdict{at:s.at,to,reason:reason.map(String::from),node:n};
-    tx.execute("INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,?4,?5)",params![id,b.actor.key,b.line,digest,serde_json::to_string(&v)?])?;
-    tx.commit()?;
-    drop(db);
-    checkpoint("mesh-decided");
-    self.sync_work();
-    return Ok(v)
-   }
- }
+    s.save(db, g)?;
+    for n in who.iter().map(node).collect::<BTreeSet<_>>() {
+        if n != g.node() {
+            let closed = (!s.active().any(|p| node(p) == n)).then(now_ms);
+            db.execute(
+                "INSERT OR REPLACE INTO chat_mesh_owed VALUES(?1,?2,?3,?4,?5)",
+                params![g.id(), n, rev, s.at.tag, closed],
+            )?;
+        }
+    }
+    Entry {
+        at: s.at.clone(),
+        actor,
+        line,
+        event,
+        who,
+    }
+    .write(db, g, g.node())
+}
+impl Home {
+    fn consent(&self, local: &str, people: &[Person]) -> Result<bool> {
+        let rule = self.rule();
+        if rule.unreadable
+            || rule.chat_group.is_empty()
+            || people.len() > LIMIT
+            || !people.iter().any(|p| node(p) == local)
+        {
+            return Ok(false);
+        }
+        for p in people {
+            if !valid_sender(p, node(p), &rule)
+                || (node(p) != local && !rule.neighbours.contains(node(p)))
+            {
+                return Ok(false);
+            }
+            if node(p) != local {
+                continue;
+            }
+            let Some(m) = member(&*self.conn()?, "chat_key", bare(&p.key))? else {
+                return Ok(false);
+            };
+            if m.locked
+                || m.address != p.email
+                || tokio::runtime::Handle::current()
+                    .block_on(group(&self.domains, domain(&p.email)))?
+                    != rule.chat_group
+            {
+                return Ok(false);
+            }
+            for q in people.iter().filter(|q| q.key != p.key) {
+                if !crate::submission_guard::recipients_allowed(
+                    m.allowed.as_deref(),
+                    std::slice::from_ref(&q.email),
+                )? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn gather(&self, b: &Proposal, people: &[Person]) -> Result<Option<String>> {
+        let required = match &b.event {
+            Change::Start(ps) | Change::Add(ps) => ps,
+            Change::Remove(_) => return Ok(None),
+        };
+        let local = b.group.node();
+        if people.iter().any(|p| node(p) == local) && !self.consent(local, people)? {
+            return Ok(Some(local.into()));
+        }
+        let handle = tokio::runtime::Handle::current();
+        let denied = std::thread::scope(|scope| {
+            let mut tasks = vec![];
+            for n in people.iter().map(node).collect::<BTreeSet<_>>() {
+                if n == local {
+                    continue;
+                }
+                let rt = handle.clone();
+                tasks.push(scope.spawn(move || {
+                    let _guard = rt.enter();
+                    let answer = self.call_peer(
+                        n,
+                        "maild.peer.consent",
+                        json!({"kind":"group","group":b.group,"people":people}),
+                    );
+                    let yes = match answer {
+                        Ok(v) => v["yes"] == true,
+                        Err("away") => !required.iter().any(|p| node(p) == n),
+                        _ => false,
+                    };
+                    (!yes).then(|| n.to_owned())
+                }));
+            }
+            tasks
+                .into_iter()
+                .find_map(|t| t.join().expect("consent worker"))
+        });
+        Ok(denied)
+    }
+    fn decide(&self, b: &Proposal, never: bool) -> Result<Verdict> {
+        let id = b.group.id();
+        let digest = blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
+        if !never && decision(&*self.conn()?, b, &digest)?.is_none() {
+            heard(&mut *self.conn()?, &b.group, &b.seen)?
+        }
+        loop {
+            let mut s = {
+                let db = self.conn()?;
+                if let Some(v) = decision(&db, b, &digest)? {
+                    return Ok(v);
+                }
+                Snapshot::read(&db, &id)?.unwrap_or_default()
+            };
+            anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
+            let proposed = b.proposed(&s);
+            let mut n = b.group.node().to_owned();
+            let reason = if never {
+                Some("never")
+            } else {
+                match &proposed {
+                    Err(code) => Some(*code),
+                    Ok(set) => self.gather(b, set)?.map(|denied| {
+                        n = denied;
+                        "consent"
+                    }),
+                }
+            };
+            checkpoint("mesh-consented");
+            let mut db = self.conn()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(v) = decision(&tx, b, &digest)? {
+                return Ok(v);
+            }
+            if Snapshot::read(&tx, &id)?.unwrap_or_default().at != s.at {
+                continue;
+            }
+            let mut to = Vec::new();
+            if reason.is_none() {
+                if matches!(b.event, Change::Start(_)) {
+                    s.topic = b.topic.clone();
+                    s.parent = b.parent.clone();
+                }
+                let who = proposed.map_err(|e| anyhow!(e))?;
+                to = who
+                    .iter()
+                    .filter(|p| p.key != b.actor.key)
+                    .cloned()
+                    .collect();
+                commit(
+                    &tx,
+                    &b.group,
+                    &mut s,
+                    b.actor.clone(),
+                    b.line.clone(),
+                    Some(b.event.clone()),
+                    who,
+                )?;
+            }
+            let v = Verdict {
+                at: s.at,
+                to,
+                reason: reason.map(String::from),
+                node: n,
+            };
+            tx.execute(
+                "INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,?4,?5)",
+                params![id, b.actor.key, b.line, digest, serde_json::to_string(&v)?],
+            )?;
+            tx.commit()?;
+            drop(db);
+            checkpoint("mesh-decided");
+            self.sync_work();
+            return Ok(v);
+        }
+    }
 }
 #[derive(Default)]
-struct Neighbour { legacy:bool, known:Option<String>, asked:Option<String>, unsure:bool, greeting:bool }
+struct Neighbour {
+    legacy: bool,
+    known: Option<String>,
+    asked: Option<String>,
+    unsure: bool,
+    greeting: bool,
+}
 pub(super) struct Process {
- id:String,
- peers:HashMap<String,Neighbour>,
- notes:HashMap<(String,String,String,String),String>,
- busy:HashSet<String>,
- versions:HashMap<(String,String),At>,
+    id: String,
+    peers: HashMap<String, Neighbour>,
+    notes: HashMap<(String, String, String, String), String>,
+    busy: HashSet<String>,
+    sync_ready: Arc<tokio::sync::Notify>,
+    versions: HashMap<(String, String), At>,
 }
-impl Default for Process{
- fn default()->Self{Self{id:Uuid::new_v4().to_string(),peers:HashMap::new(),notes:HashMap::new(),busy:HashSet::new(),versions:HashMap::new()}}
-}
-impl Home{
- fn process(&self)->std::sync::MutexGuard<'_,Process>{self.store.groups.peers.process.lock().unwrap_or_else(PoisonError::into_inner)}
- pub(super) fn stale(&self,cmd:&str,b:&Value)->Option<Value>{
-   if cmd!="maild.peer.change" && (cmd!="maild.peer.line" || b["kind"]=="pair" && b.get("for").is_none()){return None}
-   let proc=self.process();
-   (b["for"]!=proc.id).then(||json!({"error":"session","session":proc.id}))
- }
- pub(super) fn mesh_handle(&self,cmd:&str,b:Value,caller:&str,local:&str)->Result<Value>{
-    let g:Group=serde_json::from_value(b["group"].clone())?;
-    match cmd{
-     "maild.peer.line"=>self.receive_group(&g,b,caller,local),
-     "maild.peer.change"=>{
-       let p:Proposal=serde_json::from_value(b["request"].clone())?;
-       if g.id()!=p.group.id()|| !p.valid(&self.rule(),caller,local){return Ok(json!({"error":"actor"}))}
-       Ok(json!(self.decide(&p,b["orNever"]==true)?))
-     }
-     "maild.peer.consent"=>{
-       if !g.valid(&self.rule(),caller){return Ok(json!({"error":"home"}))}
-       let ps:Vec<Person>=serde_json::from_value(b["people"].clone())?;
-       Ok(json!({"yes":self.consent(local,&ps)?}))
-     }
-     "maild.peer.group"|"maild.peer.list"=>self.list_call(cmd,b,&g,caller,local),
-     _=>Ok(json!({"error":"update"}))
+impl Default for Process {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            peers: HashMap::new(),
+            notes: HashMap::new(),
+            busy: HashSet::new(),
+            sync_ready: Default::default(),
+            versions: HashMap::new(),
+        }
     }
- }
+}
+impl Home {
+    fn process(&self) -> std::sync::MutexGuard<'_, Process> {
+        self.store
+            .groups
+            .peers
+            .process
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+    pub(super) fn stale(&self, cmd: &str, b: &Value) -> Option<Value> {
+        if cmd != "maild.peer.change"
+            && (cmd != "maild.peer.line" || b["kind"] == "pair" && b.get("for").is_none())
+        {
+            return None;
+        }
+        let proc = self.process();
+        (b["for"] != proc.id).then(|| json!({"error":"session","session":proc.id}))
+    }
+    pub(super) fn mesh_handle(
+        &self,
+        cmd: &str,
+        b: Value,
+        caller: &str,
+        local: &str,
+    ) -> Result<Value> {
+        let g: Group = serde_json::from_value(b["group"].clone())?;
+        match cmd {
+            "maild.peer.line" => self.receive_group(&g, b, caller, local),
+            "maild.peer.change" => {
+                let p: Proposal = serde_json::from_value(b["request"].clone())?;
+                if g.id() != p.group.id() || !p.valid(&self.rule(), caller, local) {
+                    return Ok(json!({"error":"actor"}));
+                }
+                Ok(json!(self.decide(&p, b["orNever"] == true)?))
+            }
+            "maild.peer.consent" => {
+                if !g.valid(&self.rule(), caller) {
+                    return Ok(json!({"error":"home"}));
+                }
+                let ps: Vec<Person> = serde_json::from_value(b["people"].clone())?;
+                Ok(json!({"yes":self.consent(local,&ps)?}))
+            }
+            "maild.peer.group" | "maild.peer.list" => self.list_call(cmd, b, &g, caller, local),
+            _ => Ok(json!({"error":"update"})),
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
- use super::*;
- #[test]
- fn mesh_home_replays_exact_decisions()->Result<()> {
-   let mut db=Connection::open_in_memory()?;
-   db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
-   crate::db::account::migrate_chat_keys(&mut db)?;
-   let g=Group{home:"alpha.example.com".into(),nonce:Uuid::new_v4()};
-   let make=|n:&str| Person{key:format!("{}@{n}.example.com",Uuid::new_v4()),email:format!("a@{n}.example.com"),name:None};
-   let actor=make("alpha");
-   let p=Proposal{group:g.clone(),actor:actor.clone(),line:Uuid::new_v4().to_string(),seen:At::default(),event:Change::Start(vec![make("beta")]),topic:String::new(),parent:None};
-   let tx=db.transaction()?;
-   let mut s=Snapshot::default();
-   let who=p.proposed(&s).unwrap();commit(&tx,&g,&mut s,actor,p.line.clone(),Some(p.event.clone()),who)?;
-   let v=Verdict{at:s.at.clone(),to:vec![],reason:None,node:"alpha".into()};
-   tx.execute("INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,'digest',?4)",params![g.id(),p.actor.key,p.line,serde_json::to_string(&v)?])?;
-   tx.commit()?;
-   assert_eq!(decision(&db,&p,"digest")?.unwrap().at,s.at);
-   assert!(decision(&db,&p,"other").is_err());
-   assert_eq!(db.query_row("SELECT node FROM chat_mesh_owed",[],|r|r.get::<_,String>(0))?,"beta");
-   Ok(())
- }
+    use super::*;
+    #[test]
+    fn mesh_home_replays_exact_decisions() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
+        crate::db::account::migrate_chat_keys(&mut db)?;
+        let g = Group {
+            home: "alpha.example.com".into(),
+            nonce: Uuid::new_v4(),
+        };
+        let make = |n: &str| Person {
+            key: format!("{}@{n}.example.com", Uuid::new_v4()),
+            email: format!("a@{n}.example.com"),
+            name: None,
+        };
+        let actor = make("alpha");
+        let p = Proposal {
+            group: g.clone(),
+            actor: actor.clone(),
+            line: Uuid::new_v4().to_string(),
+            seen: At::default(),
+            event: Change::Start(vec![make("beta")]),
+            topic: String::new(),
+            parent: None,
+        };
+        let tx = db.transaction()?;
+        let mut s = Snapshot::default();
+        let who = p.proposed(&s).unwrap();
+        commit(
+            &tx,
+            &g,
+            &mut s,
+            actor,
+            p.line.clone(),
+            Some(p.event.clone()),
+            who,
+        )?;
+        let v = Verdict {
+            at: s.at.clone(),
+            to: vec![],
+            reason: None,
+            node: "alpha".into(),
+        };
+        tx.execute(
+            "INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,'digest',?4)",
+            params![g.id(), p.actor.key, p.line, serde_json::to_string(&v)?],
+        )?;
+        tx.commit()?;
+        assert_eq!(decision(&db, &p, "digest")?.unwrap().at, s.at);
+        assert!(decision(&db, &p, "other").is_err());
+        assert_eq!(
+            db.query_row("SELECT node FROM chat_mesh_owed", [], |r| r
+                .get::<_, String>(0))?,
+            "beta"
+        );
+        Ok(())
+    }
 }

@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 pub(in crate::jmap::chat) fn summary(db: &Connection, account: i32, id: &str) -> Result<Value> {
     let viewer = member(db, "id", account)?.ok_or(Refusal::Recipient)?;
-    if let Some(row)=peer::mesh::summary(db,id,&viewer)?{return Ok(row)}
+    if let Some(row) = peer::mesh::summary(db, id, &viewer)? {
+        return Ok(row);
+    }
     let mut members = Vec::new();
     let mut left = true;
     let mut revision = 0;
@@ -34,7 +36,9 @@ pub(in crate::jmap::chat) fn addresses(
     let db = conn
         .lock()
         .map_err(|_| anyhow!("account DB lock poisoned"))?;
-    if let Some(map)=peer::mesh::addresses(&db,id)?{return Ok(Some(map))}
+    if let Some(map) = peer::mesh::addresses(&db, id)? {
+        return Ok(Some(map));
+    }
     let Some(list) = List::read(&db, id)? else {
         return Ok(None);
     };
@@ -57,13 +61,17 @@ pub(in crate::jmap::chat) fn decorate(
         "SELECT sender,event,reason,copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2").map_err(sql)?
         .query_row(params![id,seq],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?)))
         .optional().map_err(sql)? else{return Ok(())};
-    let data=serde_json::from_str::<Value>(&sender).map_err(sql)?;
-    if let Some(text)=data.get("text"){row["text"]=text.clone()}
+    let data = serde_json::from_str::<Value>(&sender).map_err(sql)?;
+    if let Some(text) = data.get("text") {
+        row["text"] = text.clone()
+    }
     let person: Person = serde_json::from_str(&sender).map_err(sql)?;
     row["from"] = json!({"email":person.email,"name":person.name});
-    if let Some(people)=data.get("restored"){row["event"]=json!({"restored":people})}
+    if let Some(people) = data.get("restored") {
+        row["event"] = json!({"restored":people})
+    }
     if let Some(reason) = reason {
-        row["reason"] = serde_json::from_str(&reason).unwrap_or_else(|_|json!(reason))
+        row["reason"] = serde_json::from_str(&reason).unwrap_or_else(|_| json!(reason))
     } else if let Some(event) = event {
         row["event"] = serde_json::from_str::<Change>(&event)
             .map_err(sql)?

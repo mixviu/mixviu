@@ -140,7 +140,8 @@ fn chat_mesh_upgrade_preserves_old_writers_and_reused_numbers() -> Result<()> {
     )?;
     migrate_chat_keys(&mut db)?;
     assert_eq!(
-        db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?,
+        db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
+            .get::<_, i64>(0))?,
         2
     );
     Ok(())

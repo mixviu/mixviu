@@ -53,25 +53,30 @@ impl Home {
         command: &str,
         body: Value,
     ) -> Result<Value, &'static str> {
-        let mesh=body["kind"]=="group";
+        let mesh = body["kind"] == "group";
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
         let answer = tokio::runtime::Handle::current()
             .block_on(self.exchange(node, command, body))
             .and_then(|value| {
-                let valid = value["error"]=="session" || match command {
-                    "maild.peer.withdraw"=>matches!(value["state"].as_str(),Some("filed"|"noted")),
-                    "maild.peer.line" if mesh=>value["state"].is_string(),
-                    "maild.peer.line" => line_answer(&value, &key).is_some(),
-                    "maild.peer.person" => serde_json::from_value::<Person>(json!({
-                        "key":value["key"], "email":person_address, "name":value["name"]
-                    }))
-                    .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
-                    "maild.peer.hello" => value["allowed"] == true,
-                    "maild.peer.consent"=>value["yes"].is_boolean(),
-                    "maild.peer.change"|"maild.peer.group"|"maild.peer.list"=>value.is_object(),
-                    _ => false,
-                };
+                let valid = value["error"] == "session"
+                    || match command {
+                        "maild.peer.withdraw" => {
+                            matches!(value["state"].as_str(), Some("filed" | "noted"))
+                        }
+                        "maild.peer.line" if mesh => value["state"].is_string(),
+                        "maild.peer.line" => line_answer(&value, &key).is_some(),
+                        "maild.peer.person" => serde_json::from_value::<Person>(json!({
+                            "key":value["key"], "email":person_address, "name":value["name"]
+                        }))
+                        .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
+                        "maild.peer.hello" => value["allowed"] == true,
+                        "maild.peer.consent" => value["yes"].is_boolean(),
+                        "maild.peer.change" | "maild.peer.group" | "maild.peer.list" => {
+                            value.is_object()
+                        }
+                        _ => false,
+                    };
                 if valid { Ok(value) } else { Err("update") }
             });
         self.record_answer(node, command, &answer);
@@ -89,13 +94,21 @@ impl Home {
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
-        if command=="maild.peer.hello" && let Err(e)=self.greeted(node,answer.as_ref().ok()){tracing::warn!(%e,"chat greeting failed");}
+        if command == "maild.peer.hello"
+            && let Err(e) = self.greeted(node, answer.as_ref().ok())
+        {
+            tracing::warn!(%e,"chat greeting failed");
+        }
         if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());
             if let Err(code) = &answer {
                 self.history(node, command, code);
             }
-            if let Ok(value)=answer && let Some(code)=mesh::failure(value){self.history(node,command,code)}
+            if let Ok(value) = answer
+                && let Some(code) = mesh::failure(value)
+            {
+                self.history(node, command, code)
+            }
             if let Ok(value) = &answer
                 && command == "maild.peer.line"
                 && let Some((state, reason)) =
@@ -136,9 +149,13 @@ impl Home {
             .unwrap()
             .upgrade()
             .ok_or("away")?;
-        if command=="maild.peer.hello"{body["mine"]=json!(self.sid());}
+        if command == "maild.peer.hello" {
+            body["mine"] = json!(self.sid());
+        }
         body["v"] = json!(1);
-        if body.get("kind").is_none(){body["kind"] = json!("pair");}
+        if body.get("kind").is_none() {
+            body["kind"] = json!("pair");
+        }
         tokio::time::timeout(Duration::from_secs(2), async {
             let _permit = if command == "maild.peer.person" {
                 Some(self.peer_slot(node).await)
@@ -152,10 +169,12 @@ impl Home {
             #[cfg(test)]
             if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
                 let root = std::path::Path::new(&root);
-                if root.join("capture").exists(){
-                   let name=format!("{node}-{command}");
-                   let _=std::fs::write(root.join(&name),body.to_string());
-                   if root.join(format!("lose-{name}")).exists(){return Err("later")}
+                if root.join("capture").exists() {
+                    let name = format!("{node}-{command}");
+                    let _ = std::fs::write(root.join(&name), body.to_string());
+                    if root.join(format!("lose-{name}")).exists() {
+                        return Err("later");
+                    }
                 }
                 if root.join("trace-calls").exists() {
                     use std::io::Write;

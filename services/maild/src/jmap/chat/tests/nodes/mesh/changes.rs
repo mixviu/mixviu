@@ -1,155 +1,204 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_08_leaving_text_and_rule_12_last_node_hears_each_change()->Result<()>{
-
- let (a,b,mut c,_tmp)=trio().await?;
- let id=open(&a,&b,&c).await?;
- c.mail.stop();
- a.send("a",&add(&id)).await?;
- count(&b,"d",&id,1).await?;
- remove(&b,"b",&id,C).await?;
- count(&a,"a",&id,3).await?;
- c.start("").await?;
- count(&c,"c",&id,3).await?;
- until(async||Ok(c.lines("c",&id).await?[2]["text"]=="left")).await?;
- assert_eq!(c.lines("c",&id).await?[1]["event"]["add"][0]["email"],D);
- remove(&b,"d",&id,D).await?;
- until(async||Ok(a.lines("a",&id).await?[3]["text"]=="left")).await?;
- assert_eq!(snapshot(&c,&id)["at"]["revision"],3);
- assert_eq!(c.api("c","Chat/get",json!({})).await?["list"][0]["left"],true);
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_08_leaving_text_and_rule_12_last_node_hears_each_change() -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    c.mail.stop();
+    a.send("a", &add(&id)).await?;
+    count(&b, "d", &id, 1).await?;
+    remove(&b, "b", &id, C).await?;
+    count(&a, "a", &id, 3).await?;
+    c.start("").await?;
+    count(&c, "c", &id, 3).await?;
+    until(async || Ok(c.lines("c", &id).await?[2]["text"] == "left")).await?;
+    assert_eq!(c.lines("c", &id).await?[1]["event"]["add"][0]["email"], D);
+    remove(&b, "d", &id, D).await?;
+    until(async || Ok(a.lines("a", &id).await?[3]["text"] == "left")).await?;
+    assert_eq!(snapshot(&c, &id)["at"]["revision"], 3);
+    assert_eq!(
+        c.api("c", "Chat/get", json!({})).await?["list"][0]["left"],
+        true
+    );
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_11_removed_key_reported_again_after_home_restore()->Result<()>{
-
- let (mut a,mut b,c,_tmp)=trio().await?;
- let id=open(&a,&b,&c).await?;
- let before=backup(&mut a).await?;
- let key=who(&b,B);
- b.mail.stop();
- b.db().execute_batch("PRAGMA foreign_keys=ON; DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email='b@beta.example.com'); DELETE FROM accounts WHERE email='b@beta.example.com'")?;
- b.start("").await?;
- assert_ne!(key,who(&b,B));
- count(&c,"c",&id,2).await?;
- restore(&mut a,&before).await?;
- until(async||Ok(snapshot(&a,&id)["seats"].as_array().is_some_and(|ps|ps.iter().any(|m|m["who"]["key"]==key["key"]&&m["left"].is_number())))).await?;
- assert_eq!(b.api("b","Chat/get",json!({})).await?["list"],json!([]));
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_11_removed_key_reported_again_after_home_restore() -> Result<()> {
+    let (mut a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let before = backup(&mut a).await?;
+    let key = who(&b, B);
+    b.mail.stop();
+    b.db().execute_batch("PRAGMA foreign_keys=ON; DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email='b@beta.example.com'); DELETE FROM accounts WHERE email='b@beta.example.com'")?;
+    b.start("").await?;
+    assert_ne!(key, who(&b, B));
+    count(&c, "c", &id, 2).await?;
+    restore(&mut a, &before).await?;
+    until(async || {
+        Ok(snapshot(&a, &id)["seats"].as_array().is_some_and(|ps| {
+            ps.iter()
+                .any(|m| m["who"]["key"] == key["key"] && m["left"].is_number())
+        }))
+    })
+    .await?;
+    assert_eq!(b.api("b", "Chat/get", json!({})).await?["list"], json!([]));
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_02_step_past_and_rule_06_end_after_home_restore()->Result<()>{
-
- let (mut a,b,c,_tmp)=trio().await?;
- let empty=backup(&mut a).await?;
- let id=open(&a,&b,&c).await?;
- let some=backup(&mut a).await?;
- b.send("b",&add(&id)).await?;
- count(&c,"c",&id,2).await?;
- restore(&mut a,&some).await?;
- count(&c,"c",&id,3).await?;
- assert_eq!(snapshot(&c,&id)["at"]["revision"],3);
- assert_eq!(snapshot(&c,&id)["seats"].as_array().unwrap().len(),3);
- restore(&mut a,&empty).await?;
- until(async||Ok(snapshot(&b,&id)["ended"]==true&&snapshot(&c,&id)["ended"]==true)).await?;
- assert!(snapshot(&a,&id).is_null());
- let response=b.api("b","Email/set",json!({"create":{"m":{(PROPERTY):line(&id,"after")}}})).await?;
- assert!(response.to_string().contains("ended"),"{response}");
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_02_step_past_and_rule_06_end_after_home_restore() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let empty = backup(&mut a).await?;
+    let id = open(&a, &b, &c).await?;
+    let some = backup(&mut a).await?;
+    b.send("b", &add(&id)).await?;
+    count(&c, "c", &id, 2).await?;
+    restore(&mut a, &some).await?;
+    count(&c, "c", &id, 3).await?;
+    assert_eq!(snapshot(&c, &id)["at"]["revision"], 3);
+    assert_eq!(snapshot(&c, &id)["seats"].as_array().unwrap().len(), 3);
+    restore(&mut a, &empty).await?;
+    until(async || Ok(snapshot(&b, &id)["ended"] == true && snapshot(&c, &id)["ended"] == true))
+        .await?;
+    assert!(snapshot(&a, &id).is_null());
+    let response = b
+        .api(
+            "b",
+            "Email/set",
+            json!({"create":{"m":{(PROPERTY):line(&id,"after")}}}),
+        )
+        .await?;
+    assert!(response.to_string().contains("ended"), "{response}");
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_20_back_after_member_restore_quiet()->Result<()>{
-
- let (a,mut b,c,_tmp)=trio().await?;
- let id=open(&a,&b,&c).await?;
- let before=backup(&mut b).await?;
- a.send("a",&add(&id)).await?;
- until(async||Ok(b.lines("b",&id).await?[1]["text"]=="added")).await?;
- until(async||Ok(a.lines("a",&id).await?[1]["state"]=="delivered")).await?;
- restore(&mut b,&before).await?;
- count(&b,"b",&id,2).await?;
- count(&b,"d",&id,1).await?;
- assert_eq!(snapshot(&a,&id)["at"],snapshot(&b,&id)["at"]);
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_20_back_after_member_restore_quiet() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let before = backup(&mut b).await?;
+    a.send("a", &add(&id)).await?;
+    until(async || Ok(b.lines("b", &id).await?[1]["text"] == "added")).await?;
+    until(async || Ok(a.lines("a", &id).await?[1]["state"] == "delivered")).await?;
+    restore(&mut b, &before).await?;
+    count(&b, "b", &id, 2).await?;
+    count(&b, "d", &id, 1).await?;
+    assert_eq!(snapshot(&a, &id)["at"], snapshot(&b, &id)["at"]);
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_09_ordinary_passes_undecided_change()->Result<()>{
-
- let (mut a,b,c,_tmp)=trio().await?;
- let id=open(&a,&b,&c).await?;
- a.start("mesh-consented").await?;
- let proposal=add(&id);
- let _=b.send("b",&proposal).await?;
- pause(&a,"mesh-consented").await?;
- b.send("b",&line(&id,"before")).await?;
- until(async||Ok(c.lines("c",&id).await?[1]["text"]=="before")).await?;
- a.start("").await?;
- count(&c,"c",&id,3).await?;
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_09_ordinary_passes_undecided_change() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.start("mesh-consented").await?;
+    let proposal = add(&id);
+    let _ = b.send("b", &proposal).await?;
+    pause(&a, "mesh-consented").await?;
+    b.send("b", &line(&id, "before")).await?;
+    until(async || Ok(c.lines("c", &id).await?[1]["text"] == "before")).await?;
+    a.start("").await?;
+    count(&c, "c", &id, 3).await?;
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn test_12_kill_between_group_transactions()->Result<()>{
-
- for point in ["mesh-authored","mesh-consented","mesh-decided","mesh-answer","mesh-routed","mesh-installed","mesh-divider","mesh-before-file","mesh-filed"]{
-   println!("kill at {point}");
-   let (mut a,mut b,mut c,_tmp)=trio().await?;
-   let id=open(&a,&b,&c).await?;
-   let home=matches!(point,"mesh-consented"|"mesh-decided");
-   let actor=matches!(point,"mesh-authored"|"mesh-answer"|"mesh-routed");
-   let ordinary=matches!(point,"mesh-before-file"|"mesh-filed");
-   let msg=if ordinary{line(&id,"ordinary")}else{add(&id)};
-   if actor{b.start(point).await?}else if home{a.start(point).await?}else{c.start(point).await?}
-   let target=if actor{&b}else if home{&a}else{&c};
-   tokio::select!{
-     status=pause(target,point)=>status?,
-     answer=b.send("b",&msg)=>{println!("{answer:?}");pause(target,point).await?;}
-   }
-   if actor{b.start("").await?}else if home{a.start("").await?}else{c.start("").await?}
-   for (n,w) in [(&a,"a"),(&b,"b"),(&c,"c")]{
-     until(async||Ok(n.lines(w,&id).await?[1]["text"]==msg["text"])).await?;
-     assert_eq!(n.lines(w,&id).await?.as_array().unwrap().len(),2,"{point}");
-   }
-   assert_eq!(snapshot(&a,&id)["at"]["revision"],if ordinary{1}else{2});
- }
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn test_12_kill_between_group_transactions() -> Result<()> {
+    for point in [
+        "mesh-authored",
+        "mesh-consented",
+        "mesh-decided",
+        "mesh-answer",
+        "mesh-routed",
+        "mesh-installed",
+        "mesh-divider",
+        "mesh-before-file",
+        "mesh-filed",
+    ] {
+        println!("kill at {point}");
+        let (mut a, mut b, mut c, _tmp) = trio().await?;
+        let id = open(&a, &b, &c).await?;
+        let home = matches!(point, "mesh-consented" | "mesh-decided");
+        let actor = matches!(point, "mesh-authored" | "mesh-answer" | "mesh-routed");
+        let ordinary = matches!(point, "mesh-before-file" | "mesh-filed");
+        let msg = if ordinary {
+            line(&id, "ordinary")
+        } else {
+            add(&id)
+        };
+        if actor {
+            b.start(point).await?
+        } else if home {
+            a.start(point).await?
+        } else {
+            c.start(point).await?
+        }
+        let target = if actor {
+            &b
+        } else if home {
+            &a
+        } else {
+            &c
+        };
+        tokio::select! {
+          status=pause(target,point)=>status?,
+          answer=b.send("b",&msg)=>{println!("{answer:?}");pause(target,point).await?;}
+        }
+        if actor {
+            b.start("").await?
+        } else if home {
+            a.start("").await?
+        } else {
+            c.start("").await?
+        }
+        for (n, w) in [(&a, "a"), (&b, "b"), (&c, "c")] {
+            until(async || Ok(n.lines(w, &id).await?[1]["text"] == msg["text"])).await?;
+            assert_eq!(
+                n.lines(w, &id).await?.as_array().unwrap().len(),
+                2,
+                "{point}"
+            );
+        }
+        assert_eq!(
+            snapshot(&a, &id)["at"]["revision"],
+            if ordinary { 1 } else { 2 }
+        );
+    }
+    Ok(())
 }
 
-#[tokio::test(flavor="multi_thread")]
-#[ignore="three loopback brokers"]
-async fn rule_01_new_tag_and_rule_19_both_histories_at_one_number()->Result<()>{
-
- let (mut a,mut b,mut c,_tmp)=trio().await?;
- let id=open(&a,&b,&c).await?;
- let before=backup(&mut a).await?;
- a.send("a",&add(&id)).await?;
- until(async||Ok(a.lines("a",&id).await?[1]["state"]=="delivered")).await?;
- let lost=snapshot(&b,&id)["at"].clone();
- b.mail.stop();c.mail.stop();
- restore(&mut a,&before).await?;
- remove(&a,"a",&id,C).await?;
- let reused=snapshot(&a,&id)["at"].clone();
- assert_eq!(lost["revision"],reused["revision"]);
- assert_ne!(lost["tag"],reused["tag"]);
- b.start("").await?;
- count(&b,"b",&id,4).await?;
- let lines=b.lines("b",&id).await?;
- assert_eq!(lines[1]["event"]["add"][0]["email"],D);
- assert_eq!(lines[2]["event"]["remove"][0]["email"],C);
- assert_eq!(lines[3]["text"],"restored");
- assert_eq!(snapshot(&b,&id)["at"]["revision"],3);
- b.start("").await?;
- count(&b,"b",&id,4).await?;
- Ok(())
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_01_new_tag_and_rule_19_both_histories_at_one_number() -> Result<()> {
+    let (mut a, mut b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let before = backup(&mut a).await?;
+    a.send("a", &add(&id)).await?;
+    until(async || Ok(a.lines("a", &id).await?[1]["state"] == "delivered")).await?;
+    let lost = snapshot(&b, &id)["at"].clone();
+    b.mail.stop();
+    c.mail.stop();
+    restore(&mut a, &before).await?;
+    remove(&a, "a", &id, C).await?;
+    let reused = snapshot(&a, &id)["at"].clone();
+    assert_eq!(lost["revision"], reused["revision"]);
+    assert_ne!(lost["tag"], reused["tag"]);
+    b.start("").await?;
+    count(&b, "b", &id, 4).await?;
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines[1]["event"]["add"][0]["email"], D);
+    assert_eq!(lines[2]["event"]["remove"][0]["email"], C);
+    assert_eq!(lines[3]["text"], "restored");
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 3);
+    b.start("").await?;
+    count(&b, "b", &id, 4).await?;
+    Ok(())
 }

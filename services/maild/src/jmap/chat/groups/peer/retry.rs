@@ -110,7 +110,9 @@ impl Home {
     }
 
     pub(super) fn hello(&self, node: &str) {
-        if !self.begin_hello(node){return}
+        if !self.begin_hello(node) {
+            return;
+        }
         let home = self.clone();
         let node = node.to_owned();
         tokio::spawn(async move {

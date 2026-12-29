@@ -106,8 +106,8 @@ async fn size_refusal_cancels_a_delayed_original() -> Result<()> {
     quota(&b, 0)?;
     fs::remove_file(original)?;
     sleep(Duration::from_millis(300)).await;
-    assert_eq!(b.api("b","Chat/get",json!({})).await?["list"],json!([]));
-    assert_eq!(discarded,"discarded");
+    assert_eq!(b.api("b", "Chat/get", json!({})).await?["list"], json!([]));
+    assert_eq!(discarded, "discarded");
     Ok(())
 }
 

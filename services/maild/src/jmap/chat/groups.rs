@@ -646,7 +646,7 @@ pub(super) fn discard(
             .query_map(params![id,line],|r|r.get::<_,String>(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         Ok(Some(keys))
     })? else{return Ok(Err(PatchError::NotFound))};
-    if keys.is_empty() || keys.iter().any(|k|k.contains('@')) {
+    if keys.is_empty() || keys.iter().any(|k| k.contains('@')) {
         return store.patch_chat(account, id, patch, None, Some(&[]));
     }
     let receipt = {

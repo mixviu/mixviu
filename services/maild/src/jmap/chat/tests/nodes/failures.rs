@@ -136,9 +136,9 @@ async fn discard_before_during_and_after() -> Result<()> {
     b.start("").await?;
     a.drained().await?;
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
-    let until=Instant::now()+Duration::from_secs(10);
-    while a.lines("a",&id).await?.as_array().unwrap().len()!=2{
-        anyhow::ensure!(Instant::now()<until,"withdraw not settled");
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.lines("a", &id).await?.as_array().unwrap().len() != 2 {
+        anyhow::ensure!(Instant::now() < until, "withdraw not settled");
         sleep(Duration::from_millis(50)).await;
     }
     Ok(())
