@@ -23,6 +23,7 @@ pub struct Schedule {
     pub changes: Vec<Change>,
     pub cancelled: bool,
     pub unsupported: bool,
+    pub unknown_zone: bool,
 }
 
 pub struct Change {
@@ -54,6 +55,11 @@ impl Schedule {
             }
         }
         let mut changes = Vec::new();
+        let unknown_zone = doc.items().any(|component| {
+            TIMES.into_iter().map(|(_, name)| name).chain(["DTEND", "RECURRENCE-ID"])
+                .filter_map(|name| time_property(component, name))
+                .any(|time| !zones.zone_known(&time))
+        }) || excluded.iter().chain(&added).any(|time| !zones.zone_known(time));
         for component in doc.items() {
             let Some(id) = component.property("RECURRENCE-ID") else { continue };
             if id.parameter("RANGE").is_some() || component.property("RRULE").is_some() {
@@ -73,7 +79,7 @@ impl Schedule {
         }
         let duration = duration(master, &zones);
         Ok(Self {
-            zones, start, duration, rule, excluded, added, changes, cancelled: cancelled(master), unsupported,
+            zones, start, duration, rule, excluded, added, changes, cancelled: cancelled(master), unsupported, unknown_zone,
         })
     }
 }
@@ -469,18 +475,21 @@ pub fn create_item(uid: &str, item: &Value, now: datetime::DateTime<datetime::Ut
 fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Result<String> {
     let doc = Document::parse(raw)?;
     let master = doc.master()?;
-    let original = master.property("DTSTART").and_then(WrittenTime::property).context("recurrence requires a start")?;
-    let original = if matches!(original, WrittenTime::Date(_)) {
+    let series_start = master.property("DTSTART").and_then(WrittenTime::property).context("recurrence requires a start")?;
+    let original = if matches!(series_start, WrittenTime::Date(_)) {
         let date: super::CivilDate = key.parse()?;
         WrittenTime::Date(date)
+    } else if let Some(utc) = key.strip_suffix('Z') {
+        WrittenTime::Utc(utc.parse()?)
     } else {
-        original.at(key.parse()?)
+        series_start.at(key.parse()?)
     };
     let zones = Zones::from_document(&doc, zone);
+    let key = zones.original_key(&original, &series_start).context("unknown recurrence time zone")?;
     let existing = doc.items().find(|item| item.property("RECURRENCE-ID")
         .and_then(WrittenTime::property)
-        .and_then(|id| zones.original_key(&id, &original))
-        .is_some_and(|id| id == original.key()));
+        .and_then(|id| zones.original_key(&id, &series_start))
+        .is_some_and(|id| id == key));
     if change.is_null() {
         return Ok(existing.map_or_else(|| raw.to_owned(), |component| doc.remove(component)));
     }

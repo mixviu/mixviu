@@ -30,7 +30,7 @@ pub fn known_zone(name: &str) -> bool {
 
 pub struct Zones {
     calendar: Option<String>,
-    file: HashMap<String, Option<Vec<Part>>>,
+    file: HashMap<String, Vec<Part>>,
 }
 
 impl Zones {
@@ -49,7 +49,9 @@ impl Zones {
                     .filter(|c| c.parent == Some(index))
                     .map(Part::parse)
                     .collect();
-                file.insert(name.to_ascii_lowercase(), parts.filter(|parts| !parts.is_empty()));
+                if let Some(parts) = parts.filter(|parts| !parts.is_empty()) {
+                    file.insert(name.to_ascii_lowercase(), parts);
+                }
             }
         }
         Self { calendar: calendar.map(str::to_owned), file }
@@ -66,13 +68,13 @@ impl Zones {
     /// RFC 5545 chooses the first instant in a fold and the pre-transition
     /// offset in a gap. Generated recurrence candidates in gaps are skipped.
     pub fn instant(&self, time: &WrittenTime, generated: bool) -> Option<i64> {
+        let generated = generated && !matches!(time, WrittenTime::Date(_));
         let wall = time.local();
         let name = self.name(time);
         if matches!(time, WrittenTime::Utc(_)) {
             return epoch(wall);
         }
         if let Some(parts) = self.file.get(&name.to_ascii_lowercase()) {
-            let parts = parts.as_deref()?;
             let civil = epoch(wall)?;
             let offset = part_offset(parts, civil, wall.year(), true)?;
             let instant = civil.checked_sub(i64::from(offset))?;
@@ -97,7 +99,7 @@ impl Zones {
             Offset::UTC.to_datetime(stamp)
         } else if let Some(parts) = self.file.get(&name.to_ascii_lowercase()) {
             let year = Offset::UTC.to_datetime(stamp).year();
-            let offset = part_offset(parts.as_deref()?, instant, year, false)?;
+            let offset = part_offset(parts, instant, year, false)?;
             Offset::from_seconds(offset).ok()?.to_datetime(stamp)
         } else {
             ZONES.get(name).ok()?.to_datetime(stamp)
@@ -106,8 +108,9 @@ impl Zones {
     }
 
     pub fn zone_known(&self, time: &WrittenTime) -> bool {
-        matches!(time, WrittenTime::Utc(_)) || self.file.get(&self.name(time).to_ascii_lowercase())
-            .map_or_else(|| known_zone(self.name(time)), Option::is_some)
+        matches!(time, WrittenTime::Utc(_))
+            || self.file.contains_key(&self.name(time).to_ascii_lowercase())
+            || known_zone(self.name(time))
     }
 
     pub fn original_key(&self, time: &WrittenTime, series_start: &WrittenTime) -> Option<String> {
@@ -115,7 +118,12 @@ impl Zones {
         if in_series == *time || matches!(time, WrittenTime::Date(_) | WrittenTime::Floating(_)) {
             return Some(in_series.key());
         }
-        self.local_at(self.instant(time, false)?, series_start).map(|time| time.key())
+        let instant = self.instant(time, false)?;
+        let local = self.local_at(instant, series_start)?;
+        if !matches!(series_start, WrittenTime::Date(_)) && self.instant(&local, false) != Some(instant) {
+            return Some(format!("{}Z", utc_time(instant).ok()?.key()));
+        }
+        Some(local.key())
     }
 
     pub fn end_after(&self, time: &WrittenTime, duration: &str, generated: bool) -> Option<i64> {
@@ -198,6 +206,7 @@ impl Yearly {
                 }
                 "UNTIL" => result.until = epoch(WrittenTime::from_ical(value, None)?.local()),
                 "COUNT" => result.count = Some(value.parse().ok()?),
+                "WKST" if weekday(value).is_some() => {}
                 _ => return None,
             }
         }

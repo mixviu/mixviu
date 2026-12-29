@@ -39,7 +39,7 @@ pub struct Expanded {
 }
 
 pub fn status(schedule: &Schedule) -> ExpansionStatus {
-    if schedule.start.as_ref().is_some_and(|start| !schedule.zones.zone_known(start)) {
+    if schedule.unknown_zone {
         return ExpansionStatus::UnknownZone;
     }
     if schedule.unsupported || schedule.rule.as_deref().is_some_and(|raw| {
@@ -122,6 +122,7 @@ pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Exp
             };
             let mut counted = 1;
             let mut completed = false;
+            let mut selection = rule::PeriodSelection::default();
             for _ in 0..MAX_DAYS {
                 if Instant::now() >= deadline {
                     break;
@@ -138,11 +139,12 @@ pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Exp
                     completed = true;
                     break;
                 }
-                if day > first_day && rule.matches(day, first_day)
-                    && zones.instant(&candidate, true).is_some()
-                {
-                    counted += 1;
-                    add(candidate.key(), Some(&candidate), schedule.duration.as_deref(), true, true);
+                if day > first_day {
+                    let Some(selected) = rule.selected(day, start, zones, &mut selection, deadline) else { break };
+                    if selected && zones.instant(&candidate, true).is_some() {
+                        counted += 1;
+                        add(candidate.key(), Some(&candidate), schedule.duration.as_deref(), true, true);
+                    }
                 }
                 let Ok(next) = day.tomorrow() else { completed = true; break };
                 day = next;

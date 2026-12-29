@@ -48,6 +48,19 @@ fn calendar_file_zone_precedes_the_named_zone() {
 }
 
 #[test]
+fn calendar_file_zone_falls_back_to_iana_only_when_unusable() {
+    for (suffix, utc) in [(";WKST=SU", "2026-01-14T20:00:00Z"), (";BYHOUR=2", "2026-01-14T22:00:00Z")] {
+        let definition = format!(concat!(
+            "BEGIN:VTIMEZONE\r\nTZID:Australia/Sydney\r\nBEGIN:STANDARD\r\n",
+            "DTSTART:20000101T000000\r\nTZOFFSETFROM:+1300\r\nTZOFFSETTO:+1300\r\n",
+            "RRULE:FREQ=YEARLY{}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+        ), suffix);
+        let raw = event("DTSTART;TZID=Australia/Sydney:20260115T090000", &definition);
+        assert_eq!(parse_ics_in(&raw, None).unwrap().start.unwrap().timestamp(), instant(utc));
+    }
+}
+
+#[test]
 fn calendar_date_written_form_survives_two_zones_and_unknown_tzid() {
     let raw = event("DTSTART;VALUE=DATE:20260115", "");
     for (zone, utc) in [

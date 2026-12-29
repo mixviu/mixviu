@@ -4,6 +4,7 @@
 // 93d33b410953a9b64277beb4c0181b31cc4b64a7, copyright 2026 the MailCraft contributors.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use davproto::ical::{CivilDate, Weekday, WrittenTime, Zones, weekday};
 
@@ -19,6 +20,13 @@ pub(super) struct Rule {
     months: Vec<i8>,
     monthdays: Vec<i8>,
     weekdays: Vec<(Option<i8>, Weekday)>,
+    positions: Vec<i16>,
+}
+
+#[derive(Default)]
+pub(super) struct PeriodSelection {
+    period: Option<CivilDate>,
+    selected: Vec<CivilDate>,
 }
 
 impl Rule {
@@ -35,6 +43,7 @@ impl Rule {
             months: Vec::new(),
             monthdays: Vec::new(),
             weekdays: Vec::new(),
+            positions: Vec::new(),
         };
         let mut seen = HashSet::new();
         for part in raw.split(';') {
@@ -57,6 +66,11 @@ impl Rule {
                 "WKST" => rule.week_start = weekday(value)?,
                 "BYMONTH" => rule.months = numbers(value, 1, 12)?,
                 "BYMONTHDAY" => rule.monthdays = numbers(value, -31, 31)?,
+                "BYSETPOS" => {
+                    rule.positions = value.split(',').map(|pick| {
+                        pick.parse::<i16>().ok().filter(|n| *n != 0 && (-366..=366).contains(n))
+                    }).collect::<Option<_>>()?;
+                }
                 "BYDAY" => {
                     for value in value.split(',') {
                         let split = value.len().checked_sub(2)?;
@@ -74,6 +88,8 @@ impl Rule {
         let ordinal = rule.weekdays.iter().any(|(n, _)| n.is_some());
         if !seen.contains("FREQ") || rule.count.is_some() && rule.until.is_some()
             || rule.frequency == Frequency::Weekly && !rule.monthdays.is_empty()
+            || !rule.positions.is_empty() && (!matches!(rule.frequency, Frequency::Monthly | Frequency::Yearly)
+                || rule.months.is_empty() && rule.monthdays.is_empty() && rule.weekdays.is_empty())
             || ordinal && (matches!(rule.frequency, Frequency::Daily | Frequency::Weekly)
                 || rule.frequency == Frequency::Yearly && rule.months.is_empty())
             || !rule.matches(start.local().date(), start.local().date())
@@ -131,6 +147,54 @@ impl Rule {
                 }
             }
         }
+    }
+
+    pub(super) fn selected(
+        &self,
+        day: CivilDate,
+        start: &WrittenTime,
+        zones: &Zones,
+        cache: &mut PeriodSelection,
+        deadline: Instant,
+    ) -> Option<bool> {
+        let anchor = start.local().date();
+        if !self.matches(day, anchor) {
+            return Some(false);
+        }
+        if self.positions.is_empty() {
+            return Some(true);
+        }
+        let (first, last) = if self.frequency == Frequency::Yearly {
+            (day.first_of_year(), day.last_of_year())
+        } else {
+            (day.first_of_month(), day.last_of_month())
+        };
+        if cache.period != Some(first) {
+            let mut candidates = Vec::new();
+            let mut candidate = first;
+            loop {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                if self.matches(candidate, anchor)
+                    && zones.instant(&start.at(candidate.to_datetime(start.local().time())), true).is_some()
+                {
+                    candidates.push(candidate);
+                }
+                if candidate == last {
+                    break;
+                }
+                candidate = candidate.tomorrow().ok()?;
+            }
+            cache.period = Some(first);
+            cache.selected = self.positions.iter().filter_map(|&position| {
+                let index = if position > 0 { i16::abs(position) - 1 } else {
+                    i16::try_from(candidates.len()).ok()? + position
+                };
+                candidates.get(usize::try_from(index).ok()?).copied()
+            }).collect();
+        }
+        Some(cache.selected.contains(&day))
     }
 }
 

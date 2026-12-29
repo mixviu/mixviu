@@ -88,3 +88,69 @@ fn calendar_expansion_bounds_a_far_window_with_count() {
     assert_eq!(result.status, ExpansionStatus::Limit);
     assert!(result.occurrences.is_empty());
 }
+
+#[test]
+fn calendar_unknown_zone_in_any_schedule_field_is_reported() {
+    let before = sec("2026-01-03T00:00:00Z");
+    let after = sec("2025-12-31T00:00:00Z");
+    let start = "DTSTART:20260101T100000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\n";
+    for property in ["DTEND", "EXDATE", "RDATE"] {
+        let schedule = event(&format!("{start}{property};TZID=X/Unknown:20260102T100000\r\n"), "");
+        let expanded = expand(&schedule, after, before, 10);
+        assert_eq!(expanded.status, ExpansionStatus::UnknownZone, "{property}");
+        assert!(expanded.occurrences.is_empty());
+    }
+    let schedule = event(start, concat!(
+        "BEGIN:VEVENT\r\nUID:1\r\nRECURRENCE-ID;TZID=X/Unknown:20260102T100000\r\n",
+        "STATUS:CANCELLED\r\nEND:VEVENT\r\n"
+    ));
+    assert_eq!(expand(&schedule, after, before, 10).status, ExpansionStatus::UnknownZone);
+}
+
+#[test]
+fn calendar_all_day_repeats_on_a_date_without_midnight() {
+    let schedule = Schedule::read(concat!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART;VALUE=DATE:20260905\r\n",
+        "RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ), Some("America/Santiago")).unwrap();
+    let result = expand(&schedule, sec("2026-09-06T04:00:00Z"), sec("2026-09-07T04:00:00Z"), 10);
+    assert_eq!(keys(&result), ["2026-09-06"]);
+    assert_eq!(result.occurrences[0].instant, sec("2026-09-06T04:00:00Z"));
+    assert_eq!(result.occurrences[0].end, sec("2026-09-07T03:00:00Z"));
+}
+
+#[test]
+fn calendar_fold_references_distinguish_the_two_instants() {
+    let start = "DTSTART;TZID=Australia/Sydney:20260405T023000\r\n";
+    let first = sec("2026-04-04T15:30:00Z");
+    let second = sec("2026-04-04T16:30:00Z");
+    for (property, exception, expected) in [
+        ("EXDATE:20260404T163000Z\r\n", "", vec![first]),
+        ("RDATE;TZID=Australia/Brisbane:20260405T023000\r\n", "", vec![first, second]),
+        ("RDATE:20260404T163000Z\r\n", concat!(
+            "BEGIN:VEVENT\r\nUID:1\r\nRECURRENCE-ID:20260404T163000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n"
+        ), vec![first]),
+    ] {
+        let result = expand(&event(&format!("{start}{property}"), exception), first, second + 3600, 10);
+        assert_eq!(result.occurrences.iter().map(|item| item.instant).collect::<Vec<_>>(), expected);
+        if expected.len() == 2 {
+            assert_ne!(result.occurrences[0].original_local_start, result.occurrences[1].original_local_start);
+        }
+    }
+}
+
+#[test]
+fn calendar_monthly_and_yearly_bysetpos() {
+    for (properties, expected) in [
+        (concat!("DTSTART;VALUE=DATE:20270129\r\n",
+            "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3\r\n"),
+            ["2027-01-29", "2027-02-26", "2027-03-31"]),
+        (concat!("DTSTART;VALUE=DATE:20270228\r\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=1,2;BYMONTHDAY=28,29,30;BYSETPOS=-1;COUNT=3\r\n"),
+            ["2027-02-28", "2028-02-29", "2029-02-28"]),
+    ] {
+        let result = expand(&event(properties, ""), sec("2027-01-01T00:00:00Z"), sec("2030-01-01T00:00:00Z"), 10);
+        assert_eq!(keys(&result), expected);
+        assert_eq!(result.status, ExpansionStatus::Complete);
+    }
+}
