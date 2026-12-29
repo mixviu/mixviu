@@ -1048,6 +1048,87 @@ fn calendar_query_joins_are_scoped_to_the_account() {
 }
 
 #[cfg(all(test, not(debug_assertions)))]
+#[test]
+fn calendar_outside_window_measures_one_item_at_all_document_limits() {
+    use davproto::ical::{MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES};
+    use std::fmt::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open(dir.path().join("accounts.sqlite")).unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused');
+         INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test');",
+    ).unwrap();
+    let range = window(&conn, 1).unwrap();
+    let first = range.before + 30 * DAY;
+    let stamp = |instant| {
+        datetime::DateTime::<datetime::Utc>::from_timestamp(instant, 0)
+            .unwrap()
+            .format("%Y%m%dT%H%M%S")
+            .to_string()
+    };
+    let mut raw = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tests//Events//EN\r\nBEGIN:VTIMEZONE\r\nTZID:Test/Custom\r\n",
+    );
+    let zone_parts = 96;
+    let zone_dates = MAX_RECURRENCE_DATES / 2;
+    for part in 0..zone_parts {
+        writeln!(raw, "BEGIN:STANDARD\r\nDTSTART:{}\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nRRULE:FREQ=YEARLY\r", stamp(946_684_800 + part as i64 * 3600)).unwrap();
+        for date in (part..zone_dates).step_by(zone_parts) {
+            writeln!(raw, "RDATE:{}\r", stamp(946_684_800 + (date + zone_parts) as i64 * 3600)).unwrap();
+        }
+        raw.push_str("END:STANDARD\r\n");
+    }
+    writeln!(raw, "END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:max\r\nDTSTAMP:20000101T000000Z\r\nDTSTART;TZID=Test/Custom:{}\r\nDURATION:PT1H\r", stamp(first)).unwrap();
+    for date in 0..MAX_RECURRENCE_DATES - zone_dates {
+        writeln!(raw, "RDATE;TZID=Test/Custom:{}\r", stamp(first + 10 * DAY + date as i64 * 3600)).unwrap();
+    }
+    for guest in 0..MAX_GUESTS {
+        writeln!(raw, "ATTENDEE;CN=Guest {guest}:mailto:person{guest}@example.org\r").unwrap();
+    }
+    for _ in 0..MAX_ALARMS {
+        raw.push_str("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n");
+    }
+    // Pad with bounded content lines inside the master. Three components are
+    // the VCALENDAR, VTIMEZONE and master VEVENT.
+    let mut tail = String::from("END:VEVENT\r\n");
+    for occurrence in 1..=MAX_COMPONENTS - 3 - zone_parts - MAX_ALARMS {
+        let start = first + occurrence as i64 * 3600;
+        writeln!(tail, "BEGIN:VEVENT\r\nUID:max\r\nDTSTAMP:20000101T000000Z\r\nRECURRENCE-ID;TZID=Test/Custom:{}\r\nDTSTART;TZID=Test/Custom:{}\r\nDTEND;TZID=Test/Custom:{}\r\nEND:VEVENT\r", stamp(start), stamp(start), stamp(start + 3600)).unwrap();
+    }
+    tail.push_str("END:VCALENDAR\r\n");
+    let padding = MAX_ITEM_BYTES - raw.len() - tail.len();
+    let lines = padding / 77;
+    for index in 0..lines {
+        let length = 68 + if index == 0 { padding % 77 } else { 0 };
+        writeln!(raw, "X-TEXT:{}\r", "x".repeat(length)).unwrap();
+    }
+    raw.push_str(&tail);
+    assert_eq!(raw.len(), MAX_ITEM_BYTES);
+    assert_eq!(raw.matches("BEGIN:").count(), MAX_COMPONENTS);
+    assert_eq!(raw.matches("\nRDATE").count(), MAX_RECURRENCE_DATES);
+    davproto::ical::validate_item(&raw).unwrap();
+    conn.execute(
+        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES('max','test',1,'max',?1)",
+        [serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()],
+    ).unwrap();
+    let filter = Filter {
+        after: Some(first),
+        before: Some(first + 32 * DAY),
+        person: Some("person0@example.org".into()),
+        ..Filter::default()
+    };
+    let conn = Mutex::new(conn);
+    let conn = conn.lock().unwrap();
+    let started = Instant::now();
+    let page = read_page(&conn, 1, &range, &filter, None, 10, started + BATCH_TIME).unwrap();
+    eprintln!("maximum item under the accounts lock: {:?}, recurrenceLimited={}", started.elapsed(), page.recurrence_limited);
+    assert!(!page.pending);
+    assert!(page.recurrence_limited || page.ids == ["max"]);
+}
+
+#[cfg(all(test, not(debug_assertions)))]
 #[tokio::test]
 async fn calendar_index_ten_thousand_repeating_events_under_20_ms() {
     let dir = tempfile::tempdir().unwrap();
