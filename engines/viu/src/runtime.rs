@@ -4423,7 +4423,7 @@ mod idle_tests {
                     ("broker_service".into(), owner.into()),
                     ("broker_origin".into(), "local".into()),
                 ]),
-            }
+            };
         };
         // A scale change queued on the connection before is delivered now.
         inject
@@ -4464,7 +4464,10 @@ mod idle_tests {
             ))
             .unwrap();
         comp.checkpoint("shell").await;
-        assert_eq!(state.lock().unwrap().outputs["example"]["scale"], json!(3.0));
+        assert_eq!(
+            state.lock().unwrap().outputs["example"]["scale"],
+            json!(3.0)
+        );
         inject
             .send(delivery(
                 REGISTRY,
