@@ -281,6 +281,54 @@ fn editor_puts_a_refused_line_before_an_edited_earlier_one() {
 }
 
 #[test]
+fn editor_keeps_text_added_to_a_refused_line_with_that_line() {
+    let (mut editor, first, second) = two_submits();
+    editor.refuse(first);
+    editor.expect_draft("one");
+    editor.tick(vec![Event::Text("!".into())]);
+    editor.owner = "two".into();
+    editor.refuse(second);
+    assert_eq!(
+        values(&editor.expect_draft("one!\ntwo"), "set"),
+        [json!("one!\ntwo")]
+    );
+}
+
+#[test]
+fn editor_shows_a_line_returned_with_its_reply_after_later_edits() {
+    for (deleted, returned) in [(false, "one\nx"), (true, "one")] {
+        let mut editor = Editor::new("one", tracked_submit(), 3);
+        let line = editor.submit("one");
+        editor.tick(vec![Event::Text("x".into())]);
+        if deleted {
+            editor.tick(tap("Backspace", Modifiers::NONE));
+        }
+        // The owner accepted the line and put it back before the editor drew.
+        editor.owner = returned.into();
+        editor.reply(line, true);
+        assert!(editor.expect_draft(returned).is_empty());
+        assert!(editor.expect_draft(returned).is_empty());
+    }
+}
+
+#[test]
+fn editor_keeps_a_returned_line_in_front_of_a_refused_one() {
+    for (typed, shown) in [("", "one\ntwo"), ("three", "one\ntwothree")] {
+        let (mut editor, first, second) = two_submits();
+        let mut sent = vec![];
+        if !typed.is_empty() {
+            editor.tick(vec![Event::Text(typed.into())]);
+            sent.push(json!(shown));
+        }
+        editor.owner = "one\ntwo".into();
+        editor.reply(first, true);
+        editor.refuse(second);
+        assert_eq!(values(&editor.expect_draft(shown), "set"), sent);
+        assert!(editor.expect_draft(shown).is_empty());
+    }
+}
+
+#[test]
 fn editor_restores_coalesced_refusals_before_the_current_draft() {
     let (mut editor, first, second) = two_submits();
     editor.tick(vec![Event::Text("three".into())]);

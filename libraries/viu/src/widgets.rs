@@ -1313,9 +1313,29 @@ struct TextEdits {
     // Submits without a reply yet, oldest first. An owner value can be a clear
     // or an echo of an edit, so only a reply or a change of context ends one.
     submits: VecDeque<Arc<EditorSubmit>>,
-    // The refused lines at the front of the draft, and the last one's ID. The
-    // next refusal goes after them if it was submitted later.
-    restored: Option<(String, String)>,
+    restored: Option<Restored>,
+}
+
+/// The refused lines at the front of the draft, the last one's ID and the text
+/// after them. The next refusal goes after them if it was submitted later.
+#[derive(Clone)]
+struct Restored {
+    id: String,
+    front: String,
+    rest: String,
+}
+
+impl Restored {
+    /// Splits the draft after these lines and what the person added to them.
+    fn split<'a>(&self, draft: &'a str) -> Option<(&'a str, &'a str)> {
+        let after = draft.strip_prefix(self.front.as_str())?;
+        let added = match after.strip_suffix(self.rest.as_str()) {
+            Some(added) => added.len(),
+            None if after.starts_with(self.rest.as_str()) => 0,
+            None => return None,
+        };
+        Some(draft.split_at(self.front.len() + added))
+    }
 }
 
 fn accepted(replies: &[Value], submit: &EditorSubmit) -> Option<bool> {
@@ -1358,6 +1378,11 @@ impl TextEdits {
     /// needs the restored text.
     fn answer(&mut self, owner: &str, replies: &[Value]) -> (Option<EditorSubmit>, bool) {
         self.owner = owner.into();
+        let refused_last = self
+            .submits
+            .back()
+            .filter(|submit| accepted(replies, submit) == Some(false))
+            .cloned();
         self.submits
             .retain(|submit| accepted(replies, submit) != Some(true));
         // `pending` holds the edits since the last submit. An empty value is
@@ -1366,13 +1391,23 @@ impl TextEdits {
             .submits
             .iter()
             .all(|submit| accepted(replies, submit).is_some());
-        if answered
-            && !owner.is_empty()
-            && let Some(at) = self.pending.iter().position(|text| text == owner)
-        {
-            self.pending.drain(..=at);
+        // Any other value that isn't one of those edits is the owner's own: it
+        // can put an accepted line back, also in front of a refused one.
+        let mut returned = "";
+        if answered && !owner.is_empty() {
+            if let Some(at) = self.pending.iter().position(|text| text == owner) {
+                self.pending.drain(..=at);
+            } else if let Some(submit) = refused_last {
+                returned = owner
+                    .strip_suffix(submit.text.as_str())
+                    .filter(|front| front.ends_with('\n'))
+                    .unwrap_or_default();
+            } else {
+                self.pending.clear();
+                self.next_draft = None;
+            }
         }
-        let restored = self.restore(replies);
+        let restored = self.restore(replies, returned);
         if answered {
             self.next_draft = None;
         }
@@ -1404,7 +1439,7 @@ impl TextEdits {
         false
     }
 
-    fn restore(&mut self, replies: &[Value]) -> Option<(EditorSubmit, bool)> {
+    fn restore(&mut self, replies: &[Value], returned: &str) -> Option<(EditorSubmit, bool)> {
         let refused = |submit: &Arc<EditorSubmit>| accepted(replies, submit) == Some(false);
         let first = self.submits.iter().position(refused)?;
         let mut oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
@@ -1421,8 +1456,8 @@ impl TextEdits {
         });
         let draft = self.text();
         let (earlier, front, rest) = match &self.restored {
-            Some((id, front)) => match draft.strip_prefix(front.as_str()) {
-                Some(rest) => (id.as_str(), front.as_str(), rest.to_owned()),
+            Some(earlier) => match earlier.split(draft) {
+                Some((front, rest)) => (earlier.id.as_str(), front, rest.to_owned()),
                 // The earlier lines were edited: they are the person's text now.
                 None if draft.is_empty() => ("", "", String::new()),
                 None => ("", "", format!("\n{draft}")),
@@ -1430,14 +1465,15 @@ impl TextEdits {
             None => ("", "", draft.to_owned()),
         };
         // Submit IDs are UUIDv7, so they sort in the order of the submits.
-        let (last, front) = if earlier < oldest.id.as_str() {
+        let (id, front) = if earlier < oldest.id.as_str() {
             (last, join_lines(front, &lines))
         } else {
             (earlier.to_owned(), join_lines(&lines, front))
         };
+        let front = format!("{returned}{front}");
         let restored = format!("{front}{rest}");
         oldest.text.clone_from(&front);
-        self.restored = Some((last, front));
+        self.restored = Some(Restored { id, front, rest });
         // The owner's value still changes if a submit or an edit is on its way.
         let publish = restored != self.owner
             || !self.submits.is_empty()
