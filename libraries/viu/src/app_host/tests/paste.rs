@@ -15,6 +15,7 @@ struct Window {
     requests: channel::Channel<Request>,
     answers: mpsc::Sender<Answer>,
     fields: [String; 2],
+    image: Option<Arc<egui::ColorImage>>,
 }
 
 fn key(key: Key, modifiers: Modifiers) -> Event {
@@ -44,6 +45,7 @@ impl Window {
             requests,
             answers,
             fields: Default::default(),
+            image: None,
         };
         window.frame(vec![]);
         window.focus(0);
@@ -61,6 +63,11 @@ impl Window {
             ..Default::default()
         };
         eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut input);
+        for event in &input.events {
+            if let Event::PasteImage(image) = event {
+                self.image = Some(image.clone());
+            }
+        }
         self.ctx.run_ui(input, |ui| {
             for (i, field) in self.fields.iter_mut().enumerate() {
                 ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
@@ -76,8 +83,74 @@ impl Window {
     }
 
     fn answer(&self, id: u64, result: Result<&str, ReadError>) {
-        self.answers.send(Answer { id, result: result.map(Into::into) }).unwrap();
+        self.answers.send(Answer { id, result: result.map(|s| Event::Paste(s.into())) }).unwrap();
     }
+}
+
+// Run the same non-blocking pipe and timer as a Wayland offer. Keeping
+// the peer open with no bytes models a stopped clipboard owner.
+fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
+    use crate::terminal::selection_worker::{HasReads, Reads, paste_type};
+    use smithay_client_toolkit::{data_device_manager::ReadPipe, reexports::calloop::EventLoop};
+    use std::{io::Write, os::fd::OwnedFd, os::unix::net::UnixStream, time::Duration};
+
+    struct State(Reads);
+    impl HasReads for State {
+        fn reads(&mut self) -> &mut Reads { &mut self.0 }
+    }
+    w.frame(vec![paste()]);
+    let Ok(Request::Read { id, images, primary: false }) = w.requests.try_recv() else {
+        panic!("no read");
+    };
+    let (_, image) = paste_type(&[mime.to_owned()], images).expect("offer refused");
+    let (read, write) = UnixStream::pair().unwrap();
+    let mut owner = Some(write);
+    if let Some(bytes) = data {
+        owner.take().unwrap().write_all(bytes).unwrap();
+    }
+    let answers = w.answers.clone();
+    let (started, ready) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut events = EventLoop::<State>::try_new().unwrap();
+        let mut state = State(Reads::new(answers, Arc::new(|| {})));
+        Reads::start(&events.handle(), &mut state, id, ReadPipe::from(OwnedFd::from(read)), Duration::from_millis(150), image);
+        assert!(state.0.busy());
+        started.send(()).unwrap();
+        while state.0.busy() {
+            events.dispatch(Some(Duration::from_secs(1)), &mut state).unwrap();
+        }
+    });
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    if data.is_none() {
+        for _ in 0..5 {
+            w.frame(vec![]);
+            assert_eq!(w.fields, ["", ""]);
+            assert!(w.image.is_none());
+        }
+    }
+    worker.join().unwrap();
+    drop(owner);
+    w.frame(vec![]);
+}
+
+#[test]
+fn silent_image_owner_keeps_frames_running_and_next_png_arrives() {
+    let mut w = Window::new();
+    transfer(&mut w, "image/png", None);
+    assert!(w.image.is_none());
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    transfer(&mut w, "image/png", Some(bytes.get_ref()));
+    assert_eq!(w.image.unwrap().size, [2, 1]);
+}
+
+#[test]
+fn silent_text_pipe_times_out_then_live_text_arrives() {
+    let mut w = Window::new();
+    transfer(&mut w, "text/plain", None);
+    assert_eq!(w.fields, ["", ""]);
+    transfer(&mut w, "text/plain", Some(b"live"));
+    assert_eq!(w.fields, ["live", ""]);
 }
 
 #[test]

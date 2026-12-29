@@ -9,6 +9,7 @@
 //! over channels, so no clipboard transfer can ever block a frame. One read
 //! is outstanding at a time: another while it runs is refused at once.
 
+mod paste;
 use super::selection_worker::{Answer, ReadError, Request, WRITE_ANSWER};
 use smithay_client_toolkit as sctk;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ pub struct Clipboard {
     /// The read in flight: its id and the pane it pastes into.
     pending: Option<(u64, u64)>,
     next: u64,
+    paste: Option<paste::Pending>,
     /// Reads answered here, without the worker.
     refused: Vec<Pasted>,
 }
@@ -58,6 +60,7 @@ impl Clipboard {
             wake,
             pending: None,
             next: 0,
+            paste: None,
             refused: Vec::new(),
         }
     }
@@ -99,7 +102,7 @@ impl Clipboard {
     pub fn read(&mut self, pane: u64, primary: bool) {
         self.next += 1;
         let id = self.next;
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.paste.is_some() {
             self.refuse(pane, Err(ReadError::Busy));
             return;
         }
@@ -107,7 +110,7 @@ impl Clipboard {
             self.refuse(pane, Err(ReadError::Empty));
             return;
         };
-        if worker.send(Request::Read { id, primary }).is_err() {
+        if worker.send(Request::Read { id, primary, images: false }).is_err() {
             self.refuse(
                 pane,
                 Err(ReadError::Failed("the clipboard worker stopped".into())),
@@ -125,24 +128,35 @@ impl Clipboard {
 
     /// The reads that have finished, oldest first.
     pub fn take(&mut self) -> Vec<Pasted> {
-        let mut out = std::mem::take(&mut self.refused);
+        self.collect();
+        std::mem::take(&mut self.refused)
+    }
+
+    fn collect(&mut self) {
         while let Ok(answer) = self.rx.try_recv() {
+            if let Some(paste) = &mut self.paste && paste.id == answer.id {
+                paste.answer = Some(answer.result);
+                continue;
+            }
+            let result = answer.result.and_then(|event| match event {
+                egui::Event::Paste(text) => Ok(text),
+                _ => Err(ReadError::Empty),
+            });
             // A refused copy: not a read, so it ends no pending one.
             if answer.id == WRITE_ANSWER {
-                out.push((WRITE_ANSWER, answer.result));
+                self.refused.push((WRITE_ANSWER, result));
                 continue;
             }
             match self.pending {
                 Some((id, pane)) if id == answer.id => {
                     self.pending = None;
-                    out.push((pane, answer.result));
+                    self.refused.push((pane, result));
                 }
                 // A stray answer (the worker refused a read the window
                 // never counted): nothing to paste.
                 _ => {}
             }
         }
-        out
     }
 }
 
@@ -175,7 +189,8 @@ mod tests {
             [
                 Request::Read {
                     id: 1,
-                    primary: true
+                    primary: true,
+                    images: false
                 },
                 Request::Write { primary: false, .. }
             ]
@@ -184,7 +199,7 @@ mod tests {
         answers
             .send(Answer {
                 id: 1,
-                result: Ok("text".into()),
+                result: Ok(egui::Event::Paste("text".into())),
             })
             .unwrap();
         assert_eq!(clipboard.take(), vec![(7, Ok("text".into()))]);
@@ -212,7 +227,7 @@ mod tests {
         answers
             .send(Answer {
                 id: 1,
-                result: Ok("text".into()),
+                result: Ok(egui::Event::Paste("text".into())),
             })
             .unwrap();
         assert_eq!(clipboard.take(), vec![(7, Ok("text".into()))]);

@@ -724,6 +724,19 @@ impl WgpuWinitRunning<'_> {
                 match action {
                     ActionRequested::Cut => raw_input.events.push(egui::Event::Cut),
                     ActionRequested::Copy => raw_input.events.push(egui::Event::Copy),
+                    ActionRequested::Paste if !egui_winit.clipboard_shortcuts() => {
+                        // Requested last pass, before the new batch of typing.
+                        raw_input.events.insert(
+                            0,
+                            egui::Event::Key {
+                                key: egui::Key::Paste,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        );
+                    }
                     ActionRequested::Paste => {
                         if let Some(contents) = egui_winit.clipboard_text() {
                             let contents = contents.replace("\r\n", "\n");
