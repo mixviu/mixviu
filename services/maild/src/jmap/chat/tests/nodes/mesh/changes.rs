@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+fn captured(n: &Node, peer: &str, action: &str) -> Option<Value> {
+    let data = fs::read(n.root.join(format!("{peer}-{action}"))).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn rule_08_leaving_text_and_rule_12_last_node_hears_each_change() -> Result<()> {
@@ -151,8 +156,25 @@ async fn rule_09_ordinary_passes_undecided_change() -> Result<()> {
 async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> Result<()> {
     let (mut a, b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    for n in [&a, &b] {
+        fs::write(n.root.join("capture"), "")?;
+    }
     a.start("mesh-decided").await?;
-    fs::write(b.root.join("trace-calls"), "")?;
+    // Count the attempt that loses its answer after the home commits.
+    // A request carrying the previous process ID can first get a session reply.
+    let mut session = Value::Null;
+    until(async || {
+        let Some(hello) = captured(&a, "beta", HELLO) else {
+            return Ok(false);
+        };
+        session = hello["mine"].clone();
+        Ok(session.is_string()
+            && captured(&b, "alpha", &format!("{HELLO}.answer"))
+                .is_some_and(|answer| answer["session"] == session))
+    })
+    .await?;
+    trace(&b)?;
     fs::write(b.root.join("stall-alpha-maild.peer.hello"), "")?;
     let sent = b.send("b", &add(&id)).await?;
     pause(&a, "mesh-decided").await?;
@@ -161,6 +183,7 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
     sleep(Duration::from_millis(1400)).await;
     let calls = fs::read_to_string(b.root.join("calls"))?;
     assert_eq!(calls.lines().filter(|cmd| *cmd == CHANGE).count(), 1);
+    assert_eq!(captured(&b, "alpha", CHANGE).unwrap()["for"], session);
     b.neighbours(json!(["gamma"])).await?;
     until(
         async || Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRemovedMayHaveChanged"),
@@ -239,11 +262,8 @@ async fn legacy_neighbours_only_get_pair_calls_until_they_upgrade() -> Result<()
     }
     tokio::try_join!(a.start(""), b.start(""))?;
     for (server, peer) in [(&a, "beta"), (&b, "alpha")] {
-        let capture = server.root.join(format!("{peer}-{HELLO}.answer"));
         until(async || {
-            Ok(fs::read(&capture)
-                .ok()
-                .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            Ok(captured(server, peer, &format!("{HELLO}.answer"))
                 .is_some_and(|answer| answer == json!({"allowed":true})))
         })
         .await?;
