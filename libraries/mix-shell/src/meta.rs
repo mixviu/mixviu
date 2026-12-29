@@ -3246,10 +3246,7 @@ fn apropos_manual_pages() -> Vec<(String, String)> {
         .collect()
 }
 
-fn collect_apropos_matches<'a>(
-    terms: &[&str],
-    pages: &[(String, String)],
-) -> AproposMatches<'a> {
+fn collect_apropos_matches<'a>(terms: &[&str], pages: &[(String, String)]) -> AproposMatches<'a> {
     let mut builtins: Vec<(&'a str, &'a str, &'a str)> = all_builtin_entries()
         .filter(|(name, _cat, desc)| matches_apropos_terms(terms, name, desc))
         .collect();

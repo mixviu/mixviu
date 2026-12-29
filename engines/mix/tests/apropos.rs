@@ -58,7 +58,11 @@ fn what_delete_and_delete_a_file_surface_remove() {
     );
     // Must require ALL non-stopword terms (AND, not OR): entries with only
     // "delete" (remove_dir, grep_lines) or only "file" (read_file) must not match.
-    for excluded in ["  remove_dir  (io)", "  read_file  (io)", "  grep_lines  (string)"] {
+    for excluded in [
+        "  remove_dir  (io)",
+        "  read_file  (io)",
+        "  grep_lines  (string)",
+    ] {
         assert!(
             !phrase.contains(excluded),
             "mix what \"delete a file\" must not match {excluded}:\n{phrase}"

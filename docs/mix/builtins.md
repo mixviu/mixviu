@@ -196,7 +196,7 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   values          Return list of map values
   has_key         Test if map contains a key
   merge           Merge two maps (second wins on conflicts)
-  delete          Return map with key removed (to delete a file, use remove(path); for a directory, remove_dir(path))
+  delete          Return map with key removed (for files, use remove(path); remove_dir(path) recursively deletes a directory and its contents)
 
 ## buffer  — see [buffer](buffer.md)
 
