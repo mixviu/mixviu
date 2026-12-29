@@ -45,6 +45,9 @@ fn icon_choices_stand_left_of_the_aside() {
         json!({"id":"file","kind":"text","text":"word ".repeat(60),"aside":"21:45",
             "aside_tip":"Monday","choices":[choice("open", "external-link"),choice("save", "download")]}),
         json!({"id":"bare","kind":"text","text":"Ann","choices":[choice("stop", "x")]}),
+        json!({"id":"none","kind":"text","text":"Ann","aside":"21:45"}),
+        json!({"id":"both","kind":"text","text":"Ann","aside":"21:45","choices":[choice("stop", "x")]}),
+        json!({"id":"last","kind":"text","text":"Ann"}),
     ];
     for _ in 0..3 {
         list.frame(vec![]);
@@ -52,7 +55,11 @@ fn icon_choices_stand_left_of_the_aside() {
     let at = |id: &str| list.widgets.geometry[&format!("blocks.{id}")];
     let (open, save, time) = (at("file.open"), at("file.save"), at("file.aside"));
     assert!(at("file").right() <= open.left());
-    assert!(open.right() <= save.left() && save.right() <= time.left());
+    assert!(open.right() <= save.left() + 0.1 && save.right() <= time.left());
+    // Level with the time, and the row is no taller than one without buttons.
+    close_to(save.center().y, time.center().y);
+    let step = |from: &str, to: &str| at(to).top() - at(from).top();
+    close_to(step("both", "last"), step("none", "both"));
     assert!((at("bare.stop").right() - time.right()).abs() <= 1.0);
     let press = |pressed| Event::PointerButton {
         pos: save.center(),

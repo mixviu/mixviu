@@ -216,10 +216,16 @@ fn block(
                             geometry.insert(format!("{parent}.{}.aside",text(v,"id")),end.rect);
                             if !text(v,"aside_tip").is_empty() { end.with_tooltip(text(v,"aside_tip")); }
                         }
-                        for choice in choices.iter().rev() {
+                        // A button is taller than a line of text. It hangs over the
+                        // line, so the row keeps the height of its neighbours.
+                        let side=toolkit::button::IconButton::side_of(ui.ctx(),design::family::button::ButtonSize::Sm);
+                        for (i,choice) in choices.iter().rev().enumerate() {
+                            if i==1 { ui.spacing_mut().item_spacing.x=0.0; }
                             let Some(icon)=crate::icons::Icon::from_name(text(choice,"icon")) else {continue};
                             let button=toolkit::button::IconButton::new(icon).control_size(design::family::button::ButtonSize::Sm).tooltip(text(choice,"label"));
-                            let r=ui.add_enabled(choice["enabled"]!=false,button);
+                            let (_,slot)=ui.allocate_space(egui::vec2(side,height));
+                            let place=Rect::from_center_size(slot.center(),Vec2::splat(side));
+                            let r=ui.new_child(egui::UiBuilder::new().max_rect(place)).add_enabled(choice["enabled"]!=false,button);
                             geometry.insert(format!("{parent}.{}.{}",text(v,"id"),text(choice,"id")),r.rect);
                             if r.clicked() { events.push(Intent{id:parent.into(),action:"choose".into(),value:json!({"item":v["id"],"choice":choice["id"],"value":choice["value"]})}); }
                         }
