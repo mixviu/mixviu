@@ -2975,11 +2975,9 @@ fn level_rows(
     let mut under = None;
     let mut activated = None;
     for (index, (entry, row_rect)) in entries.iter().zip(&rows).enumerate() {
-        let response = ui.interact(
-            *row_rect,
-            id.with(index),
-            crate::titlebar::sense(ui, Sense::click()),
-        );
+        // Popup rows keep their own keyboard interaction even when opened
+        // from pointer-only title bar controls.
+        let response = ui.interact(*row_rect, id.with(index), Sense::click());
         if let Entry::Row(row) = entry {
             response.widget_info(|| WidgetInfo::labeled(Role::Button, row.enabled, &row.label));
             if let Some(checked) = row.checked {

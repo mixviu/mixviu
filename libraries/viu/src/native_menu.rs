@@ -326,7 +326,7 @@ pub(crate) fn header_mark(ui: &mut egui::Ui, mark: Option<&str>, hosted: bool) {
         let response = ui.interact(
             rect,
             ui.scope_id().with("window-menu-mark"),
-            egui::Sense::click(),
+            toolkit::titlebar::sense(ui, egui::Sense::click()),
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
