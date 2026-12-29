@@ -107,24 +107,73 @@ impl Home {
         if let Some(id) = b["mine"].as_str() {
             self.noticed(n, id, false)
         }
-        let claims = groups(&*self.conn()?)?
+        let home = format!("{n}.{}", self.rule().suffix);
+        let after = b["after"].as_str().unwrap_or_default();
+        anyhow::ensure!(after.is_empty() || Uuid::parse_str(after).is_ok(), "bounds");
+        let mut claims = {
+            let db = self.conn()?;
+            let mut q = db.prepare(
+                "SELECT chat_id,nonce,revision,tag FROM chat_mesh
+                 WHERE home=?1 AND chat_id>?2 AND NOT COALESCE(snapshot->>'$.ended',0)
+                 ORDER BY chat_id LIMIT ?3",
+            )?;
+            q.query_map(params![home, after, (HELLO_CLAIMS_PER_ROUND + 1) as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    At {
+                        revision: r.get(2)?,
+                        tag: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let next = (claims.len() > HELLO_CLAIMS_PER_ROUND).then(|| {
+            claims.pop();
+            claims.last().unwrap().0.clone()
+        });
+        let claims = claims
             .into_iter()
-            .filter(|(g, s)| g.node() == n && !s.ended)
-            .map(|(group, s)| Claim { group, at: s.at })
-            .collect::<Vec<_>>();
+            .map(|(_, nonce, at)| {
+                Ok(Claim {
+                    group: Group {
+                        home: home.clone(),
+                        nonce: nonce.parse()?,
+                    },
+                    at,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let pages = claims.chunks(HELLO_PAGE_SIZE).collect::<Vec<_>>();
-        Ok(json!({"allowed":true,"session":self.sid(),"pages":pages}))
+        Ok(json!({"allowed":true,"session":self.sid(),"pages":pages,"next":next}))
     }
     pub(in crate::jmap::chat::groups::peer) fn greeted(
         &self,
         n: &str,
         v: Option<&Value>,
     ) -> Result<()> {
+        let Some(v) = v else {
+            self.process().peers.entry(n.into()).or_default().greeting = false;
+            return Ok(());
+        };
+        let result = self.reconcile_greeting(n, v);
+        let unsure = {
+            let mut proc = self.process();
+            let state = proc.peers.entry(n.into()).or_default();
+            state.greeting = false;
+            state.unsure
+        };
+        if result.is_ok() && unsure {
+            self.hello(n);
+        }
+        result
+    }
+    fn reconcile_greeting(&self, n: &str, v: &Value) -> Result<()> {
         let proposals = {
             let mut p = self.process();
             let state = p.peers.entry(n.into()).or_default();
-            state.greeting = false;
-            let Some(v) = v else { return Ok(()) };
+            state.greeting = true;
             state.retry_hello = false;
             state.known = v["session"].as_str().map(String::from);
             state.legacy = state.known.is_none();
@@ -140,15 +189,23 @@ impl Home {
         let local = self.local_node()?;
         let mut seen = HashMap::<String, (Group, At)>::new();
         let mut invalid = false;
-        if let Some(pages) = v.unwrap()["pages"].as_array() {
-            let rule = self.rule();
+        let mut after = String::new();
+        let mut continuation = Value::Null;
+        loop {
+            let answer = if after.is_empty() { v } else { &continuation };
+            anyhow::ensure!(answer["session"] == v["session"], "session");
+            let Some(pages) = answer["pages"].as_array() else {
+                break;
+            };
             let mut db = self.conn()?;
-            let mut bases = HashMap::new();
+            let rule = self.rule();
             let mut page_count = 0;
             let mut claim_count = 0;
             for page in pages {
                 if page_count == HELLO_PAGES_PER_ROUND {
+                    drop(db);
                     std::thread::sleep(HELLO_PAUSE);
+                    db = self.conn()?;
                     page_count = 0;
                     claim_count = 0;
                 }
@@ -156,7 +213,9 @@ impl Home {
                 let claims = page.as_array().ok_or_else(|| anyhow!("invalid hello page"))?;
                 for claim in claims {
                     if claim_count == HELLO_CLAIMS_PER_ROUND {
+                        drop(db);
                         std::thread::sleep(HELLO_PAUSE);
+                        db = self.conn()?;
                         page_count = 1;
                         claim_count = 0;
                     }
@@ -166,12 +225,7 @@ impl Home {
                         continue;
                     }
                     let id = g.id();
-                    let base = match bases.entry(id.clone()) {
-                        std::collections::hash_map::Entry::Occupied(v) => *v.get(),
-                        std::collections::hash_map::Entry::Vacant(v) => {
-                            *v.insert(Snapshot::read(&db, &id)?.unwrap_or_default().at.revision)
-                        }
-                    };
+                    let base = Snapshot::read(&db, &id)?.unwrap_or_default().at.revision;
                     if !at.valid(base) {
                         invalid = true;
                         continue;
@@ -181,13 +235,23 @@ impl Home {
                     }
                 }
             }
-            // No claim in this answer can raise the bound for another.
-            for (index, (g, at)) in seen.values().enumerate() {
-                if index > 0 && index % HELLO_CLAIMS_PER_ROUND == 0 {
-                    std::thread::sleep(HELLO_PAUSE);
-                }
-                heard(&mut db, g, at, n)?;
+            let Some(next) = answer["next"].as_str() else {
+                break;
+            };
+            anyhow::ensure!(next > after.as_str() && Uuid::parse_str(next).is_ok(), "bounds");
+            after = next.into();
+            drop(db);
+            std::thread::sleep(HELLO_PAUSE);
+            continuation = tokio::runtime::Handle::current()
+                .block_on(self.exchange(n, "maild.peer.hello", json!({"after":after})))
+                .map_err(|code| anyhow!(code))?;
+        }
+        // No claim in this answer can raise the bound for another.
+        for (index, (g, at)) in seen.values().enumerate() {
+            if index > 0 && index % HELLO_CLAIMS_PER_ROUND == 0 {
+                std::thread::sleep(HELLO_PAUSE);
             }
+            heard(&mut *self.conn()?, g, at, n)?;
         }
         if invalid {
             self.history(n, "maild.peer.hello", "bounds");

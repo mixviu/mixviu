@@ -151,6 +151,44 @@ async fn a_hello_finishes_excess_group_calls_in_the_next_round() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_hello_keeps_claims_from_the_page_after_four_hundred() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut copies: Vec<_> = (0..401)
+        .map(|_| {
+            let nonce = Uuid::new_v4().to_string();
+            let chat = Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("alpha.example.com:{nonce}").as_bytes(),
+            )
+            .to_string();
+            (chat, nonce)
+        })
+        .collect();
+    copies.sort();
+    let missing = &copies.last().unwrap().0;
+    for (chat, nonce) in &copies {
+        for n in [&a, &b, &c] {
+            if chat == missing && n.name != "beta" {
+                continue;
+            }
+            n.db().execute(
+                "INSERT INTO chat_mesh SELECT ?1,home,?2,revision,tag,snapshot
+                 FROM chat_mesh WHERE chat_id=?3",
+                rusqlite::params![chat, nonce, id.as_str()],
+            )?;
+        }
+    }
+    trace(&a)?;
+    a.start("").await?;
+    until(async || Ok(snapshot(&b, &json!(missing))["ended"] == true)).await?;
+    assert_eq!(calls(&a, GROUP), 1);
+    assert!(calls(&a, HELLO) >= 4);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn test_14_while_away_and_rule_13_only_exact_ack_stops_notice() -> Result<()> {
     let (mut a, b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
