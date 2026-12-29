@@ -1112,6 +1112,10 @@ mod tests {
     const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
     impl Desk {
         async fn start() -> Self {
+            Self::with_queue(64).await
+        }
+        /// A worker whose queue holds `deliveries`.
+        async fn with_queue(deliveries: usize) -> Self {
             let broker = test_broker::Broker::start();
             let settings = idle_bus::Service::start(&broker, "settingsd").await;
             let app = idle_bus::Service::start(&broker, "example-app").await;
@@ -1119,7 +1123,7 @@ mod tests {
             let noded = NodedCalls::start(&broker).await;
             let (client, mut incoming, native_forward) =
                 idle_bus::native(&broker, "comp-idle").await;
-            let (send, events) = tokio::sync::mpsc::channel(64);
+            let (send, events) = tokio::sync::mpsc::channel(deliveries);
             let hints = send.clone();
             let forward = tokio::spawn(async move {
                 while let Some(event) = incoming.recv().await {
@@ -1505,9 +1509,12 @@ mod tests {
         desk.assert_calls(2, 2).await;
     }
     #[tokio::test]
-    async fn a_queue_that_is_kept_full_leads_to_one_read_a_second() {
+    async fn a_queue_that_is_full_again_leads_to_one_read_a_second() {
         let _guard = IDLE_LOCK.lock().await;
-        let mut desk = Desk::start().await;
+        // Both bursts fit in the engine queue with room to spare. An update
+        // that found none would be tried again a second later, and that
+        // would wake the worker without its own timer.
+        let mut desk = Desk::with_queue(4).await;
         let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
         let start = std::time::Instant::now();
         for reads in 2..=3 {
@@ -1516,11 +1523,45 @@ mod tests {
             }
             deliver(&desk.hints, hint(unrelated.clone(), false));
             desk.noded.wait("noded.list", reads).await;
+            desk.wiring.service.service(&mut Sink);
         }
         // The first read came after `start`, the second a second after it.
         assert!(start.elapsed() >= std::time::Duration::from_secs(1));
         desk.settle_behind().await;
         desk.assert_calls(3, 3).await;
+    }
+    /// The worker counts down what was queued at the loss. It never waits for
+    /// an empty queue, which a busy program could keep from it for good.
+    #[tokio::test]
+    async fn a_queue_refilled_all_the_while_still_gets_its_read() {
+        let _guard = IDLE_LOCK.lock().await;
+        let mut desk = Desk::with_queue(4).await;
+        let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
+        let start = std::time::Instant::now();
+        let hints = desk.hints.clone();
+        let feeder = tokio::spawn(async move {
+            loop {
+                while hints.capacity() > 0 {
+                    deliver(&hints, hint(unrelated.clone(), false));
+                }
+                deliver(&hints, hint(unrelated.clone(), false));
+                tokio::task::yield_now().await;
+            }
+        });
+        let third = desk.noded.wait("noded.list", 3);
+        tokio::pin!(third);
+        loop {
+            desk.wiring.service.service(&mut Sink);
+            tokio::select! {
+                () = &mut third => break,
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+        feeder.abort();
+        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        let lists = desk.noded.count("noded.list");
+        let most = 2 + start.elapsed().as_secs() as usize;
+        assert!(lists <= most, "{lists} reads, at most {most} by now");
     }
     #[tokio::test]
     async fn arrivals_hold_no_name_that_is_no_target() {
