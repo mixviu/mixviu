@@ -1105,6 +1105,23 @@ mod tests {
     }
 
     #[test]
+    fn calendar_guest_and_alarm_limits_apply_to_each_occurrence() {
+        fn component(guests: usize, alarms: usize, exception: bool) -> String {
+            let original = if exception { "RECURRENCE-ID:20270102T100000Z\r\n" } else { "" };
+            format!("BEGIN:VEVENT\r\nUID:series\r\n{original}DTSTART:20270102T100000Z\r\n{}{}END:VEVENT\r\n",
+                "ATTENDEE:mailto:guest@example.org\r\n".repeat(guests),
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1M\r\nEND:VALARM\r\n".repeat(alarms))
+        }
+        let master = component(MAX_GUESTS, MAX_ALARMS, false);
+        let with_exception = |guests, alarms| format!("BEGIN:VCALENDAR\r\n{master}{}END:VCALENDAR\r\n", component(guests, alarms, true));
+        assert!(super::super::validate_item(&with_exception(MAX_GUESTS, MAX_ALARMS)).is_ok());
+        for (guests, alarms, field) in [(MAX_GUESTS + 1, 0, "guest"), (0, MAX_ALARMS + 1, "alarm")] {
+            let error = super::super::validate_item(&with_exception(guests, alarms)).unwrap_err();
+            assert_eq!(error.downcast_ref::<ItemLimit>().unwrap().0, field);
+        }
+    }
+
+    #[test]
     fn calendar_refuses_bare_carriage_returns_in_documents_and_edits() {
         let raw = series("");
         let invalid = raw.replace("UID:a", "UID:a\rSUMMARY:injected");

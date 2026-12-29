@@ -1159,7 +1159,13 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     let mut tail = String::from("END:VEVENT\r\n");
     for occurrence in 1..=MAX_COMPONENTS - 3 - zone_parts - MAX_ALARMS {
         let start = first + occurrence as i64 * 3600;
-        writeln!(tail, "BEGIN:VEVENT\r\nUID:max\r\nDTSTAMP:20000101T000000Z\r\nRECURRENCE-ID;TZID=Test/Custom:{}\r\nDTSTART;TZID=Test/Custom:{}\r\nDTEND;TZID=Test/Custom:{}\r\nEND:VEVENT\r", stamp(start), stamp(start), stamp(start + 3600)).unwrap();
+        writeln!(tail, "BEGIN:VEVENT\r\nUID:max\r\nDTSTAMP:20000101T000000Z\r\nRECURRENCE-ID;TZID=Test/Custom:{}\r\nDTSTART;TZID=Test/Custom:{}\r\nDTEND;TZID=Test/Custom:{}\r", stamp(start), stamp(start), stamp(start + 3600)).unwrap();
+        let guests = if occurrence < 70 { MAX_GUESTS } else { 1 };
+        for guest in 0..guests {
+            let name = format!("Guest {guest} for occurrence {occurrence} (optional attendee)");
+            writeln!(tail, "ATTENDEE;CN={name}:mailto:person{guest}@example.org\r").unwrap();
+        }
+        tail.push_str("END:VEVENT\r\n");
     }
     tail.push_str("END:VCALENDAR\r\n");
     let padding = MAX_ITEM_BYTES - raw.len() - tail.len();

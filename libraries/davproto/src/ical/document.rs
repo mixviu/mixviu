@@ -112,8 +112,8 @@ impl<'a> Document<'a> {
         }
 
         let mut components: Vec<Component> = Vec::new();
-        let mut stack = Vec::new();
-        let (mut alarms, mut guests, mut dates) = (0, 0, 0);
+        let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+        let mut dates = 0;
         for (span, line) in groups {
             let colon = value_separator(&line).context("missing property value")?;
             let head = &line[..colon];
@@ -129,9 +129,11 @@ impl<'a> Document<'a> {
                         stack.len() < 8 && components.len() < MAX_COMPONENTS,
                         ItemLimit("component")
                     );
-                    if value.eq_ignore_ascii_case("VALARM") {
-                        alarms += 1;
-                        ensure!(alarms <= MAX_ALARMS, ItemLimit("alarm"));
+                    if value.eq_ignore_ascii_case("VALARM")
+                        && let Some((_, _, alarms)) = stack.last_mut()
+                    {
+                        *alarms += 1;
+                        ensure!(*alarms <= MAX_ALARMS, ItemLimit("alarm"));
                     }
                     ensure!(
                         !stack.is_empty()
@@ -141,16 +143,16 @@ impl<'a> Document<'a> {
                     let index = components.len();
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
-                        parent: stack.last().copied(),
+                        parent: stack.last().map(|&(index, _, _)| index),
                         properties: Vec::new(),
                         start: span.start,
                         end: 0,
                         after_end: 0,
                     });
-                    stack.push(index);
+                    stack.push((index, 0, 0));
                 }
                 "END" => {
-                    let index = stack.pop().context("unexpected END")?;
+                    let (index, _, _) = stack.pop().context("unexpected END")?;
                     ensure!(
                         components[index].kind.eq_ignore_ascii_case(value),
                         "unbalanced calendar component"
@@ -159,15 +161,15 @@ impl<'a> Document<'a> {
                     components[index].after_end = span.end;
                 }
                 _ => {
+                    let (index, guests, _) = stack.last_mut().context("property outside VCALENDAR")?;
                     if name == "ATTENDEE" {
-                        guests += 1;
-                        ensure!(guests <= MAX_GUESTS, ItemLimit("guest"));
+                        *guests += 1;
+                        ensure!(*guests <= MAX_GUESTS, ItemLimit("guest"));
                     }
                     if matches!(name.as_str(), "RDATE" | "EXDATE") {
                         dates += value.bytes().filter(|b| *b == b',').count() + 1;
                         ensure!(dates <= MAX_RECURRENCE_DATES, ItemLimit("recurrence date"));
                     }
-                    let index = *stack.last().context("property outside VCALENDAR")?;
                     let property = Property {
                         name,
                         head: head.to_owned(),
@@ -182,7 +184,7 @@ impl<'a> Document<'a> {
                                 .all(|(_, zone)| super::time::valid_tzid(zone)),
                         "invalid calendar TZID"
                     );
-                    components[index].properties.push(property);
+                    components[*index].properties.push(property);
                 }
             }
         }
