@@ -48,6 +48,9 @@ pub(in crate::jmap) async fn people(
             let conn = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            if key.contains('@') {
+                return Ok(remote_person(&conn, key)?);
+            }
             Ok(member(&conn, "chat_key", key)?.map(|p| (p.address, p.name)))
         })?;
         let more = people.len() > limit;
@@ -55,6 +58,19 @@ pub(in crate::jmap) async fn people(
         Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
     })
     .await?
+}
+
+/// The address and name that a person of another server last gave.
+fn remote_person(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    conn.query_row(
+        "SELECT address,name FROM chat_people WHERE full_key=?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
@@ -808,22 +824,17 @@ pub(in crate::jmap) async fn mixed_query(
                         continue;
                     }
                     if key.contains('@') {
-                        if let Some(peer) = conn
-                            .query_row(
-                                "SELECT address,name FROM chat_people WHERE full_key=?1",
-                                [key],
-                                |r| {
-                                    Ok(PeerSummary {
-                                        email: r.get(0)?,
-                                        name: r.get(1)?,
-                                        group: None,
-                                    })
-                                },
-                            )
-                            .optional()
+                        if let Some((email, name)) = remote_person(&conn, key)
                             .map_err(|e| mds::Error::Other(e.to_string()))?
                         {
-                            peers.insert(key.clone(), peer);
+                            peers.insert(
+                                key.clone(),
+                                PeerSummary {
+                                    email,
+                                    name,
+                                    group: None,
+                                },
+                            );
                         }
                         continue;
                     }

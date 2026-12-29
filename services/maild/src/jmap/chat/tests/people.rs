@@ -380,6 +380,42 @@ async fn people_chat_order_and_mute() {
 }
 
 #[tokio::test]
+async fn people_of_another_server_have_their_names() {
+    let f = Fixture::new().await;
+    let line = f.send(f.bob, start(ALICE, "hello")).await;
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute(
+                    "UPDATE mail_chats SET peer_key='key@beta.example.com' WHERE chat_id=?1",
+                    [line["chatId"].as_str().unwrap()],
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO chat_people(full_key,domain,address,name)
+             VALUES('key@beta.example.com','beta.example.com','carol@beta.example.com','Carol')",
+            [],
+        )
+        .unwrap();
+    let people = f.people(f.alice, 20).await;
+    let carol = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == "carol@beta.example.com")
+        .unwrap_or_else(|| panic!("{people}"));
+    assert_eq!(carol["name"], "Carol");
+    assert_eq!(carol["unread"], 1);
+}
+
+#[tokio::test]
 async fn people_separate_accounts() {
     let f = Fixture::new().await;
     for account in [f.alice, f.bob] {
