@@ -980,6 +980,41 @@ async fn probe_collision_retries_on_the_next_tick_without_another_mark() {
 }
 
 #[tokio::test]
+async fn a_settled_face_rests_until_a_notice_or_a_stall() {
+    let Some(mut f) = Fixture::with_loop(true).await else {
+        return;
+    };
+    f.start_with_item().await;
+    // A whole tick, so that a pass that was already asked for has run.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (mut entered, release) = f.pause("pass");
+    // Two ticks go by without a look at the broker or the store.
+    assert!(
+        timeout(Duration::from_secs(7), &mut entered).await.is_err(),
+        "a settled face looked again without a notice"
+    );
+    // Another program joins the Bus: the face looks at once.
+    let joined = notice_service(&f).await;
+    reached(entered).await;
+    release.send(false).unwrap();
+
+    // A stall is still tried again on the next tick, with no notice.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (entered, release) = f.pause("pass");
+    f.face.mark_stalled();
+    reached(entered).await;
+    release.send(false).unwrap();
+    timeout(Duration::from_secs(4), async {
+        while *f.face.stalled.borrow() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(joined);
+}
+
+#[tokio::test]
 async fn failed_conflict_notice_retries_and_a_returning_owner_is_notified_again() {
     let Some(f) = Fixture::with_loop(true).await else {
         return;

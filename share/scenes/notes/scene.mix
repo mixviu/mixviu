@@ -3,10 +3,10 @@ scene: 1
 name: notes
 citizen: scene-notes
 window: {"chrome":false,"edge":"right","kind":"edge","title":"Notifications","w":380}
-model: {"count":0,"empty":true,"rows":[],"older":false,"newer":false}
+model: {"count":0,"empty":true,"rows":[],"older":false,"newer":false,"place":""}
 ---
 ```mix
-root: {"background":"panel.background","motion":false,"children":["nh","n_empty","n_list","n_pager"],"scroll":true,"fill":true,"gap":"design.panel_section_gap","padding":"design.panel_card_inset","widget":"column"}
+root: {"background":"panel.background","motion":false,"children":["nh","n_empty","n_list","n_pager"],"scroll":true,"scroll_key":"= $model.place","fill":true,"gap":"design.panel_section_gap","padding":"design.panel_card_inset","widget":"column"}
 nh: {"align":"center","children":["nh_t","nh_fill","nh_clear"],"gap":8,"min_height":"design.notes_header_height","max_height":"design.notes_header_height","shrink":0,"widget":"row"}
 nh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Notifications","widget":"text"}
 nh_fill: {"widget":"spacer"}

@@ -1063,15 +1063,7 @@ impl Pattern {
     }
 
     pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
-        self.state.locked = false;
-        let (n, _, v) = self
-            .state
-            .globals
-            .iter()
-            .find(|(_, name, _)| name == "ext_session_lock_manager_v1")
-            .unwrap();
-        let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
-        let lock = manager.lock(&self.queue.handle(), ());
+        let lock = self.request_lock();
         while !self.state.locked {
             assert!(
                 Instant::now() < deadline,
@@ -1081,6 +1073,25 @@ impl Pattern {
             thread::sleep(Duration::from_millis(5));
         }
         lock
+    }
+
+    /// Ask for a lock and give it up in the same breath: the compositor reads
+    /// both before its next pass.
+    pub fn give_up_lock(&mut self) {
+        self.request_lock().destroy();
+        self.pump();
+    }
+
+    fn request_lock(&mut self) -> ExtSessionLockV1 {
+        self.state.locked = false;
+        let (n, _, v) = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "ext_session_lock_manager_v1")
+            .unwrap();
+        let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
+        manager.lock(&self.queue.handle(), ())
     }
 }
 

@@ -57,7 +57,7 @@ pub(in crate::jmap::chat) async fn create(
 }
 
 impl Home {
-    fn prior(&self, account: i32, line: &str) -> Result<Option<(String, String)>> {
+    pub(super) fn prior(&self, account: i32, line: &str) -> Result<Option<(String, String)>> {
         Ok(self.store.read_chat(account,|db|db.query_row(
             "SELECT chat_id,request FROM mail_chat_line_info WHERE sent_id=?1 AND request IS NOT NULL",
             [line],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(sql))?)
@@ -74,6 +74,10 @@ impl Home {
             .to_string();
         let prior = self.prior(account, &line)?;
         if !explicit && prior.is_none() {
+            if let Some(id) = self.send_pair(account, &value, &hash)? {
+                self.wake(account, &id);
+                return self.answer(account, &id, &line).map(Some);
+            }
             let Some(id) = value["id"].as_str().and_then(|s| s.parse::<Uuid>().ok()) else {
                 return Ok(None);
             };
@@ -121,6 +125,9 @@ impl Home {
             tokio::runtime::Handle::current().block_on(pins.finish());
         }
         let id = id?;
+        if prior.is_some() {
+            self.repeat(account, &id);
+        }
         self.wake(account, &id);
         self.answer(account, &id, &line).map(Some)
     }
@@ -150,7 +157,9 @@ impl Home {
                 let mut answer = json!({
                     "id":item,"chatId":id,"seq":seq,"state":state,"lineId":line
                 });
-                decorate(db, id, seq, &mut answer, &members)?;
+                if !peer::reason(db, id, seq, &mut answer)? {
+                    decorate(db, id, seq, &mut answer, &members)?;
+                }
                 Ok(Some(answer))
             })?
             .ok_or_else(|| anyhow!("missing group line"))

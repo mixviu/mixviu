@@ -105,8 +105,77 @@ check(model().status=="Updated 2 apps","the result is back once the catalogue is
 $catalogue[0].status="error: offline"
 $state.check_due=0
 check_updates()
-check($state.check_due<monotonic()+700,"a failed check retries within ten minutes")
+check($state.check_due<monotonic()+700 and $state.check_due>monotonic()+500,"a failed check retries in ten minutes, not at once")
+check(model().status=="Updated 2 apps","a failed check does not hide the last result")
+$state.result=""
+check(model().status=="Could not check 1 of 2 apps for updates","a check that missed an app says so")
+$state.note="App catalogue unavailable"
+$state.check_due=0
+check_updates()
+check($state.note=="","a check that got its answer ends the note a busy releasesd left")
+$state.note="App catalogue unavailable"
+$calls.release_rc=21
+$state.check_due=0
+check_updates()
+check(model().status=="App catalogue unavailable","a check without an answer leaves the note")
+$state.note=""
+check(model().status=="Could not check for updates","a check without an answer says so")
+$calls.release_rc=0
+$was=map($catalogue,fn($row)=$row.status)
+for $i=0 to len($catalogue)-1 $catalogue[$i].status="error: offline" end
+$state.note="App catalogue unavailable"
+$state.check_due=0
+check_updates()
+check(model().status=="Could not check for updates","an answer that every app failed is an answer too")
+for $i=0 to len($catalogue)-1 $catalogue[$i].status=$was[$i] end
+$apps=$registry
+$state.unchecked=["photocraft","vectorcraft"]
+check(releases_op("update","photocraft").ok and deep_eq($state.unchecked,["vectorcraft"]),"an app that was just updated is not a missed one")
+$state.unchecked=["photocraft","vectorcraft"]
+$calls.release_rc=21
+check(not releases_op("update","photocraft").ok and deep_eq($state.unchecked,["photocraft","vectorcraft"]),"an app whose update failed is still a missed one")
+$calls.release_rc=0
+$state.errors={}
+$state.result=""
+$state.unchecked=["photocraft"]
+check(model().status=="Could not check 1 of 2 apps for updates","one missed app is counted")
+$later=monotonic()+600
+$state.check_due=$later
+ui_releases_changed({args:{op:"remove"}})
+check($state.check_due==$later,"a removal elsewhere asks for no check")
+for each $op in ["install","update","rollback","link"]
+  $state.check_due=$later
+  ui_releases_changed({args:{op:$op}})
+  check($state.check_due==0 and check_wanted(),"the missed apps are checked again after this elsewhere: " .. $op)
+end
+for each $list in [[],["gone"]]
+  $state.unchecked=$list
+  $state.check_due=$later
+  ui_releases_changed({args:{op:"update"}})
+  check($state.check_due==$later,"with no installed app missed, an update elsewhere asks for no check")
+end
+$state.unchecked=["photocraft"]
+$registry=filter($registry,fn($e)=$e.id!="ai.storyteller.photocraft")
+refresh()
+check(model().status=="","a missed app that is removed is not counted")
+$left=$registry
+$registry=$apps
+refresh()
+check(model().status=="","an app that was missed, removed and installed again is not missed")
+$registry=$left
+refresh()
+$state.unchecked=["vectorcraft"]
+check(model().status=="Could not check for updates","the count follows the apps that are left")
+$registry=[]
+refresh()
+check(len(checkable())==0 and model().status=="","with no app left to check, the message goes")
+$registry=$apps
+refresh()
 $catalogue[0].status="current"
+$state.unchecked=["photocraft","vectorcraft"]
+$state.check_due=0
+check_updates()
+check(model().status=="","a clean check takes the message away")
 $catalogue[1].status="current"
 $state.entries=collect().value.entries
 check(model().update_all=="","Update all goes away once everything is current")

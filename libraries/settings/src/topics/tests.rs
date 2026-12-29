@@ -46,7 +46,7 @@ fn every_stored_key_has_exactly_one_topic_and_every_topic_has_a_key() {
             "{prefix} has no stored key"
         );
     }
-    assert_eq!(PREFIXES.iter().collect::<BTreeSet<_>>().len(), 26);
+    assert_eq!(PREFIXES.iter().collect::<BTreeSet<_>>().len(), 27);
 }
 
 #[test]
