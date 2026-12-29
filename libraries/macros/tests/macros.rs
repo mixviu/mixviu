@@ -569,15 +569,21 @@ fn descendant_fixture(detached: bool) {
     runner.start(&roots, "ced", &entry).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let pid_file = temp.path().join("child.pid");
-    while !pid_file.exists() {
+    // The file exists a moment before its text does.
+    let pid: u32 = loop {
+        if let Some(pid) = fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.parse().ok())
+        {
+            break pid;
+        }
         assert!(
             Instant::now() < deadline,
             "descendant did not start: {}",
             runner.output().text
         );
         std::thread::sleep(Duration::from_millis(10));
-    }
-    let pid: u32 = fs::read_to_string(pid_file).unwrap().parse().unwrap();
+    };
     if detached {
         while runner.status() == Status::Running {
             assert!(
