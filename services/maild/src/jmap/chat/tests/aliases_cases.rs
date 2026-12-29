@@ -401,8 +401,7 @@ async fn chat_alias_targets_accept_the_mailbox_domain_spelling() {
 }
 
 #[tokio::test]
-async fn chat_alias_storage_keeps_the_previous_schema_usable() {
-    const PREVIOUS: &str = include_str!("aliases_previous.sql");
+async fn chat_alias_storage_upgrades_existing_stores() {
     let f = Fixture::new().await;
     let first = f.send(f.alice, start(BOB, "before migration")).await;
     let id = first["chatId"].as_str().unwrap();
@@ -414,51 +413,43 @@ async fn chat_alias_storage_keeps_the_previous_schema_usable() {
             .execute_batch(
                 "DROP INDEX mail_chats_standing;
                  ALTER TABLE mail_chats DROP COLUMN my_address;
-                 ALTER TABLE mail_chats DROP COLUMN peer_address;",
+                 ALTER TABLE mail_chats DROP COLUMN peer_address;
+                 CREATE UNIQUE INDEX mail_chats_standing ON mail_chats(peer_key)
+                     WHERE kind='pair' AND topic='';
+                 DROP INDEX mail_chat_first_line;",
             )
-            .map_err(sql)?;
-        tx.tx().execute_batch(PREVIOUS).map_err(sql)
+            .map_err(sql)
     })
     .unwrap();
-    f.store.upgrade_chats().unwrap();
+    let bob_set = account_id_to_setid(f.bob);
+    mds.with_set_tx(&bob_set, |tx| {
+        tx.tx()
+            .execute_batch("DROP INDEX mail_chat_first_line")
+            .map_err(sql)
+    })
+    .unwrap();
+    for _ in 0..2 {
+        f.store.upgrade_chats().unwrap();
+    }
+    for set in [set, bob_set] {
+        mds.with_set_read(&set, |db| {
+            let indexed: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mail_chat_first_line')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            assert!(indexed);
+            Ok(())
+        })
+        .unwrap();
+    }
     assert_eq!(f.store.chat(f.alice, id).unwrap().unwrap().id, id);
     both_aliases(&f).await;
     let alias = f.send(f.alice, start(BOB_ALIAS, "after migration")).await;
-    let alias_id = alias["chatId"].as_str().unwrap();
-    let peer = f.account(f.bob);
-    mds.with_set_tx(&set, |tx| {
-        let db = tx.tx();
-        let alias_key: String = db
-            .query_row("SELECT peer_key FROM mail_chats WHERE chat_id=?1", [alias_id], |r| r.get(0))
-            .map_err(sql)?;
-        assert_ne!(alias_key, peer.key);
-        assert!(
-            db.execute(
-                "INSERT INTO mail_chats(chat_id,peer_key,peer_address,started_at) VALUES (?1,?2,?3,1)",
-                params![Uuid::new_v4().to_string(), alias_key, BOB_ALIAS],
-            )
-            .is_err()
-        );
-        db.execute_batch(PREVIOUS).map_err(sql)?;
-        // The previous standing lookup must still find the mailbox chat.
-        let old: String = db
-            .query_row(
-                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1",
-                [&peer.key],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        assert_eq!(old, id);
-        // The previous writer's explicit column list still works.
-        db.execute(
-            "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind)
-             VALUES (?1,?2,'Old topic',1,'pair')",
-            params![Uuid::new_v4().to_string(), peer.key],
-        )
-        .map_err(sql)?;
-        Ok(())
-    })
-    .unwrap();
+    assert_ne!(alias["chatId"], id);
+    assert_eq!(alias["state"], "delivered");
     let reply = f
         .send(
             f.bob,

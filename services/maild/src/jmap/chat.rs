@@ -515,6 +515,7 @@ async fn send(
 
     // The pins go along: they must last until both copies are filed, also
     // when the client has gone and nobody waits here any more.
+    // A change after the last check still delivers only to the mailbox checked.
     let (line, attached) = tokio::task::spawn_blocking(move || {
         let line = outgoing.file();
         (line, outgoing.attached)

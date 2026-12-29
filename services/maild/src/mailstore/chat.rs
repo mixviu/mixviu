@@ -71,8 +71,7 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
-// Keep the index name so the previous daemon's CREATE INDEX IF NOT EXISTS
-// leaves the widened index in place. NULLs represent mailbox addresses.
+// NULLs represent mailbox addresses.
 const STANDING_INDEX: &str = "
 CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
     ON mail_chats(peer_key, COALESCE(my_address,''), COALESCE(peer_address,''))

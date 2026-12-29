@@ -95,7 +95,9 @@ An explicit `from` must belong to your mailbox.
 
 `Chat/lookup` takes the same `to` and optional `from`. Use `topic` and
 `lineId` together to recover a chat after losing the response to its first
-send. A standing chat has no topic and belongs to one pair of addresses.
+send. These recovery lookups count towards the 30 per minute unless they find
+your own chat. A standing chat has no topic and belongs to one pair of
+addresses and the mailboxes behind them.
 Writing to `sales@example.org` and to its mailbox starts two standing chats.
 A contact with both addresses can query both in one mixed `Email/query`
 using the chat property's `person` list.
@@ -111,17 +113,15 @@ Every send, including a retry, checks that both addresses still lead to the
 same mailboxes and that the domains of both addresses and both mailboxes
 share the sender's `chat_group`. A limited account's recipient list checks the
 address used in the chat. An alias to your own mailbox counts as yourself.
-Removing, disabling or repointing an alias leaves its chat readable. Bringing
-back the original mapping restores sending. Retry a failed line with its
-original UUID and content. Rate limits, quota and read marks belong to the
-mailboxes.
+Removing, disabling or repointing an alias leaves its chat readable. If the
+alias moves to another mailbox, a first line starts a separate chat. Bringing
+back the original mapping restores sending in the old chat. Retry a failed
+line with its original UUID and content. Rate limits, quota and read marks
+belong to the mailboxes.
 
 Group sends and lookups accept mailbox addresses. An alias pair cannot be
 promoted to a group. Local pair lookup only resolves targets on this maild,
 so an alias cannot start a chat between machines.
-
-The previous maild can open the store and continue mailbox-to-mailbox chats.
-Sending in alias chats requires an alias-aware maild.
 
 ## Files in chats
 
