@@ -991,3 +991,42 @@ fn panes_take_slow_drags_and_what_the_scene_says_meanwhile() {
     let reader = settle(&mut view, 2000.0)[1];
     assert!((reader - 0.575).abs() < 0.03, "{reader}");
 }
+
+#[test]
+fn a_drag_in_a_narrow_window_leaves_the_other_pane_its_share() {
+    let mut source = panes_source();
+    for (name, value) in [
+        ("left_fraction", json!(0.5)),
+        ("right_fraction", json!(0.5)),
+        ("narrow_below", json!(900)),
+        ("narrow_left_range", json!([0.12, 0.35])),
+        ("narrow_right_range", json!([0.2, 0.7])),
+    ] {
+        source["root"][name] = value;
+    }
+    let mut view = SceneView::new(&scene(source)).unwrap();
+    let ctx = egui::Context::default();
+    let settle = |view: &mut SceneView, width: f32| {
+        for _ in 0..3 {
+            panes_frame(&ctx, view, width, Vec::new());
+        }
+        panes_start(view, width)
+    };
+    settle(&mut view, 1400.0);
+    let [list, reader] = settle(&mut view, 800.0);
+    assert!((list - 0.35).abs() < 0.03 && (reader - 0.675).abs() < 0.03);
+    // The right divider, from 540 to 500 of 800 points.
+    for events in [
+        vec![point(540.0)],
+        vec![press(540.0, true)],
+        vec![point(520.0)],
+        vec![point(500.0)],
+        vec![press(500.0, false)],
+    ] {
+        let sent = panes_frame(&ctx, &mut view, 800.0, events);
+        assert!(sent.is_empty(), "a narrow window reports nothing: {sent:?}");
+    }
+    let [list, reader] = settle(&mut view, 1400.0);
+    assert!((list - 0.5).abs() < 0.03, "{list}");
+    assert!((reader - 0.712).abs() < 0.03, "{reader}");
+}
