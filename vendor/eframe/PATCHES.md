@@ -24,7 +24,10 @@ licences; LICENSE-MIT and LICENSE-APACHE are from that upstream revision.
   the app without egui-winit's blocking PRIMARY read. On wgpu, deliver
   RequestPaste as a Paste key before the next batch of typing. The app
   reads text or images asynchronously and retains control of focus and
-  ordering. Drop these changes when upstream can defer both reads.
+  ordering. Viu uses wgpu only. The unused Glow backend retains upstream
+  clipboard actions. The headless wgpu paste tests exercise the winit
+  middle-press handler and pending clipboard actions with a real input
+  state. Drop these changes when upstream can defer both reads.
 - `native/winit_integration.rs`, `native/run.rs`, `native/wgpu_integration.rs`:
   overdue redraws with pending screenshot or PaintWhileHidden actions run a
   full UI pass offscreen. Glow retains its logic-only fallback.

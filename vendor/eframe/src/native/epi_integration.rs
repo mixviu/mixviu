@@ -370,6 +370,18 @@ impl EpiIntegration {
             self.can_drag_window = true;
         }
 
+        self.middle_press(egui_winit, viewport, event)
+            .unwrap_or_else(|| egui_winit.on_window_event(window, event))
+    }
+
+    pub(super) fn middle_press(
+        &self,
+        egui_winit: &mut egui_winit::State,
+        viewport: ViewportId,
+        event: &winit::event::WindowEvent,
+    ) -> Option<EventResponse> {
+        use winit::event::{ElementState, MouseButton, WindowEvent};
+
         // egui-winit reads PRIMARY synchronously even with shortcuts off.
         // Give the app the press alone so it can request the selection.
         if !egui_winit.clipboard_shortcuts()
@@ -402,12 +414,12 @@ impl EpiIntegration {
                     modifiers,
                 });
             }
-            return EventResponse {
+            return Some(EventResponse {
                 consumed: self.egui_ctx.egui_wants_pointer_input(),
                 repaint: true,
-            };
+            });
         }
-        egui_winit.on_window_event(window, event)
+        None
     }
 
     pub fn pre_update(&mut self) {
