@@ -583,6 +583,8 @@ print(json_encode({rc:$rc,value:$body}))
       if len(split(read_file($tmp .. "/models"),"\n")) > $models then break end
       sleep(0.05)
     end
+    -- A second publish would come after the first, so wait until nothing moves.
+    quiet()
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models+1,"minute change did not publish exactly once")
     check(ends_with(read_file($tmp .. "/models"),"patch\n"),"clock must use negotiated patch verb")
     check(calls_for("comp.windows.list")==$windows and calls_for("comp.workspaces.list")==$workspaces,"clock repaint re-read comp")
@@ -622,6 +624,7 @@ end
       $registry=calls_for("noded.props.get")
       write_file($tmp .. "/notify-throw","1")
       write_file($tmp .. "/registry.mix", 'send scene-panel panel.test.registry body={refresh:true,lost:true}
+exit($rc)
 ')
       check(run_argv([$mix,$tmp .. "/registry.mix"],{clear_env:true,env:$vars,timeout:10}).exit_code==0,"notify exception escaped registration handler")
       quiet()
