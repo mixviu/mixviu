@@ -11,6 +11,11 @@ use lists::*;
 use restore::heard;
 use std::collections::{BTreeSet,HashMap,HashSet};
 
+pub(super) fn failure(v:&Value)->Option<&'static str>{
+ if v["error"]=="session"{return Some("session")}
+ if v["yes"]==false{return Some("consent")}
+ ["never","consent","ended","changed","left","full","rate","unknown","later","divider","locked","list","sender","receiver","record","tooLarge","withdrawn","notAllowed","mailboxFull"].into_iter().find(|s|v["reason"]==*s)
+}
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct At { revision:i64, tag:String }
 impl At {

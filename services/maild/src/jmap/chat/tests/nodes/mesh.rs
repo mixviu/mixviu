@@ -35,6 +35,23 @@ async fn count(n:&Node,who:&str,id:&Value,len:usize)->Result<()>{
 }
 #[tokio::test(flavor="multi_thread")]
 #[ignore="three loopback brokers"]
+async fn rule_14_session_refused_before_counting()->Result<()>{
+ let (mut a,b,_c,_tmp)=trio().await?;
+ a.mail.stop();
+ let peer=a.connect("maild").await?;
+ let before=b.db().query_row("SELECT count(*) FROM chat_mesh_rate",[],|r|r.get::<_,i64>(0))?;
+ for cmd in ["maild.peer.line","maild.peer.change"]{
+    let v=peer.client().call("maild.beta",cmd,json!({"kind":"group","v":1,"for":Uuid::new_v4()})).await?;
+    assert_eq!(v["error"],"session");
+    let log=b.client().call("maild","maild.history",json!({})).await?;
+    assert!(log["rows"].as_array().unwrap().iter().any(|r|r["action"]==cmd&&r["reason"]=="session"&&r["node"]=="alpha"));
+ }
+ assert_eq!(before,b.db().query_row("SELECT count(*) FROM chat_mesh_rate",[],|r|r.get::<_,i64>(0))?);
+ assert_eq!(b.nodes().await?["listsWaiting"],0);
+ Ok(())
+}
+#[tokio::test(flavor="multi_thread")]
+#[ignore="three loopback brokers"]
 async fn group_lines_and_change()->Result<()>{
  let (a,b,c,_tmp)=trio().await?;
  assert_eq!(a.api("a","Chat/lookup",json!({"to":[B,C]})).await?["available"],true);

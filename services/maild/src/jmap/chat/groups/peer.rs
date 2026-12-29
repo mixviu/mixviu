@@ -259,9 +259,7 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let result = if self.over_limit(&cmd.caller()) {
-            Err("rate")
-        } else if matches!(command.as_str(), "maild.nodes" | "maild.history") {
+        let result = if matches!(command.as_str(), "maild.nodes" | "maild.history") {
             if matches!(cmd.caller(), Caller::Local(_)) {
                 let home = self.home.clone();
                 let history = command == "maild.history";
@@ -294,9 +292,10 @@ impl Session {
             tokio::time::sleep_until(deadline).await;
         }
         let rc = if answer.get("error").is_some() && answer["error"]!="session" { 10 } else { 0 };
+        let problem=mesh::failure(&answer);
         if answer["error"] != "rate"
             && (rc != 0
-                || answer["error"]=="session"
+                || problem.is_some()
                 || answer["to"][0]["state"]
                     .as_str()
                     .is_some_and(|s| s != "filed"))
@@ -310,6 +309,10 @@ impl Session {
                 "maild.peer.person" => "maild.peer.person",
                 "maild.peer.line" => "maild.peer.line",
                 "maild.peer.hello" => "maild.peer.hello",
+                "maild.peer.change"=>"maild.peer.change",
+                "maild.peer.consent"=>"maild.peer.consent",
+                "maild.peer.group"=>"maild.peer.group",
+                "maild.peer.list"=>"maild.peer.list",
                 "maild.peer.withdraw" => "maild.peer.withdraw",
                 "maild.nodes" => "maild.nodes",
                 "maild.history" => "maild.history",
@@ -317,7 +320,7 @@ impl Session {
             };
             let reason = answer["error"]
                 .as_str()
-                .or(answer["to"][0]["reason"].as_str())
+                .or(problem).or(answer["to"][0]["reason"].as_str())
                 .unwrap_or("invalid")
                 .to_owned();
             let home = self.home.clone();
@@ -332,7 +335,7 @@ impl Session {
         .await;
     }
 
-    /// Counts every call from another node, before any other work for it.
+    /// Stale calls belong to another process and spend none of this budget.
     fn over_limit(&self, caller: &Caller) -> bool {
         let Caller::Remote(peer) = caller else {
             return false;
@@ -387,6 +390,8 @@ impl Session {
             return Err("allow");
         }
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid");
+        if let Ok(b)=&body && b["v"]==1 && let Some(reply)=self.home.stale(&cmd.command().command,b){return Ok(reply)}
+        if self.over_limit(&cmd.caller()){return Err("rate")}
         let node = peer.node.clone();
         let incoming = if peer.allow.as_deref().unwrap().starts_with("standing-") {
             "standing"

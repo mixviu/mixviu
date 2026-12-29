@@ -95,6 +95,7 @@ impl Home {
             if let Err(code) = &answer {
                 self.history(node, command, code);
             }
+            if let Ok(value)=answer && let Some(code)=mesh::failure(value){self.history(node,command,code)}
             if let Ok(value) = &answer
                 && command == "maild.peer.line"
                 && let Some((state, reason)) =
