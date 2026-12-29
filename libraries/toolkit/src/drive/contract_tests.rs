@@ -105,7 +105,14 @@ fn a_box_answers_to_the_caption_that_names_it() {
         ctx.run_ui(RawInput::default(), |ui| {
             crate::header_form::row(ui, "Subject", 80.0, |ui, caption| {
                 let mut text = "Lunch".to_owned();
-                crate::header_form::text(ui, ui.id().with("subject"), caption, &mut text, "", 200.0);
+                crate::header_form::text(
+                    ui,
+                    ui.id().with("subject"),
+                    caption,
+                    &mut text,
+                    "",
+                    200.0,
+                );
             });
             crate::header_form::row(ui, "", 0.0, |ui, caption| {
                 let mut text = "ann@example.org".to_owned();
