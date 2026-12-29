@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- settingsd is there but does not answer the read scoutd makes at start.
+$t = require("fixtures/case.mix")
+
+fn start_empty($ctx)
+  $scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+  $r = $t.request("scout", "scout.execute", {id: "scout.list"})
+  $t.check($r.rc != 0 and $r.value.error_code == "UNAVAILABLE" and len($r.value.hint) > 0, "no definitions yet, and it says so")
+  return $scout
+end
+
+fn late($ctx)
+  $s = $t.current()
+  $body = {schema: 3, binding: $s.binding, incarnation: $s.incarnation, revision: $s.revision,
+    changed_at: $s.changed_at, values: $s.values}
+  $t.stop_scout($ctx.scout)
+  $t.stop_authority($ctx)
+  $pid = $t.serve($ctx, "settingsd", "fixtures/replay.mix")
+  $scout = nil
+  try
+    $scout = start_empty($ctx)
+    $before = $t.reads()
+    $t.call("settingsd", "fixture.replay", $body)
+    $t.check(len($t.execute("scout.list").scouts) == 2, "a publication is enough, without a read")
+    -- Longer than the first wait before another try.
+    sleep(2.5)
+    $t.check($t.reads() == $before, "the read that failed is then not tried again")
+    $t.stop_scout($scout)
+
+    $scout = start_empty($ctx)
+    $t.call("settingsd", "fixture.answer", $s)
+    for $i = 1 to 80
+      if $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0 then break end
+      sleep(0.05)
+    end
+    $t.check(len($t.execute("scout.list").scouts) == 2, "without a publication the read is tried again")
+  finally
+    for $p in [$scout, $pid]
+      if $p != nil and process_alive($p) then kill($p, 9) end
+    end
+  end
+end
+
+$t.run_case(fn($ctx) late($ctx) end)

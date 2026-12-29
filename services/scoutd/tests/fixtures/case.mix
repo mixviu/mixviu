@@ -95,6 +95,15 @@ fn stop_authority($ctx)
   raise("STOP", "settingsd did not release its name")
 end
 
+fn stop_scout($pid)
+  check(kill($pid, 9), "stop scoutd")
+  for $i = 1 to 100
+    if not process_alive($pid) and not port_exists("scout") then return end
+    sleep(0.02)
+  end
+  raise("STOP", "scoutd did not release its name")
+end
+
 fn run_case($test)
   $dir = env("TMPDIR", "/tmp") .. "/scout-" .. uuid()
   $bus = $pb.start({dir: $dir, name: "fixture"})

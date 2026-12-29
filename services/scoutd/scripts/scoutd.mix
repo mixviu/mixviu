@@ -3,10 +3,16 @@
 -- bus-metadata: 2
 $rules = require("lib/scout.mix")
 $node = load_data(env("MIX_NODE_CONFIG", mix_path("etc", "node.conf.mix"))).node
+if type($node) != "string" or $node == "" then raise("SCOUT_NODE", "node.conf.mix names no node") end
 $binding = {instance: env("MIX_SETTINGS_INSTANCE", $node), profile: "default"}
 $topic = "settingsd.desktop.keys.default.scouts"
 $held = nil
 $scouts = {}
+-- Only a read that failed is tried again, less and less often.
+$RETRY_S = 2
+$RETRY_MAX_S = 300
+$retry = nil
+$retry_s = $RETRY_S
 
 fn open_store($path)
   mkdir(dirname($path))
@@ -61,6 +67,21 @@ fn install_prefix($body)
     $scouts[$id] = $rules.definition($id, $records[$id])
   end
   $held = $body
+  settled()
+end
+
+fn settled()
+  global $retry, $retry_s
+  if $retry != nil then cancel_timer($retry) end
+  $retry = nil
+  $retry_s = $RETRY_S
+end
+
+fn try_later()
+  global $retry, $retry_s
+  if $retry != nil then return end
+  $retry = timer_once($retry_s, "scouts.read")
+  $retry_s = min($RETRY_MAX_S, $retry_s * 2)
 end
 
 fn read_prefix()
@@ -69,15 +90,24 @@ fn read_prefix()
   send settingsd settings.get body={binding: $binding, prefix: "scouts"} timeout=3
   if $rc != 0 or not valid_prefix($reply) then
     eprint("scoutd could not read the scouts prefix from settingsd")
+    try_later()
     return
   end
-  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) end
+  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) else settled() end
 end
 
 on bus.connected
   if len($event.headers) == 0 then read_prefix() end
 end
 
+on timer.tick
+  global $retry
+  if $event.args.tag != "scouts.read" or $event.args.id != $retry then return end
+  $retry = nil
+  read_prefix()
+end
+
+-- The broker removes `gap` from what a sender publishes.
 fn is_gap($h)
   return $h.topic == $topic and $h.type == "event" and $h.gap == "true" and $h.broker_origin == "local"
 end
@@ -94,7 +124,8 @@ on settingsd.desktop.keys.default.scouts
   if not local_delivery($event) or $h.broker_service != "settingsd" then return end
   $body = $event.args
   if not valid_prefix($body) or type($body.schema) != "number" or $body.schema != 3 then return end
-  $fresh = if $held == nil then "read again" else $rules.freshness($held, $body) end
+  -- With nothing held, this body is as good as a reply: same checks, same stamp.
+  $fresh = if $held == nil then "newer" else $rules.freshness($held, $body) end
   if $fresh == "read again" then
     read_prefix()
   elif $fresh == "newer" then
@@ -166,16 +197,17 @@ end
 
 fn answer($e)
   if $e.headers.topic != nil or $e.headers.type == "event" then return end
+  $a = $e.args ?? {}
   if not local_delivery($e) then
     $result_body = problem("LOCAL_ONLY", "Scout queries require a verified local caller", "Use the local node's Unix Bus socket")
-  elif type($e.args) != "map" then
+  elif type($a) != "map" then
     $result_body = problem("ARGUMENT", "Expected an object", "Send a JSON object")
   elif $e.command == "scout.actions" then
     $result_body = {actions: $actions}
   elif $e.command == "scout.execute" then
-    $result_body = execute_query($e.args)
+    $result_body = execute_query($a)
   else
-    $result_body = history_page($e.args)
+    $result_body = history_page($a)
   end
   reply(if $result_body.error_code == nil then 0 else 10 end, json_encode($result_body))
 end

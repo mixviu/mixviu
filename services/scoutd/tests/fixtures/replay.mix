@@ -3,6 +3,19 @@
 -- Only the registered settingsd can publish the reserved topic. Reuse
 -- snapshots taken from the authority after it has released its name.
 -- bus-metadata: 2
+$answer = nil
+on settings.get
+  if $answer == nil then
+    reply(10, json_encode({error_code: "BUSY"}))
+  else
+    reply(0, json_encode($answer))
+  end
+end
+on fixture.answer
+  global $answer
+  $answer = $event.args
+  reply(0, "{}")
+end
 on fixture.replay
   $rc_publish = publish("settingsd.desktop.keys.default.scouts", json_encode($event.args))
   reply($rc_publish, "{}")

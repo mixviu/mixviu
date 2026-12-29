@@ -26,6 +26,13 @@ fn reconnect($ctx)
     end
     $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "While away", "caught up after reconnect")
     $t.check($t.reads() == 2, "one extra settings.get after reconnect")
+    $t.change({"scouts.mail.title": "Later"})
+    for $i = 1 to 150
+      if $t.execute("scout.get", {scout: "mail"}).definition.title == "Later" then break end
+      sleep(0.02)
+    end
+    $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "Later" and $t.reads() == 2,
+      "the new connection delivers later changes, without a read")
   finally
     export MIX_NODED_URL=$second.url
     $pb.stop($second)
