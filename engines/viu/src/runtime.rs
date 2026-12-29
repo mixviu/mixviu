@@ -2806,7 +2806,6 @@ async fn worker_connected(
                     // read. It must not overwrite that read: not the outputs,
                     // nor the roster the shell judges its own arrivals by.
                     if command.topic()==Some("noded.props.changed") && command.header("broker_service")==Some("noded") && command.header("broker_origin")==Some("local")
-                        && generation==Some(command.generation)
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             // A notice that carries `reregistered` says
                             // which present service registered again; one
@@ -2845,15 +2844,12 @@ async fn worker_connected(
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             let name = command.topic().unwrap_or("");
-                            if generation != Some(command.generation) {
-                                // The same fence for everything the compositor
-                                // says, corners as much as properties: a scale
-                                // queued before the drop must not undo the
-                                // outputs read after the reconnect.
-                                continue;
-                            }
                             let gap = body["gap"]==true || command.header("gap")==Some("true");
                             if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
+                                && generation != Some(command.generation) {
+                                continue;
+                            }
                             topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
