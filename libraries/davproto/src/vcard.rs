@@ -11,7 +11,9 @@ use std::collections::HashSet;
 mod edits;
 mod properties;
 mod version;
-pub use edits::{merge_dav_edit, patch_card, patch_dav_card, preserve_unmapped, recover_legacy_properties};
+pub use edits::{
+    merge_dav_edit, patch_card, patch_dav_card, preserve_unmapped, recover_legacy_properties,
+};
 use properties::{
     ContentLine, MAPS, map_property, member_uri, parse_item, property_lines, timestamp,
     wire_timestamp,

@@ -856,11 +856,10 @@ fn set(
                 } else {
                     &["id"][..]
                 };
-                if let Some(k) = properties
-                    .keys()
-                    .find(|k| readonly.contains(&k.split('/').next().unwrap())
-                        || (!books && db::contact::internal_card_key(k)))
-                {
+                if let Some(k) = properties.keys().find(|k| {
+                    readonly.contains(&k.split('/').next().unwrap())
+                        || (!books && db::contact::internal_card_key(k))
+                }) {
                     fail(
                         &mut r,
                         errors,
@@ -1300,7 +1299,10 @@ fn copy(
             .collect::<Vec<_>>();
         let all = selected_rows(c, a, false, true, Some(&ids))?;
         for (key, p) in entries {
-            if let Some(field) = p.as_object().and_then(|patch| patch.keys().find(|k| db::contact::internal_card_key(k))) {
+            if let Some(field) = p
+                .as_object()
+                .and_then(|patch| patch.keys().find(|k| db::contact::internal_card_key(k)))
+            {
                 errors[key] = json!({"type":"invalidProperties","properties":[field]});
                 continue;
             }

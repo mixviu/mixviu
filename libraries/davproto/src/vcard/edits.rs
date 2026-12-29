@@ -134,8 +134,10 @@ fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
                 for (key, value) in old {
                     if !new.contains_key(key) {
                         if key == "components"
-                            && let (Some(before), Some(existing)) =
-                                (value.as_array(), target.get_mut(key).and_then(Value::as_array_mut))
+                            && let (Some(before), Some(existing)) = (
+                                value.as_array(),
+                                target.get_mut(key).and_then(Value::as_array_mut),
+                            )
                         {
                             merge_components(before, &[], existing);
                             if !existing.is_empty() {
@@ -181,8 +183,14 @@ fn merge_components(before: &[Value], after: &[Value], existing: &mut Vec<Value>
     }
     let before = by_kind(before);
     let after_kinds = by_kind(after);
-    let changed: HashSet<_> = before.keys().chain(after_kinds.keys()).copied().collect::<HashSet<_>>()
-        .into_iter().filter(|kind| before.get(kind) != after_kinds.get(kind)).collect();
+    let changed: HashSet<_> = before
+        .keys()
+        .chain(after_kinds.keys())
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter(|kind| before.get(kind) != after_kinds.get(kind))
+        .collect();
     let mut replaced = HashSet::new();
     let mut result = Vec::new();
     for part in std::mem::take(existing) {
@@ -289,7 +297,8 @@ pub fn merge_dav_edit(
                 let key = originals[i].0;
                 let mut value = original[key].clone();
                 apply_delta(prior, item, &mut value, complete);
-                if prop == "ADR" && legacy_view
+                if prop == "ADR"
+                    && legacy_view
                     && replaced_numbered_street(prior, item, &original[key])
                     && let Some(parts) = value["components"].as_array_mut()
                 {
@@ -329,9 +338,17 @@ pub fn merge_dav_edit(
 
 fn replaced_numbered_street(before: &Value, after: &Value, stored: &Value) -> bool {
     fn streets(address: &Value) -> impl Iterator<Item = &Value> {
-        address["components"].as_array().into_iter().flatten().filter(|part| part["kind"] == "name")
+        address["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["kind"] == "name")
     }
-    if streets(before).eq(streets(after)) || !stored["components"].as_array().is_some_and(|parts| parts.iter().any(|part| part["kind"] == "number")) {
+    if streets(before).eq(streets(after))
+        || !stored["components"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["kind"] == "number"))
+    {
         return false;
     }
     property_lines("ADR", stored)
@@ -419,27 +436,43 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
     let collect = |text: &str, projected: bool| {
         let mut properties: HashMap<_, Vec<_>> = HashMap::new();
         for (index, line) in text.lines().enumerate() {
-            let Some(line) = ContentLine::parse(line) else { continue };
-            let Some((key, field)) = map_property(&line.name) else { continue };
-            if line.name == "PHOTO" && !photo_has_link(line.value) { continue; }
+            let Some(line) = ContentLine::parse(line) else {
+                continue;
+            };
+            let Some((key, field)) = map_property(&line.name) else {
+                continue;
+            };
+            if line.name == "PHOTO" && !photo_has_link(line.value) {
+                continue;
+            }
             let value = if projected {
                 let projected = project_property(&line, view_version);
-                parse_item(&ContentLine::parse(&projected).expect("projected content line"), field)
+                parse_item(
+                    &ContentLine::parse(&projected).expect("projected content line"),
+                    field,
+                )
             } else {
                 parse_item(&line, field)
             };
-            let types = if projected { line_types(&line) } else {
+            let types = if projected {
+                line_types(&line)
+            } else {
                 let converted = project_property(&line, version);
                 line_types(&ContentLine::parse(&converted).expect("projected content line"))
             };
-            properties.entry((key, field)).or_default().push((index, value, types));
+            properties
+                .entry((key, field))
+                .or_default()
+                .push((index, value, types));
         }
         properties
     };
     let current = collect(&source, true);
     let mut changes = HashMap::new();
     for ((key, field), sent) in collect(&view, false) {
-        let Some(saved) = current.get(&(key, field)) else { continue };
+        let Some(saved) = current.get(&(key, field)) else {
+            continue;
+        };
         let prior: Vec<_> = saved.iter().map(|(_, value, _)| value).collect();
         let next: Vec<_> = sent.iter().map(|(_, value, _)| value).collect();
         let matched = match_items(&prior, &next, field, false);
@@ -452,14 +485,19 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
             }
         }
     }
-    if changes.is_empty() { return stored.into(); }
+    if changes.is_empty() {
+        return stored.into();
+    }
     let mut out = String::with_capacity(stored.len());
     for (index, line) in source.lines().enumerate() {
         if let Some(types) = changes.get(&index)
             && let Some(property) = ContentLine::parse(line)
         {
             out.push_str(property.header.split(';').next().unwrap_or_default());
-            for (name, value) in property.parameters().filter(|(key, _)| !key.eq_ignore_ascii_case("TYPE")) {
+            for (name, value) in property
+                .parameters()
+                .filter(|(key, _)| !key.eq_ignore_ascii_case("TYPE"))
+            {
                 out.push_str(&format!(";{name}={value}"));
             }
             for value in types {
@@ -476,7 +514,10 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
 }
 
 fn line_types(line: &ContentLine<'_>) -> Vec<String> {
-    line.parameters().filter(|(key, _)| key.eq_ignore_ascii_case("TYPE")).map(|(_, value)| value.to_owned()).collect()
+    line.parameters()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
+        .map(|(_, value)| value.to_owned())
+        .collect()
 }
 
 fn replace_view_lines(
@@ -492,7 +533,12 @@ fn replace_view_lines(
     let source = unfold(stored);
     let mut prior: HashMap<_, VecDeque<_>> = HashMap::new();
     let mut unchanged = HashSet::new();
-    for line in source.lines().filter_map(ContentLine::parse).filter(&select).skip(skip) {
+    for line in source
+        .lines()
+        .filter_map(ContentLine::parse)
+        .filter(&select)
+        .skip(skip)
+    {
         if !complete {
             unchanged.insert(project_property(&line, version));
         }
@@ -510,7 +556,9 @@ fn replace_view_lines(
             }
             let previous = prior.get_mut(next.header).and_then(VecDeque::pop_front);
             if let Some(previous) = previous
-                && previous.name == "N" && version == Version::V4 && view_version == Version::V3
+                && previous.name == "N"
+                && version == Version::V4
+                && view_version == Version::V3
             {
                 let fields = super::split_escaped(previous.value, ';');
                 let mut visible = super::split_escaped(next.value, ';');
@@ -712,7 +760,10 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         ("CREATED", &old["created"], &new["created"]),
         ("REV", &old["updated"], &new["updated"]),
         ("CATEGORIES", &old["keywords"], &new["keywords"]),
-    ].into_iter().filter_map(|(name, before, after)| (before != after).then_some(name)).collect();
+    ]
+    .into_iter()
+    .filter_map(|(name, before, after)| (before != after).then_some(name))
+    .collect();
     fn standard_name(name: &str) -> &str {
         match name {
             "X-ADDRESSBOOKSERVER-KIND" => "KIND",
@@ -740,8 +791,12 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     for (i, (name, rendered)) in scalar.iter().enumerate() {
         let value = if name == "MEMBER" {
             ContentLine::parse(rendered.as_deref().expect("generated property"))
-                .expect("generated member").value.to_owned()
-        } else { String::new() };
+                .expect("generated member")
+                .value
+                .to_owned()
+        } else {
+            String::new()
+        };
         slots.entry((name.clone(), value)).or_default().push_back(i);
     }
     let mut edited_names = HashSet::new();
@@ -758,8 +813,10 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             continue;
         }
         let value = if name == "MEMBER" { line.value } else { "" };
-        let replacement = slots.get_mut(&(name.to_owned(), value.to_owned()))
-            .and_then(VecDeque::pop_front).and_then(|slot| scalar[slot].1.take());
+        let replacement = slots
+            .get_mut(&(name.to_owned(), value.to_owned()))
+            .and_then(VecDeque::pop_front)
+            .and_then(|slot| scalar[slot].1.take());
         changes.insert(
             index.to_string(),
             replacement
@@ -817,7 +874,8 @@ mod tests {
 
         fn edit(size: usize) -> Duration {
             use std::fmt::Write;
-            let mut raw = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Group\r\nUID:g\r\nKIND:group\r\n");
+            let mut raw =
+                String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Group\r\nUID:g\r\nKIND:group\r\n");
             for i in 0..size {
                 writeln!(raw, "MEMBER:urn:uuid:member-{i:05}\r").unwrap();
             }
@@ -825,8 +883,13 @@ mod tests {
             let old = parse_vcf(&raw).unwrap().data;
             let mut new = old.clone();
             new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
-            new["members"].as_object_mut().unwrap().remove(&format!("urn:uuid:member-{:05}", size-1));
-            let components: Vec<_> = (0..size).map(|i| json!({"kind":"given","value":i.to_string()})).collect();
+            new["members"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&format!("urn:uuid:member-{:05}", size - 1));
+            let components: Vec<_> = (0..size)
+                .map(|i| json!({"kind":"given","value":i.to_string()}))
+                .collect();
             let mut after = components.clone();
             after.last_mut().unwrap()["value"] = json!("edited");
             let mut existing = components.clone();
@@ -835,13 +898,16 @@ mod tests {
             merge_components(&components, &after, &mut existing);
             let elapsed = start.elapsed();
             assert_eq!(existing, after);
-            assert_eq!(patched.matches("MEMBER:").count(), size-1);
+            assert_eq!(patched.matches("MEMBER:").count(), size - 1);
             elapsed
         }
 
         let small = (0..3).map(|_| edit(600)).max().unwrap();
         let large = (0..2).map(|_| edit(12_000)).min().unwrap();
-        assert!(large < 90 * small.max(Duration::from_millis(2)), "600 entries: {small:?}, 12000 entries: {large:?}");
+        assert!(
+            large < 90 * small.max(Duration::from_millis(2)),
+            "600 entries: {small:?}, 12000 entries: {large:?}"
+        );
     }
 
     #[test]
@@ -851,9 +917,12 @@ mod tests {
         let mut data = parse_vcf(raw).unwrap().data;
         let incoming = parse_vcf(&view.replace("123 Main St", "456 New St")).unwrap();
         merge_dav_edit(&mut data, &view, &incoming.data, true).unwrap();
-        assert_eq!(data["addresses"]["default"]["components"], json!([
-            {"kind":"locality","value":"Town"}, {"kind":"name","value":"456 New St"}
-        ]));
+        assert_eq!(
+            data["addresses"]["default"]["components"],
+            json!([
+                {"kind":"locality","value":"Town"}, {"kind":"name","value":"456 New St"}
+            ])
+        );
     }
 
     #[test]

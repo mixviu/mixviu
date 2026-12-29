@@ -28,7 +28,9 @@ impl std::error::Error for CardTooLarge {}
 
 pub(crate) fn serialise_card(data: &Value) -> Result<String, CardTooLarge> {
     let stored = data.to_string();
-    (stored.len() <= MAX_CARD_BYTES).then_some(stored).ok_or(CardTooLarge)
+    (stored.len() <= MAX_CARD_BYTES)
+        .then_some(stored)
+        .ok_or(CardTooLarge)
 }
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
 // Migration markers use non-positive IDs, outside the changelog range.
@@ -52,8 +54,12 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
     let valid_raw = |value: &Value| {
         value.as_str().is_some_and(|raw| {
             let mut lines = raw.lines().filter(|line| !line.is_empty());
-            lines.next().is_some_and(|line| line.eq_ignore_ascii_case("BEGIN:VCARD"))
-                && lines.next_back().is_some_and(|line| line.eq_ignore_ascii_case("END:VCARD"))
+            lines
+                .next()
+                .is_some_and(|line| line.eq_ignore_ascii_case("BEGIN:VCARD"))
+                && lines
+                    .next_back()
+                    .is_some_and(|line| line.eq_ignore_ascii_case("END:VCARD"))
         })
     };
     for key in [vcard::RAW_VCARD_KEY, vcard::LEGACY_VCARD_KEY] {
@@ -62,7 +68,8 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
         }
     }
     if let Some(retired) = card.remove(vcard::RETIRED_VCARD_KEY)
-        && !card.contains_key(vcard::LEGACY_VCARD_KEY) && valid_raw(&retired)
+        && !card.contains_key(vcard::LEGACY_VCARD_KEY)
+        && valid_raw(&retired)
     {
         card.entry(vcard::RAW_VCARD_KEY).or_insert(retired);
     }
@@ -76,11 +83,17 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
                 }
             });
         }
-        if card.get(key).is_some_and(|value| value.as_object().is_none_or(|map| map.is_empty())) {
+        if card
+            .get(key)
+            .is_some_and(|value| value.as_object().is_none_or(|map| map.is_empty()))
+        {
             card.remove(key);
         }
     }
-    if card.get(etag::PREVIOUS_CONTACT_ETAG).is_some_and(|value| !etag::valid_contact_etag(value)) {
+    if card
+        .get(etag::PREVIOUS_CONTACT_ETAG)
+        .is_some_and(|value| !etag::valid_contact_etag(value))
+    {
         card.remove(etag::PREVIOUS_CONTACT_ETAG);
     }
 }
@@ -188,23 +201,43 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
          ORDER BY rowid LIMIT 256",
     )?;
     loop {
-        let rows = query.query_map([last], |row| Ok((
-            row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-        )))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        if rows.is_empty() { break; }
+        let rows = query
+            .query_map([last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            break;
+        }
         for (rowid, id, raw) in rows {
             last = Some(rowid);
-            let Ok(mut data) = serde_json::from_str::<Value>(&raw) else { continue };
-            let Some(card) = data.as_object_mut() else { continue };
-            if !INTERNAL_CARD_KEYS.iter().any(|key| card.contains_key(*key)) { continue; }
+            let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(card) = data.as_object_mut() else {
+                continue;
+            };
+            if !INTERNAL_CARD_KEYS.iter().any(|key| card.contains_key(*key)) {
+                continue;
+            }
             let before = card.clone();
             clean_contact_metadata(card);
             if *card != before {
-                c.execute("UPDATE contacts SET data=?2 WHERE id=?1", params![id, data.to_string()])?;
+                c.execute(
+                    "UPDATE contacts SET data=?2 WHERE id=?1",
+                    params![id, data.to_string()],
+                )?;
             }
         }
     }
-    c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(?1)", [CONTACT_METADATA_REPAIRED])?;
+    c.execute(
+        "INSERT INTO dav_contact_jmap_only(change_id) VALUES(?1)",
+        [CONTACT_METADATA_REPAIRED],
+    )?;
     Ok(())
 }
 
@@ -333,8 +366,10 @@ mod recovery_tests {
     #[test]
     fn metadata_repair_keeps_valid_rows_and_only_runs_once() -> Result<()> {
         let c = Connection::open_in_memory()?;
-        c.execute_batch("CREATE TABLE contacts(id TEXT, data TEXT);
-                         CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);")?;
+        c.execute_batch(
+            "CREATE TABLE contacts(id TEXT, data TEXT);
+                         CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);",
+        )?;
         let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example\r\nEND:VCARD\r\n";
         let broken = json!({
             "mix:rawVCard":{}, "cosmix:rawVCard":false, "mixos:rawVCard":raw,
@@ -343,9 +378,15 @@ mod recovery_tests {
         });
         c.execute("INSERT INTO contacts VALUES('a',?1)", [broken.to_string()])?;
         repair_contact_metadata(&c)?;
-        let saved = || c.query_row("SELECT data FROM contacts WHERE id='a'", [], |r| r.get::<_, String>(0));
-        assert_eq!(serde_json::from_str::<Value>(&saved()?)?,
-            json!({"mixos:rawVCard":raw,"mix:davPendingMembers":{"urn:uuid:a":"a"}}));
+        let saved = || {
+            c.query_row("SELECT data FROM contacts WHERE id='a'", [], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&saved()?)?,
+            json!({"mixos:rawVCard":raw,"mix:davPendingMembers":{"urn:uuid:a":"a"}})
+        );
         c.execute("UPDATE contacts SET data=?1", [broken.to_string()])?;
         repair_contact_metadata(&c)?;
         assert_eq!(saved()?, broken.to_string());
@@ -357,7 +398,10 @@ mod recovery_tests {
         for value in [json!(3), json!("old"), json!([]), json!(false), Value::Null] {
             let mut data = json!({ "mix:davColumnOrder": value });
             recover_from_columns(&mut data, None, Some("old@example.com"), Some("Example"));
-            assert_eq!(data["mix:davColumnOrder"], json!({"emails":true,"organizations":true}));
+            assert_eq!(
+                data["mix:davColumnOrder"],
+                json!({"emails":true,"organizations":true})
+            );
             assert_eq!(data["emails"]["default"]["address"], "old@example.com");
         }
     }
@@ -428,15 +472,25 @@ fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Valu
     else {
         return Ok(());
     };
-    let wrapped: std::collections::HashMap<_, _> = members.keys().filter_map(|uri| {
-        davproto::vcard::local_member_uid(uri).map(|local| (uri.clone(), local))
-    }).collect();
-    if wrapped.is_empty() { return Ok(()); }
-    let candidates: HashSet<_> = wrapped.iter().flat_map(|(uri, local)| [uri, local]).collect();
+    let wrapped: std::collections::HashMap<_, _> = members
+        .keys()
+        .filter_map(|uri| davproto::vcard::local_member_uid(uri).map(|local| (uri.clone(), local)))
+        .collect();
+    if wrapped.is_empty() {
+        return Ok(());
+    }
+    let candidates: HashSet<_> = wrapped
+        .iter()
+        .flat_map(|(uri, local)| [uri, local])
+        .collect();
     let mut query = c.prepare_cached(
-        "SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (SELECT value FROM json_each(?2))"
+        "SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (SELECT value FROM json_each(?2))",
     )?;
-    let found = query.query_map(params![account, serde_json::to_string(&candidates)?], |row| row.get::<_, String>(0))?
+    let found = query
+        .query_map(
+            params![account, serde_json::to_string(&candidates)?],
+            |row| row.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut pending = serde_json::Map::new();
     for (uri, value) in std::mem::take(members) {

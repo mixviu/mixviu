@@ -285,8 +285,14 @@ pub async fn contact_set(
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
-            if let Some(field) = obj.as_object().and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k))) {
-                not_created.insert(client_id.clone(), serde_json::json!({"type":"invalidProperties","properties":[field]}));
+            if let Some(field) = obj
+                .as_object()
+                .and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k)))
+            {
+                not_created.insert(
+                    client_id.clone(),
+                    serde_json::json!({"type":"invalidProperties","properties":[field]}),
+                );
                 continue;
             }
             let addressbook_id = obj
@@ -368,9 +374,12 @@ pub async fn contact_set(
                     );
                 }
                 Err(e) if e.is::<db::contact::CardTooLarge>() => {
-                    not_created.insert(client_id.clone(), serde_json::json!({
-                        "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
-                    }));
+                    not_created.insert(
+                        client_id.clone(),
+                        serde_json::json!({
+                            "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                        }),
+                    );
                 }
                 Err(e) => tracing::warn!(error = %e, "Contact create failed"),
             }
@@ -379,8 +388,14 @@ pub async fn contact_set(
 
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            if let Some(field) = patch.as_object().and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k))) {
-                not_updated.insert(id_str.clone(), serde_json::json!({"type":"invalidProperties","properties":[field]}));
+            if let Some(field) = patch
+                .as_object()
+                .and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k)))
+            {
+                not_updated.insert(
+                    id_str.clone(),
+                    serde_json::json!({"type":"invalidProperties","properties":[field]}),
+                );
                 continue;
             }
             let Ok(id) = id_str.parse::<Uuid>() else {
@@ -497,16 +512,21 @@ pub async fn contact_set(
             match db::contact::update_contact(
                 &db.conn, account_id, id, &data, full_name, email, company,
             )
-            .await {
+            .await
+            {
                 Ok(true) => {
-                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated").await?;
+                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated")
+                        .await?;
                     updated_map.insert(id_str.clone(), serde_json::Value::Null);
                 }
                 Ok(false) => {}
                 Err(e) if e.is::<db::contact::CardTooLarge>() => {
-                    not_updated.insert(id_str.clone(), serde_json::json!({
-                        "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
-                    }));
+                    not_updated.insert(
+                        id_str.clone(),
+                        serde_json::json!({
+                            "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                        }),
+                    );
                 }
                 Err(e) => return Err(e),
             }

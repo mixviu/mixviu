@@ -39,8 +39,14 @@ async fn get(f: &Fixture, url: &str) -> String {
         .unwrap()
 }
 
-async fn put_matched(f: &Fixture, url: &str, tag: &reqwest::header::HeaderValue, body: String) -> reqwest::Response {
-    f.client.put(url)
+async fn put_matched(
+    f: &Fixture,
+    url: &str,
+    tag: &reqwest::header::HeaderValue,
+    body: String,
+) -> reqwest::Response {
+    f.client
+        .put(url)
         .basic_auth("alice@example.com", Some("password"))
         .header("If-Match", tag)
         .body(body)
@@ -339,7 +345,9 @@ async fn carddav_type_edits_use_the_clients_values() {
     let original = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:type-edit\r\nFN:Example\r\nN:;;;;\r\nTEL;TYPE=home,X-OLD:123\r\nTEL;TYPE=X-KEEP:777\r\nEND:VCARD\r\n";
     let created = put(&f, &endpoint, original).await;
     assert_eq!(created.status(), 201);
-    let view = original.replace("VERSION:3.0", "VERSION:4.0").replace("home,X-OLD:123", "work,X-NEW:123");
+    let view = original
+        .replace("VERSION:3.0", "VERSION:4.0")
+        .replace("home,X-OLD:123", "work,X-NEW:123");
     let changed = put_matched(&f, &endpoint, &created.headers()["etag"], view).await;
     assert_eq!(changed.status(), 204);
     let read = get(&f, &endpoint).await;
@@ -357,13 +365,24 @@ async fn exact_etag_edits_secondary_names_from_another_version() {
     let created = put(&f, &endpoint, original).await;
     assert_eq!(created.status(), 201);
     let view = original.replace("VERSION:3.0", "VERSION:4.0");
-    let changed = put_matched(&f, &endpoint, &created.headers()["etag"], view.replace("Deuxième", "Autre")).await;
+    let changed = put_matched(
+        &f,
+        &endpoint,
+        &created.headers()["etag"],
+        view.replace("Deuxième", "Autre"),
+    )
+    .await;
     assert_eq!(changed.status(), 204);
     assert_ne!(changed.headers()["etag"], created.headers()["etag"]);
     let read = get(&f, &endpoint).await;
     assert!(read.contains("FN;LANGUAGE=fr:Autre\r\n"));
     assert!(read.contains("N;LANGUAGE=fr:Exemple;Autre;;;\r\n"));
-    let without_variant = view.lines().filter(|line| !line.contains("LANGUAGE=fr")).collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let without_variant = view
+        .lines()
+        .filter(|line| !line.contains("LANGUAGE=fr"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        + "\r\n";
     let deleted = put_matched(&f, &endpoint, &changed.headers()["etag"], without_variant).await;
     assert_eq!(deleted.status(), 204);
     assert_ne!(deleted.headers()["etag"], changed.headers()["etag"]);
@@ -377,9 +396,11 @@ async fn exact_etag_updates_inline_photos_from_another_version() {
     let f = Fixture::new().await;
     let b = book(&f).await;
     let endpoint = url(&f, &b, "photo-edit");
-    let template = |version, photo| format!(
-        "BEGIN:VCARD\r\nVERSION:{version}\r\nUID:photo-edit\r\nFN:Example\r\nN:;;;;\r\n{photo}END:VCARD\r\n"
-    );
+    let template = |version, photo| {
+        format!(
+            "BEGIN:VCARD\r\nVERSION:{version}\r\nUID:photo-edit\r\nFN:Example\r\nN:;;;;\r\n{photo}END:VCARD\r\n"
+        )
+    };
     let mut response = put(&f, &endpoint, template("3.0", "")).await;
     assert_eq!(response.status(), 201);
     for photo in ["PHOTO;ENCODING=b:AAAA\r\n", "PHOTO;ENCODING=b:BBBB\r\n", ""] {
@@ -388,7 +409,10 @@ async fn exact_etag_updates_inline_photos_from_another_version() {
         assert_eq!(response.status(), 204);
         assert_ne!(response.headers()["etag"], previous);
         let saved = get(&f, &endpoint).await;
-        assert_eq!(saved.lines().find(|line| line.starts_with("PHOTO")), (!photo.is_empty()).then(|| photo.trim_end()));
+        assert_eq!(
+            saved.lines().find(|line| line.starts_with("PHOTO")),
+            (!photo.is_empty()).then(|| photo.trim_end())
+        );
     }
 }
 
@@ -908,19 +932,29 @@ async fn jmap_size_limit_counts_the_final_hidden_vcard() {
     let f = Fixture::new().await;
     let b = book(&f).await;
     let endpoint = url(&f, &b, "size-limit");
-    let raw = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:size-limit\r\nFN:Small\r\nPHOTO:data:image/jpeg;base64,{}\r\nEND:VCARD\r\n", "a".repeat(1_200_000));
+    let raw = format!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:size-limit\r\nFN:Small\r\nPHOTO:data:image/jpeg;base64,{}\r\nEND:VCARD\r\n",
+        "a".repeat(1_200_000)
+    );
     assert_eq!(put(&f, &endpoint, raw.clone()).await.status(), 201);
     let saved = card(&f, "size-limit").await;
     let id = saved["id"].as_str().unwrap();
     let oversized = "b".repeat(600_000);
-    for (method, edit) in [("ContactCard/set", json!({"name":{"full":oversized}})),
-        ("Contact/set", json!({"fullName":oversized}))] {
+    for (method, edit) in [
+        ("ContactCard/set", json!({"name":{"full":oversized}})),
+        ("Contact/set", json!({"fullName":oversized})),
+    ] {
         let response = f.call(method, json!({"update":{(id):edit}})).await;
         assert_eq!(response["notUpdated"][id]["type"], "invalidProperties");
         assert_eq!(get(&f, &endpoint).await, raw);
         assert_eq!(card(&f, "size-limit").await, saved);
     }
-    let rejected = f.call("Contact/set", json!({"create":{"c":{"addressBookId":b,"fullName":"x".repeat(2*1024*1024)}}})).await;
+    let rejected = f
+        .call(
+            "Contact/set",
+            json!({"create":{"c":{"addressBookId":b,"fullName":"x".repeat(2*1024*1024)}}}),
+        )
+        .await;
     assert_eq!(rejected["notCreated"]["c"]["type"], "invalidProperties");
 }
 
@@ -928,21 +962,55 @@ async fn jmap_size_limit_counts_the_final_hidden_vcard() {
 async fn jmap_refuses_internal_keys_on_every_contact_write() {
     let f = Fixture::new().await;
     let b = book(&f).await;
-    let created = f.call("ContactCard/set", json!({"create":{"c":{"addressBookIds":{(&b):true}}}})).await;
+    let created = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"c":{"addressBookIds":{(&b):true}}}}),
+        )
+        .await;
     let id = created["created"]["c"]["id"].as_str().unwrap();
-    for key in ["mix:rawVCard", "mixos:rawVCard", "cosmix:rawVCard",
-        "mix:davPendingMembers","mix:davPreviousETag","mix:davColumnOrder"] {
+    for key in [
+        "mix:rawVCard",
+        "mixos:rawVCard",
+        "cosmix:rawVCard",
+        "mix:davPendingMembers",
+        "mix:davPreviousETag",
+        "mix:davColumnOrder",
+    ] {
         let bad = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Injected\r\nEND:VCARD\r\n";
         for (method, args, error) in [
-            ("ContactCard/set", json!({"create":{"c":{"addressBookIds":{(&b):true},(key):bad}}}), "notCreated"),
-            ("ContactCard/set", json!({"update":{(id):{(key):null}}}), "notUpdated"),
-            ("ContactCard/copy", json!({"fromAccountId":"1","create":{"c":{"id":id,"uid":"copy",(key):bad}}}), "notCreated"),
-            ("Contact/set", json!({"create":{"c":{"addressBookId":b,(key):bad}}}), "notCreated"),
-            ("Contact/set", json!({"update":{(id):{(key):bad}}}), "notUpdated"),
+            (
+                "ContactCard/set",
+                json!({"create":{"c":{"addressBookIds":{(&b):true},(key):bad}}}),
+                "notCreated",
+            ),
+            (
+                "ContactCard/set",
+                json!({"update":{(id):{(key):null}}}),
+                "notUpdated",
+            ),
+            (
+                "ContactCard/copy",
+                json!({"fromAccountId":"1","create":{"c":{"id":id,"uid":"copy",(key):bad}}}),
+                "notCreated",
+            ),
+            (
+                "Contact/set",
+                json!({"create":{"c":{"addressBookId":b,(key):bad}}}),
+                "notCreated",
+            ),
+            (
+                "Contact/set",
+                json!({"update":{(id):{(key):bad}}}),
+                "notUpdated",
+            ),
         ] {
             let response = f.call(method, args).await;
             let target = if error == "notCreated" { "c" } else { id };
-            assert_eq!(response[error][target]["type"], "invalidProperties", "{method} {key}: {response}");
+            assert_eq!(
+                response[error][target]["type"], "invalidProperties",
+                "{method} {key}: {response}"
+            );
         }
     }
 }
@@ -959,7 +1027,12 @@ async fn legacy_edit_repairs_malformed_indexed_maps() {
             rusqlite::params![id, b, r#"{"emails":"old","phones":{"default":false},"mix:davColumnOrder":"old"}"#],
         ).unwrap();
     }
-    let edited = f.call("Contact/set", json!({"update":{(&id):{"email":"new@example.com","phone":"123"}}})).await;
+    let edited = f
+        .call(
+            "Contact/set",
+            json!({"update":{(&id):{"email":"new@example.com","phone":"123"}}}),
+        )
+        .await;
     assert!(edited["updated"].get(&id).is_some(), "{edited}");
     let saved = get(&f, &url(&f, &b, "damaged")).await;
     assert!(saved.contains("EMAIL:new@example.com\r\n"));
