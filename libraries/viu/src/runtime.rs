@@ -218,6 +218,7 @@ enum Request {
         BTreeMap<String, String>,
         Option<Json>,
         Option<NativeContext>,
+        u64,
     ),
     Forget(u64, u64),
 }
@@ -387,7 +388,7 @@ impl Runtime {
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
                     }
-                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native) => {
+                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native, connection) => {
                         let _native_scope = native.map(|enter| enter());
                         let outcome = match current.as_mut() {
                             Some((active, eval, local, ..)) if *active == generation => {
@@ -397,7 +398,9 @@ impl Runtime {
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let caller = caller.map(from_json).transpose().unwrap_or_default();
-                                let event = IncomingEvent { caller, generation, command, headers, body };
+                                // The behaviour's own generation fences above; what
+                                // the event carries is the connection it came over.
+                                let event = IncomingEvent { caller, generation: connection, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;
@@ -520,7 +523,7 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
-        self.event_with_metadata(command, body, headers, None)
+        self.event_with_metadata(command, body, headers, None, 0)
     }
 
     pub(crate) fn event_with_metadata(
@@ -529,8 +532,9 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
         caller: Option<Json>,
+        generation: u64,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, body, true, headers, (caller, None))
+        self.submit_body(command, body, true, headers, (caller, None), generation)
     }
 
     /// Native Bus topic delivery has no reply obligation. It uses the same
@@ -545,6 +549,24 @@ impl Runtime {
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
         self.submit_event(command, args, false, headers, None)
+    }
+    /// A delivery from the native owner's Bus connection, with the count of
+    /// that connection: it reaches the behaviour as `$event.generation`.
+    pub fn notify_delivery(
+        &mut self,
+        command: String,
+        args: Json,
+        headers: BTreeMap<String, String>,
+        generation: u64,
+    ) -> Result<u64, Refusal> {
+        self.submit_body(
+            command,
+            args.to_string(),
+            false,
+            headers,
+            (None, None),
+            generation,
+        )
     }
 
     fn submit_event(
@@ -561,6 +583,7 @@ impl Runtime {
             is_request,
             headers,
             (None, native),
+            0,
         )
     }
 
@@ -571,6 +594,7 @@ impl Runtime {
         is_request: bool,
         headers: BTreeMap<String, String>,
         (caller, native): (Option<Json>, Option<NativeContext>),
+        connection: u64,
     ) -> Result<u64, Refusal> {
         let sequence = self.sequence.checked_add(1).expect("sequence overflow");
         self.enqueue(Request::Event(
@@ -582,6 +606,7 @@ impl Runtime {
             headers,
             caller,
             native,
+            connection,
         ))?;
         self.sequence = sequence;
         Ok(sequence)

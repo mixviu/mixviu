@@ -79,7 +79,8 @@ pub enum Width {
     Fixed(f32),
     /// Starts at `initial` points; the person can drag it, down to `min`.
     Resizable { initial: f32, min: f32 },
-    /// Starts at `share` (0..1) of the table's width; resizable, down to `min`.
+    /// `share` (0..1) of the table's width, or less when the other columns
+    /// need the room; resizable, down to `min`.
     Share { share: f32, min: f32 },
     /// Whatever the other columns leave, at least `min`.
     Remainder { min: f32 },

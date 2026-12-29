@@ -87,14 +87,8 @@ pub(crate) fn reserve_on(
         [account],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if let Some(allowed) = allowed {
-        let patterns: Vec<String> = serde_json::from_str(&allowed)?;
-        if recipients
-            .iter()
-            .any(|r| !patterns.iter().any(|p| matches(p, r)))
-        {
-            return Err(Refusal::Recipient.into());
-        }
+    if !recipients_allowed(allowed.as_deref(), recipients)? {
+        return Err(Refusal::Recipient.into());
     }
     // Keep future timestamps counted too (clock rollback fails closed).
     tx.execute(
@@ -118,6 +112,16 @@ pub(crate) fn reserve_on(
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn recipients_allowed(allowed: Option<&str>, recipients: &[String]) -> Result<bool> {
+    let Some(allowed) = allowed else {
+        return Ok(true);
+    };
+    let patterns: Vec<String> = serde_json::from_str(allowed)?;
+    Ok(recipients
+        .iter()
+        .all(|address| patterns.iter().any(|pattern| matches(pattern, address))))
 }
 
 pub async fn admit(db: &Db, account: i32, recipients: &[String]) -> Result<()> {

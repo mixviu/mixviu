@@ -1039,7 +1039,14 @@ pub(crate) fn draw(
                                     );
                                 }
                             }
-                            let response = response.with_tooltip(text(item, "label"));
+                            let shortcut = item["shortcut"]
+                                .as_str()
+                                .and_then(toolkit::keymap::parse_chord)
+                                .map(|key| ui.ctx().format_shortcut(&key));
+                            let response = response.with_tooltip(toolkit::tooltip::text(
+                                text(item, "label"),
+                                shortcut.as_deref(),
+                            ));
                             if item["macro_anchor"] == true {
                                 toolkit::macros::anchor(ui.ctx(), response.rect);
                             }

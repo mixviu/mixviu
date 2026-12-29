@@ -111,3 +111,41 @@ fn a_closed_window_cannot_ask_again_until_it_is_reopened() {
     open_choosers(&ctx, window);
     assert_eq!(ask_from(window), 1);
 }
+
+/// A measured dock edge draws its content twice and drops what the first pass
+/// says, so an answer must wait for the second.
+#[test]
+fn a_measuring_pass_leaves_the_answer_for_the_real_one() {
+    let ctx = egui::Context::default();
+    crate::appearance::install(&ctx);
+    crate::icons::install(&ctx);
+    let v = json!({"enabled":true,"chooser_only":true,"identity":"files","fields":[],"attachments":[],
+        "attachment_label":"Files","attach_label":"Add","remove_label":"Remove",
+        "chooser":{"open":true,"title":"Add files","directory":"/","instance":1}});
+    let mut handle = toolkit::choose::choose(chooser_request(&v).unwrap());
+    handle.cancel();
+    let id = Id::unique(("foot", "chooser", &v["identity"]));
+    let asked = json!([v["chooser"]["instance"], v["chooser"]["mode"]]);
+    choosers(&ctx, egui::ViewportId::ROOT)
+        .lock()
+        .unwrap()
+        .forms
+        .insert(
+            id,
+            PendingChooser {
+                asked,
+                handle: Some(handle),
+            },
+        );
+    let (mut measured, mut real) = (Vec::new(), Vec::new());
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().sizing_pass(), |ui| {
+            draw(ui, "foot", &v, &mut measured)
+        });
+        draw(ui, "foot", &v, &mut real);
+    })
+    .drop_without_applying_deltas();
+    let actions = |events: &[Intent]| events.iter().map(|e| e.action.clone()).collect::<Vec<_>>();
+    assert_eq!(actions(&measured), [""; 0]);
+    assert_eq!(actions(&real), ["cancel"]);
+}

@@ -141,6 +141,16 @@ impl UploadSession {
             "expires_at": self.expires_at, "state": self.state, "result": self.result, "error": self.error})
     }
 
+    /// For another node: how far it is, and nothing that says which file it is
+    /// (no hash, name, type, key, result or error). Leaving out only the
+    /// uploads of private files would tell which files those are. It has no ID
+    /// either: whoever has one can read all of that from the lane.
+    pub fn to_json_for_others(&self) -> serde_json::Value {
+        serde_json::json!({"owner": self.owner, "size": self.size,
+            "offset": self.offset, "created_at": self.created_at,
+            "expires_at": self.expires_at, "state": self.state})
+    }
+
     fn conflict(&self, reason: &str) -> StoreError {
         StoreError::UploadConflict {
             offset: self.offset,
@@ -847,6 +857,12 @@ impl Store {
         s: &UploadSession,
         publish: impl FnOnce(&Path, &Path, &BlobHash) -> mds::Result<u64>,
     ) -> Result<Reference> {
+        // The lane refuses such an owner when a session starts. One from before
+        // it did must not end in a private pin either.
+        if s.owner.starts_with(PRIVATE_OWNER_PREFIX) {
+            self.fail_upload(s, "the owner's name is for private files")?;
+            return Err(StoreError::BadRequest(PRIVATE_OWNER_HINT.into()));
+        }
         let hash = s
             .actual_hash
             .as_deref()
@@ -883,15 +899,14 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute("INSERT OR IGNORE INTO blob_attrs(hash,mime,name_hint,origin,first_put) VALUES (?1,?2,?3,?4,?5)",
-            params![blob::hex(&hash),s.mime,s.name,self.options.origin,now_ms()]).map_err(db_err)?;
-        let (mime, name, origin): (String, Option<String>, String) = tx
-            .query_row(
-                "SELECT mime,name_hint,origin FROM blob_attrs WHERE hash=?1",
-                [blob::hex(&hash)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(db_err)?;
+        let (mime, name, origin) = settle_attrs(
+            &tx,
+            &blob::hex(&hash),
+            &s.owner,
+            &s.mime,
+            s.name.as_deref(),
+            &self.options.origin,
+        )?;
         pin_with_cap(
             &tx,
             &blob::hex(&hash),
@@ -1010,7 +1025,7 @@ impl Store {
                 // A transient disk error leaves the protected row for a
                 // client commit retry; one damaged session never blocks open.
                 if let Err(error) = self.finish_upload_commit(&s) {
-                    tracing::warn!("upload commit recovery deferred: {error}");
+                    tracing::warn!("upload commit not recovered: {error}");
                 }
             } else if s.state == "active" {
                 match self.open_upload_file(&s) {
@@ -1778,6 +1793,51 @@ mod tests {
             assert!(!blob::exists(&store.blobs_root(), &hash).unwrap());
         }
         assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
+    }
+
+    #[test]
+    fn a_session_never_ends_in_a_private_pin() {
+        let (dir, store) = store();
+        let session = UploadCreate {
+            owner: "file:person".into(),
+            key: None,
+            ..create(0)
+        };
+        let (s, _) = store.upload_create(&session).unwrap();
+        let error = store.upload_commit(&s.id).unwrap_err();
+        assert!(matches!(error, StoreError::BadRequest(_)), "{error:?}");
+        assert_eq!(store.upload_status(&s.id).unwrap().state, "failed");
+        let pins = store.stat(&blob::hash_bytes(b"")).unwrap().pins;
+        assert!(pins.is_empty(), "{pins:?}");
+        // Nor when it is recovered.
+        let (s, _) = store.upload_create(&session).unwrap();
+        store.prepare_upload_commit(&s).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().join("store"), options()).unwrap();
+        assert_eq!(store.upload_status(&s.id).unwrap().state, "failed");
+        let pins = store.stat(&blob::hash_bytes(b"")).unwrap().pins;
+        assert!(pins.is_empty(), "{pins:?}");
+    }
+
+    #[test]
+    fn a_session_hears_no_name_of_a_file_that_turned_private() {
+        let (_dir, store) = store();
+        let hash = blob::put(&store.blobs_root(), b"").unwrap();
+        store
+            .record_upload(&hash, 0, "image/png", Some("cat.png"), "web")
+            .unwrap();
+        let name_for = |key: &str| {
+            let session = UploadCreate {
+                key: Some(key.into()),
+                name: Some("mine.txt".into()),
+                ..create(0)
+            };
+            let (s, _) = store.upload_create(&session).unwrap();
+            store.upload_commit(&s.id).unwrap().0.name
+        };
+        assert_eq!(name_for("open").as_deref(), Some("cat.png"));
+        store.pin(&hash, "file:person").unwrap();
+        assert_eq!(name_for("private").as_deref(), Some("mine.txt"));
     }
 
     #[test]

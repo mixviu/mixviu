@@ -113,6 +113,9 @@ fn preferred_presence($snapshot,$values,$previous)
   $argv=if $present and ($was.name!=$want or not ($was.present ?? false) or $was.serial!=$next.serial) then preferred_command($snapshot,$values) else [] end
   return {next:$next,argv:$argv}
 end
+-- settingsd serves this machine under its hostname. The name in node.conf.mix
+-- can be another one, for instance after the machine was renamed.
+fn binding($override,$host) = {instance:if $override!="" then $override else $host end,profile:"default"}
 -- Everything the shared snapshot shows, as in the volume popup.
 fn watched() = ["sink","source","sink-input","server","card"]
 -- What a notice from the PipeWire stream asks for, and the kinds of thing it

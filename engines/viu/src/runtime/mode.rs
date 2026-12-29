@@ -209,9 +209,17 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Flight {
+    /// The choices being saved, by edge.
+    choices: Vec<(String, PanelMode)>,
     revision: Option<settings::Revision>,
     incarnation: String,
     pub deadline: Instant,
+}
+
+impl Flight {
+    pub fn saves(&self, edge: &str, mode: PanelMode) -> bool {
+        self.choices.iter().any(|(e, m)| e == edge && *m == mode)
+    }
 }
 
 pub(super) fn queue(
@@ -342,6 +350,7 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
             .map(|s| s.incarnation.clone())
         {
             shared.mode_flight = Some(Flight {
+                choices: writes.iter().map(|p| (p.edge.clone(), p.mode)).collect(),
                 revision: None,
                 incarnation,
                 deadline: Instant::now() + Duration::from_secs(3),
@@ -539,6 +548,7 @@ async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
         {
             let mut shared = state.lock().unwrap();
             shared.mode_flight = Some(Flight {
+                choices: vec![("top".into(), PanelMode::Docked)],
                 revision: Some(settings::Revision(1)),
                 incarnation: "first".into(),
                 deadline: Instant::now() + Duration::from_secs(2),
