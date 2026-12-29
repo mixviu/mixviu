@@ -23,6 +23,7 @@ pub const MAX_COMPONENTS: usize = 256;
 pub const MAX_GUESTS: usize = 128;
 pub const MAX_ALARMS: usize = 32;
 pub const MAX_RECURRENCE_DATES: usize = 1024;
+pub const MAX_DURATION_SECONDS: i64 = 732 * 86_400;
 const MAX_LINES: usize = 16_384;
 
 #[derive(Debug)]
@@ -153,7 +154,8 @@ pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
 
 pub fn validate_item(ics: &str) -> anyhow::Result<()> {
     let document = document::Document::parse(ics)?;
-    model::validate_item(&document, document.master()?)
+    let zones = Zones::from_document(&document, None);
+    model::validate_item(&document, document.master()?, &zones)
 }
 
 pub fn validate_duration(duration: &serde_json::Value) -> anyhow::Result<()> {
@@ -330,7 +332,12 @@ pub fn patch_ics_in(
         edits.push(("DURATION", Vec::new()));
     }
     model::preserve_end(master, &zones, &mut edits)?;
-    Ok(doc.patch(master, &edits))
+    let patched = doc.patch(master, &edits);
+    if end.is_some() {
+        let updated = document::Document::parse(&patched)?;
+        model::validate_end(updated.master()?, &zones)?;
+    }
+    Ok(patched)
 }
 
 pub fn legacy_text_patch(data: &serde_json::Value) -> serde_json::Value {

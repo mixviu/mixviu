@@ -204,7 +204,7 @@ async fn calendar_jmap_title_edit_preserves_dav_document() {
     )
     .await
     .unwrap();
-    let db::UpsertOutcome::Created(id) = outcome else {
+    let db::calendar::EventPutOutcome::Stored { id, created: true, .. } = outcome else {
         panic!("expected created event")
     };
     let response = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}}))
@@ -450,4 +450,42 @@ async fn calendar_distant_queries_leave_the_account_index_intact() {
         let current = event_query(&db, 1, near.clone()).await.unwrap();
         assert_eq!(current, initial);
     }
+}
+
+#[tokio::test]
+async fn calendar_rejects_malformed_calendar_filter_and_excess_ids() {
+    let (_dir, db, _) = setup().await;
+    for id in [json!("typo"), json!(42), json!(null)] {
+        let error = event_query(&db, 1, json!({"filter":{"calendarId":id}})).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<JmapMethodError>().unwrap().error_type, "invalidArguments");
+    }
+    let ids = vec![Uuid::nil().to_string(); super::super::MAX_OBJECTS_PER_CALL + 1];
+    let error = event_get(&db, 1, json!({"ids":ids})).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<JmapMethodError>().unwrap().error_type, "requestTooLarge");
+}
+
+#[tokio::test]
+async fn calendar_put_receipt_keeps_the_etag_of_its_own_write() {
+    let (_dir, db, calendar) = setup().await;
+    let data = |title: &str| {
+        ical::parse_ics(&format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270101T100000Z\r\nSUMMARY:{title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+            .unwrap().data
+    };
+    let first = db::calendar::conditional_upsert_event_by_uid(
+        &db.conn, 1, calendar, "a", &data("First"), &Default::default(),
+    ).await.unwrap();
+    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "a").await.unwrap().unwrap();
+    let expected = davproto::etag::for_event("a", row.title.as_deref(), row.start_dt.as_deref(),
+        row.end_dt.as_deref(), row.updated_at.as_deref(), &row.data);
+    let second = db::calendar::conditional_upsert_event_by_uid(
+        &db.conn, 1, calendar, "a", &data("Second"), &Default::default(),
+    ).await.unwrap();
+    let db::calendar::EventPutOutcome::Stored { etag: first, created: true, .. } = first else {
+        panic!("expected a created resource receipt");
+    };
+    let db::calendar::EventPutOutcome::Stored { etag: second, created: false, .. } = second else {
+        panic!("expected an updated resource receipt");
+    };
+    assert_eq!(first, expected);
+    assert_ne!(first, second);
 }

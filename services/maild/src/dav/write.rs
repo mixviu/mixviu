@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::db::contact::{ContactMetadata, MAX_CARD_BYTES};
 use crate::db::{self, DavPrecondition, DeleteOutcome, IfClause, UpsertOutcome};
+use crate::db::calendar::EventPutOutcome;
 use crate::jmap::{AppState, StateChange};
 
 use super::href::Resource;
@@ -113,20 +114,12 @@ async fn put_event(
     )
     .await;
     match outcome {
-        Ok(UpsertOutcome::Created(_)) => {
+        Ok(EventPutOutcome::Stored { created, etag, .. }) => {
             notify_state(state, account, "CalendarEvent").await;
-            let etag = event_etag(state, account, cal_uuid, uid).await;
-            write_ok(true, &etag)
+            write_ok(created, &etag)
         }
-        Ok(UpsertOutcome::Updated(_)) => {
-            notify_state(state, account, "CalendarEvent").await;
-            let etag = event_etag(state, account, cal_uuid, uid).await;
-            write_ok(false, &etag)
-        }
-        Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
-        Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
-        Ok(UpsertOutcome::ContactUidConflict) => StatusCode::CONFLICT.into_response(),
-        Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Ok(EventPutOutcome::PreconditionFailed) => precondition_failed(),
+        Ok(EventPutOutcome::CollectionMissing) => super::not_found(),
         Err(e) if e.is::<db::calendar::KindNotAllowed>() => (
             StatusCode::FORBIDDEN,
             [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
@@ -266,22 +259,6 @@ async fn map_delete(
 }
 
 // ── shared ──────────────────────────────────────────────────────────────
-
-/// ETag of the now-stored event (recomputed from the row so it exactly
-/// matches a subsequent GET). Empty string if the row vanished.
-async fn event_etag(state: &Arc<AppState>, account: i32, cal: Uuid, uid: &str) -> String {
-    match db::calendar::get_event_by_uid(&state.db.conn, account, cal, uid).await {
-        Ok(Some(ev)) => davproto::etag::for_event(
-            &ev.uid,
-            ev.title.as_deref(),
-            ev.start_dt.as_deref(),
-            ev.end_dt.as_deref(),
-            ev.updated_at.as_deref(),
-            &ev.data,
-        ),
-        _ => String::new(),
-    }
-}
 
 async fn contact_etag(state: &Arc<AppState>, account: i32, book: Uuid, uid: &str) -> String {
     match db::contact::get_contact_by_uid(&state.db.conn, account, book, uid).await {

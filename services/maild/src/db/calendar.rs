@@ -444,12 +444,14 @@ pub async fn list_events_in_calendar(
     .await?
 }
 
-/// Atomically (under one DB lock) verify the collection, evaluate the DAV
-/// precondition against the current row's ETag, and insert-or-update the
-/// event by its DAV identity `(account, calendar, uid)`. Folding the
-/// read-check-write into a single lock closes the TOCTOU window two
-/// concurrent conditional PUTs would otherwise have. The document supplies
-/// the indexed fields.
+/// The result of a conditional CalDAV write, including its committed ETag.
+pub enum EventPutOutcome {
+    Stored { id: Uuid, created: bool, etag: String },
+    CollectionMissing,
+    PreconditionFailed,
+}
+
+/// Check the DAV precondition and write the event under one accounts DB lock.
 pub async fn conditional_upsert_event_by_uid(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
@@ -457,8 +459,7 @@ pub async fn conditional_upsert_event_by_uid(
     uid: &str,
     data: &serde_json::Value,
     precond: &crate::db::DavPrecondition,
-) -> Result<crate::db::UpsertOutcome> {
-    use crate::db::UpsertOutcome;
+) -> Result<EventPutOutcome> {
     let conn = conn.clone();
     let cal = calendar_id.to_string();
     let uid = uid.to_string();
@@ -477,7 +478,7 @@ pub async fn conditional_upsert_event_by_uid(
         // 1. Collection must exist for THIS account (the FK alone is not
         //    account-scoped — a foreign calendar id would otherwise bind).
         let Some(zone) = collection_zone(&conn, account_id, &cal)? else {
-            return Ok(UpsertOutcome::CollectionMissing);
+            return Ok(EventPutOutcome::CollectionMissing);
         };
 
         // 2. Read the existing row (if any) and compute its strong ETag —
@@ -488,7 +489,7 @@ pub async fn conditional_upsert_event_by_uid(
 
         // 3. Precondition (inside the lock).
         if !precond.allows(current_etag, existing.is_some()) {
-            return Ok(UpsertOutcome::PreconditionFailed);
+            return Ok(EventPutOutcome::PreconditionFailed);
         }
         davproto::ical::validate_item(&raw)?;
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
@@ -506,7 +507,7 @@ pub async fn conditional_upsert_event_by_uid(
         // 4. Write + changelog in ONE transaction so a committed write is
         //    never sync-invisible.
         let tx = conn.unchecked_transaction()?;
-        let outcome = match existing {
+        let (id, created) = match existing {
             Some((id_str, _, _)) => {
                 let id = id_str.parse::<Uuid>()?;
                 tx.execute(
@@ -516,7 +517,7 @@ pub async fn conditional_upsert_event_by_uid(
                     params![account_id, cal, uid, data_json, title, start, end, now],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
-                (id, UpsertOutcome::Updated(id))
+                (id, false)
             }
             None => {
                 let id = Uuid::new_v4();
@@ -536,19 +537,21 @@ pub async fn conditional_upsert_event_by_uid(
                     ],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
-                (id, UpsertOutcome::Created(id))
+                (id, true)
             }
         };
         index::write(
             &tx,
             account_id,
             &cal,
-            &outcome.0.to_string(),
+            &id.to_string(),
             &raw,
             zone.as_deref(),
         )?;
+        let (_, etag, _) = read_event_etag_row(&tx, account_id, &cal, &uid)?
+            .context("stored calendar resource is missing")?;
         tx.commit()?;
-        Ok(outcome.1)
+        Ok(EventPutOutcome::Stored { id, created, etag })
     })
     .await?
 }

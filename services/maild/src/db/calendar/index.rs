@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
 const DAY: i64 = 86_400;
-const MAX_WINDOW: i64 = 732 * DAY;
+const MAX_WINDOW: i64 = davproto::ical::MAX_DURATION_SECONDS;
 const INDEX_BATCH: i64 = 64;
 const BATCH_TIME: Duration = Duration::from_millis(20);
 

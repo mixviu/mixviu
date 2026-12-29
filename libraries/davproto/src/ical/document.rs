@@ -11,6 +11,13 @@ use super::{
     ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_LINES, MAX_RECURRENCE_DATES, check_size,
 };
 
+pub(super) type Splice = (Range<usize>, Vec<String>);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct Property {
     pub name: String,
     pub head: String,
@@ -68,6 +75,8 @@ pub(super) struct Document<'a> {
 
 impl<'a> Document<'a> {
     pub fn parse(raw: &'a str) -> Result<Self> {
+        #[cfg(test)]
+        PARSES.set(PARSES.get() + 1);
         check_size(raw.len())?;
         super::check_text(raw)?;
         ensure!(
@@ -205,47 +214,54 @@ impl<'a> Document<'a> {
     /// component, inserting missing properties before its END.
     pub fn patch(&self, component: &Component, edits: &[(&str, Vec<String>)]) -> String {
         let mut spans = Vec::new();
-        for (name, lines) in edits {
-            let mut properties = component.properties.iter().filter(|p| p.name == *name);
-            if let Some(first) = properties.next() {
-                spans.push((first.span.clone(), lines.as_slice()));
-                spans.extend(properties.map(|p| (p.span.clone(), &[][..])));
-            } else if !lines.is_empty() {
-                spans.push((component.end..component.end, lines.as_slice()));
-            }
-        }
+        Self::patch_properties(component, edits, &mut spans);
         self.splice(spans)
     }
 
-    pub fn append(&self, component: &Component, lines: &[String]) -> String {
-        self.splice(vec![(component.end..component.end, lines)])
+    pub fn patch_properties(
+        component: &Component, edits: &[(&str, Vec<String>)], spans: &mut Vec<Splice>,
+    ) {
+        for (name, lines) in edits {
+            let mut properties = component.properties.iter().filter(|p| p.name == *name);
+            if let Some(first) = properties.next() {
+                spans.push((first.span.clone(), lines.clone()));
+                spans.extend(properties.map(|p| (p.span.clone(), Vec::new())));
+            } else if !lines.is_empty() {
+                Self::append_lines(component, lines.clone(), spans);
+            }
+        }
     }
 
-    pub fn remove(&self, component: &Component) -> String {
-        self.splice(vec![(component.start..component.after_end, &[])])
+    pub fn append_lines(component: &Component, lines: Vec<String>, spans: &mut Vec<Splice>) {
+        spans.push((component.end..component.end, lines));
     }
 
-    pub fn replace_children(&self, parent: &Component, kind: &str, lines: &[String]) -> String {
+    pub fn remove(component: &Component, spans: &mut Vec<Splice>) {
+        spans.push((component.start..component.after_end, Vec::new()));
+    }
+
+    pub fn replace_children(
+        &self, parent: &Component, kind: &str, lines: Vec<String>, spans: &mut Vec<Splice>,
+    ) {
         let index = self.components.iter().position(|c| std::ptr::eq(c, parent));
         let mut children = self
             .components
             .iter()
             .filter(|c| c.parent == index && c.kind == kind);
         let Some(first) = children.next() else {
-            return self.append(parent, lines);
+            return Self::append_lines(parent, lines, spans);
         };
-        let mut spans = vec![(first.start..first.after_end, lines)];
-        spans.extend(children.map(|c| (c.start..c.after_end, &[][..])));
-        self.splice(spans)
+        spans.push((first.start..first.after_end, lines));
+        spans.extend(children.map(|c| (c.start..c.after_end, Vec::new())));
     }
 
-    fn splice(&self, mut spans: Vec<(Range<usize>, &[String])>) -> String {
+    pub fn splice(&self, mut spans: Vec<Splice>) -> String {
         spans.sort_by_key(|(span, _)| span.start);
         let mut out = String::with_capacity(self.raw.len());
         let mut cursor = 0;
         for (span, lines) in spans {
             out.push_str(&self.raw[cursor..span.start]);
-            for line in lines {
+            for line in &lines {
                 fold(&mut out, line);
             }
             cursor = span.end;

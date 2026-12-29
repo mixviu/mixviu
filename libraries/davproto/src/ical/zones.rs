@@ -143,11 +143,7 @@ impl Zones {
             .checked_add(SignedDuration::from_secs(days * 86_400))
             .ok()?;
         let start = self.instant(&time.at(local), generated && days == 0)?;
-        start.checked_add(
-            i64::from(span.get_hours()) * 3600
-                + i64::from(span.get_minutes()) * 60
-                + i64::from(span.get_seconds()),
-        )
+        start.checked_add(super::model::span_seconds(span)?.checked_sub(days * 86_400)?)
     }
 }
 
