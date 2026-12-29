@@ -156,8 +156,11 @@ pub(super) fn outside_quotes(value: &str, delimiter: char) -> impl Iterator<Item
 }
 
 pub(super) fn unquote_parameter(value: &str) -> &str {
-    value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'))
-        .filter(|inner| !inner.contains('"')).unwrap_or(value)
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| !inner.contains('"'))
+        .unwrap_or(value)
 }
 
 // The input is already in vCard parameter syntax, so keep existing caret escapes.

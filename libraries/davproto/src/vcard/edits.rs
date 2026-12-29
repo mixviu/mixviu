@@ -7,7 +7,9 @@ use super::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::properties::{outside_quotes, phone_type, photo_has_link, unquote_parameter, wire_parameter};
+use super::properties::{
+    outside_quotes, phone_type, photo_has_link, unquote_parameter, wire_parameter,
+};
 use super::{Version, version::project_property};
 
 /// Match repeatable properties by value first so reordering or deleting an
@@ -70,7 +72,9 @@ pub fn recover_legacy_properties(stored: &mut Value, parsed: &Value) {
     if let Some(name) = parsed.get("name") {
         if stored["name"].is_null() {
             stored["name"] = name.clone();
-        } else if let (Some(target), Some(name)) = (stored["name"].as_object_mut(), name.as_object()) {
+        } else if let (Some(target), Some(name)) =
+            (stored["name"].as_object_mut(), name.as_object())
+        {
             for (key, value) in name {
                 target.entry(key).or_insert_with(|| value.clone());
             }
@@ -106,7 +110,9 @@ pub fn recover_legacy_properties(stored: &mut Value, parsed: &Value) {
         for ((raw_id, item), matched) in raw.iter().zip(matches) {
             if let Some(index) = matched {
                 if let (Some(existing), Some(fields)) = (
-                    keys.get(index).and_then(|key| target.get_mut(key)).and_then(Value::as_object_mut),
+                    keys.get(index)
+                        .and_then(|key| target.get_mut(key))
+                        .and_then(Value::as_object_mut),
                     item.as_object(),
                 ) {
                     for (field, value) in fields {
@@ -296,10 +302,14 @@ pub fn merge_dav_edit(
         let mut serial = 0;
         for (item, slot) in new_items.into_iter().zip(matched) {
             if let Some((prior, (key, _))) = slot.and_then(|slot| {
-                Some((*old_items.get(slot)?, originals.get(old_keys.get(slot).copied().flatten()?)?))
-            })
-            {
-                let Some(stored) = original.get(key.as_str()) else { continue };
+                Some((
+                    *old_items.get(slot)?,
+                    originals.get(old_keys.get(slot).copied().flatten()?)?,
+                ))
+            }) {
+                let Some(stored) = original.get(key.as_str()) else {
+                    continue;
+                };
                 let mut value = stored.clone();
                 apply_delta(prior, item, &mut value, complete);
                 if prop == "ADR"
@@ -337,8 +347,12 @@ pub fn merge_dav_edit(
         && let Some(name) = target.get_mut("name").and_then(Value::as_object_mut)
         && name.contains_key("components")
     {
-        let has_n = |card: &str| unfold(card).lines().filter_map(ContentLine::parse)
-            .any(|line| line.name == "N");
+        let has_n = |card: &str| {
+            unfold(card)
+                .lines()
+                .filter_map(ContentLine::parse)
+                .any(|line| line.name == "N")
+        };
         if has_n(previous) && !has_n(incoming) {
             name.remove("components");
         }
@@ -458,13 +472,15 @@ fn replace_unmapped(stored: &str, incoming: &str) -> String {
     for raw in source.lines() {
         if let Some(line) = ContentLine::parse(raw) {
             if let Some(queue) = by_name.get_mut(&line.name) {
-                if let Some(replacement) = queue.pop_front()
+                if let Some(replacement) = queue
+                    .pop_front()
                     .and_then(|index| replacements.get_mut(index))
                     .and_then(Option::take)
                 {
                     if replacement == project_property(&line, version)
                         || ContentLine::parse(&replacement).is_some_and(|sent| {
-                            project_property(&sent, view_version) == project_property(&line, view_version)
+                            project_property(&sent, view_version)
+                                == project_property(&line, view_version)
                         })
                     {
                         append_lines(&mut out, [raw]);
@@ -532,13 +548,17 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
             }
             let value = if projected {
                 let projected = project_property(&line, view_version);
-                let Some(projected) = ContentLine::parse(&projected) else { continue };
+                let Some(projected) = ContentLine::parse(&projected) else {
+                    continue;
+                };
                 parse_item(&projected, field)
             } else {
                 parse_item(&line, field)
             };
             let converted = project_property(&line, version);
-            let Some(converted) = ContentLine::parse(&converted) else { continue };
+            let Some(converted) = ContentLine::parse(&converted) else {
+                continue;
+            };
             let types = line_types(&converted);
             properties
                 .entry((key, field))
@@ -600,12 +620,20 @@ fn line_types(line: &ContentLine<'_>) -> Vec<String> {
 }
 
 fn property_group<'a>(line: &ContentLine<'a>) -> &'a str {
-    line.header.split(';').next().and_then(|base| base.rsplit_once('.'))
+    line.header
+        .split(';')
+        .next()
+        .and_then(|base| base.rsplit_once('.'))
         .map_or("", |(group, _)| group)
 }
 
 fn comparable_header(line: &ContentLine<'_>) -> String {
-    let mut header = line.header.split(';').next().unwrap_or_default().to_ascii_lowercase();
+    let mut header = line
+        .header
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     for (name, value) in line.parameters() {
         header.push_str(&format!(";{}={value}", name.to_ascii_lowercase()));
     }
@@ -624,8 +652,16 @@ fn replace_view_lines(
     let has_hidden_name_fields = version == Version::V4 && view_version == Version::V3;
     let source = unfold(stored);
     let view = unfold(incoming);
-    let mut next = view.lines().filter_map(ContentLine::parse).filter(&select).peekable();
-    let skip_prior = if complete && next.peek().is_none() { 0 } else { skip };
+    let mut next = view
+        .lines()
+        .filter_map(ContentLine::parse)
+        .filter(&select)
+        .peekable();
+    let skip_prior = if complete && next.peek().is_none() {
+        0
+    } else {
+        skip
+    };
     let next: Vec<_> = next.skip(skip).collect();
     let prior: Vec<_> = source
         .lines()
@@ -637,7 +673,8 @@ fn replace_view_lines(
     let mut claimed = vec![false; prior.len()];
     let mut matches = vec![None; next.len()];
     let mut counts = HashMap::new();
-    let identity = |line: &ContentLine<'_>| (property_group(line).to_ascii_lowercase(), line.name.clone());
+    let identity =
+        |line: &ContentLine<'_>| (property_group(line).to_ascii_lowercase(), line.name.clone());
     for (_, line) in &prior {
         *counts.entry(identity(line)).or_insert(0) += 1;
     }
@@ -697,7 +734,8 @@ fn replace_view_lines(
             {
                 continue;
             }
-            let replacement = if has_hidden_name_fields && previous.name == "N"
+            let replacement = if has_hidden_name_fields
+                && previous.name == "N"
                 && let Some(converted) = ContentLine::parse(&projected)
             {
                 let fields = super::split_escaped(previous.value, ';');
@@ -751,7 +789,8 @@ fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {
     } else {
         format!("{group}.{}", next.header)
     };
-    let supplied: HashSet<_> = next.parameters()
+    let supplied: HashSet<_> = next
+        .parameters()
         .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
         .flat_map(|(_, values)| outside_quotes(values, ','))
         .map(|value| unquote_parameter(value).to_ascii_lowercase())
@@ -857,7 +896,9 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             .iter()
             .zip(match_items(&before, &on_wire, field, true))
         {
-            let Some((id, _)) = matched.and_then(|slot| old_items.get(slot)) else { continue };
+            let Some((id, _)) = matched.and_then(|slot| old_items.get(slot)) else {
+                continue;
+            };
             let id = *id;
             added.remove(id);
             if old[key][id] != new[key][id] {
@@ -923,7 +964,9 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
     let mut slots: HashMap<_, VecDeque<_>> = HashMap::new();
     for (i, (name, rendered)) in scalar.iter().enumerate() {
         let value = if name == "MEMBER" {
-            let Some(line) = rendered.as_deref().and_then(ContentLine::parse) else { continue };
+            let Some(line) = rendered.as_deref().and_then(ContentLine::parse) else {
+                continue;
+            };
             line.value.to_owned()
         } else {
             String::new()
@@ -1004,12 +1047,25 @@ mod tests {
         let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:test\r\nFN:Example\r\nitem1.X-ABLabel;X-ROLE=old:replace\r\nitem1.X-ABLabel;X-ROLE=other:stay\r\nitem2.X-ABLabel;X-ROLE=old:other-old\r\nitem3.X-ABLabel;X-ROLE=old:not-sent\r\nEND:VCARD\r\n";
         let incoming = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:test\r\nFN:Example\r\nITEM1.x-ablabel;x-role=old:edited\r\nITEM2.x-ablabel;x-role=new:other-new\r\nEND:VCARD\r\n";
         let old = parse_vcf(raw).unwrap().data;
-        let patched = patch_dav_card(raw, &old, &old, incoming, false).unwrap().to_ascii_lowercase();
-        for line in ["item1.x-ablabel;x-role=old:edited", "item1.x-ablabel;x-role=other:stay",
-            "item2.x-ablabel;x-role=new:other-new", "item3.x-ablabel;x-role=old:not-sent"] {
-            assert_eq!(patched.lines().filter(|raw| *raw == line).count(), 1, "{patched}");
+        let patched = patch_dav_card(raw, &old, &old, incoming, false)
+            .unwrap()
+            .to_ascii_lowercase();
+        for line in [
+            "item1.x-ablabel;x-role=old:edited",
+            "item1.x-ablabel;x-role=other:stay",
+            "item2.x-ablabel;x-role=new:other-new",
+            "item3.x-ablabel;x-role=old:not-sent",
+        ] {
+            assert_eq!(
+                patched.lines().filter(|raw| *raw == line).count(),
+                1,
+                "{patched}"
+            );
         }
-        assert!(!patched.contains(":replace\r\n") && !patched.contains(":other-old\r\n"), "{patched}");
+        assert!(
+            !patched.contains(":replace\r\n") && !patched.contains(":other-old\r\n"),
+            "{patched}"
+        );
     }
 
     #[test]
@@ -1019,8 +1075,16 @@ mod tests {
         let mut new = crate::vcard::inspect_vcf(raw).data;
         new["emails"]["default"]["address"] = json!("new@example.com");
         let patched = patch_card(raw, &old, &new).unwrap();
-        assert!(patched.lines().any(|line| line == "EMAIL;TYPE=home;TYPE=\"e,f\",X-Desk:new@example.com"), "{patched}");
-        assert_eq!(parse_vcf(&patched).unwrap().email.as_deref(), Some("new@example.com"));
+        assert!(
+            patched
+                .lines()
+                .any(|line| line == "EMAIL;TYPE=home;TYPE=\"e,f\",X-Desk:new@example.com"),
+            "{patched}"
+        );
+        assert_eq!(
+            parse_vcf(&patched).unwrap().email.as_deref(),
+            Some("new@example.com")
+        );
     }
 
     #[test]
@@ -1031,7 +1095,9 @@ mod tests {
         for complete in [true, false] {
             let no_op = patch_dav_card(raw, &old, &old, &view, complete).unwrap();
             assert_eq!(no_op, raw);
-            let edit = view.replace("PREF=1:1", "PREF=1:2").replace("PREF=1:Alt", "PREF=1:Other");
+            let edit = view
+                .replace("PREF=1:1", "PREF=1:2")
+                .replace("PREF=1:Alt", "PREF=1:Other");
             let patched = patch_dav_card(raw, &old, &old, &edit, complete).unwrap();
             assert!(patched.contains("X-FOO;TYPE=PREF:2\r\n"), "{patched}");
             assert!(patched.contains("N;TYPE=PREF:Other;;;;\r\n"), "{patched}");
@@ -1051,7 +1117,11 @@ mod tests {
             let patched = patch_dav_card(&raw, &old, &new, &incoming, true).unwrap();
             let body = patched.strip_suffix(end).unwrap();
             for line in additions.lines() {
-                assert_eq!(body.lines().filter(|raw| *raw == line).count(), 1, "{patched}");
+                assert_eq!(
+                    body.lines().filter(|raw| *raw == line).count(),
+                    1,
+                    "{patched}"
+                );
             }
         }
     }
@@ -1065,19 +1135,50 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             ((seed >> 32) as usize) % n
         };
-        let props = ["EMAIL", "tel", "item1.X-ABLabel", "item2.url", "PHOTO", "N", "x-test"];
-        let params = ["TYPE=\"a\"b", "type=\"a:b;z,w\",home", "TyPe=\"a", "PREF=1",
-            "type=work,voice", "X-P=\"hi;there\"", "TYPE=\"a\"\"b\"", "x-p=a,b"];
-        let values = ["x@example.com", "a:b;c,d", "é,Zoë", "Family;Given;;;;Other;", "https://example.com/"];
+        let props = [
+            "EMAIL",
+            "tel",
+            "item1.X-ABLabel",
+            "item2.url",
+            "PHOTO",
+            "N",
+            "x-test",
+        ];
+        let params = [
+            "TYPE=\"a\"b",
+            "type=\"a:b;z,w\",home",
+            "TyPe=\"a",
+            "PREF=1",
+            "type=work,voice",
+            "X-P=\"hi;there\"",
+            "TYPE=\"a\"\"b\"",
+            "x-p=a,b",
+        ];
+        let values = [
+            "x@example.com",
+            "a:b;c,d",
+            "é,Zoë",
+            "Family;Given;;;;Other;",
+            "https://example.com/",
+        ];
         for i in 0..256 {
             let eol = ["\r\n", "\n"][choose(2)];
             let version = ["3.0", "4.0"][i % 2];
-            let mut raw = format!("BEGIN:VCARD{eol}VERSION:{version}{eol}UID:test{eol}FN:Example{eol}");
+            let mut raw =
+                format!("BEGIN:VCARD{eol}VERSION:{version}{eol}UID:test{eol}FN:Example{eol}");
             raw.push_str(&format!("EMAIL;TYPE=\"a\"b:x@example.com{eol}"));
             raw.push_str(&format!("X-ODD;TYPE=\"unclosed:retained{eol}"));
             for _ in 0..8 {
-                let (prop, param, value) = (props[choose(props.len())], params[choose(params.len())], values[choose(values.len())]);
-                let fold = if choose(2) == 0 { format!("{eol} ") } else { String::new() };
+                let (prop, param, value) = (
+                    props[choose(props.len())],
+                    params[choose(params.len())],
+                    values[choose(values.len())],
+                );
+                let fold = if choose(2) == 0 {
+                    format!("{eol} ")
+                } else {
+                    String::new()
+                };
                 raw.push_str(&format!("{prop};{param}:{fold}{value}{eol}"));
             }
             if choose(3) != 0 {
@@ -1086,8 +1187,13 @@ mod tests {
             let old = parse_vcf(&raw).unwrap().data;
             for version in [Version::V3, Version::V4] {
                 let view = convert_version(&raw, version);
-                assert!(parse_vcf(&view).unwrap().data["emails"].as_object().unwrap()
-                    .values().any(|item| item["address"] == "x@example.com"));
+                assert!(
+                    parse_vcf(&view).unwrap().data["emails"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .any(|item| item["address"] == "x@example.com")
+                );
                 let edit = view.replace("FN:Example", "FN:Edited");
                 let incoming = parse_vcf(&edit).unwrap();
                 for complete in [false, true] {
@@ -1095,7 +1201,10 @@ mod tests {
                     merge_dav_edit(&mut new, &view, &incoming.data, complete).unwrap();
                     new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
                     let patched = patch_dav_card(&raw, &old, &new, &edit, complete).unwrap();
-                    assert_eq!(parse_vcf(&patched).unwrap().full_name.as_deref(), Some("Edited"));
+                    assert_eq!(
+                        parse_vcf(&patched).unwrap().full_name.as_deref(),
+                        Some("Edited")
+                    );
                 }
                 assert!(view.contains("X-ODD;TYPE=\"unclosed:retained"));
             }

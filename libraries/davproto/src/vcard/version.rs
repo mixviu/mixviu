@@ -87,9 +87,11 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
     let original = line.header.split(';').next().unwrap_or_default();
     let mut header = match (line.name.as_str(), version) {
         ("KIND" | "MEMBER", Version::V3) => format!("X-ADDRESSBOOKSERVER-{}", line.name),
-        ("X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER", Version::V4) => {
-            line.name.strip_prefix("X-ADDRESSBOOKSERVER-").unwrap_or(original).into()
-        }
+        ("X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER", Version::V4) => line
+            .name
+            .strip_prefix("X-ADDRESSBOOKSERVER-")
+            .unwrap_or(original)
+            .into(),
         _ => original.to_owned(),
     };
     let value = if line.name == "VERSION" {

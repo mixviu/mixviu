@@ -397,17 +397,33 @@ async fn guarded_cross_version_delete_removes_all_n_properties() {
     let created = put(&f, &endpoint, raw).await;
     assert_eq!(created.status(), 201);
     let view = convert_version(raw, Version::V3);
-    let without_n = view.lines().filter(|line| !line.starts_with("N:") && !line.starts_with("N;"))
-        .collect::<Vec<_>>().join("\r\n") + "\r\n";
-    let no_fn = without_n.lines().filter(|line| !line.starts_with("FN"))
-        .collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let without_n = view
+        .lines()
+        .filter(|line| !line.starts_with("N:") && !line.starts_with("N;"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        + "\r\n";
+    let no_fn = without_n
+        .lines()
+        .filter(|line| !line.starts_with("FN"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        + "\r\n";
     let previous = &created.headers()["etag"];
-    assert_eq!(put_matched(&f, &endpoint, previous, no_fn).await.status(), 422);
+    assert_eq!(
+        put_matched(&f, &endpoint, previous, no_fn).await.status(),
+        422
+    );
     let edited = put_matched(&f, &endpoint, previous, without_n).await;
     assert_eq!(edited.status(), 204);
     assert_ne!(&edited.headers()["etag"], previous);
     let saved = get(&f, &endpoint).await;
-    assert!(saved.lines().all(|line| !line.starts_with("N:") && !line.starts_with("N;")), "{saved}");
+    assert!(
+        saved
+            .lines()
+            .all(|line| !line.starts_with("N:") && !line.starts_with("N;")),
+        "{saved}"
+    );
     assert!(saved.contains("FN;LANGUAGE=fr:Exemple"));
     assert!(card(&f, "delete-n").await["name"]["components"].is_null());
 }
