@@ -67,8 +67,16 @@ mod s7_preflight {
                 let mut snapshot = visual_colours(&current.style.visuals);
                 // A resting control's fill is the well, no longer the role.
                 let role = snapshot["inactive.bg_fill"];
-                let get = |name| colour(current.roles.colour(name).unwrap());
-                let well = toolkit::chrome::well(get("control"), get("surface"), get("ink"));
+                // Its parts are held to the frozen inventory below.
+                let seen = |key: &str| {
+                    let [r, g, b, a] = snapshot[key];
+                    Color32::from_rgba_premultiplied(r, g, b, a)
+                };
+                let well = toolkit::chrome::well(
+                    seen("inactive.bg_fill"),
+                    seen("panel_fill"),
+                    seen("inactive.fg_stroke"),
+                );
                 assert_eq!(
                     snapshot.insert("inactive.weak_bg_fill".into(), role),
                     Some(well.to_array())
