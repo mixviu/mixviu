@@ -450,3 +450,40 @@ async fn fix_08_removed_during_identity_gets_no_session() -> Result<()> {
     reject(&peer, CHANGE, proposal(&a, &b, &id), "notNeighbour").await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_09_permanent_refusals_do_not_block_next_change() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let reply = b.root.join("change-refusal");
+    for (i, code) in ["actor", "home", "differentRequest", "bounds"]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(&reply, code)?;
+        let msg = add(&id);
+        b.send("b", &msg).await?;
+        until(async || Ok(b.lines("b", &id).await?[i + 1]["state"] == "failed")).await?;
+        assert_eq!(
+            b.lines("b", &id).await?[i + 1]["reason"],
+            json!({"code":code,"node":"alpha"})
+        );
+    }
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 1);
+    assert_eq!(
+        a.db().query_row(
+            "SELECT count(*) FROM chat_mesh_decisions WHERE answer->>'$.reason'='never'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    fs::write(&reply, "made")?;
+    b.send("b", &add(&id)).await?;
+    count(&b, "d", &id, 1).await?;
+    until(async || Ok(b.lines("b", &id).await?[5]["state"] == "delivered")).await?;
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    fs::remove_file(reply)?;
+    Ok(())
+}

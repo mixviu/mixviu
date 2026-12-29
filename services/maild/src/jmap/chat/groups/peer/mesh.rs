@@ -473,9 +473,9 @@ impl Home {
                     return Ok(v);
                 }
                 let s = Snapshot::read(&db, &id)?.unwrap_or_default();
-                if !matches!(b.proposed(&s), Err("left")) {
+                if !never && !matches!(b.proposed(&s), Err("left")) {
                     anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
-                    if !never && b.seen.revision >= s.at.revision && b.seen != s.at {
+                    if b.seen.revision >= s.at.revision && b.seen != s.at {
                         heard(&mut db, &b.group, &b.seen, node(&b.actor))?;
                         Snapshot::read(&db, &id)?.unwrap_or_default()
                     } else {

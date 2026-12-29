@@ -30,6 +30,10 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
 fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
+        "actor" if command == "maild.peer.change" => "actor",
+        "bounds" if command == "maild.peer.change" => "bounds",
+        "home" if command == "maild.peer.change" => "home",
+        "differentRequest" if command == "maild.peer.change" => "differentRequest",
         "rate" => "rate",
         "Service 'maild' not found" | "Service 'maild' disconnected" => "away",
         // These broker replies describe failure before any peer answer.
@@ -171,6 +175,15 @@ impl Home {
             #[cfg(test)]
             if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
                 let root = std::path::Path::new(&root);
+                if command == "maild.peer.change"
+                    && let Ok(code) = std::fs::read_to_string(root.join("change-refusal"))
+                {
+                    if code == "bounds" {
+                        body["request"]["seen"]["revision"] = json!(1005);
+                    } else if code != "made" && body["orNever"] != true {
+                        return Err(refusal(command, &code));
+                    }
+                }
                 if root.join("capture").exists() {
                     let name = format!("{node}-{command}");
                     let _ = std::fs::write(root.join(&name), body.to_string());
@@ -203,9 +216,21 @@ impl Home {
                 return Err("removed");
             }
             let target = format!("maild.{node}");
+            #[cfg(test)]
+            let hide_made = command == "maild.peer.change"
+                && body["orNever"] != true
+                && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|dir| {
+                    std::fs::read_to_string(std::path::Path::new(&dir).join("change-refusal"))
+                        .as_deref()
+                        .is_ok_and(|s| s == "made")
+                });
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => {
+                    #[cfg(test)]
+                    if hide_made && value["error"].is_null() {
+                        return Err("bounds");
+                    }
                     if command == "maild.peer.hello" && value["allowed"] != true {
                         Err("update")
                     } else {

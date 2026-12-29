@@ -373,9 +373,47 @@ impl Home {
             let v = if n == self.local_node()? {
                 self.decide(&b, never)?
             } else {
-                let body = json!({"kind":"group","group":b.group,"request":b,"orNever":never});
-                let answer=self.bound(n,"maild.peer.change",body,||Ok((never||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?))?;
-                serde_json::from_value(answer)?
+                let mut stopped = serde_json::from_str::<Value>(&data)?["stopped"]
+                    .as_str()
+                    .map(str::to_owned);
+                loop {
+                    let cancel = never || stopped.is_some();
+                    let body = json!({"kind":"group","group":b.group,"request":b,"orNever":cancel});
+                    let result=self.bound(n,"maild.peer.change",body,||Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
+                    match result {
+                        Ok(answer) => {
+                            let mut verdict: Verdict = serde_json::from_value(answer)?;
+                            if verdict.reason.as_deref() == Some("never") && stopped.is_some() {
+                                verdict.reason = stopped;
+                            }
+                            break verdict;
+                        }
+                        Err(error) => {
+                            let code = error.to_string();
+                            if !matches!(
+                                code.as_str(),
+                                "actor" | "bounds" | "home" | "differentRequest"
+                            ) {
+                                return Err(error);
+                            }
+                            // A different digest cannot have made this request. Otherwise
+                            // settle older unanswered attempts before reporting a refusal.
+                            if code == "differentRequest" || cancel {
+                                break Verdict {
+                                    at: At::default(),
+                                    to: vec![],
+                                    reason: Some(stopped.unwrap_or(code)),
+                                    node: n.into(),
+                                };
+                            }
+                            self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
+                                tx.tx().execute("UPDATE mail_chat_mesh SET request=json_set(request,'$.stopped',?3) WHERE chat_id=?1 AND seq=?2",params![id,seq,code]).map_err(sql)?;
+                                Ok(())
+                            })?;
+                            stopped = Some(code);
+                        }
+                    }
+                }
             };
             checkpoint("mesh-answer");
             let deleted = !self.has_item(account, id, seq)?;
