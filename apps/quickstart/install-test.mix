@@ -503,7 +503,7 @@ try
   mkdir($stage)
   for $call in [
     fn()=install_execute(install_parse(concat(["--id","246","--yes","upgrade"],$inside)),"example.org",$upgrade_io),
-    fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart")
+    fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart",$upgrade_io.download_revocations)
   ]
     $message = rejected($call,"TRUST","--revoked-file /path/to/revoked_signers")
     expect(contains($message,"save the current one from " .. published_revocations_url()) and
@@ -514,7 +514,7 @@ try
   $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
   expect(contains($message,"Retry with " .. $install_command),"A refusal without a command lost its retry line")
   $create = install_parse(concat(["--id","246","--yes"],$upgrade_local))
-  $message = rejected(fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart"),"RELEASE","invalid signed asset install.mix")
+  $message = rejected(fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart",$upgrade_io.download_revocations),"RELEASE","invalid signed asset install.mix")
   expect(contains($message,"Retry with " .. $install_command),"Create lost its retry line")
   expect(len($fixture.steps) == 0,"A tampered release reached the guest")
 finally
