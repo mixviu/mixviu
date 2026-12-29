@@ -294,7 +294,13 @@ impl SqliteMailStore {
                 .map_err(sql)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sql)?;
-            Ok((Some(chat_revision(db)?), rows, missing, peer_keys, alias_pairs))
+            Ok((
+                Some(chat_revision(db)?),
+                rows,
+                missing,
+                peer_keys,
+                alias_pairs,
+            ))
         })?;
         let missing = if revision.is_none() {
             ids.unwrap_or_default()
@@ -337,7 +343,9 @@ impl SqliteMailStore {
     ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
             let Some((last, addresses)) = db
-                .prepare_cached("SELECT last_seq,my_address,peer_address FROM mail_chats WHERE chat_id=?1")
+                .prepare_cached(
+                    "SELECT last_seq,my_address,peer_address FROM mail_chats WHERE chat_id=?1",
+                )
                 .map_err(sql)?
                 .query_row([id], |r| {
                     Ok((
@@ -403,7 +411,8 @@ impl SqliteMailStore {
                         (&addresses.theirs, &addresses.mine)
                     };
                     let envelope = crate::jmap::email::build_envelope(&message);
-                    line["from"] = json!({"email":from.as_ref().unwrap_or(&envelope.from),"name":null});
+                    line["from"] =
+                        json!({"email":from.as_ref().unwrap_or(&envelope.from),"name":null});
                     line["to"] = json!({"email":to.as_ref().or(envelope.to.first()),"name":null});
                 }
                 let files = files::of_line(db, id, seq)?;

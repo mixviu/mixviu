@@ -1664,10 +1664,9 @@ fn allocate_seq_and_change(
              RETURNING (next_seq - 1) AS allocated_seq, change_seq",
         )
         .map_err(|e| map_sql_err("prepare allocate_seq", e))?
-        .query_row(
-            params![unread_delta, container_id.0.to_string()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )
+        .query_row(params![unread_delta, container_id.0.to_string()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
         .optional()
         .map_err(|e| map_sql_err("allocate_seq", e))?;
     let (seq, change_seq) =

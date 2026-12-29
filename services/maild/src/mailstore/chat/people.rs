@@ -111,13 +111,14 @@ impl SqliteMailStore {
         };
         // Release the set before reading peer accounts, as for the mixed page.
         for (key, previous, alias, at, unread) in pairs {
+            let historical_alias = alias.is_some();
             let projection = match alias {
                 Some(alias) => Some((alias, None)),
                 None => lookup(&key)?.or_else(|| previous.map(|email| (email, None))),
             };
             if let Some((email, name)) = projection {
                 let email = email.to_lowercase();
-                if own.contains(&email) {
+                if !historical_alias && own.contains(&email) {
                     continue;
                 }
                 let c = contacts.entry(email).or_default();

@@ -776,8 +776,12 @@ impl SqliteMailStore {
                    AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4
                    AND c.my_address IS ?5 AND c.peer_address IS ?6",
                 params![
-                    chat.id, line_id, chat.stored_peer_key().as_ref(), chat.topic,
-                    chat.addresses.mine, chat.addresses.theirs
+                    chat.id,
+                    line_id,
+                    chat.stored_peer_key().as_ref(),
+                    chat.topic,
+                    chat.addresses.mine,
+                    chat.addresses.theirs
                 ],
                 |row| {
                     Ok((

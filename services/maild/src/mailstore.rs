@@ -2675,10 +2675,7 @@ fn find_or_new_thread_id_in_tx(
                  LIMIT 1",
             )
             .map_err(|e| mds::Error::Other(format!("prepare subject lookup: {e}")))?
-            .query_row(
-                params![account, &normalized],
-                |row| row.get::<_, String>(0),
-            )
+            .query_row(params![account, &normalized], |row| row.get::<_, String>(0))
             .optional()
             .map_err(|e| {
                 mds::Error::Other(format!("find_or_new_thread_id_in_tx subject lookup: {e}"))

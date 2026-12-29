@@ -57,7 +57,9 @@ async fn chat_alias_store_fault_is_retriable_and_files_nothing() {
         json!({"to":BOB_ALIAS,"topic":"Topic","lineId":Uuid::new_v4()}),
     ] {
         let err = f.chat_call(f.alice, "Chat/lookup", args).await.unwrap_err();
-        let method = err.downcast::<crate::jmap::types::JmapMethodError>().unwrap();
+        let method = err
+            .downcast::<crate::jmap::types::JmapMethodError>()
+            .unwrap();
         assert_eq!(method.error_type, "serverUnavailable");
     }
     assert_eq!(
@@ -76,10 +78,7 @@ async fn chat_aliases_can_both_start_the_same_standing_chat() {
     from_alice["from"] = json!("ALICE@EXAMPLE.NET");
     let mut from_bob = start(ALICE_ALIAS, "hello from Bob");
     from_bob["from"] = json!(BOB_ALIAS);
-    let (alice, bob) = tokio::join!(
-        f.send(f.alice, from_alice.clone()),
-        f.send(f.bob, from_bob)
-    );
+    let (alice, bob) = tokio::join!(f.send(f.alice, from_alice.clone()), f.send(f.bob, from_bob));
     assert_eq!(alice["state"], "delivered");
     assert_eq!(bob["state"], "delivered");
     assert_eq!(alice["chatId"], bob["chatId"]);
@@ -119,9 +118,14 @@ async fn chat_alias_removal_and_retargeting_refuse_both_sides_and_the_same_faile
     assert_eq!(failed["state"], "failed");
     let id = failed["chatId"].as_str().unwrap();
     let again = json!({"id":id,"lineId":first["lineId"],"text":first["text"]});
-    let lookup = json!({"to":BOB_ALIAS,"from":ALICE_ALIAS,"topic":first["topic"],"lineId":first["lineId"]});
+    let lookup =
+        json!({"to":BOB_ALIAS,"from":ALICE_ALIAS,"topic":first["topic"],"lineId":first["lineId"]});
     let key = RecordKey::collection(aliases::namespace_name(), BOB_ALIAS);
-    let runtime = Runtime::new("maild", aliases::spec(Hooks::noop()), f.domains.store().clone());
+    let runtime = Runtime::new(
+        "maild",
+        aliases::spec(Hooks::noop()),
+        f.domains.store().clone(),
+    );
     let version = runtime.store().get(&key).await.unwrap().value.version;
     runtime
         .delete(
@@ -173,10 +177,14 @@ async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
     let f = Fixture::new().await;
     both_aliases(&f).await;
     let allows = |address: &str| {
-        f.db.conn.lock().unwrap().execute(
-            "UPDATE accounts SET allowed_recipients=?2 WHERE id=?1",
-            params![f.alice, json!([address]).to_string()],
-        ).unwrap();
+        f.db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET allowed_recipients=?2 WHERE id=?1",
+                params![f.alice, json!([address]).to_string()],
+            )
+            .unwrap();
     };
     allows(BOB);
     let denied = f.refuse(f.alice, start(BOB_ALIAS, "not allowed")).await;
@@ -230,7 +238,8 @@ async fn chat_aliases_stay_out_of_groups_and_remote_delivery() {
     );
     alias(&f, "remote@example.net", &["mailbox@example.org"], true).await;
     assert_eq!(
-        f.refuse(f.alice, start("remote@example.net", "remote")).await,
+        f.refuse(f.alice, start("remote@example.net", "remote"))
+            .await,
         denied
     );
     assert_eq!(f.copies(f.alice).len(), 1);
@@ -244,7 +253,10 @@ async fn chat_alias_reads_keep_only_the_visible_address_after_removal() {
     f.db.conn
         .lock()
         .unwrap()
-        .execute("UPDATE accounts SET name='Private Account Name' WHERE id=?1", [f.bob])
+        .execute(
+            "UPDATE accounts SET name='Private Account Name' WHERE id=?1",
+            [f.bob],
+        )
         .unwrap();
     let mut pushed = f.push.subscribe_types(f.alice, true).unwrap();
     let mut args = start(ALICE_ALIAS, "Planning");
@@ -300,14 +312,26 @@ async fn chat_alias_reads_keep_only_the_visible_address_after_removal() {
     let rows = &page[PROPERTY]["chats"];
     assert_eq!(rows[ids[0].as_str().unwrap()]["id"], ordinary_id);
     assert_eq!(rows[ids[1].as_str().unwrap()]["id"], id);
-    assert_eq!(rows[ids[1].as_str().unwrap()]["peer"], json!({"email":BOB_ALIAS,"name":null}));
+    assert_eq!(
+        rows[ids[1].as_str().unwrap()]["peer"],
+        json!({"email":BOB_ALIAS,"name":null})
+    );
     for (term, total) in [(BOB_ALIAS, 1), (BOB, 0), ("Private Account Name", 0)] {
         let result = mixed(json!({
             "filter":{"text":term}, (PROPERTY):{"show":"all","person":BOB_ALIAS}
-        })).await.unwrap();
+        }))
+        .await
+        .unwrap();
         assert_eq!(result["total"], total, "{result}");
     }
-    let people = super::super::people(&f.db, &f.store, &f.aliases, f.alice, json!({}))
+    // A historic peer still appears if their address is assigned to us.
+    alias(&f, BOB_ALIAS, &[ALICE], true).await;
+    let aliases = Arc::new(Runtime::new(
+        "maild",
+        aliases::spec(Hooks::noop()),
+        f.domains.store().clone(),
+    ));
+    let people = super::super::people(&f.db, &f.store, &aliases, f.alice, json!({}))
         .await
         .unwrap();
     let alias_entry = people["people"]

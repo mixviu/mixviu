@@ -118,7 +118,9 @@ async fn get(
             .chain(view.alias_pairs.iter().map(|(key, _)| key))
             .collect::<BTreeSet<_>>();
         let keys = serde_json::to_string(&keys)?;
-        let conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
         let peers = conn
             .prepare_cached(
@@ -204,7 +206,8 @@ async fn get(
         key.hash(&mut digest);
         addresses.hash(&mut digest);
         if addresses.theirs.is_none() {
-            peer.map(|peer| (&peer.address, &peer.name)).hash(&mut digest);
+            peer.map(|peer| (&peer.address, &peer.name))
+                .hash(&mut digest);
         }
         can_chat.hash(&mut digest);
         alias_available.insert((key.as_str(), addresses), can_chat);
@@ -435,8 +438,11 @@ pub(super) fn apply_patch_locked(
             )
         };
         if let (Some(sender), Some(peer)) = (sender, peer) {
-            let delivered =
-                store.chat_receipt(peer.account, &chat.for_peer(&sender.key), &line_id.to_string())?;
+            let delivered = store.chat_receipt(
+                peer.account,
+                &chat.for_peer(&sender.key),
+                &line_id.to_string(),
+            )?;
             if delivered || peer_exists(db, &peer)? {
                 receipt = Some(delivered);
             }
@@ -463,11 +469,11 @@ async fn lookup(
     );
     let from = match args.get("from") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(crate::props::aliases::canon(
-            value
-                .as_str()
-                .ok_or_else(|| arguments("from must be an email address."))?,
-        )),
+        Some(value) => {
+            Some(crate::props::aliases::canon(value.as_str().ok_or_else(
+                || arguments("from must be an email address."),
+            )?))
+        }
     };
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     if args.get("topic").is_some() || args.get("lineId").is_some() {

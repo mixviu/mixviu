@@ -457,7 +457,11 @@ async fn send(
                 .and_then(|addresses| addresses.theirs.clone())
                 .or_else(|| peer.as_ref().map(|p| p.address.clone()))
                 .unwrap_or_default();
-            (to, addresses.and_then(|addresses| addresses.mine.clone()), peer)
+            (
+                to,
+                addresses.and_then(|addresses| addresses.mine.clone()),
+                peer,
+            )
         }
     };
     if !admitted_addresses(domains, &sender, from.as_deref(), &to, peer.as_ref()).await? {

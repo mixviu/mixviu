@@ -75,8 +75,7 @@ fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<Strin
     .map_err(sql)
 }
 
-const CONTACT_MAIL: &str =
-    "SELECT DISTINCT item_id FROM mail_addresses
+const CONTACT_MAIL: &str = "SELECT DISTINCT item_id FROM mail_addresses
      WHERE visible AND email IN (SELECT value FROM json_each(?1))";
 
 #[derive(Default)]

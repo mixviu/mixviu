@@ -228,10 +228,16 @@ async fn people_timings() {
     for (label, times) in [
         ("person (10 addresses)", contact),
         ("person (10 addresses, search)", contact_search),
-        ("person (10 addresses, common search)", contact_common_search),
+        (
+            "person (10 addresses, common search)",
+            contact_common_search,
+        ),
     ] {
         let (median, p95) = report(label, times);
-        assert!(median < 50. && p95 < 100., "{label} exceeded the timing target");
+        assert!(
+            median < 50. && p95 < 100.,
+            "{label} exceeded the timing target"
+        );
     }
     let mut writes = Vec::new();
     for letter in incoming.into_iter().take(1001) {
@@ -719,7 +725,9 @@ async fn person_addresses_page_distinct_mail() {
                     .await
                     .unwrap();
                     assert_eq!(page["total"], total);
-                    let ids = expected.get(position).map_or_else(|| json!([]), |id| json!([id]));
+                    let ids = expected
+                        .get(position)
+                        .map_or_else(|| json!([]), |id| json!([id]));
                     assert_eq!(page["ids"], ids);
                 }
             }
@@ -771,7 +779,9 @@ async fn person_addresses_match_each_chat_once() {
         let ids = page["ids"].as_array().unwrap();
         let rows = page[PROPERTY]["chats"].as_object().unwrap();
         assert_eq!(
-            ids.iter().filter(|v| v.as_str() == Some(mail.as_str())).count(),
+            ids.iter()
+                .filter(|v| v.as_str() == Some(mail.as_str()))
+                .count(),
             1
         );
         assert_eq!(rows.len(), 3);
