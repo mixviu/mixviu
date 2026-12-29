@@ -1151,7 +1151,7 @@ mod tests {
     /// A channel-driven Bus handler: the test queues the inbound events and
     /// keeps the bodies the pump replies to reserved commands.
     struct ChannelBus {
-        rx: RefCell<Option<mpsc::UnboundedReceiver<IncomingEvent>>,
+        rx: RefCell<Option<mpsc::UnboundedReceiver<IncomingEvent>>>,
         replies: RefCell<Vec<String>>,
     }
 
