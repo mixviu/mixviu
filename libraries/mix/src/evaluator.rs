@@ -1846,6 +1846,21 @@ pub(crate) struct HandlerEntry {
     def_file: Option<std::rc::Rc<str>>,
 }
 
+impl HandlerEntry {
+    /// The kind a command is declared as: `Some(kind)` only when EVERY
+    /// handler for it declares that same `kind`. One undeclared handler, or
+    /// two that disagree, gives `None`. The one reading behind both the
+    /// broker manifest's kind and the HELP `read_only` mark, so the two
+    /// cannot disagree.
+    pub(crate) fn declared_kind(entries: &[Self]) -> Option<crate::ast::HandlerKind> {
+        let kind = entries.first()?.kind?;
+        entries
+            .iter()
+            .all(|entry| entry.kind == Some(kind))
+            .then_some(kind)
+    }
+}
+
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
 /// evaluator stores the handler behind `Rc<RefCell<…>>` and runs on a
 /// single-thread runtime.
@@ -7201,14 +7216,9 @@ impl Evaluator {
                     .handlers
                     .iter()
                     .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
-                    .map(|(name, entries)| {
-                        // A command is free only if every handler explicitly
-                        // declares it a query.
-                        let kind = entries[0]
-                            .kind
-                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
-                        (name.clone(), kind)
-                    })
+                    // A command is free only if every handler explicitly
+                    // declares it a query.
+                    .map(|(name, entries)| (name.clone(), HandlerEntry::declared_kind(entries)))
                     .collect::<Vec<_>>()
             };
             runtime.publish_commands(&handlers).await;
@@ -7372,7 +7382,11 @@ impl Evaluator {
                                         // First documented handler wins.
                                         name: cmd.as_str(),
                                         doc: entries.iter().find_map(|e| e.doc.as_deref()),
-                                        read_only: false,
+                                        // The same reading the manifest
+                                        // publishes: a query, and only when
+                                        // every handler for it says so.
+                                        read_only: HandlerEntry::declared_kind(entries)
+                                            == Some(crate::ast::HandlerKind::Query),
                                     })
                                     .collect()
                             } else {

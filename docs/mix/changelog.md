@@ -30,6 +30,14 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Added
 
+- Every `HELP` descriptor of a `mix --serve` citizen carries `read_only`:
+  `true` for `HELP`, `INFO` and `<svc>.props.{get,list,describe}`, `false`
+  for `QUIT` and `RELOAD`, and for an authored command `true` exactly when
+  every handler for it declares `kind "query"` — the same reading the broker
+  manifest publishes. `kind "intent"`, no declaration or a mixed set give
+  `false`. A caller that only reads can pick a citizen's commands from `HELP`
+  alone; the mark used to be left out. `mix man serve` documents `kind`.
+
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
   `"${$name ?? 1}"`. The run-time error now says what to drop, too.

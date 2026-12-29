@@ -259,7 +259,11 @@ impl MixServeRuntime {
     /// Build the HELP body: the runtime-reserved commands (fixed canonical
     /// order) followed by the citizen's author commands (sorted, so the
     /// payload is byte-deterministic for a given handler set). SPEC 02
-    /// §3 shape: `[{name, description, args}]`.
+    /// §3 shape: `[{name, description, args, read_only}]`. Every descriptor
+    /// carries `read_only` (docs/bus-contract.md §2), so a caller that only
+    /// reads can pick its commands from HELP alone: the reserved reads are
+    /// `true`, `QUIT`/`RELOAD` are `false`, and an authored command is
+    /// whatever the evaluator read from its handlers' `kind`.
     fn help_body(&self, handler_commands: &[HelpCommand]) -> String {
         let svc = &self.service_name;
         let mut cmds = vec![
@@ -267,36 +271,43 @@ impl MixServeRuntime {
                 "name": "HELP",
                 "description": "List all commands this service accepts",
                 "args": [],
+                "read_only": true,
             }),
             json!({
                 "name": "INFO",
                 "description": "Service identity and capabilities",
                 "args": [],
+                "read_only": true,
             }),
             json!({
                 "name": "QUIT",
                 "description": "Graceful shutdown: deregister, then exit 0 (SPEC 18 §3.5)",
                 "args": [],
+                "read_only": false,
             }),
             json!({
                 "name": "RELOAD",
                 "description": "Hot-reload the serve script (load-beside-swap): parse the re-read source, swap on success, keep running on failure — the citizen never leaves the Bus",
                 "args": [],
+                "read_only": false,
             }),
             json!({
                 "name": format!("{svc}.props.get"),
                 "description": "Property snapshot at an optional path (root if absent)",
                 "args": ["path?"],
+                "read_only": true,
             }),
             json!({
                 "name": format!("{svc}.props.list"),
                 "description": "All defined property paths",
                 "args": [],
+                "read_only": true,
             }),
             json!({
                 "name": format!("{svc}.props.describe"),
                 "description": "Schema entry (type, mutability, sensitivity) for a path",
                 "args": ["path"],
+                "read_only": true,
             }),
         ];
         // Drop any authored command that collides with a reserved command:
@@ -323,6 +334,7 @@ impl MixServeRuntime {
                 // handler site; GUIs and agents read the same text.
                 "description": c.doc.unwrap_or("Author-defined handler"),
                 "args": [],
+                "read_only": c.read_only,
             }));
         }
         Json::Array(cmds).to_string()
@@ -515,12 +527,15 @@ impl ServeRuntime for MixServeRuntime {
     ) -> mix::evaluator::BusFuture<'a, ()> {
         Box::pin(async move {
             if let Some(bus) = &self.bus {
+                // The kind the evaluator read from the handlers is the same
+                // reading HELP's `read_only` comes from; the manifest keeps
+                // only the names, but the list stays coherent.
                 let help_handlers = handlers
                     .iter()
-                    .map(|(name, _)| HelpCommand {
+                    .map(|(name, kind)| HelpCommand {
                         name: name.as_str(),
                         doc: None,
-                        read_only: false,
+                        read_only: matches!(kind, Some(mix::ast::HandlerKind::Query)),
                     })
                     .collect::<Vec<_>>();
                 let descriptors: Vec<::bus::CommandDescriptor> =
@@ -1290,7 +1305,7 @@ end
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an_authored_handler_with_a_reserved_name_stays_out_of_help() {
+    async fn an_authored_handler_with_a_reserved_name_leaves_read_only_to_the_runtime() {
         // The runtime wins over a same-named author handler, so that handler
         // is not advertised, and its `kind` changes the runtime's mark not
         // at all — in either direction.
