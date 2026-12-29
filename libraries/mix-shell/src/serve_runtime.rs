@@ -1490,10 +1490,7 @@ end
                 "HELP",
                 None,
                 "",
-                &[
-                    cmd("lifecycle.commit", None),
-                    cmd("statecache.get", None),
-                ],
+                &[cmd("lifecycle.commit", None), cmd("statecache.get", None)],
                 true,
             )
             .unwrap();
