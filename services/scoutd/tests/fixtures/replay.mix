@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Only the registered settingsd can publish the reserved topic. Reuse
+-- snapshots taken from the authority after it has released its name.
+-- bus-metadata: 2
+on fixture.replay
+  $rc_publish = publish("settingsd.desktop.keys.default.scouts", json_encode($event.args))
+  reply($rc_publish, "{}")
+end

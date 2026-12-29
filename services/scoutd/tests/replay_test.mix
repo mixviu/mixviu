@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn snapshot()
+  $s = $t.current()
+  return {schema: 3, binding: $s.binding, incarnation: $s.incarnation, revision: $s.revision,
+    changed_at: $s.changed_at, values: $s.values}
+end
+
+fn title()
+  return $t.execute("scout.get", {scout: "mail"}).definition.title
+end
+
+fn replay($ctx)
+  $older = snapshot()
+  $t.change({"scouts.mail.title": "Current"})
+  $latest = snapshot()
+  for $i = 1 to 50
+    if title() == "Current" then break end
+    sleep(0.02)
+  end
+  $t.check(title() == "Current", "live settings update")
+  $t.stop_authority($ctx)
+  $pid = $t.serve($ctx, "settingsd", "fixtures/replay.mix")
+  try
+    $late = merge($older, {revision: "100"})
+    for $body in [$latest, $older, merge($older, {revision: $latest.revision}), merge($late, {schema: 99}),
+                  merge($late, {binding: {instance: "other", profile: "default"}})]
+      $t.call("settingsd", "fixture.replay", $body)
+      $t.check(title() == "Current", "ignore replay or foreign body at " .. $body.revision)
+    end
+    $t.check($t.reads() == 1, "no extra prefix read on replay")
+    -- Positive control on the very same publisher and transport.
+    $t.call("settingsd", "fixture.replay", $late)
+    $t.check(title() == "mail", "accept a newer body from this publisher")
+  finally
+    kill($pid, 9)
+  end
+end
+
+$t.run_case(fn($ctx) replay($ctx) end)
