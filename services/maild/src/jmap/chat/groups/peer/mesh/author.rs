@@ -342,7 +342,12 @@ impl Home {
         });
     }
     // An arrival while the mailbox was read must get a pass of its own.
-    fn finish_pass(&self, account: i32, id: &str, mut reservation: Reservation) -> Option<Reservation> {
+    fn finish_pass(
+        &self,
+        account: i32,
+        id: &str,
+        mut reservation: Reservation,
+    ) -> Option<Reservation> {
         loop {
             if let Err(error) = self.ask_pending(account, id) {
                 tracing::debug!(%error,"group decision will be retried");

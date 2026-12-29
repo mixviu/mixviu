@@ -322,7 +322,11 @@ impl UnknownFetch {
     fn start(process: &Arc<Mutex<Process>>, caller: &str, now: Instant) -> Option<Self> {
         let mut p = process.lock().unwrap_or_else(PoisonError::into_inner);
         p.unknown_fetches.retain(|_, fetches| {
-            while fetches.starts.front().is_some_and(|t| now.duration_since(*t) >= UNKNOWN_FETCH_WINDOW) {
+            while fetches
+                .starts
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= UNKNOWN_FETCH_WINDOW)
+            {
                 fetches.starts.pop_front();
             }
             fetches.open > 0 || !fetches.starts.is_empty()
@@ -333,7 +337,10 @@ impl UnknownFetch {
         }
         fetches.open += 1;
         fetches.starts.push_back(now);
-        Some(Self { process: process.clone(), caller: caller.into() })
+        Some(Self {
+            process: process.clone(),
+            caller: caller.into(),
+        })
     }
 }
 impl Drop for UnknownFetch {
@@ -373,7 +380,10 @@ impl ListFetch {
         let Some(next) = &page.next else {
             return Ok(true);
         };
-        anyhow::ensure!(self.pages < LIST_PAGES && self.cursors.insert(next.clone()), "bounds");
+        anyhow::ensure!(
+            self.pages < LIST_PAGES && self.cursors.insert(next.clone()),
+            "bounds"
+        );
         self.body["tip"] = tip;
         self.body["after"] = json!(next);
         Ok(false)
@@ -386,8 +396,10 @@ fn ready_dividers(db: &Connection) -> Result<Vec<Divider>> {
          JOIN chat_mesh_log l USING(position) JOIN chat_mesh s ON s.chat_id=l.chat_id
          WHERE l.revision<=s.revision ORDER BY position",
     )?;
-    Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+    Ok(
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?,
+    )
 }
 
 impl Home {
@@ -515,9 +527,12 @@ impl Home {
                 return Ok(Some(snapshot.at));
             }
         }
-        let unknown_fetch = unknown.then(|| {
-            UnknownFetch::start(&self.store.groups.peers.process, caller, Instant::now()).ok_or("rate")
-        }).transpose()?;
+        let unknown_fetch = unknown
+            .then(|| {
+                UnknownFetch::start(&self.store.groups.peers.process, caller, Instant::now())
+                    .ok_or("rate")
+            })
+            .transpose()?;
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
             let _unknown_fetch = unknown_fetch;
@@ -567,18 +582,17 @@ impl Home {
             .at;
         Ok(ListFetch::new(at, body))
     }
-    fn fetch_page(
-        &self,
-        g: &Group,
-        local: &str,
-        seen: &At,
-        fetch: &mut ListFetch,
-    ) -> Result<bool> {
+    fn fetch_page(&self, g: &Group, local: &str, seen: &At, fetch: &mut ListFetch) -> Result<bool> {
         let reply = self
             .call_peer(g.node(), "maild.peer.list", fetch.body.clone())
             .map_err(|code| {
                 Refusal::Peer(
-                    if code == "bounds" { "bounds" } else { "homeAway" }.into(),
+                    if code == "bounds" {
+                        "bounds"
+                    } else {
+                        "homeAway"
+                    }
+                    .into(),
                     g.node().into(),
                 )
             })?;
@@ -590,13 +604,7 @@ impl Home {
         }
         Ok(done)
     }
-    fn fetch_pages(
-        &self,
-        g: &Group,
-        local: &str,
-        seen: &At,
-        fetch: &mut ListFetch,
-    ) -> Result<()> {
+    fn fetch_pages(&self, g: &Group, local: &str, seen: &At, fetch: &mut ListFetch) -> Result<()> {
         while !self.fetch_page(g, local, seen, fetch)? {
             std::thread::sleep(PAGE_PAUSE);
         }
@@ -605,7 +613,8 @@ impl Home {
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
             let db = self.conn()?;
-            let Some(m) = member(&db, "chat_key", bare(key))?.filter(|m| person(m).key == key) else {
+            let Some(m) = member(&db, "chat_key", bare(key))?.filter(|m| person(m).key == key)
+            else {
                 return Ok(());
             };
             (
@@ -723,13 +732,18 @@ impl Home {
     fn sync_node(&self, n: String, mut rows: Vec<ListWork>) -> Result<ListPass> {
         let (position, mut removal) = {
             let mut proc = self.process();
-            (proc.list_positions.remove(&n), proc.removal_fetches.remove(&n))
+            (
+                proc.list_positions.remove(&n),
+                proc.removal_fetches.remove(&n),
+            )
         };
         if let Some(index) = position.and_then(|key| rows.iter().position(|row| row.key() == key)) {
             rows.rotate_left(index);
         }
         if removal.as_ref().is_some_and(|r| {
-            !rows.iter().any(|row| matches!(row, ListWork::Removal(..)) && row.key() == r.key)
+            !rows
+                .iter()
+                .any(|row| matches!(row, ListWork::Removal(..)) && row.key() == r.key)
         }) {
             removal = None;
         }
@@ -881,7 +895,10 @@ impl Home {
             match self.fetch_page(g, local, &seen, &mut list) {
                 Ok(true) => {}
                 Ok(false) => {
-                    *pending = Some(RemovalFetch { key: (g.id(), key), list });
+                    *pending = Some(RemovalFetch {
+                        key: (g.id(), key),
+                        list,
+                    });
                     return Ok(true);
                 }
                 Err(_) => return Ok(false),
@@ -912,7 +929,10 @@ impl Home {
                     Ok(Ok(pass)) => pass,
                     error => {
                         tracing::warn!(?error, "group lists will be retried");
-                        ListPass { retry: true, ..Default::default() }
+                        ListPass {
+                            retry: true,
+                            ..Default::default()
+                        }
                     }
                 };
                 {
@@ -1102,7 +1122,7 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         }],
         ..Default::default()
     };
-    let count = LIST_ENTRIES as i64 * 2 + 5;
+    let count = LIST_HISTORY as i64 + 5;
     for revision in 1..=count {
         s.at = At {
             revision,
@@ -1120,12 +1140,15 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
     s.save(&home, &g)?;
     let since = At::default();
     let mut after = None;
-    for expected in [LIST_ENTRIES, LIST_ENTRIES, 5] {
+    for _ in 0..LIST_HISTORY / LIST_ENTRIES {
         let page = update(&home, &g, "beta", since.clone(), &since, after.as_deref())?;
-        assert_eq!(page.log.len(), expected);
+        assert_eq!(page.log.len(), LIST_ENTRIES);
         after = page.next.clone();
         let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
-        assert_eq!(ready_dividers(&peer)?.len(), if after.is_some() { 0 } else { count as usize });
+        assert_eq!(
+            ready_dividers(&peer)?.len(),
+            if after.is_some() { 0 } else { LIST_HISTORY }
+        );
         assert_eq!(
             at,
             if after.is_some() {
@@ -1137,9 +1160,11 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
     }
     assert!(after.is_none());
     assert_eq!(
-        peer.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
-            .get::<_, i64>(0))?,
-        count
+        peer.query_row("SELECT count(*),min(revision) FROM chat_mesh_log", [], |r| Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?
+        )))?,
+        (LIST_HISTORY as i64, 6)
     );
     Ok(())
 }

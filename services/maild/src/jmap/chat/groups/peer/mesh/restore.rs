@@ -15,6 +15,7 @@ struct Claim {
     at: At,
 }
 fn claims(answer: &Value) -> Result<impl Iterator<Item = Claim> + '_> {
+    anyhow::ensure!(answer["pages"].is_null() || answer["pages"].is_array(), "bounds");
     let pages = answer["pages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     anyhow::ensure!(pages.len() <= HELLO_PAGES_PER_ROUND, "bounds");
     let mut count = 0;
@@ -228,7 +229,10 @@ impl Home {
         let mut group_calls = 0;
         let mut invalid = false;
         let mut failed = None;
-        'rounds: for round in 0..HELLO_ROUNDS {
+        // A resumed greeting has already used one answer to confirm the
+        // peer's session before asking for its saved continuation.
+        let rounds = HELLO_ROUNDS - usize::from(!after.is_empty());
+        'rounds: for round in 0..rounds {
             let continuation;
             let answer = if after.is_empty() {
                 v
@@ -253,7 +257,10 @@ impl Home {
             let mut seen = BTreeMap::<String, (Group, At)>::new();
             for Claim { group: g, at } in claims(answer)? {
                 let id = g.id();
-                if !g.valid(&rule, &local) || id <= after || next.is_some_and(|end| id.as_str() > end) {
+                if !g.valid(&rule, &local)
+                    || id <= after
+                    || next.is_some_and(|end| id.as_str() > end)
+                {
                     continue;
                 }
                 let base = owned.get(&id).map_or(0, |s| s.at.revision);
@@ -269,17 +276,20 @@ impl Home {
                 heard(&mut *self.conn()?, g, at, n)?;
             }
             let db = self.conn()?;
-            for (id, s) in owned.range::<String, _>((std::ops::Bound::Excluded(&after), std::ops::Bound::Unbounded)) {
+            for (id, _) in owned.range::<String, _>((
+                std::ops::Bound::Excluded(&after),
+                std::ops::Bound::Unbounded,
+            )) {
                 if next.is_some_and(|end| id.as_str() > end) {
                     break;
                 }
+                let Some(s) = Snapshot::read(&db, id)? else {
+                    continue;
+                };
                 if !s.seats.iter().any(|p| node(&p.who) == n) {
                     continue;
                 }
-                let (s, at) = match seen.remove(id) {
-                    Some((_, at)) => (Snapshot::read(&db, id)?.unwrap_or_default(), at),
-                    None => (s.clone(), At::default()),
-                };
+                let at = seen.remove(id).map(|(_, at)| at).unwrap_or_default();
                 self.process()
                     .versions
                     .insert((id.clone(), n.into()), at.clone());
@@ -298,10 +308,12 @@ impl Home {
             }
             drop(db);
             for (id, (g, at)) in seen {
-                if group_calls == HELLO_GROUP_CALLS
-                    || !self.rule().neighbours.contains(n)
-                    || self.legacy(n)
-                {
+                if group_calls == HELLO_GROUP_CALLS {
+                    #[cfg(test)]
+                    hold_once("hello-groups-deferred");
+                    break 'rounds;
+                }
+                if !self.rule().neighbours.contains(n) || self.legacy(n) {
                     break 'rounds;
                 }
                 if group_calls == LIST_CALLS_PER_ROUND {
@@ -329,8 +341,11 @@ impl Home {
                 break;
             }
         }
-        self.process().peers.entry(n.into()).or_default().hello_after =
-            (!after.is_empty()).then_some(after);
+        self.process()
+            .peers
+            .entry(n.into())
+            .or_default()
+            .hello_after = (!after.is_empty()).then_some(after);
         if invalid {
             self.history(n, "maild.peer.hello", "bounds");
         }
@@ -473,6 +488,9 @@ fn mesh_hello_checks_incoming_page_and_claim_limits() -> Result<()> {
         nonce: Uuid::new_v4(),
     };
     let answer = json!({"pages":[[Value::Null, json!({"group":group,"at":at})]]});
-    assert_eq!(claims(&answer)?.map(|c| c.group.id()).collect::<Vec<_>>(), [group.id()]);
+    assert_eq!(
+        claims(&answer)?.map(|c| c.group.id()).collect::<Vec<_>>(),
+        [group.id()]
+    );
     Ok(())
 }

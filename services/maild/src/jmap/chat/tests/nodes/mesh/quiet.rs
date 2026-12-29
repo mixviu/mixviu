@@ -114,10 +114,10 @@ async fn rule_05_quiet_start_with_one_or_three_hundred_groups() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
-async fn a_hello_finishes_excess_group_calls_in_the_next_round() -> Result<()> {
-    let (mut a, b, c, _tmp) = trio().await?;
+async fn a_hello_defers_excess_group_calls_until_the_next_greeting() -> Result<()> {
+    let (mut a, mut b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
-    for _ in 0..33 {
+    for _ in 0..65 {
         let nonce = Uuid::new_v4().to_string();
         let chat = Uuid::new_v5(
             &Uuid::NAMESPACE_OID,
@@ -132,20 +132,26 @@ async fn a_hello_finishes_excess_group_calls_in_the_next_round() -> Result<()> {
     }
     trace(&a)?;
     fs::write(a.root.join("hello-calls-round"), "")?;
+    fs::write(a.root.join("hello-groups-deferred"), "")?;
     a.start("").await?;
     let held = a.root.join("hello-calls-round.held");
     until(async || Ok(held.exists())).await?;
     assert_eq!(calls(&a, GROUP), 32);
     fs::remove_file(held)?;
+    let deferred = a.root.join("hello-groups-deferred.held");
+    until(async || Ok(deferred.exists())).await?;
+    assert_eq!(calls(&a, GROUP), 64);
+    fs::remove_file(deferred)?;
+    b.start("").await?;
     until(async || {
         Ok(b.db().query_row(
-            "SELECT count(*)=33 FROM chat_mesh WHERE snapshot->>'$.ended'",
+            "SELECT count(*)=65 FROM chat_mesh WHERE snapshot->>'$.ended'",
             [],
             |r| r.get(0),
         )?)
     })
     .await?;
-    assert_eq!(calls(&a, GROUP), 33);
+    assert_eq!(calls(&a, GROUP), 65);
     Ok(())
 }
 
@@ -184,7 +190,8 @@ async fn a_hello_keeps_claims_from_the_page_after_four_hundred() -> Result<()> {
     a.start("").await?;
     until(async || Ok(snapshot(&b, &json!(missing))["ended"] == true)).await?;
     assert_eq!(calls(&a, GROUP), 1);
-    let continued: Value = serde_json::from_slice(&fs::read(a.root.join("beta-maild.peer.hello"))?)?;
+    let continued: Value =
+        serde_json::from_slice(&fs::read(a.root.join("beta-maild.peer.hello"))?)?;
     let mut ids: Vec<_> = copies.iter().map(|(chat, _)| chat.as_str()).collect();
     ids.push(id.as_str().unwrap());
     ids.sort_unstable();

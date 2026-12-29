@@ -653,12 +653,19 @@ impl Drop for Reservation {
 #[test]
 fn mesh_reservations_are_released_on_unwind() {
     let process = Arc::new(Mutex::new(Process::default()));
-    for (key, replay) in [("fetch:group", false), ("ask:mailbox:group", true), ("withdraw:mailbox:group", true)] {
-        assert!(std::panic::catch_unwind(|| {
-            let _reservation = Reservation::acquire(&process, key.into(), replay).unwrap();
-            assert!(Reservation::acquire(&process, key.into(), replay).is_none());
-            std::panic::resume_unwind(Box::new("worker stopped"));
-        }).is_err());
+    for (key, replay) in [
+        ("fetch:group", false),
+        ("ask:mailbox:group", true),
+        ("withdraw:mailbox:group", true),
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _reservation = Reservation::acquire(&process, key.into(), replay).unwrap();
+                assert!(Reservation::acquire(&process, key.into(), replay).is_none());
+                std::panic::resume_unwind(Box::new("worker stopped"));
+            })
+            .is_err()
+        );
         assert!(process.lock().unwrap().busy.is_empty());
         let mut reservation = Reservation::acquire(&process, key.into(), replay).unwrap();
         assert!(reservation.settled());

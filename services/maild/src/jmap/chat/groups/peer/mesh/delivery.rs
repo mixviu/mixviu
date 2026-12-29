@@ -223,7 +223,13 @@ impl Home {
                 return Ok(answer("later", "notAllowed", &s.at));
             }
             let reason = self
-                .request_list(g, &at, caller, (account, key, b["for"].clone()), s.at.revision == 0)
+                .request_list(
+                    g,
+                    &at,
+                    caller,
+                    (account, key, b["for"].clone()),
+                    s.at.revision == 0,
+                )
                 .err()
                 .unwrap_or("list");
             return Ok(answer("later", reason, &s.at));

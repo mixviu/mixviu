@@ -59,7 +59,12 @@ impl Home {
         });
         Ok(())
     }
-    fn withdraw_pass(&self, account: i32, id: &str, mut reservation: Reservation) -> Option<Reservation> {
+    fn withdraw_pass(
+        &self,
+        account: i32,
+        id: &str,
+        mut reservation: Reservation,
+    ) -> Option<Reservation> {
         loop {
             match self.try_withdrawals(account, id) {
                 Ok(false) => {}

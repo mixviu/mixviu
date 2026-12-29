@@ -215,8 +215,7 @@ async fn a_change_refused_by_the_home_ends_with_its_decision_unknown() -> Result
     until(async || {
         let rows = b.lines("b", &id).await?;
         Ok(rows.as_array().unwrap().iter().any(|row| {
-            row["lineId"] == reply["lineId"]
-                && row["reason"]["code"] == "homeRemovedMayHaveChanged"
+            row["lineId"] == reply["lineId"] && row["reason"]["code"] == "homeRemovedMayHaveChanged"
         }))
     })
     .await?;
