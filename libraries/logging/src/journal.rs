@@ -68,6 +68,12 @@ impl Visit for SpanFields {
     }
 }
 
+/// `eprintln!` panics when stderr cannot be written; a log line must not end the program.
+fn note_disabled(error: &std::io::Error) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "logging: journald sink disabled: {error}");
+}
+
 impl<S: Subscriber> LazyJournal<S> {
     pub(crate) fn new(identity: &str, fallback: Option<Box<dyn Layer<S> + Send + Sync>>) -> Self {
         Self {
@@ -124,7 +130,7 @@ where
                 .map(|layer| layer.with_syslog_identifier(self.identity.clone()))
                 .inspect_err(|error| {
                     if event.metadata().target() != crate::debug::FAILURE_TARGET {
-                        eprintln!("logging: journald sink disabled: {error}");
+                        note_disabled(error);
                     }
                 })
         });
@@ -186,6 +192,44 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Without a journal the first event reports that and falls back to stderr.
+    /// Neither may end a program whose stderr cannot be written.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_full_stderr_does_not_end_the_program() {
+        const CHILD: &str = "LOGGING_FIXTURE_FULL_STDERR";
+        if std::env::var_os(CHILD).is_some() {
+            note_disabled(&std::io::Error::from(std::io::ErrorKind::NotFound));
+            for format in [crate::LogFormat::Human, crate::LogFormat::Json] {
+                let layer = crate::init::make_fmt_layer(
+                    format,
+                    false,
+                    std::io::stderr as fn() -> std::io::Stderr,
+                );
+                let subscriber = tracing_subscriber::registry().with(layer);
+                tracing::subscriber::with_default(subscriber, || tracing::error!("not written"));
+            }
+            return;
+        }
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "journal::tests::a_full_stderr_does_not_end_the_program",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stderr(full)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}\n{text}", output.status);
+        assert!(text.contains("1 passed"), "{text}");
     }
 
     #[test]
