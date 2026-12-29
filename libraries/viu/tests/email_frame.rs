@@ -531,6 +531,51 @@ end
     }
 }
 
+/// A new message can be typed into at once: the first empty field has the
+/// keyboard, and a message that has both leaves it alone.
+#[test]
+fn a_new_message_puts_the_keyboard_in_the_first_empty_field() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+fn test_focus($a)
+  $key=composer_open($a).body.window;$id=$composers[$key].draft_id
+  $all=[]
+  $m=composer_models({})
+  for $w in filter(concat($m.native_windows,[$m.native_root]),fn($w)=$w!=nil)
+    $h=$w.model.headers.initial
+    if $h.identity==$id then $all=[map(filter($h.fields,fn($f)=$f.focus==true),fn($f)=$f.id),$h.focus_instance==$id] end
+  end
+  composer_close($key,"discard")
+  return $all
+end
+on test.focus
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"})]))
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    runtime.event("test.focus".into(), json!({})).unwrap();
+    let body = complete(&runtime, &rx).reply.unwrap().body;
+    assert_eq!(
+        body,
+        json!([
+            [["to"], true],
+            [["subject"], true],
+            [["to"], true],
+            [[], true]
+        ])
+    );
+}
+
 /// The autosave removes the file of a message whose every field was cleared, so
 /// a crash after that does not offer an empty draft at the next start.
 #[test]

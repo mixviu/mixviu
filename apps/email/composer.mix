@@ -107,6 +107,8 @@ fn composer_open($a,$raw_to=nil)
     $c.stale=nil;$c.send_origin=nil;$c.reply_quote=$a.reply_quote;$c.reply_signature=$a.reply_signature;$c.reply_position=$a.reply_position
     $c.connection={url:$e.url,user:$e.user,ca_file:$e.ca_file,enabled:$e.enabled,identities:$e.identities ?? []}
     $c=composer_files($c,true)
+    -- The first field to fill in has the keyboard; a reply has none to fill in.
+    $c.first_field=filter(["to","subject"],fn($f)=trim($c[$f] ?? "")=="")[0]
     $composers[$key]=$c;composer_focus($key)
     return {rc:0,body:{composing:$id,window:$key,compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end
@@ -357,7 +359,7 @@ fn composer_models($m)
     end
     for $f in [{id:"from",label:"From",kind:"label",value:if $c.identity=="default" then $c.from else $c.from_name.." <"..$c.from..">" end,read_only:true,visible:true},{id:"to",label:"To",value:$c.to,visible:true},{id:"cc",label:"Cc",value:$c.cc,visible:$c.show_cc},{id:"bcc",label:"Bcc",value:$c.bcc,visible:$c.show_bcc},{id:"reply_to",label:"Reply-To",value:$c.reply_to ?? "",visible:$c.show_reply_to},{id:"subject",label:"Subject",value:$c.subject,visible:true}]
       if $c.suggest!=nil and $c.suggest.field==$f.id then $f.suggestions=$c.suggest.items;$f.query=$c.suggest.query;$f.cursor=$c.suggest.cursor end
-      $f.actions=[]
+      $f.actions=[];$f.focus=$f.id==$c.first_field
       if $f.id=="from" then
         $f.actions=[{id:"identities",label:"Identities…",icon:nil}]
         if len($senders)>1 then $f.kind="choice";$f.read_only=false;$f.choices=map($senders,fn($s)=$s.label);$f.value=(filter($senders,fn($s)=$s.account==$c.account and $s.sender.id==$c.identity)[0] ?? $senders[0]).label end
@@ -365,7 +367,7 @@ fn composer_models($m)
       if $f.id=="to" then $f.actions=[{id:"show_cc",label:"Show Cc",icon:"copy",selected:$c.show_cc},{id:"show_bcc",label:"Show Bcc",icon:"eye-off",selected:$c.show_bcc},{id:"show_reply_to",label:"Show Reply-To",icon:"reply",selected:$c.show_reply_to}] end
       push($fields,$f)
     end
-    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{}}
+    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,focus_instance:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{}}
     if $c.document_mode!=nil then $headers.initial.chooser=merge($headers.initial.chooser,{mode:$c.document_mode,instance:$c.chooser_instance,title:if $c.document_mode=="open" then "Open mail document" else "Save mail document as" end,confirm:if $c.document_mode=="open" then "Open" else "Save" end}) end
     $body={id:"compose-body",kind:"editor",label:"Body",initial:$c.body,properties:{native_document:true,prose:true,document:$c.draft_id,language:"text",soft_wrap:true,line_numbers:false,remote_carets:false,read_only:$c.busy,command:{serial:$c.edit_serial ?? 0,name:$c.edit_command ?? ""}}}
     $child={values:{},headers:$headers,body_editor:$body,reader_content:$mail_settings.composer ?? {},native_overlays:[],shortcuts:[],window_close:false}
