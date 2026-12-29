@@ -35,6 +35,8 @@ fn wire_current($job)
   $entry=wire_entry($job.account)
   return $entry!=nil and $entry.enabled!=false and $entry.url==$job.entry.url and $entry.user==$job.entry.user and $entry.ca_file==$job.entry.ca_file and ($wire_generations[$job.account] ?? 0)==$job.generation
 end
+-- The host's receipt for a request. Scripts can't replace a host function; a test replaces this one.
+fn wire_receipt($step,$token,$answer)=viu_reply($step,$token,$answer)
 fn wire_start($command,$args,$event=nil,$purpose="query")
   try
     return wire_schedule($command,$args,$event,$purpose)
@@ -101,7 +103,7 @@ fn wire_schedule($command,$args,$event,$purpose)
     if $id==$active then push_reset($id,time()) end
   end
   $token=if $event!=nil then $event.headers["viu-call"] else $selection_token end
-  if $token!=nil and $selection_token==nil and not viu_reply("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
+  if $token!=nil and $selection_token==nil and not wire_receipt("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
   $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
   if contains(["list","refresh-list"],$purpose) then $wire_list_targets[$id]=$job end
@@ -324,14 +326,14 @@ fn wire_pump()
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
-      if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
+      if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
       continue
     end
     if wire_chat_denied($job.command,$job.account,$job.args) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
       $refusal=$wire_chat_view.refusal()
       selection_notice(1)
-      if $job.token!=nil then viu_reply("finish",$job.token,$refusal) end
+      if $job.token!=nil then wire_receipt("finish",$job.token,$refusal) end
       continue
     end
     if $job.purpose=="chat-pane" and $job.args.request.purpose=="read" and not chat_owner_read_current($job.args.request) then
@@ -360,7 +362,7 @@ fn wire_pump()
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
-      if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
+      if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
 end
@@ -461,7 +463,7 @@ fn wire_apply_completed($d)
     if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
     if $job.purpose=="form" and $mail_form!=nil then $mail_form.busy=false;$mail_form.error="This account changed while the form was open. Close it and open it again." end
     if $job.purpose=="compose-send" then composer_sent($job.args.window,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"},attempt:$answer.attempt}) end
-    if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
+    if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
     return
   end
   if $job.purpose=="bulk-ids" then selection_completed($job,$answer);return end
@@ -472,7 +474,7 @@ fn wire_apply_completed($d)
     if $answer.rc==0 then $mail_form=nil else $mail_form.busy=false;$mail_form.error=$answer.body.message end
   end
   if $job.command=="email.open" and ($wire_open_targets[$job.account]!=$id or ($job.account==$active and $job.mailbox!=$box)) then
-    if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SUPERSEDED",message:"Another email was opened in the reader before this one loaded"}}) end
+    if $job.token!=nil then wire_receipt("finish",$job.token,{rc:10,body:{error_code:"SUPERSEDED",message:"Another email was opened in the reader before this one loaded"}}) end
     return
   end
   if contains(["list","refresh-list"],$job.purpose) and $wire_list_targets[$job.account]!=$id then return end
@@ -620,7 +622,7 @@ fn wire_apply_completed($d)
     if $answer.rc==0 and $public.mixed!=nil then
       $public=merge(delete($public,"mixed"),{chats:$wire_chat_view.public_rows($job.account,$public.mixed)})
     end
-    viu_reply("finish",$job.token,{rc:$answer.rc,body:$public})
+    wire_receipt("finish",$job.token,{rc:$answer.rc,body:$public})
   end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     wire_refresh_boxes($job.account)
