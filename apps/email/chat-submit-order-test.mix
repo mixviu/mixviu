@@ -28,25 +28,25 @@ $s.panes[$b]=merge($chat.pane("account","chat-b"),{available:true,loaded:true,dr
 $s=submit($s,"one","first-submit","line-one")
 equal($s.panes[$a].pending.text,"one","first line is sent")
 equal($s.panes[$a].draft,"","first draft clears")
-$accepted=$scene.model($s).editor.properties.refused_submits
+$accepted=$scene.model($s).editor.properties.submit_replies
 $s=edit($s,"set","two")
 $s=submit($s,"two","second-submit","line-two")
 $p=$s.panes[$a]
 equal($chat.blocked($p,false,$p.draft),"Wait for the previous line.","second line is blocked")
 equal($p.pending.lineId,"line-one","first request stays pending")
 equal($p.draft,"two","second draft stays")
-$refused=$scene.model($s).editor.properties.refused_submits
+$refused=$scene.model($s).editor.properties.submit_replies
 $old_context=$scene.model($s).editor.properties.context
 
 $s=$chat.update_pane($s,{kind:"open",account:"account",chatId:"chat-b"},1001).state
 equal($scene.model($s).editor.initial,"other","second chat keeps its draft")
-$other_refusals=$scene.model($s).editor.properties.refused_submits
+$other_refusals=$scene.model($s).editor.properties.submit_replies
 $s=$chat.update_pane($s,{kind:"open",account:"account",chatId:"chat-a"},1002).state
 equal($scene.model($s).editor.initial,"two","returning to the first chat keeps the refused line")
 equal($scene.model($s).editor.properties.context!=$old_context,true,"reopened chat has a new context")
-equal($scene.model($s).editor.properties.refused_submits,[],"reopened chat starts with no refusals")
+equal($scene.model($s).editor.properties.submit_replies,[],"reopened chat starts with no replies")
 
-equal($refused,["second-submit"],"only the second submit is refused")
-equal($accepted,[],"acceptance publishes no refusal")
-equal($other_refusals,[],"second chat has no refusals")
+equal($accepted,[{submit_id:"first-submit",accepted:true}],"the first submit is accepted")
+equal($refused,concat($accepted,[{submit_id:"second-submit",accepted:false}]),"only the second submit is refused")
+equal($other_refusals,[],"second chat has no replies")
 print("chat submit order OK")

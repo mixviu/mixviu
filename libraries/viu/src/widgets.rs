@@ -1300,9 +1300,6 @@ impl Intent {
 struct EditorSubmit {
     id: String,
     text: String,
-    // The owner has cleared its value since, so the same text coming back is
-    // the owner returning the line and not a late echo of the typing.
-    answered: bool,
     undoer: Option<egui::util::undoer::Undoer<(CCursorRange, String)>>,
 }
 
@@ -1313,9 +1310,28 @@ struct TextEdits {
     // The next draft starts at submit. Keep it even if the owner echoes its
     // edits before publishing the clear for the submitted text.
     next_draft: Option<String>,
-    // Value echoes can be clears or edits, so only an explicit refusal
-    // consumes its record. A context change discards the rest.
+    // Submits without a reply yet, oldest first. An owner value can be a clear
+    // or an echo of an edit, so only a reply or a change of context ends one.
     submits: VecDeque<Arc<EditorSubmit>>,
+    // The refused lines at the front of the draft, and the last one's ID. The
+    // next refusal goes after them if it was submitted later.
+    restored: Option<(String, String)>,
+}
+
+fn accepted(replies: &[Value], submit: &EditorSubmit) -> Option<bool> {
+    replies
+        .iter()
+        .find(|reply| reply["submit_id"] == submit.id.as_str())?["accepted"]
+        .as_bool()
+}
+
+fn join_lines(first: &str, second: &str) -> String {
+    let separator = if first.is_empty() || second.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{first}{separator}{second}")
 }
 
 impl TextEdits {
@@ -1325,6 +1341,7 @@ impl TextEdits {
             pending: VecDeque::new(),
             next_draft: None,
             submits: VecDeque::new(),
+            restored: None,
         }
     }
 
@@ -1335,18 +1352,29 @@ impl TextEdits {
             .unwrap_or(&self.owner)
     }
 
-    fn accept(&mut self, owner: &str) -> bool {
+    fn accept(&mut self, owner: &str, replies: &[Value]) -> bool {
+        let outstanding = self.submits.len();
+        self.submits
+            .retain(|submit| accepted(replies, submit) != Some(true));
+        // With every submit answered and nothing typed since, the owner's value
+        // is current, also when it put the accepted line straight back.
+        if self.submits.is_empty()
+            && outstanding > 0
+            && self.next_draft.as_deref() == Some("")
+            && self.pending.back().is_none_or(|text| !text.is_empty())
+        {
+            self.next_draft = None;
+            self.pending.clear();
+        }
         if self.owner == owner {
             return false;
         }
         // A clear from an older submit can arrive before the owner echoes a
-        // newer, already submitted draft. Keep showing the local draft.
+        // newer, already submitted draft. Keep showing the local draft. After
+        // the reply the same text is the owner's own, and is shown.
         if !owner.is_empty()
             && !self.pending.iter().any(|text| text == owner)
-            && self
-                .submits
-                .iter()
-                .any(|submit| !submit.answered && submit.text == owner)
+            && self.submits.iter().any(|submit| submit.text == owner)
             && self.text() != owner
         {
             if self.next_draft.is_none() {
@@ -1356,11 +1384,6 @@ impl TextEdits {
             return false;
         }
         self.owner = owner.into();
-        if owner.is_empty()
-            && let Some(submit) = self.submits.iter_mut().find(|submit| !submit.answered)
-        {
-            Arc::make_mut(submit).answered = true;
-        }
         if owner.is_empty()
             && let Some(draft) = self.next_draft.take()
         {
@@ -1381,27 +1404,36 @@ impl TextEdits {
         false
     }
 
-    fn restore(&mut self, refused: &[Value]) -> Option<(EditorSubmit, bool)> {
-        if refused.is_empty() {
-            return None;
-        }
-        let matches = |submit: &Arc<EditorSubmit>| {
-            refused
-                .iter()
-                .any(|id| id.as_str() == Some(submit.id.as_str()))
-        };
-        let first = self.submits.iter().position(matches)?;
-        let oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
-        let mut restored = oldest.text.clone();
+    fn restore(&mut self, replies: &[Value]) -> Option<(EditorSubmit, bool)> {
+        let refused = |submit: &Arc<EditorSubmit>| accepted(replies, submit) == Some(false);
+        let first = self.submits.iter().position(refused)?;
+        let mut oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
+        let mut lines = oldest.text.clone();
+        let mut last = oldest.id.clone();
         self.submits.retain(|submit| {
-            if matches(submit) {
-                restored.push_str(&submit.text);
+            if refused(submit) {
+                lines = join_lines(&lines, &submit.text);
+                last.clone_from(&submit.id);
                 false
             } else {
                 true
             }
         });
-        restored.push_str(self.text());
+        let draft = self.text();
+        let (earlier, front) = match &self.restored {
+            Some((id, front)) if draft.starts_with(front.as_str()) => (id.as_str(), front.as_str()),
+            _ => ("", ""),
+        };
+        let rest = &draft[front.len()..];
+        // Submit IDs are UUIDv7, so they sort in the order of the submits.
+        let (last, front) = if earlier < oldest.id.as_str() {
+            (last, join_lines(front, &lines))
+        } else {
+            (earlier.to_owned(), join_lines(&lines, front))
+        };
+        let restored = format!("{front}{rest}");
+        oldest.text.clone_from(&front);
+        self.restored = Some((last, front));
         let publish = restored != self.owner;
         // A later submit can still clear the owner's value after this reply.
         self.next_draft = (first < self.submits.len()).then(|| restored.clone());
@@ -1420,6 +1452,7 @@ impl TextEdits {
         tracked: bool,
     ) -> Value {
         self.next_draft = Some(String::new());
+        self.restored = None;
         if !tracked {
             return json!(text);
         }
@@ -1428,10 +1461,9 @@ impl TextEdits {
         self.submits.push_back(Arc::new(EditorSubmit {
             id,
             text: text.into(),
-            answered: false,
             undoer: state.map(|state| state.undoer()),
         }));
-        // Accepted submits stay until the context changes, which can take all day.
+        // Only an owner that never replies gets here.
         if self.submits.len() > 256 {
             self.submits.pop_front();
         }
@@ -2341,7 +2373,7 @@ impl Widgets {
                         widget.properties["submit_chord"].as_str(),
                         Some("Shift+Enter" | "Ctrl+Enter")
                     );
-                let refused_submits = widget.properties["refused_submits"]
+                let submit_replies = widget.properties["submit_replies"]
                     .as_array()
                     .filter(|_| track_submits);
                 let mut measurement = None;
@@ -2357,10 +2389,9 @@ impl Widgets {
                 let mut restore_draft = false;
                 let mut refused = None;
                 if let Some(edits) = edits {
-                    restore_draft = edits.accept(owner);
-                    if let Some((submit, publish)) =
-                        refused_submits.and_then(|ids| edits.restore(ids))
-                    {
+                    let replies = submit_replies.map_or(&[][..], Vec::as_slice);
+                    restore_draft = edits.accept(owner, replies);
+                    if let Some((submit, publish)) = edits.restore(replies) {
                         refused = Some(submit);
                         restore_draft = publish;
                     }
@@ -2564,14 +2595,14 @@ impl Widgets {
                         && (submit_on_enter
                             || (widget.kind == "editor"
                                 && widget.properties["submit_chord"] == "Ctrl+Enter"
-                                && refused_submits.is_some()))
+                                && submit_replies.is_some()))
                     {
                         let state = egui::TextEdit::load_state(ui.ctx(), r.id);
                         let value = self
                             .edits
                             .entry(id.clone())
                             .or_insert_with(|| TextEdits::new(owner))
-                            .submit(&text, state.as_ref(), refused_submits.is_some());
+                            .submit(&text, state.as_ref(), submit_replies.is_some());
                         if let Some(mut state) = state {
                             state
                                 .cursor

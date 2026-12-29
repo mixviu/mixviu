@@ -45,9 +45,9 @@ for $case in [
   $refused=[]
   for $id in ["refused-first","refused-second"]
     $s=press($s,$id)
-    push($refused,$id)
+    push($refused,{submit_id:$id,accepted:false})
     equal($s.panes[$s.active].draft==$draft,true,$why.." retains draft")
-    equal($scene.model($s).editor.properties.refused_submits,$refused,$why.." identifies each refusal")
+    equal($scene.model($s).editor.properties.submit_replies,$refused,$why.." replies to each submit")
   end
 end
 
@@ -57,5 +57,10 @@ $s.panes[$s.active].pending=nil
 $s=press($s,"sent")
 equal($s.panes[$s.active].draft,"","accepted draft clears")
 equal($s.panes[$s.active].pending.lineId,"sent","accepted line")
-equal($scene.model($s).editor.properties.refused_submits,["refused"],"accepted submit leaves refusal IDs")
+equal($scene.model($s).editor.properties.submit_replies,[{submit_id:"refused",accepted:false},{submit_id:"sent",accepted:true}],"each submit has its reply")
+for $n in range(1,20)
+  $s=press($s,"again-"..to_string($n))
+end
+$replies=$scene.model($s).editor.properties.submit_replies
+equal([len($replies),$replies[15].submit_id],[16,"again-20"],"the last replies are kept")
 print("chat submit OK")

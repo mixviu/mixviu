@@ -110,7 +110,7 @@ fn shift_submit() -> Value {
 }
 
 fn tracked_submit() -> Value {
-    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[],"context":"first chat"})
+    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","submit_replies":[],"context":"first chat"})
 }
 
 impl Editor {
@@ -123,8 +123,15 @@ impl Editor {
         values[0]["submit_id"].clone()
     }
 
+    fn reply(&mut self, submit_id: Value, accepted: bool) {
+        self.widget.properties["submit_replies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"submit_id":submit_id,"accepted":accepted}));
+    }
+
     fn refuse(&mut self, submit_id: Value) {
-        self.widget.properties["refused_submits"] = json!([submit_id]);
+        self.reply(submit_id, false);
     }
 
     fn expect_draft(&mut self, expected: &str) -> Vec<Intent> {
@@ -154,8 +161,9 @@ fn two_submits() -> (Editor, Value, Value) {
 }
 
 fn accepted_then_refused(same_frame: bool) {
-    let (mut editor, _, second) = two_submits();
+    let (mut editor, first, second) = two_submits();
     editor.owner.clear();
+    editor.reply(first, true);
     if !same_frame {
         assert!(editor.tick(vec![]).is_empty());
     }
@@ -167,13 +175,14 @@ fn accepted_then_refused(same_frame: bool) {
 }
 
 fn refused_then_accepted(same_frame: bool) {
-    let (mut editor, first, _) = two_submits();
+    let (mut editor, first, second) = two_submits();
     editor.refuse(first);
     if !same_frame {
         editor.owner = "two".into();
         assert_eq!(values(&editor.expect_draft("one"), "set"), [json!("one")]);
     }
     editor.owner.clear();
+    editor.reply(second, true);
     editor.expect_draft("one");
     assert_eq!(editor.caret(), 3);
     assert_eq!(
@@ -207,12 +216,67 @@ fn editor_restores_coalesced_refusals_before_the_current_draft() {
     let (mut editor, first, second) = two_submits();
     editor.tick(vec![Event::Text("three".into())]);
     editor.owner = "three".into();
-    editor.widget.properties["refused_submits"] = json!([second, first]);
+    editor.refuse(second);
+    editor.refuse(first);
     assert_eq!(
-        values(&editor.expect_draft("onetwothree"), "set"),
-        [json!("onetwothree")]
+        values(&editor.expect_draft("one\ntwothree"), "set"),
+        [json!("one\ntwothree")]
     );
-    assert!(editor.expect_draft("onetwothree").is_empty());
+    assert!(editor.expect_draft("one\ntwothree").is_empty());
+}
+
+#[test]
+fn editor_restores_separate_refusals_in_the_order_of_the_submits() {
+    for second_first in [false, true] {
+        let (mut editor, first, second) = two_submits();
+        editor.tick(vec![Event::Text("three".into())]);
+        editor.owner = "three".into();
+        editor.tick(vec![]);
+        let (one, other, shown) = if second_first {
+            (second, first, "twothree")
+        } else {
+            (first, second, "onethree")
+        };
+        editor.refuse(one);
+        editor.expect_draft(shown);
+        editor.refuse(other);
+        assert_eq!(
+            values(&editor.expect_draft("one\ntwothree"), "set"),
+            [json!("one\ntwothree")]
+        );
+        assert_eq!(editor.caret(), 12);
+    }
+}
+
+#[test]
+fn editor_shows_a_line_that_is_returned_together_with_its_reply() {
+    for echoed in [true, false] {
+        let mut editor = Editor::new("", tracked_submit(), 0);
+        editor.tick(vec![Event::Text("line".into())]);
+        if echoed {
+            editor.owner = "line".into();
+            editor.tick(vec![]);
+        }
+        let line = editor.submit("line");
+        assert!(editor.tick(vec![]).is_empty());
+        editor.owner = "line".into();
+        editor.reply(line, true);
+        assert!(editor.expect_draft("line").is_empty());
+    }
+}
+
+#[test]
+fn editor_shows_a_returned_line_after_a_refusal_folded_with_a_clear() {
+    let (mut editor, first, second) = two_submits();
+    editor.refuse(first);
+    editor.reply(second, true);
+    editor.owner.clear();
+    editor.expect_draft("one");
+    editor.owner = "one".into();
+    editor.tick(vec![]);
+    // The owner accepted the second line, and now puts it back.
+    editor.owner = "two".into();
+    editor.expect_draft("two");
 }
 
 #[test]
@@ -223,7 +287,7 @@ fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
     editor.expect_draft("first");
     editor.submit("first");
     editor.owner.clear();
-    editor.widget.properties["refused_submits"] = json!([]);
+    editor.widget.properties["submit_replies"] = json!([]);
     assert!(editor.tick(vec![]).is_empty());
     editor.refuse(json!("unknown-submit"));
     assert!(editor.tick(vec![]).is_empty());
@@ -236,13 +300,15 @@ fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
 #[test]
 fn editor_shows_a_line_the_owner_returns_after_accepting_it() {
     let mut editor = Editor::new("sent", tracked_submit(), 4);
-    editor.submit("sent");
+    let sent = editor.submit("sent");
     editor.owner.clear();
+    editor.reply(sent, true);
     assert!(editor.tick(vec![]).is_empty());
     editor.tick(vec![Event::Text("line".into())]);
     editor.owner = "line".into();
-    editor.submit("line");
+    let line = editor.submit("line");
     editor.owner.clear();
+    editor.reply(line, true);
     assert!(editor.tick(vec![]).is_empty());
     // The server refused the send, so the owner puts the line back.
     editor.owner = "line".into();

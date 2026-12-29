@@ -265,7 +265,7 @@ fn model($state)
     newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
-      refused_submits:$p.refused_submits ?? [],placeholder:"Message · Shift+Enter sends"}),
+      submit_replies:$p.submit_replies ?? [],placeholder:"Message · Shift+Enter sends"}),
     send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
     show_blocked:not $people and $why!="" and not $early and not contains($notice,$why) and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
