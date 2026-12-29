@@ -23,7 +23,7 @@ citizen: files
  up:{widget:"control",on_intent:"chooser.intent",definition:"= $model.up"},
  "location-cell":{widget:"column",fill:true,children:["location"]},
  location:{widget:"control",on_intent:"chooser.intent",definition:{id:"location",kind:"field",label:"",initial:"",properties:{accessible_name:"Path",fill:true,cancel_on_escape:true,notify_blur:true,elide:"middle"}}},
- "places-pane":{widget:"column",hidden:"= $model.places_hidden",children:["places"],padding:"design.space_sm",radius:8,background:"= $model.places_background"},
+ "places-pane":{widget:"column",hidden:"= $model.places_hidden",children:["places"],padding:"design.space_sm",radius:"design.radius_s",background:"= $model.places_background"},
  places:{widget:"control",on_intent:"chooser.intent",definition:"= $model.places_control"},
  files:{widget:"control",enabled:"= $model.values.form.open != true",on_intent:"chooser.intent",definition:{id:"files",kind:"tree-table",label:"",initial:{key:"files",columns:[{id:"name",label:"Name",min_width:140},{id:"size",label:"Size",align:"right",min_width:0},{id:"modified",label:"Modified",align:"right",min_width:0}],rows:[]},properties:{compact_below_height:320,metadata_scale:0.92}}}
 }

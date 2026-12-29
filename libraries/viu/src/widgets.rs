@@ -1990,10 +1990,10 @@ impl Widgets {
                 let hint = widget.text("placeholder");
                 let interactive = widget.properties["interactive"] != false
                     && (widget.kind == "editor" || ui.is_enabled());
-                let password = widget.properties["password"] == true;
-                let weak = widget.properties["weak"] == true;
                 let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
                 let egui_fill = ui.visuals_mut().text_edit_bg_color.replace(palette.well());
+                let password = widget.properties["password"] == true;
+                let weak = widget.properties["weak"] == true;
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
