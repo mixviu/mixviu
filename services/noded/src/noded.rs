@@ -308,13 +308,15 @@ impl ServiceEntry {
     }
 
     /// What makes this entry a new arrival under an unchanged name: the
-    /// broker-owned incarnation set at `noded.register`. Empty for an entry
-    /// that never registered (a session's name).
+    /// broker-owned incarnation set at `noded.register`, else the attachment
+    /// a session's name was installed under. Empty for an entry that never
+    /// registered nor attached.
     pub(crate) fn registration_id(&self) -> &str {
         self.info
             .meta
             .get("noded.registration_id")
             .and_then(|id| id.as_str())
+            .or(self.attachment.as_deref())
             .unwrap_or_default()
     }
 }
