@@ -11,6 +11,8 @@ const LIST_HISTORY: usize = 2048;
 const LIST_PAGES: usize = 64;
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
 const LIST_WORK_BUDGET: Duration = Duration::from_secs(3);
+const FETCH_OPEN_PER_CALLER: usize = 8;
+const FETCH_OPEN: usize = 32;
 const UNKNOWN_FETCH_OPEN: usize = 2;
 const UNKNOWN_FETCH_PER_MINUTE: usize = 16;
 const UNKNOWN_FETCH_WINDOW: Duration = Duration::from_secs(60);
@@ -309,19 +311,24 @@ pub(super) struct RemovalFetch {
 }
 
 #[derive(Default)]
-pub(super) struct UnknownFetches {
+pub(super) struct FetchCounts {
     open: usize,
+    unknown_open: usize,
     starts: VecDeque<Instant>,
 }
 
-struct UnknownFetch {
+struct FetchSlot {
     process: Arc<Mutex<Process>>,
     caller: String,
+    unknown: bool,
 }
-impl UnknownFetch {
-    fn start(process: &Arc<Mutex<Process>>, caller: &str, now: Instant) -> Option<Self> {
+impl FetchSlot {
+    fn start(process: &Arc<Mutex<Process>>, caller: &str, unknown: bool, now: Instant) -> Option<Self> {
         let mut p = process.lock().unwrap_or_else(PoisonError::into_inner);
-        p.unknown_fetches.retain(|_, fetches| {
+        if p.fetches_open >= FETCH_OPEN {
+            return None;
+        }
+        p.fetches.retain(|_, fetches| {
             while fetches
                 .starts
                 .front()
@@ -331,24 +338,32 @@ impl UnknownFetch {
             }
             fetches.open > 0 || !fetches.starts.is_empty()
         });
-        let fetches = p.unknown_fetches.entry(caller.into()).or_default();
-        if fetches.open == UNKNOWN_FETCH_OPEN || fetches.starts.len() == UNKNOWN_FETCH_PER_MINUTE {
+        let fetches = p.fetches.entry(caller.into()).or_default();
+        if fetches.open >= FETCH_OPEN_PER_CALLER
+            || unknown && (fetches.unknown_open >= UNKNOWN_FETCH_OPEN || fetches.starts.len() >= UNKNOWN_FETCH_PER_MINUTE)
+        {
             return None;
         }
         fetches.open += 1;
-        fetches.starts.push_back(now);
+        if unknown {
+            fetches.unknown_open += 1;
+            fetches.starts.push_back(now);
+        }
+        p.fetches_open += 1;
         Some(Self {
             process: process.clone(),
             caller: caller.into(),
+            unknown,
         })
     }
 }
-impl Drop for UnknownFetch {
+impl Drop for FetchSlot {
     fn drop(&mut self) {
         let mut p = self.process.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(fetches) = p.unknown_fetches.get_mut(&self.caller) {
-            fetches.open -= 1;
-        }
+        let fetches = p.fetches.get_mut(&self.caller).expect("open fetch");
+        fetches.open -= 1;
+        fetches.unknown_open -= usize::from(self.unknown);
+        p.fetches_open -= 1;
     }
 }
 
@@ -472,7 +487,7 @@ impl Home {
         });
         if confirm || !sure || u.since.revision > mine.revision {
             u.validate(g, local)?;
-            self.want(g, &a, caller);
+            self.queue_list(g, &a, caller, None, false).map_err(|_| anyhow!("later"))?;
             return Ok(json!({"at":mine}));
         }
         if u.next.is_some() {
@@ -480,7 +495,7 @@ impl Home {
             if &a != mine {
                 #[cfg(test)]
                 hold_once("before-paged-fetch");
-                if let Ok(Some(installed)) = self.queue_list(g, &a, caller, None, true, false) {
+                if let Some(installed) = self.queue_list(g, &a, caller, None, true).map_err(|_| anyhow!("later"))? {
                     return Ok(json!({"at":installed}));
                 }
             }
@@ -492,7 +507,7 @@ impl Home {
         Ok(json!({"at":at}))
     }
     pub(super) fn want(&self, g: &Group, seen: &At, caller: &str) {
-        let _ = self.queue_list(g, seen, caller, None, false, false);
+        let _ = self.queue_list(g, seen, caller, None, false);
     }
     pub(super) fn request_list(
         &self,
@@ -500,9 +515,8 @@ impl Home {
         seen: &At,
         caller: &str,
         waiting: (i32, delivery::Note, Value),
-        unknown: bool,
     ) -> Result<(), &'static str> {
-        self.queue_list(g, seen, caller, Some(waiting), false, unknown)?;
+        self.queue_list(g, seen, caller, Some(waiting), false)?;
         Ok(())
     }
     fn queue_list(
@@ -512,31 +526,25 @@ impl Home {
         caller: &str,
         waiting: Option<(i32, delivery::Note, Value)>,
         check_tip: bool,
-        unknown: bool,
     ) -> Result<Option<At>, &'static str> {
         let Some(reservation) = self.reserve_work(format!("fetch:{}", g.id()), false) else {
             return Ok(None);
         };
-        if check_tip {
-            // The previous fetch can finish after the notice reads the list
-            // and before this reservation. Read the installed tip again.
-            let current = self.conn().and_then(|db| Snapshot::read(&db, &g.id()));
-            if let Ok(Some(snapshot)) = current
-                && &snapshot.at == seen
-            {
-                return Ok(Some(snapshot.at));
-            }
+        // Check the installed list after taking the reservation. Another
+        // fetch can have finished since the caller last read it.
+        let current = self.conn().and_then(|db| Snapshot::read(&db, &g.id())).map_err(|_| "later")?;
+        if let Some(snapshot) = &current
+            && (check_tip && &snapshot.at == seen || waiting.is_some() && snapshot.ended)
+        {
+            return Ok(Some(snapshot.at.clone()));
         }
-        let unknown_fetch = unknown
-            .then(|| {
-                UnknownFetch::start(&self.store.groups.peers.process, caller, Instant::now())
-                    .ok_or("rate")
-            })
-            .transpose()?;
+        let slot = self.fetch_slot(caller, current.is_none()).ok_or("rate")?;
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
-            let _unknown_fetch = unknown_fetch;
-            let fetched = home.fetch(&g, &seen);
+            let _slot = slot;
+            #[cfg(test)]
+            hold_once(&format!("before-fetch-{}", g.id()));
+            let fetched = home.local_node().and_then(|local| home.fetch_list(&g, &seen, &local));
             if let Some((account, key, sid)) = waiting
                 && matches!(fetched.as_ref().err().and_then(|e|e.downcast_ref::<Refusal>()),Some(Refusal::Peer(code,_)) if code=="bounds")
             {
@@ -571,9 +579,16 @@ impl Home {
         let local = self
             .local_node()
             .map_err(|_| Refusal::Peer("homeAway".into(), g.node().into()))?;
+        let _slot = self.fetch_slot(&local, false).ok_or_else(|| Refusal::Peer("rate".into(), g.node().into()))?;
+        self.fetch_list(g, seen, &local)
+    }
+    fn fetch_slot(&self, caller: &str, unknown: bool) -> Option<FetchSlot> {
+        FetchSlot::start(&self.store.groups.peers.process, caller, unknown, Instant::now())
+    }
+    fn fetch_list(&self, g: &Group, seen: &At, local: &str) -> Result<Snapshot> {
         let body = json!({"kind":"group","group":g,"seen":seen});
         let mut fetch = self.start_fetch(g, body)?;
-        self.fetch_pages(g, &local, seen, &mut fetch)?;
+        self.fetch_pages(g, local, seen, &mut fetch)?;
         Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
     }
     fn start_fetch(&self, g: &Group, body: Value) -> Result<ListFetch> {
@@ -882,6 +897,9 @@ impl Home {
         if local == g.node() {
             self.remove_keys(g, local, std::slice::from_ref(&key))?;
         } else {
+            let Some(_slot) = self.fetch_slot(local, false) else {
+                return Ok(false);
+            };
             // Keep one continuation per node. Each pass releases the worker
             // between pages so fresh notices can go out to the other nodes.
             let mut list = match pending.take() {
@@ -1206,15 +1224,32 @@ fn mesh_unknown_fetch_limits_are_per_caller() {
     let process = Arc::new(Mutex::new(Process::default()));
     let now = Instant::now();
     let open: Vec<_> = (0..UNKNOWN_FETCH_OPEN)
-        .map(|_| UnknownFetch::start(&process, "alpha", now).unwrap())
+        .map(|_| FetchSlot::start(&process, "alpha", true, now).unwrap())
         .collect();
-    assert!(UnknownFetch::start(&process, "alpha", now).is_none());
-    assert!(UnknownFetch::start(&process, "beta", now).is_some());
+    assert!(FetchSlot::start(&process, "alpha", true, now).is_none());
+    assert!(FetchSlot::start(&process, "beta", true, now).is_some());
     drop(open);
     for _ in UNKNOWN_FETCH_OPEN..UNKNOWN_FETCH_PER_MINUTE {
-        assert!(UnknownFetch::start(&process, "alpha", now).is_some());
+        assert!(FetchSlot::start(&process, "alpha", true, now).is_some());
     }
-    assert!(UnknownFetch::start(&process, "alpha", now).is_none());
-    assert!(UnknownFetch::start(&process, "beta", now).is_some());
-    assert!(UnknownFetch::start(&process, "alpha", now + UNKNOWN_FETCH_WINDOW).is_some());
+    assert!(FetchSlot::start(&process, "alpha", true, now).is_none());
+    assert!(FetchSlot::start(&process, "beta", true, now).is_some());
+    assert!(FetchSlot::start(&process, "alpha", true, now + UNKNOWN_FETCH_WINDOW).is_some());
+}
+
+#[test]
+fn mesh_all_fetches_share_the_open_limits() {
+    let process = Arc::new(Mutex::new(Process::default()));
+    let now = Instant::now();
+    let mut open = Vec::new();
+    for caller in ["alpha", "beta", "gamma", "delta"] {
+        for i in 0..FETCH_OPEN_PER_CALLER {
+            open.push(FetchSlot::start(&process, caller, i == 0, now).unwrap());
+        }
+        assert!(FetchSlot::start(&process, caller, false, now).is_none());
+    }
+    assert_eq!(open.len(), FETCH_OPEN);
+    assert!(FetchSlot::start(&process, "epsilon", false, now).is_none());
+    open.pop();
+    assert!(FetchSlot::start(&process, "epsilon", false, now).is_some());
 }

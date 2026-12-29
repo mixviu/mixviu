@@ -588,7 +588,8 @@ pub(super) struct Process {
     versions: HashMap<(String, String), At>,
     list_positions: HashMap<String, (String, String)>,
     removal_fetches: HashMap<String, RemovalFetch>,
-    unknown_fetches: HashMap<String, UnknownFetches>,
+    fetches: HashMap<String, FetchCounts>,
+    fetches_open: usize,
 }
 impl Default for Process {
     fn default() -> Self {
@@ -601,7 +602,8 @@ impl Default for Process {
             versions: HashMap::new(),
             list_positions: HashMap::new(),
             removal_fetches: HashMap::new(),
-            unknown_fetches: HashMap::new(),
+            fetches: HashMap::new(),
+            fetches_open: 0,
         }
     }
 }

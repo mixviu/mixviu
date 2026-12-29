@@ -18,6 +18,37 @@ async fn reject(peer: &VerifiedConnection, cmd: &str, data: Value, why: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
+    let (mut a, b, _c, _tmp) = trio().await?;
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let mut held = Vec::new();
+    for index in 0..3 {
+        let nonce = Uuid::new_v4();
+        let chat = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("alpha.example.com:{nonce}").as_bytes());
+        let point = b.root.join(format!("before-fetch-{chat}"));
+        fs::write(&point, "")?;
+        let mut notice = json!({"v":1,"kind":"group","group":{"home":"alpha.example.com","nonce":nonce},
+            "at":{"revision":1,"tag":Uuid::new_v4()},"mine":Uuid::new_v4(),
+            "update":{"since":{"revision":0,"tag":""},"snapshot":null,"log":[]}});
+        if index == 2 {
+            let reply = peer.client().call(BETA, GROUP, notice.take()).await;
+            assert_eq!(reply.unwrap_err().to_string(), "later");
+        } else {
+            assert_eq!(peer.client().call(BETA, GROUP, notice).await?["at"]["revision"], 0);
+            let pause = point.with_extension("held");
+            until(async || Ok(pause.exists())).await?;
+            held.push(pause);
+        }
+    }
+    for pause in held {
+        fs::remove_file(pause)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn a_line_denied_by_policy_does_not_fetch_from_another_node() -> Result<()> {
     let (_a, b, mut c, _tmp) = trio().await?;
     let headers = [

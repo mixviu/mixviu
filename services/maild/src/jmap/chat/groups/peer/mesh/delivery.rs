@@ -216,6 +216,7 @@ impl Home {
             return Ok(answer("dropped", "sender", &s.at));
         }
         if local != g.node()
+            && !s.ended
             && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
@@ -228,7 +229,6 @@ impl Home {
                     &at,
                     caller,
                     (account, key, b["for"].clone()),
-                    s.at.revision == 0,
                 )
                 .err()
                 .unwrap_or("list");
