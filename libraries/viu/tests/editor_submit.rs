@@ -109,6 +109,130 @@ fn shift_submit() -> Value {
     json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter"})
 }
 
+fn tracked_submit() -> Value {
+    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[],"submit_refusal":0})
+}
+
+impl Editor {
+    fn submit(&mut self, expected: &str) -> Value {
+        let intents = self.tick(tap("Enter", Modifiers::SHIFT));
+        let values = values(&intents, "submit");
+        assert_eq!(values.len(), 1);
+        if values[0].is_string() {
+            assert_eq!(values[0], expected);
+            return Value::Null;
+        }
+        assert_eq!(values[0]["text"], expected);
+        values[0]["submit_id"].clone()
+    }
+
+    fn refuse(&mut self, submit_id: Value) {
+        self.widget.properties["refused_submits"] = json!([submit_id]);
+        self.widget.properties["submit_refusal"] = json!(1);
+    }
+
+    fn expect_draft(&mut self, expected: &str) -> Vec<Intent> {
+        let (intents, output) = self.show(vec![]);
+        assert!(output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == expected)
+        ), "expected draft {expected:?}");
+        output.drop_without_applying_deltas();
+        intents
+    }
+}
+
+fn two_submits() -> (Editor, Value, Value) {
+    let mut editor = Editor::new("one", tracked_submit(), 3);
+    let first = editor.submit("one");
+    assert_eq!(values(&editor.tick(vec![Event::Text("two".into())]), "set"), [json!("two")]);
+    let second = editor.submit("two");
+    (editor, first, second)
+}
+
+fn accepted_then_refused(same_frame: bool) {
+    let (mut editor, _, second) = two_submits();
+    editor.owner.clear();
+    if !same_frame {
+        assert!(editor.tick(vec![]).is_empty());
+    }
+    editor.owner = "two".into();
+    editor.refuse(second);
+    editor.expect_draft("two");
+    assert_eq!(editor.caret(), 3);
+    assert_eq!(values(&editor.tick(tap("Z", CTRL)), "set"), [json!("")]);
+}
+
+fn refused_then_accepted(same_frame: bool) {
+    let (mut editor, first, _) = two_submits();
+    editor.refuse(first);
+    if !same_frame {
+        editor.owner = "two".into();
+        assert_eq!(values(&editor.expect_draft("one"), "set"), [json!("one")]);
+    }
+    editor.owner.clear();
+    editor.expect_draft("one");
+    assert_eq!(editor.caret(), 3);
+    assert_eq!(values(&editor.tick(vec![Event::Text("!".into())]), "set"), [json!("one!")]);
+}
+
+#[test]
+fn editor_accepts_first_and_refuses_second_across_frames() {
+    accepted_then_refused(false);
+}
+
+#[test]
+fn editor_accepts_first_and_refuses_second_in_one_frame() {
+    accepted_then_refused(true);
+}
+
+#[test]
+fn editor_refuses_first_and_accepts_second_across_frames() {
+    refused_then_accepted(false);
+}
+
+#[test]
+fn editor_refuses_first_and_accepts_second_in_one_frame() {
+    refused_then_accepted(true);
+}
+
+#[test]
+fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
+    let mut editor = Editor::new("first", tracked_submit(), 5);
+    let first = editor.submit("first");
+    editor.refuse(first);
+    editor.expect_draft("first");
+    editor.submit("first");
+    editor.owner.clear();
+    editor.widget.properties["refused_submits"] = json!([]);
+    editor.widget.properties["submit_refusal"] = json!(0);
+    assert!(editor.tick(vec![]).is_empty());
+    assert_eq!(values(&editor.tick(vec![Event::Text("next".into())]), "set"), [json!("next")]);
+}
+
+#[test]
+fn editor_drops_all_submits_when_context_changes_with_a_refusal() {
+    let (mut editor, first, second) = two_submits();
+    editor.owner = "other".into();
+    editor.widget.properties["context"] = json!("another chat");
+    editor.refuse(first);
+    assert!(editor.expect_draft("other").is_empty());
+    assert!(editor.expect_draft("other").is_empty());
+    editor.refuse(second);
+    assert!(editor.expect_draft("other").is_empty());
+}
+
+#[test]
+fn editor_distinguishes_an_empty_draft_echo_from_a_submit_reply() {
+    let mut editor = Editor::new("first", tracked_submit(), 5);
+    let first = editor.submit("first");
+    editor.tick(vec![Event::Text("x".into())]);
+    assert_eq!(values(&editor.tick(tap("Backspace", Modifiers::NONE)), "set"), [json!("")]);
+    editor.owner.clear();
+    assert!(editor.tick(vec![]).is_empty());
+    editor.refuse(first);
+    assert_eq!(values(&editor.expect_draft("first"), "set"), [json!("first")]);
+}
+
 #[test]
 fn editor_shift_enter_submits_unchanged_text_once_with_focus() {
     for name in ["Enter", "NumpadEnter"] {
