@@ -31,6 +31,7 @@ impl Queues {
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    pub(crate) account_removed: Notify,
     pub(crate) peers: peer::Peers,
     pub(crate) settings: crate::props::chat_neighbours::Settings,
     lanes: [Mutex<()>; 32],

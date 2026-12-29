@@ -11,6 +11,7 @@ pub(super) struct Clock {
     due: i64,
     delay: u64,
     timer: Option<Arc<Notify>>,
+    lists: bool,
     withdrawals: HashSet<(i32, String)>,
     routes: HashSet<Route>,
     repeat: HashSet<Route>,
@@ -92,6 +93,14 @@ impl Home {
         }
     }
 
+    pub(super) fn park_lists(&self, n: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.lists = true;
+            return true;
+        }
+        false
+    }
     pub(super) fn park_withdrawal(&self, n: &str, account: i32, id: &str) -> bool {
         let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
         if let Some(clock) = clocks.get_mut(n) {
@@ -112,6 +121,9 @@ impl Home {
             .unwrap_or_default();
         if let Some(timer) = clock.timer.take() {
             timer.notify_one();
+        }
+        if clock.lists {
+            self.sync_work()
         }
         for (account, id) in clock.withdrawals {
             let home = self.clone();
@@ -179,9 +191,18 @@ impl Home {
         let node = node.to_owned();
         let home = self.clone();
         tokio::spawn(async move {
+            let wait = Duration::from_secs(delay);
+            #[cfg(test)]
+            let wait = if std::env::var_os("MAILD_TEST_ROOT")
+                .is_some_and(|r| std::path::Path::new(&r).join("fast-clock").exists())
+            {
+                wait / 50
+            } else {
+                wait
+            };
             tokio::select! {
                 ()=cancel.notified()=>{},
-                ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
+                ()=tokio::time::sleep(wait)=>{}
             }
             let permit = home.peer_slot(&node).await;
             if !home

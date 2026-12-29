@@ -336,6 +336,9 @@ impl Home {
                 self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
                 continue;
             }
+            if self.park_lists(&n) {
+                continue;
+            }
             let since = {
                 let proc = self.process();
                 if proc
@@ -359,6 +362,9 @@ impl Home {
                 "maild.peer.group",
                 json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
+            if reply.is_err() && self.park_lists(&n) {
+                continue;
+            }
             if let Ok(v) = &reply
                 && let Ok(answer) = serde_json::from_value::<At>(v["at"].clone())
             {

@@ -206,6 +206,7 @@ impl Session {
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
         let mut previous = Rule::default();
+        let mut checked = 0_i64;
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         let mut unreadable = false;
         loop {
@@ -251,13 +252,34 @@ impl Session {
             previous = rule;
             loop {
                 tokio::select! {
-                 changed=settings.changed()=>{if changed.is_err(){return} break}
-                 _=tick.tick(),if !previous.neighbours.is_empty()=>{
-                   let home=self.home.clone();
-                   let _=tokio::task::spawn_blocking(move||{
-                     if home.conn().ok().is_some_and(|db|db.query_row("SELECT EXISTS(SELECT 1 FROM removed_chat_keys) AND EXISTS(SELECT 1 FROM chat_mesh)",[],|r|r.get::<_,bool>(0)).unwrap_or_default()){home.sync_work()}
-                   }).await;
-                 }
+                    changed=settings.changed()=>{if changed.is_err(){return} break}
+                    _=self.home.store.groups.account_removed.notified(),if !previous.neighbours.is_empty()=>{}
+                    _=tick.tick(),if !previous.neighbours.is_empty()=>{}
+                }
+                // Other writers can delete an account without running our hook.
+                // The removal log is append-only. Inspect seats only for new keys.
+                let home = self.home.clone();
+                if let Ok(Ok((last, needed))) = tokio::task::spawn_blocking(move || {
+                    let db = home.conn()?;
+                    Ok::<_, anyhow::Error>(db.query_row(
+                        "SELECT COALESCE(MAX(rowid),0),EXISTS(
+                         SELECT 1 FROM removed_chat_keys k CROSS JOIN chat_mesh m
+                         CROSS JOIN json_each(m.snapshot,'$.seats') j
+                         WHERE k.rowid>?1 AND j.value->>'$.who.key'=k.chat_key||'@'||k.domain
+                         AND j.value->>'$.left' IS NULL AND NOT EXISTS(
+                            SELECT 1 FROM chat_mesh_removed r WHERE r.chat_id=m.chat_id
+                            AND r.member_key=j.value->>'$.who.key'))
+                       FROM removed_chat_keys",
+                        [checked],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+                    )?)
+                })
+                .await
+                {
+                    checked = last;
+                    if needed {
+                        self.home.sync_work()
+                    }
                 }
             }
         }

@@ -231,3 +231,48 @@ async fn fix_04_park_withdrawals_until_neighbour_answers() -> Result<()> {
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 1);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_05_ten_minutes_idle_only_node_clock() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.db().execute(
+        "INSERT INTO removed_chat_keys VALUES('gone','alpha.example.com')",
+        [],
+    )?;
+    b.mail.stop();
+    let msg = line(&id, "waiting");
+    a.send("a", &msg).await?;
+    until(async || Ok(a.lines("a", &id).await?.to_string().contains("away"))).await?;
+    count(&c, "c", &id, 2).await?;
+    assert_eq!(a.discard(&id, &msg).await?, "mayHaveArrived");
+    // The list arrived but its acknowledgement did not.
+    a.db().execute("INSERT OR REPLACE INTO chat_mesh_owed SELECT chat_id,'beta',revision,tag,NULL FROM chat_mesh WHERE chat_id=?1",[id.as_str()])?;
+    // A settings change triggers a pass without a second waiting line.
+    a.neighbours(json!(["beta"])).await?;
+    until(async || Ok(a.nodes().await?.to_string().contains("beta"))).await?;
+    trace(&a)?;
+    fs::write(a.root.join("fast-clock"), "")?;
+    sleep(Duration::from_secs(12)).await;
+    let total = calls(&a, "");
+    let probes = calls(&a, HELLO);
+    println!(
+        "ten test minutes: {probes} hello, {} other calls",
+        total - probes
+    );
+    assert!(probes > 0 && probes <= 10);
+    assert_eq!(total, probes);
+    assert!(a.db().query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_mesh_owed WHERE node='beta')",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert!(
+        a.lines("a", &id)
+            .await?
+            .to_string()
+            .contains("mayHaveArrived")
+    );
+    Ok(())
+}

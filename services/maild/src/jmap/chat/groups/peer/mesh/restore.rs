@@ -238,9 +238,12 @@ impl Home {
                 let at = Snapshot::read(&*self.conn()?, &g.id())?
                     .unwrap_or_default()
                     .at;
+                if self.park_lists(g.node()) {
+                    continue;
+                }
                 let body = json!({"group":g,"kind":"group","at":at,"removed":[k]});
                 let Ok(v) = self.call_peer(g.node(), "maild.peer.list", body) else {
-                    retry = true;
+                    retry |= !self.park_lists(g.node());
                     continue;
                 };
                 install(
