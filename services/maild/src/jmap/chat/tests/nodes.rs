@@ -245,7 +245,8 @@ impl Node {
             if self.root.join("ready").exists()
                 && tokio::time::timeout(
                     Duration::from_millis(500),
-                    self.client().call("maild", "maild.retention.status", json!({})),
+                    self.client()
+                        .call("maild", "maild.retention.status", json!({})),
                 )
                 .await
                 .is_ok_and(|reply| reply.is_ok())
