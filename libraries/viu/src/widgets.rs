@@ -2329,7 +2329,9 @@ impl Widgets {
                 {
                     state
                         .cursor
-                        .set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(
+                            text.chars().count(),
+                        ))));
                     if widget.properties.get("max_rows").is_some() {
                         ui.data_mut(|data| {
                             data.insert_temp(edit_id.with("editor-follow-caret"), true);

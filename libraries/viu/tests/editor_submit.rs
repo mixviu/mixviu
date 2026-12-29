@@ -253,9 +253,12 @@ fn editor_restores_an_immediately_refused_submit() {
 
     editor.widget.properties["submit_refusal"] = json!(1);
     let (_, output) = editor.show(vec![]);
-    assert!(output.shapes.iter().any(
-        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "café")
-    ));
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "café"))
+    );
     output.drop_without_applying_deltas();
     assert_eq!(editor.caret(), 4);
     assert_eq!(
@@ -273,9 +276,12 @@ fn editor_restores_a_delayed_refusal_before_later_keys() {
     assert_eq!(values(&edits, "set"), [json!(" and")]);
     for _ in 0..30 {
         let (_, output) = editor.show(vec![]);
-        assert!(output.shapes.iter().any(
-            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == " and")
-        ));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == " and"))
+        );
         output.drop_without_applying_deltas();
     }
 
