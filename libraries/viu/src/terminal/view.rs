@@ -1361,6 +1361,7 @@ mod pointer_order_tests {
         widget: Widget,
         receiver: channel::Receiver<Msg>,
         query: String,
+        popup: Option<String>,
     }
 
     impl FocusFixture {
@@ -1385,6 +1386,7 @@ mod pointer_order_tests {
                 widget,
                 receiver,
                 query: String::new(),
+                popup: None,
             }
         }
 
@@ -1420,6 +1422,12 @@ mod pointer_order_tests {
                             &self.sessions,
                             &mut self.intents,
                         );
+                        if let Some(text) = &mut self.popup {
+                            egui::Area::new(egui::Id::unique("popup")).order(egui::Order::Foreground)
+                                .fixed_pos(egui::pos2(100.0,150.0)).show(ui.ctx(), |ui| {
+                                    ui.add(egui::TextEdit::singleline(text).id(egui::Id::unique("overlay")));
+                                });
+                        }
                     },
                 )
                 .drop_without_applying_deltas();
@@ -1538,6 +1546,32 @@ mod pointer_order_tests {
         term.frame(false, vec![egui::Event::Text("b".into())]);
         assert_eq!(term.ctx.memory(|m| m.focused()), None);
         assert!(read(&term.receiver).is_empty());
+    }
+
+    #[test]
+    fn paste_primary_in_popup_over_pane() {
+        use crate::terminal::{clipboard::Clipboard, selection_worker::{Request,Answer}};
+        use egui::Event;
+        let mut term = FocusFixture::new();
+        term.popup = Some(String::new());
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let field = term.ctx.read_response(egui::Id::unique("overlay")).unwrap();
+        let pos = field.rect.center();
+        assert!(term.views.placements[0].area.contains(pos));
+        assert_eq!(term.ctx.layer_id_at(pos), Some(field.layer_id));
+        let (worker, requests) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let (mut clipboard, answers) = Clipboard::with_worker(worker);
+        let mut raw = egui::RawInput::default();
+        raw.events.extend([Event::PointerMoved(pos), Event::PointerButton {pos, button: PointerButton::Middle, pressed:true, modifiers:egui::Modifiers::NONE}]);
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true,raw.events);
+        let Ok(Request::Read {id,primary:true,..}) = requests.try_recv() else { panic!("missing PRIMARY request") };
+        answers.send(Answer {id,result:Ok(Event::Paste("primary".into()))}).unwrap();
+        let mut raw = egui::RawInput::default();
+        clipboard.input(&term.ctx,&mut raw);
+        term.frame(true,raw.events);
+        assert_eq!(term.popup.as_deref(),Some("primary"));
     }
 
     #[test]
