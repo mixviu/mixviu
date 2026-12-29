@@ -386,10 +386,16 @@ fn file_delete_guesses_suggest_remove_and_keep_shell_rm_and_user_fns() {
         );
     }
 
-    // A user's own function with any of these names is still called.
+    // A user's own function with any of these seven names is still called.
     let user_src = r#"
 fn remove_file($p)
   return "user-remove_file:" .. $p
+end
+fn delete_file($p)
+  return "user-delete_file:" .. $p
+end
+fn unlink($p)
+  return "user-unlink:" .. $p
 end
 fn rm($p)
   return "user-rm:" .. $p
@@ -397,16 +403,26 @@ end
 fn rmdir($p)
   return "user-rmdir:" .. $p
 end
+fn rmtree($p)
+  return "user-rmtree:" .. $p
+end
+fn remove_tree($p)
+  return "user-remove_tree:" .. $p
+end
 print(remove_file("a"))
-print(rm("b"))
-print(rmdir("c"))
+print(delete_file("b"))
+print(unlink("c"))
+print(rm("d"))
+print(rmdir("e"))
+print(rmtree("f"))
+print(remove_tree("g"))
 "#;
     std::fs::write(&script, user_src).unwrap();
     let user_out = mix(&home, &["probe.mix"]);
     assert!(user_out.status.success(), "{user_out:?}");
     assert_eq!(
         String::from_utf8_lossy(&user_out.stdout).trim(),
-        "user-remove_file:a\nuser-rm:b\nuser-rmdir:c"
+        "user-remove_file:a\nuser-delete_file:b\nuser-unlink:c\nuser-rm:d\nuser-rmdir:e\nuser-rmtree:f\nuser-remove_tree:g"
     );
 
     // `rm FILE` typed as a shell command still runs the program `rm`.
@@ -416,6 +432,16 @@ print(rmdir("c"))
     let shell_rm = mix(&home, &["-c", "rm shell-victim.txt"]);
     assert!(shell_rm.status.success(), "{shell_rm:?}");
     assert!(!victim.exists(), "shell rm should have deleted the file");
+
+    // On a missing file, the external `rm` program fails with its own error
+    // text (Mix's remove() would silently no-op).
+    let missing_rm = mix(&home, &["-c", "rm no-such-shell-victim.txt"]);
+    let missing_err = String::from_utf8_lossy(&missing_rm.stderr);
+    assert!(!missing_rm.status.success(), "{missing_rm:?}");
+    assert!(
+        missing_err.contains("rm:") && missing_err.contains("no-such-shell-victim.txt"),
+        "expected external rm error, got: {missing_err}"
+    );
 }
 
 #[test]
@@ -431,7 +457,13 @@ fn delete_one_arg_points_to_remove_and_two_arg_is_unchanged() {
         let out = mix(&home, args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?}: {out:?}");
-        assert!(err.contains("remove(path)"), "{args:?}: {err}");
+        assert!(
+            err.contains("remove(path)")
+                && err.contains("remove_dir(path)")
+                && err.contains("recursively")
+                && err.contains("contents"),
+            "{args:?}: {err}"
+        );
     }
 
     let ok = mix(&home, &["-c", "print(delete({a: 1, b: 2}, \"a\"))"]);
@@ -457,21 +489,68 @@ fn from_bash_covers_rm_rows_and_runtime_matches_them() {
     let man = mix(&home, &["man", "from-bash"]);
     assert!(man.status.success(), "{man:?}");
     let page = String::from_utf8(man.stdout).unwrap();
-    for needle in ["`rm FILE`", "`rm -f FILE`", "`rm -r DIR`"] {
+    for needle in [
+        "`rm FILE`",
+        "`rm -f FILE`",
+        "`rm -r DIR`",
+        "follow_symlinks: false",
+        "shutil.rmtree",
+        "plain file",
+        "symlink to a directory",
+    ] {
         assert!(page.contains(needle), "from-bash missing {needle}:\n{page}");
     }
     assert!(
         page.contains("remove(") && page.contains("remove_dir("),
         "from-bash should show remove() and remove_dir():\n{page}"
     );
+    let rm_file_row = page
+        .lines()
+        .find(|line| line.starts_with("| `rm FILE`"))
+        .expect("rm FILE row");
+    assert!(
+        !rm_file_row.contains("data.txt") && !rm_file_row.contains("missing.txt"),
+        "rm FILE row should use one path, not two different files:\n{rm_file_row}"
+    );
 
-    // Prove the documented behaviour by running remove() and remove_dir().
+    // Prove the documented behaviour by running remove(), remove_dir(), and
+    // the strict rm-FILE guard on a regular file, missing path, and dangling symlink.
     let probe = r#"
+fn strict_remove($p)
+  if not exists($p, {follow_symlinks: false}) then
+    raise("E_MISSING", "missing")
+  end
+  remove($p)
+end
+
 write_file("f.txt", "hello")
 mkdir("empty_dir")
 mkdir("tree/sub", {parents: true})
 write_file("tree/sub/a.txt", "a")
+mkdir("target_dir")
+write_file("target_dir/keep.txt", "still here")
 symlink("empty_dir", "dir_link")
+symlink("target_dir", "dir_link_for_remove_dir")
+symlink("no_such_target", "dangling_link")
+
+-- strict guard on regular file: deletes it
+write_file("guarded.txt", "ok")
+strict_remove("guarded.txt")
+print("guarded_gone=" .. to_string(not exists("guarded.txt", {follow_symlinks: false})))
+
+-- strict guard on missing path: raises E_MISSING
+try
+  strict_remove("never_existed.txt")
+  print("guarded_missing_unexpected_ok")
+catch $m, $e
+  print("guarded_missing=" .. $e.code)
+end
+
+-- dangling symlink: plain exists() is false, follow_symlinks:false is true,
+-- and strict_remove unlinks it instead of raising E_MISSING
+print("dangling_plain=" .. to_string(exists("dangling_link")) .. ",lstat=" .. to_string(exists("dangling_link", {follow_symlinks: false})))
+strict_remove("dangling_link")
+print("dangling_gone=" .. to_string(not exists("dangling_link", {follow_symlinks: false})))
 
 -- remove on missing: no-op
 print("remove_missing=" .. to_string(remove("no_such_file")))
@@ -480,7 +559,7 @@ remove("f.txt")
 print("file_gone=" .. to_string(not exists("f.txt")))
 -- remove on symlink to dir: removes link, keeps dir
 remove("dir_link")
-print("link_gone=" .. to_string(not exists("dir_link")) .. ",dir_kept=" .. to_string(is_dir("empty_dir")))
+print("link_gone=" .. to_string(not exists("dir_link", {follow_symlinks: false})) .. ",dir_kept=" .. to_string(is_dir("empty_dir")))
 -- remove on directory: raises
 try
   remove("empty_dir")
@@ -502,6 +581,9 @@ end
 -- remove_dir on non-empty dir: removes recursively
 remove_dir("tree")
 print("tree_gone=" .. to_string(not exists("tree")))
+-- remove_dir on symlink to a directory: unlinks symlink, keeps target dir and contents
+remove_dir("dir_link_for_remove_dir")
+print("symlink_gone=" .. to_string(not exists("dir_link_for_remove_dir", {follow_symlinks: false})) .. ",target_dir=" .. to_string(is_dir("target_dir")) .. ",target_file=" .. read_file("target_dir/keep.txt"))
 "#;
     let script = home.path().join("rm_probe.mix");
     std::fs::write(&script, probe).unwrap();
@@ -513,6 +595,6 @@ print("tree_gone=" .. to_string(not exists("tree")))
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "remove_missing=nil\nfile_gone=true\nlink_gone=true,dir_kept=true\nremove_on_dir=RUNTIME_ERROR\nremove_dir_missing=nil\nremove_dir_on_file=RUNTIME_ERROR\ntree_gone=true"
+        "guarded_gone=true\nguarded_missing=E_MISSING\ndangling_plain=false,lstat=true\ndangling_gone=true\nremove_missing=nil\nfile_gone=true\nlink_gone=true,dir_kept=true\nremove_on_dir=RUNTIME_ERROR\nremove_dir_missing=nil\nremove_dir_on_file=RUNTIME_ERROR\ntree_gone=true\nsymlink_gone=true,target_dir=true,target_file=still here"
     );
 }

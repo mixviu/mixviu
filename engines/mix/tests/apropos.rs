@@ -56,12 +56,14 @@ fn what_delete_and_delete_a_file_surface_remove() {
         phrase.contains("BUILTINS") && phrase.contains("  remove  (io)"),
         "mix what \"delete a file\" must list remove:\n{phrase}"
     );
-
-    let multi = stdout(&["what", "delete", "a", "file"]);
-    assert!(
-        multi.contains("BUILTINS") && multi.contains("  remove  (io)"),
-        "mix what delete a file must list remove:\n{multi}"
-    );
+    // Must require ALL non-stopword terms (AND, not OR): entries with only
+    // "delete" (remove_dir, grep_lines) or only "file" (read_file) must not match.
+    for excluded in ["  remove_dir  (io)", "  read_file  (io)", "  grep_lines  (string)"] {
+        assert!(
+            !phrase.contains(excluded),
+            "mix what \"delete a file\" must not match {excluded}:\n{phrase}"
+        );
+    }
 
     let exact = stdout(&["what", "delete"]);
     assert!(
@@ -69,13 +71,72 @@ fn what_delete_and_delete_a_file_surface_remove() {
         "mix what delete must still find delete:\n{exact}"
     );
     assert!(
-        exact.contains("remove"),
-        "mix what delete must surface remove:\n{exact}"
+        exact.contains("remove(path)")
+            && exact.contains("remove_dir(path)")
+            && exact.contains("recursively")
+            && exact.contains("contents"),
+        "mix what delete must point to remove(path) and warn remove_dir is recursive:\n{exact}"
+    );
+    assert!(
+        exact.contains("See also:")
+            && exact.contains("  remove  (io)")
+            && exact.contains("  remove_dir  (io)"),
+        "mix what delete must list remove and remove_dir under See also:\n{exact}"
     );
 
     let apropos = stdout(&["apropos", "delete"]);
     assert!(
         apropos.contains("  delete  (map)") && apropos.contains("  remove  (io)"),
         "mix apropos delete must list delete and remove:\n{apropos}"
+    );
+}
+
+#[test]
+fn apropos_prefers_whole_phrase_and_refuses_whitespace_only() {
+    // Whole phrase matches first, so "in place" keeps its exact 3 hits and does
+    // not broaden to "place" (which would pull in `replace`, etc.).
+    let in_place = stdout(&["apropos", "in place"]);
+    assert!(
+        in_place.contains("  buffer_push  (buffer)")
+            && in_place.contains("  buffer_set  (buffer)")
+            && in_place.contains("mix man collections  § Mutating builtins (in place)")
+            && in_place.contains("3 match(es)"),
+        "mix apropos \"in place\" must keep its exact 3 phrase hits:\n{in_place}"
+    );
+    assert!(
+        !in_place.contains("  replace  (string)"),
+        "mix apropos \"in place\" must not broaden to \"place\":\n{in_place}"
+    );
+
+    // A whitespace-only search is refused as empty and matches nothing.
+    let blank = mix().args(["apropos", "   "]).output().expect("spawn mix");
+    let blank_out = String::from_utf8_lossy(&blank.stdout);
+    let blank_err = String::from_utf8_lossy(&blank.stderr);
+    assert!(
+        blank_out.is_empty() && blank_err.contains("empty search term"),
+        "whitespace-only apropos must be refused: stdout={blank_out:?} stderr={blank_err:?}"
+    );
+}
+
+#[test]
+fn what_with_extra_args_keeps_exact_name_unless_phrase_matches() {
+    // Exact first token + non-matching trailing args keeps the exact entry.
+    let ls_l = stdout(&["what", "ls", "-l"]);
+    assert_eq!(ls_l.trim(), "ls: List directory entries");
+
+    // Exact first token whose whole joined phrase matches searches the phrase.
+    let in_place = stdout(&["what", "in", "place"]);
+    assert!(
+        in_place.contains("  buffer_push  (buffer)")
+            && in_place.contains("  buffer_set  (buffer)")
+            && in_place.contains("3 match(es)"),
+        "mix what in place should run the matching whole phrase:\n{in_place}"
+    );
+
+    // Non-exact first token searches the joined phrase.
+    let multi = stdout(&["what", "file", "delete"]);
+    assert!(
+        multi.contains("BUILTINS") && multi.contains("  remove  (io)"),
+        "mix what file delete should search the joined phrase:\n{multi}"
     );
 }

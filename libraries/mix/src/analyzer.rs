@@ -8392,7 +8392,7 @@ mod instructional_error_tests {
                 "{name}: lint {hint:?} vs runtime {runtime:?}"
             );
         }
-        let user_src = "fn remove_file($p)\n  return $p\nend\nfn rm($p)\n  return $p\nend\nfn rmdir($p)\n  return $p\nend\nprint(remove_file(\"a\"))\nprint(rm(\"b\"))\nprint(rmdir(\"c\"))\n";
+        let user_src = "fn remove_file($p)\n  return $p\nend\nfn delete_file($p)\n  return $p\nend\nfn unlink($p)\n  return $p\nend\nfn rm($p)\n  return $p\nend\nfn rmdir($p)\n  return $p\nend\nfn rmtree($p)\n  return $p\nend\nfn remove_tree($p)\n  return $p\nend\nprint(remove_file(\"a\"))\nprint(delete_file(\"b\"))\nprint(unlink(\"c\"))\nprint(rm(\"d\"))\nprint(rmdir(\"e\"))\nprint(rmtree(\"f\"))\nprint(remove_tree(\"g\"))\n";
         let tokens = crate::lexer::Lexer::new(user_src).tokenize().unwrap();
         let stmts = crate::parser::Parser::new(tokens, user_src)
             .parse_program()
@@ -8414,7 +8414,13 @@ mod instructional_error_tests {
                 .find(|d| d.code == "MIX-E1201")
                 .expect("MIX-E1201 fires for 1-arg delete");
             let hint = e1201.hint.expect("MIX-E1201 carries a hint");
-            assert!(hint.contains("remove(path)"), "{src}: {hint}");
+            assert!(
+                hint.contains("remove(path)")
+                    && hint.contains("remove_dir(path)")
+                    && hint.contains("recursively")
+                    && hint.contains("contents"),
+                "{src}: {hint}"
+            );
         }
         let ok_src = "print(delete({a: 1}, \"a\"))\n";
         let tokens = crate::lexer::Lexer::new(ok_src).tokenize().unwrap();
