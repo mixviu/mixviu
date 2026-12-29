@@ -4402,6 +4402,7 @@ mod idle_tests {
                 loop {
                     let seen = comp.count("comp.props.watch");
                     tokio::time::sleep(Duration::from_millis(1200)).await;
+                    comp.checkpoint("shell").await;
                     if comp.count("comp.props.watch") == seen {
                         break seen;
                     }
@@ -4455,7 +4456,10 @@ mod idle_tests {
         .await;
         comp.wait("comp.props.watch", 2).await;
         let watches = settled(&comp).await;
-        comp.checkpoint("shell").await;
+        assert!(
+            (2..=3).contains(&watches),
+            "one read, or two with the notice: {watches}"
+        );
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
         // A scale change queued on the connection before is delivered now.
@@ -4531,7 +4535,12 @@ mod idle_tests {
         comp.wait("comp.props.watch", watches + 1).await;
         comp.checkpoint("shell").await;
         assert_eq!(state.lock().unwrap().hover, Value::Null);
-        let watches = settled(&comp).await;
+        let again = settled(&comp).await;
+        assert!(
+            (watches + 1..=watches + 2).contains(&again),
+            "one read, or two with the notice: {watches}, then {again}"
+        );
+        let watches = again;
         let live = live + 1;
         inject
             .send(delivery(
