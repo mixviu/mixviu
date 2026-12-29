@@ -555,6 +555,7 @@ mod tests {
                 body: json!({"id":"button"}).to_string(),
                 headers: Default::default(),
                 caller: None,
+                generation: 1,
                 reply,
                 close_after_reply: Default::default(),
                 dispatch: Default::default(),

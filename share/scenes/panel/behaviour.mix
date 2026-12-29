@@ -1243,6 +1243,13 @@ fn comp_hole($event)
   return $last == nil or $seq != $last + 1
 end
 
+-- A delivery known to be of another connection than the one bus.connected
+-- last named. An older one tells what the reconnect has read since, and one of
+-- a connection still to be named comes before its read.
+fn dead_delivery($event)
+  return type($event.generation) == "number" and $state.bus_generation != nil and $event.generation != $state.bus_generation
+end
+
 -- Compositor (windows, workspaces), tray and notification diffs all arrive
 -- with the inner command props.changed; broker registrations too.
 on props.changed
@@ -1251,6 +1258,7 @@ on props.changed
     notification_event($event)
     return
   end
+  if dead_delivery($event) then return end
   if $event.headers.topic == $NODED .. ".props.changed" then
     if gap($event) or from_noded($event) then notification_service_back($a, gap($event)) end
     if gap($event) then

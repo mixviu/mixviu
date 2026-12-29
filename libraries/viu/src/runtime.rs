@@ -521,7 +521,7 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
-        self.event_with_metadata(command, body, headers, None)
+        self.event_with_metadata(command, body, headers, None, 0)
     }
 
     pub(crate) fn event_with_metadata(
@@ -530,8 +530,9 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
         caller: Option<Json>,
+        generation: u64,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, body, true, headers, (caller, None), 0)
+        self.submit_body(command, body, true, headers, (caller, None), generation)
     }
 
     /// Native Bus topic delivery has no reply obligation. It uses the same
