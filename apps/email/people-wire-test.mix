@@ -36,7 +36,17 @@ equal($packets[1],[[ "Email/get",{accountId:"server",ids:["mine"]},"c0"]])
 finish_job($j,$r.body)
 equal($rows[0].cells[1],"You")
 equal($wire_waiting,[])
-equal($timers,[])
+-- Only the last of several quick clicks is looked up.
+equal(map($timers,fn($t)=[$t.kind,$t.to,$t.delay]),[["message-check",$ann.email,250]])
+tree_click("one/person/a@example.com")
+message_timer($timers[0])
+equal(len(filter($wire_waiting,fn($id)=$wire_pending[$id].command=="chat.pane")),0)
+message_timer($timers[len($timers)-1])
+$ask=last_job().args.request
+equal([$ask.op,$ask.args],["lookup",{to:$ann.email}])
+equal($chat_state.form.way,"email")
+message_route({rc:0,body:{available:true,chatId:nil}})
+equal($chat_state.form.way,"chat")
 $session.raw.accounts.server.accountCapabilities[$cap].people=false
 equal($server.execute({},$session,"people",{limit:20},$stand_in).rc,10)
 equal($chat_view.fetch_list({},$session,$j.args,$stand_in).rc,10)

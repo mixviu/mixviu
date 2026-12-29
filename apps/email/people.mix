@@ -3,7 +3,7 @@
 -- lint: globals active wire_data wire_sessions wire_entry wire_start wire_refuse wire_open_targets wire_list_targets
 -- lint: globals tree_open chat_view revision outline_row surface_account surface_address chat_owner_close
 -- lint: globals message_new wire_clear_mailbox boxes box mail_sort mail_selection mail_focus mail_everything
--- lint: globals mail_emails search_text message rows offset total mode selection_cancel mail_settings
+-- lint: globals chat_state message_check mail_emails search_text message rows offset total mode selection_cancel mail_settings
 $people_seen={}
 $people_addresses=require("addresses.mix")
 $people_groups=require("chat-groups.mix")
@@ -21,12 +21,24 @@ fn people_label($p)
   if $name=="" or re_match($name,"\\p{N}") then return $people_groups.clean($p.email) end
   return $name
 end
+-- In the narrow tree an address without a name is its first part, and the
+-- machine too when two people share it.
+fn people_short($p,$list)
+  $label=people_label($p)
+  if $label!=$people_groups.clean($p.email) then return $label end
+  $part=split($label,"@")
+  $same=filter($list,fn($other)=lower(split($people_groups.clean($other.email),"@")[0])==lower($part[0]))
+  if len($same)<2 then return $part[0] end
+  $near=$part[0].."@"..split($part[1],".")[0]
+  $twin=filter($same,fn($other)=starts_with(lower($people_groups.clean($other.email)),lower($near).."."))
+  return if len($twin)<2 then $near else $label end
+end
 fn people_rows($id,$data)
   $key=$id.."/people"
   $out=[outline_row($key,1,"People","users",true)]
   if not contains($tree_open,$key) then return $out end
   for $p in $data.people ?? []
-    push($out,outline_row($id.."/person/"..$p.email,2,people_label($p),"user",false,$p.unread))
+    push($out,outline_row($id.."/person/"..$p.email,2,people_short($p,$data.people),"user",false,$p.unread))
   end
   if $data.people_more and ($data.people_limit ?? 20)<100 then push($out,outline_row($id.."/more",2,"Show more","chevron-down")) end
   return $out
@@ -128,5 +140,7 @@ fn person_show($id,$address)
   $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$person.email,person_name:people_label($person),
     chat_show:"all",mixed:nil,emails:[],message:nil,total:0,offset:0,list_args:{},select_waiting:false,select_state:nil})
   message_new({},true)
+  -- One lookup once the clicking stops: the timer is shared, and maild allows 30 a minute.
+  if ($chat_state.form ?? {}).deferred and $chat_state.form.text=="" then message_check(true) end
   return wire_start("email.list",{account:$id,mailbox:$inbox,limit:$mail_settings.page_size},nil,"list")
 end
