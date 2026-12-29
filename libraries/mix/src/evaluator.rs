@@ -6471,13 +6471,14 @@ impl Evaluator {
         g.lifecycle_commit_queued = true;
         // A successful swap runs its commit hook before taking the next
         // Bus action, including one already acknowledged during init.
-        g.pending_pump_work.push_front(PendingPumpWork::Local(IncomingEvent {
-            caller: None,
-            generation: 0,
-            command: "lifecycle.commit".to_string(),
-            headers: std::collections::BTreeMap::new(),
-            body: serde_json::json!({ "generation": generation }).to_string(),
-        }));
+        g.pending_pump_work
+            .push_front(PendingPumpWork::Local(IncomingEvent {
+                caller: None,
+                generation: 0,
+                command: "lifecycle.commit".to_string(),
+                headers: std::collections::BTreeMap::new(),
+                body: serde_json::json!({ "generation": generation }).to_string(),
+            }));
     }
 
     /// Carry the accepted Bus action from a reverted candidate to the
@@ -6486,7 +6487,10 @@ impl Evaluator {
         if let Some(pending @ PendingPumpWork::Stop(_)) =
             candidate.globals.borrow_mut().pending_pump_work.pop_back()
         {
-            self.globals.borrow_mut().pending_pump_work.push_back(pending);
+            self.globals
+                .borrow_mut()
+                .pending_pump_work
+                .push_back(pending);
         }
     }
 
@@ -7064,7 +7068,14 @@ impl Evaluator {
             let from = event.headers.get("from").map_or("", String::as_str);
             let id = event.headers.get("id").map(String::as_str);
             if let Err(error) = handler
-                .reply_at(event.generation, from, &event.command, id, outcome.rc, &outcome.body)
+                .reply_at(
+                    event.generation,
+                    from,
+                    &event.command,
+                    id,
+                    outcome.rc,
+                    &outcome.body,
+                )
                 .await
             {
                 tracing::error!(command = %event.command, %error, "serve: reserved-command reply failed");
