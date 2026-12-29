@@ -262,6 +262,9 @@ struct Verdict {
     reason: Option<String>,
     node: String,
 }
+fn valid_topic(topic: &str) -> bool {
+    topic.chars().count() <= MAX_TOPIC_CHARS && email::header_value(topic).is_ok()
+}
 impl Proposal {
     fn valid(&self, rule: &Rule, caller: &str, local: &str) -> bool {
         let ps = match &self.event {
@@ -272,8 +275,7 @@ impl Proposal {
             && Uuid::parse_str(&self.line).is_ok()
             && !ps.is_empty()
             && ps.len() <= LIMIT
-            && self.topic.chars().count() <= MAX_TOPIC_CHARS
-            && email::header_value(&self.topic).is_ok()
+            && valid_topic(&self.topic)
             && ps.iter().all(|p| valid_sender(p, node(p), rule))
             && (!matches!(self.event, Change::Start(_))
                 || caller == local && domain(&self.actor.key) == self.group.home)

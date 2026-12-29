@@ -42,6 +42,7 @@ fn update(db: &Connection, g: &Group, n: &str, mut since: At, seen: &At) -> Resu
             if claim.revision >= s.at.revision {
                 s.at = claim;
             }
+            s.topic.clear();
             s.seats.retain(|m| node(&m.who) == n);
             log.retain(|e| e.who.iter().any(|p| node(p) == n));
         }
@@ -84,7 +85,8 @@ pub(super) fn install(
         }
         Some(s) => {
             anyhow::ensure!(
-                s.active().count() <= LIMIT
+                valid_topic(&s.topic)
+                    && s.active().count() <= LIMIT
                     && s.seats.iter().any(|m| node(&m.who) == local)
                     && s.at.valid(s.at.revision)
                     && !s.ended
@@ -115,7 +117,12 @@ pub(super) fn install(
             }
         }
     };
-    s.covers = if closed { old.covers } else { vec![] };
+    if closed {
+        s.topic = old.topic;
+        s.covers = old.covers;
+    } else {
+        s.covers.clear();
+    }
     if s.ended {
         s.seats.clear()
     }

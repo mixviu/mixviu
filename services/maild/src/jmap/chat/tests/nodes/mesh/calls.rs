@@ -487,3 +487,55 @@ async fn fix_09_permanent_refusals_do_not_block_next_change() -> Result<()> {
     fs::remove_file(reply)?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_10_refuse_topic_before_install() -> Result<()> {
+    let (mut a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut s = snapshot(&a, &id);
+    let g = group(&a, &id);
+    c.mail.stop();
+    let lookup = c.connect("maild").await?;
+    let mine = greet(&lookup, ALPHA).await?;
+    drop(lookup);
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    s["at"] = json!({"revision":2,"tag":Uuid::new_v4()});
+    for topic in ["bad\r\nheader".to_string(), "x".repeat(4096)] {
+        s["topic"] = json!(topic);
+        let v = json!({"v":1,"kind":"group","group":g,"mine":mine,"at":s["at"],"update":{"since":{"revision":0,"tag":""},"snapshot":s,"log":[]}});
+        let err = peer.client().call(BETA, GROUP, v).await.unwrap_err();
+        assert_eq!(err.to_string(), "invalid");
+        assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_10_closed_list_hides_later_topic_name_and_text() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 2).await?;
+    let mut extra = line(&id, "private text");
+    extra["add"] = json!(["d@gamma.example.com"]);
+    a.send("a", &extra).await?;
+    count(&c, "c", &id, 3).await?;
+    a.db().execute("UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.topic','private topic','$.seats[0].who.name','private name') WHERE chat_id=?1",[id.as_str()])?;
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    let reply = peer
+        .client()
+        .call(
+            ALPHA,
+            LIST,
+            json!({"v":1,"kind":"group","group":group(&a,&id),"at":{"revision":0,"tag":""}}),
+        )
+        .await?;
+    assert_eq!(reply["snapshot"]["at"]["revision"], 3);
+    assert!(!reply.to_string().contains("private"), "{reply}");
+    assert!(!reply.to_string().contains("d@gamma"));
+    Ok(())
+}
