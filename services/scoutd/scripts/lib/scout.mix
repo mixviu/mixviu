@@ -266,7 +266,12 @@ fn evaluate($check, $input, $topic, $stored)
       $matched = false
     else
       if not _holds($r, $v, $old[$r.path]) then $matched = false end
-      $next[$r.path] = $v
+      -- Only changed reads the past, so only its values are kept: a reading
+      -- that moves on every timer must not cost a write each time. An object
+      -- or list cannot be compared; the next plain value is a first sight.
+      if $r.op == "changed" then
+        if _scalar($v) then $next[$r.path] = $v else $next = delete($next, $r.path) end
+      end
     end
   end
   $dirty = json_encode($next) != json_encode($old)

@@ -145,7 +145,7 @@ for $case in [
 end
 $event = {folder: "inbox", counts: {unread: 1}}
 $first = $s.evaluate($mail_check, $event, "one", {})
-same("first sight stores every row", $first, {matched: false, dirty: true, stored: {"topic:one": {folder: "inbox", "counts.unread": 1}}})
+same("first sight stores the changed row only", $first, {matched: false, dirty: true, stored: {"topic:one": {"counts.unread": 1}}})
 same("unchanged avoids a write", $s.evaluate($mail_check, $event, "one", $first.stored).dirty, false)
 $event.counts.unread = "1"
 $typed = $s.evaluate($mail_check, $event, "one", $first.stored)
@@ -159,7 +159,10 @@ $other = $s.evaluate($mail_check, $event, "two", $typed.stored)
 check("second topic is first sight", not $other.matched and $other.dirty)
 same("first topic independent", $s.evaluate($mail_check, $event, "one", $other.stored).matched, true)
 same("read independent of topics", $s.evaluate($mail_check, $event, nil, $other.stored).matched, false)
-same("read reply", $s.evaluate($disk_check, {used_pct: 91}, nil, {}), {matched: true, stored: {read: {used_pct: 91}}, dirty: true})
+same("read reply stores nothing without changed", $s.evaluate($disk_check, {used_pct: 91}, nil, {}), {matched: true, stored: {}, dirty: false})
+$object = $s.evaluate($mail_check, {folder: "inbox", counts: {unread: {deep: 1}}}, "one", $first.stored)
+same("an object is not kept", $object, {matched: false, dirty: true, stored: {"topic:one": {}}})
+same("a plain value after an object is first sight", $s.evaluate($mail_check, {folder: "inbox", counts: {unread: 2}}, "one", $object.stored), {matched: false, dirty: true, stored: {"topic:one": {"counts.unread": 2}}})
 same("input untouched", $first.stored["topic:one"]["counts.unread"], 1)
 $twice = {when: [$mail_check.when[1], $mail_check.when[1]]}
 same("same snapshot for duplicate paths", $s.evaluate($twice, $event, "one", $typed.stored).matched, true)
