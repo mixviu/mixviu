@@ -158,17 +158,18 @@ async fn get(
             .iter()
             .map(|member| (member.address.as_str(), &member.key))
             .collect();
-        let owner = |address| {
+        let owner = |address: &str| {
             address_spellings(address)
                 .iter()
                 .find_map(|address| by_email.get(address.as_str()).copied())
+                .cloned()
         };
         let alias_owners: HashMap<_, _> = targets
             .into_iter()
             .filter_map(|(alias, target)| {
                 let target = target?;
                 let key = owner(&alias).or_else(|| owner(&target))?;
-                Some((alias, key.clone()))
+                Some((alias, key))
             })
             .collect();
         let viewer = accounts
