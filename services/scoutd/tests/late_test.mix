@@ -5,7 +5,7 @@ $t = require("fixtures/case.mix")
 $pb = require("../../../tests/lib/private_bus.mix")
 
 fn wait_for_scouts()
-  for $i = 1 to 80
+  for $i = 1 to 200
     if $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0 then break end
     sleep(0.05)
   end
@@ -19,6 +19,7 @@ fn start_empty($ctx)
     if $t.reads() > $before then break end
     sleep(0.02)
   end
+  $t.check($t.reads() > $before, "scoutd asked settingsd")
   $r = $t.request("scout", "scout.execute", {id: "scout.list"})
   $t.check($r.rc != 0 and $r.value.error_code == "UNAVAILABLE" and len($r.value.hint) > 0, "no definitions yet, and it says so")
   return $scout
@@ -53,12 +54,14 @@ fn late($ctx)
 
     $t.call("settingsd", "fixture.answer")
     $scout = start_empty($ctx)
-    $before = $t.reads()
     $t.call("settingsd", "fixture.replay", $body)
-    $t.check(wait_for_scouts() == 2, "a publication is enough, without a read")
-    -- Longer than the first wait before another try.
-    sleep(2.5)
-    $t.check($t.reads() == $before, "the read that failed is then not tried again")
+    $t.check(wait_for_scouts() == 2, "a publication is enough to start from")
+    $before = $t.reads()
+    for $i = 1 to 200
+      if $t.reads() > $before then break end
+      sleep(0.05)
+    end
+    $t.check($t.reads() > $before, "the read that failed is still made up for")
   finally
     for $p in [$scout, $pid]
       if $p != nil and process_alive($p) then kill($p, 9) end

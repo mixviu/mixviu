@@ -8,7 +8,8 @@ $binding = {instance: env("MIX_SETTINGS_INSTANCE", $node), profile: "default"}
 $topic = "settingsd.desktop.keys.default.scouts"
 $held = nil
 $scouts = {}
--- Only a read that failed is tried again, less and less often.
+-- Only a read that failed is tried again, less and less often, until one succeeds. A publication
+-- doesn't end it: the broker may have kept that from an earlier settingsd.
 $RETRY_S = 2
 $RETRY_MAX_S = 300
 $retry = nil
@@ -67,7 +68,6 @@ fn install_prefix($body)
     $scouts[$id] = $rules.definition($id, $records[$id])
   end
   $held = $body
-  settled()
 end
 
 fn settled()
@@ -93,7 +93,8 @@ fn read_prefix()
     try_later()
     return
   end
-  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) else settled() end
+  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) end
+  settled()
 end
 
 on bus.connected
