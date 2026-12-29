@@ -318,8 +318,10 @@ pub(super) async fn false_number(a: &Node, b: &mut Node, id: &Value, delta: u64)
             json!({"v":1,"kind":"group","group":group(a,id),"at":{"revision":0,"tag":""}}),
         )
         .await?;
-    assert!(!res.to_string().contains("d@gamma"));
-    assert!(!res.to_string().contains("added"));
+    // A chat key can end in these characters. Check complete JSON strings.
+    let reply = res.to_string();
+    assert!(!reply.contains(r#""d@gamma.example.com""#), "{res}");
+    assert!(!reply.contains(r#""added""#), "{res}");
     assert!(
         res["log"].as_array().unwrap().iter().all(|e| e["who"]
             .as_array()
@@ -335,6 +337,12 @@ pub(super) async fn false_number(a: &Node, b: &mut Node, id: &Value, delta: u64)
 #[ignore = "three loopback brokers"]
 async fn rule_21_removed_node_cannot_restore() -> Result<()> {
     let (a, mut b, c, _tmp) = trio().await?;
+    // Gamma's original member is visible in the pre-removal log. His key
+    // deliberately contains the suffix of the later member's address.
+    c.db().execute(
+        "UPDATE accounts SET chat_key=?1 WHERE email=?2",
+        ["00000000-0000-4000-8000-00000000000d", C],
+    )?;
     let id = open(&a, &b, &c).await?;
     remove(&a, "a", &id, B).await?;
     count(&b, "b", &id, 2).await?;
