@@ -2185,6 +2185,65 @@ async fn held_submission_wire_state_and_atomic_move() {
 }
 
 #[tokio::test]
+async fn submission_batch_pairs_only_matching_emails_and_keeps_item_results() {
+    let f = Fixture::new().await;
+    let mut emails = Vec::new();
+    for subject in ["move", "stop", "new1", "new2"] {
+        let blob = f.upload(subject).await;
+        let imported = f
+            .call(
+                "Email/import",
+                json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+            )
+            .await;
+        emails.push(imported["created"]["a"]["id"].clone());
+    }
+    let create = |email: &Value, seconds: &str| {
+        json!({"emailId":email,"identityId":"1","envelope":{
+            "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":seconds}},
+            "rcptTo":[{"email":"remote@example.net"}]}})
+    };
+    let held = f
+        .call(
+            "EmailSubmission/set",
+            json!({"create":{"a":create(&emails[0],"600"),"b":create(&emails[1],"600")}}),
+        )
+        .await;
+    let moving = held["created"]["a"]["id"].as_str().unwrap();
+    let stopping = held["created"]["b"]["id"].as_str().unwrap();
+    let result = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "create":{
+                    "move":create(&emails[0],"31536001"),
+                    "hold1":create(&emails[2],"900"),
+                    "hold2":create(&emails[3],"900"),
+                    "badref":create(&json!("#missingEmail"),"900")
+                },
+                "update":{
+                    moving:{"undoStatus":"canceled"},
+                    stopping:{"undoStatus":"canceled"},
+                    "#missingSubmission":{"undoStatus":"canceled"}
+                }
+            }),
+        )
+        .await;
+    assert_eq!(result["notCreated"]["move"]["type"], "invalidProperties");
+    assert_eq!(result["notCreated"]["badref"]["type"], "invalidProperties");
+    assert_eq!(result["notUpdated"][moving]["type"], "forbiddenToSend");
+    assert_eq!(result["notUpdated"]["#missingSubmission"]["type"], "notFound");
+    assert_eq!(result["updated"][stopping]["undoStatus"], "canceled");
+    assert_eq!(result["created"]["hold1"]["undoStatus"], "pending");
+    assert_eq!(result["created"]["hold2"]["undoStatus"], "pending");
+    let fetched = f
+        .call("EmailSubmission/get", json!({"ids":[moving,stopping]}))
+        .await;
+    assert_eq!(fetched["list"][0]["undoStatus"], "pending");
+    assert_eq!(fetched["list"][1]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
 async fn email_import_quota_is_atomic_and_does_not_count_upload_staging() {
     let f = Fixture::new().await;
     let a = f.upload("quota-a").await;

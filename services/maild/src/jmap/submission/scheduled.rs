@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -162,7 +162,7 @@ struct Hold {
     from: String,
     owner: String,
     recipients: Vec<String>,
-    snapshot: Vec<u8>,
+    draft_blob: Option<mds::BlobHash>,
     due: i64,
     parameters: Value,
     filing: Filing,
@@ -264,7 +264,7 @@ async fn prepare(
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| reject("invalidProperties", "A valid emailId is required"))?;
-    let (thread, snapshot, filing) = if let Some(id) = replacement {
+    let (thread, snapshot, filing, draft_blob) = if let Some(id) = replacement {
         let conn = db.conn.clone();
         let source = tokio::task::spawn_blocking(move || -> Result<_> {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -297,10 +297,10 @@ async fn prepare(
         } else {
             filing
         };
-        (thread, snapshot, filing)
+        (thread, snapshot, filing, None)
     } else {
         let store = store.clone();
-        let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (thread, snapshot, hash) = tokio::task::spawn_blocking(move || -> Result<_> {
             let record = store
                 .get_email(account, ItemId(email))
                 .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
@@ -308,10 +308,10 @@ async fn prepare(
                 .thread_for_email(account, ItemId(email))?
                 .map(|id| id.to_string())
                 .unwrap_or_default();
-            Ok((thread, store.read_blob(record.blob_hash)?))
+            Ok((thread, store.read_blob(record.blob_hash)?, record.blob_hash))
         })
         .await??;
-        (thread, snapshot, filing)
+        (thread, snapshot, filing, Some(hash))
     };
     let from = envelope.from.email;
     let mut seen = BTreeSet::new();
@@ -350,7 +350,7 @@ async fn prepare(
         from,
         owner: owner.email,
         recipients,
-        snapshot,
+        draft_blob,
         due,
         parameters,
         filing,
@@ -548,7 +548,7 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
     change(tx, account, id, "updated")
 }
 
-fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> {
+fn insert(tx: &Connection, account: i32, hold: Hold, snapshot: Vec<u8>, now: i64) -> Result<Value> {
     if hold.due <= now {
         return Err(invalid_time().into());
     }
@@ -580,7 +580,7 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> 
     tx.execute(
         "INSERT INTO scheduled_submissions(id,account_id,due_ms,snapshot,filing,parameters,thread_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id,account,hold.due,hold.snapshot,serde_json::to_string(&hold.filing)?,
+        params![id,account,hold.due,snapshot,serde_json::to_string(&hold.filing)?,
             hold.parameters.to_string(),hold.thread],
     )?;
     history(tx, &id, "held", now, hold.due, None)?;
@@ -610,35 +610,42 @@ pub(in crate::jmap) async fn set(
     aliases: &Arc<::props::Runtime>,
     account: i32,
     args: Value,
-    filings: HashMap<String, Filing>,
+    filings: HashMap<String, std::result::Result<Filing, String>>,
 ) -> Result<Value> {
     let creates = args["create"].as_object().cloned().unwrap_or_default();
-    let updates = args["update"].as_object().cloned().unwrap_or_default();
-    let moving = !creates.is_empty() && !updates.is_empty();
-    if moving && (creates.len() != 1 || updates.len() != 1) {
-        return Err(super::JmapMethodError {
-            error_type: "invalidArguments".into(),
-            description: Some("Move one held submission per EmailSubmission/set call".into()),
-        }
-        .into());
-    }
+    let mut updates = args["update"].as_object().cloned().unwrap_or_default();
     let now = Utc::now().timestamp_millis();
-    let replacement = if moving {
-        updates.keys().next().and_then(|id| id.parse().ok())
+    let mut candidates = if creates.is_empty() {
+        HashMap::new()
     } else {
-        None
+        move_candidates(db, account, &updates).await?
     };
     let mut prepared = Vec::new();
     for (key, obj) in creates {
+        let replacement = obj["emailId"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .and_then(|id| candidates.get_mut(&id.to_string()))
+            .and_then(VecDeque::pop_front);
+        if let Some(id) = &replacement {
+            updates.remove(id);
+        }
+        let replacement = replacement.map(|id| id.parse::<Uuid>()).transpose()?;
         let filing = filings
             .get(&key)
             .cloned()
-            .unwrap_or_else(|| filing(&args, &key));
-        let result = prepare(db, store, aliases, account, &obj, filing, replacement, now).await;
-        prepared.push((key, result));
+            .unwrap_or_else(|| Ok(filing(&args, &key)));
+        let result = match filing {
+            Ok(filing) => prepare(db, store, aliases, account, &obj, filing, replacement, now).await,
+            Err(property) => Err(Rejected(json!({
+                "type":"invalidProperties","properties":[property]
+            })).into()),
+        };
+        prepared.push((key, replacement, result));
     }
     let expected = args["ifInState"].as_str().map(str::to_owned);
     let destroyed = args["destroy"].as_array().cloned().unwrap_or_default();
+    let store = store.clone();
     let response = queue::enqueue_transaction(db, move |tx| {
         let old = changelog::current_state_conn(tx, account, KIND)?;
         if expected.is_some_and(|expected| expected != old) {
@@ -655,32 +662,47 @@ pub(in crate::jmap) async fn set(
                 Some(json!({"type":"invalidProperties","properties":["undoStatus"]}))
             } else {
                 match status.as_deref() {
-                    Some("pending" | "canceled") if !moving || status.as_deref() == Some("pending") => None,
+                    Some("pending" | "canceled") => None,
                     Some(state) => Some(json!({"type":"cannotUnsend","undoStatus":state})),
                     None => Some(json!({"type":"notFound"})),
                 }
             };
             if let Some(failure) = failure {
                 not_updated.insert(id, failure);
-            } else if !moving {
+            } else {
                 if status.as_deref() == Some("pending") {
                     cancel(tx, account, id.parse()?, now)?;
                 }
                 updated.insert(id, json!({"undoStatus":"canceled"}));
             }
         }
-        for (key, hold) in prepared {
-            if moving && !not_updated.is_empty() {
-                not_created.insert(key, json!({"type":"forbiddenToSend","description":"Original submission could not be canceled"}));
-                continue;
+        for (key, replacement, hold) in prepared {
+            if let Some(id) = replacement {
+                let error = match cancel_status(tx, account, &id.to_string())?.as_deref() {
+                    Some("pending") => None,
+                    Some(state) => Some(json!({"type":"cannotUnsend","undoStatus":state})),
+                    None => Some(json!({"type":"notFound"})),
+                };
+                if let Some(error) = error {
+                    not_updated.insert(id.to_string(), error);
+                    not_created.insert(key, json!({"type":"forbiddenToSend","description":"Original submission could not be canceled"}));
+                    continue;
+                }
             }
             tx.execute_batch("SAVEPOINT held_create")?;
             let inserted = (|| {
                 let hold = hold?;
-                if let Some(id) = replacement {
+                let snapshot = if let Some(id) = replacement {
+                    let snapshot = tx.query_row(
+                        "SELECT snapshot FROM scheduled_submissions WHERE id=?1",
+                        [id.to_string()], |row| row.get(0),
+                    )?;
                     cancel(tx, account, id, now)?;
-                }
-                insert(tx, account, hold, now)
+                    snapshot
+                } else {
+                    store.read_blob(hold.draft_blob.expect("unpaired hold has a draft blob"))?
+                };
+                insert(tx, account, hold, snapshot, now)
             })();
             match inserted {
                 Ok(result) => {
@@ -715,4 +737,37 @@ pub(in crate::jmap) async fn set(
         db.scheduled_wake.notify_one();
     }
     Ok(response)
+}
+
+async fn move_candidates(
+    db: &Db,
+    account: i32,
+    updates: &Map<String, Value>,
+) -> Result<HashMap<String, VecDeque<String>>> {
+    let ids: Vec<_> = updates
+        .iter()
+        .filter(|(_, patch)| **patch == json!({"undoStatus":"canceled"}))
+        .map(|(id, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::to_string(&ids)?;
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Include final submissions so a release that won the race still
+        // prevents creation of a replacement.
+        let mut stmt = conn.prepare(
+            "SELECT email_id,id FROM email_submissions
+             WHERE account_id=?1 AND id IN (SELECT value FROM json_each(?2))
+             ORDER BY id",
+        )?;
+        let mut candidates = HashMap::<String, VecDeque<String>>::new();
+        let mut rows = stmt.query(params![account, ids])?;
+        while let Some(row) = rows.next()? {
+            candidates.entry(row.get(0)?).or_default().push_back(row.get(1)?);
+        }
+        Ok(candidates)
+    }).await?
 }

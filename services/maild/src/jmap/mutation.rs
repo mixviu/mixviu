@@ -85,47 +85,16 @@ pub(super) async fn call(
         }
         return Ok((result, None));
     }
-    let creates = args
+    let mut creates = args
         .get("create")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let updates = args
+    let mut updates = args
         .get("update")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    if method == "EmailSubmission/set"
-        && !updates.is_empty()
-        && creates
-            .values()
-            .any(super::submission::scheduled::requests_hold)
-    {
-        let mut resolved = Map::new();
-        let mut filings = HashMap::new();
-        for (key, mut entry) in creates {
-            record_references(method, &mut entry, ids).map_err(invalid_reference)?;
-            filings.insert(key.clone(), submission_filing(&args, &key, ids)?);
-            resolved.insert(key, entry);
-        }
-        args["create"] = resolved.into();
-        let mut resolved = Map::new();
-        for (key, patch) in updates {
-            let id = resolve_id(&key, ids).ok_or_else(|| invalid_reference(key))?;
-            resolved.insert(id, patch);
-        }
-        args["update"] = resolved.into();
-        let result = super::submission::scheduled::set(
-            &state.db,
-            &state.mailstore,
-            &state.aliases_runtime,
-            account,
-            args,
-            filings,
-        )
-        .await?;
-        return Ok((result, None));
-    }
     let destroys = args
         .get("destroy")
         .and_then(Value::as_array)
@@ -157,6 +126,53 @@ pub(super) async fn call(
             description: None,
         }
         .into());
+    }
+    if method == "EmailSubmission/set" && !updates.is_empty() {
+        let scheduled_keys: Vec<_> = creates
+            .iter()
+            .filter(|(_, entry)| super::submission::scheduled::requests_hold(entry))
+            .map(|(key, _)| key.clone())
+            .collect();
+        if !scheduled_keys.is_empty() {
+            let mut held = Map::new();
+            let mut filings = HashMap::new();
+            for key in scheduled_keys {
+                let mut entry = creates.remove(&key).unwrap();
+                let filing = record_references(method, &mut entry, ids)
+                    .and_then(|()| submission_filing(&args, &key, ids));
+                filings.insert(key.clone(), filing);
+                held.insert(key, entry);
+            }
+            let mut resolved = Map::new();
+            for (key, patch) in std::mem::take(&mut updates) {
+                if let Some(id) = resolve_id(&key, ids) {
+                    resolved.insert(id, patch);
+                } else {
+                    // The update may name a submission created in this call.
+                    updates.insert(key, patch);
+                }
+            }
+            let mut call = base.clone();
+            call["create"] = held.into();
+            call["update"] = resolved.into();
+            let result = super::submission::scheduled::set(
+                &state.db,
+                &state.mailstore,
+                &state.aliases_runtime,
+                account,
+                call,
+                filings,
+            )
+            .await?;
+            if let Some(created) = result["created"].as_object() {
+                for (key, entry) in created {
+                    if let Some(id) = entry["id"].as_str() {
+                        ids.insert(key.clone(), id.to_owned());
+                    }
+                }
+            }
+            merge(&mut response, result);
+        }
     }
     // Later stages retain the initial oldState and supply the final newState.
     // This guard is a start-of-call precondition, not a transaction spanning
@@ -214,7 +230,7 @@ pub(super) async fn call(
         let result = if method == "EmailSubmission/set"
             && super::submission::scheduled::requests_hold(&entry)
         {
-            let filing = submission_filing(&args, &key, ids)?;
+            let filing = submission_filing(&args, &key, ids);
             super::submission::scheduled::set(
                 &state.db,
                 &state.mailstore,
@@ -337,22 +353,15 @@ pub(super) async fn call(
     Ok((response, extra))
 }
 
-fn invalid_reference(property: String) -> JmapMethodError {
-    JmapMethodError {
-        error_type: "invalidArguments".into(),
-        description: Some(format!("Unresolved creation reference in {property}")),
-    }
-}
-
 fn submission_filing(
     args: &Value,
     key: &str,
     ids: &HashMap<String, String>,
-) -> Result<super::submission::scheduled::Filing> {
+) -> std::result::Result<super::submission::scheduled::Filing, String> {
     use super::submission::scheduled::{Filing, filing};
     let mut filing = filing(args, key);
     if let Filing::Update(patch) = &mut filing {
-        record_references("Email/set", patch, ids).map_err(invalid_reference)?;
+        record_references("Email/set", patch, ids)?;
     }
     Ok(filing)
 }
