@@ -374,34 +374,69 @@ pub fn patch_dav_card(
     let patched = patch_card(raw, old, new)?;
     let patched = preserve_unmapped(incoming, &patched);
     let inline_photo = |line: &ContentLine<'_>| line.name == "PHOTO" && !photo_has_link(line.value);
-    Ok(replace_view_lines(&patched, incoming, complete, inline_photo))
+    let mut patched = replace_view_lines(&patched, incoming, complete, 0, inline_photo);
+    for name in ["FN", "N"] {
+        patched = replace_view_lines(&patched, incoming, complete, 1, |line| line.name == name);
+    }
+    Ok(patched)
 }
 
 fn replace_view_lines(
     stored: &str,
     incoming: &str,
     complete: bool,
+    skip: usize,
     select: impl Fn(&ContentLine<'_>) -> bool,
 ) -> String {
     let version = Version::of(stored).unwrap_or_default();
+    let view_version = Version::of(incoming).unwrap_or_default();
     let view = unfold(incoming);
     let source = unfold(stored);
+    let mut prior: HashMap<_, VecDeque<_>> = HashMap::new();
+    let mut unchanged = HashSet::new();
+    for line in source.lines().filter_map(ContentLine::parse).filter(&select).skip(skip) {
+        if !complete {
+            unchanged.insert(project_property(&line, version));
+        }
+        prior.entry(line.header).or_default().push_back(line);
+    }
     let mut replacements: VecDeque<_> = view
         .lines()
         .filter_map(ContentLine::parse)
         .filter(&select)
-        .map(|line| project_property(&line, version))
+        .skip(skip)
+        .filter_map(|next| {
+            let projected = project_property(&next, version);
+            if unchanged.contains(&projected) {
+                return None;
+            }
+            let previous = prior.get_mut(next.header).and_then(VecDeque::pop_front);
+            if let Some(previous) = previous
+                && previous.name == "N" && version == Version::V4 && view_version == Version::V3
+            {
+                let fields = super::split_escaped(previous.value, ';');
+                let mut visible = super::split_escaped(next.value, ';');
+                visible.resize(5, "");
+                visible.extend(fields.into_iter().skip(5));
+                Some(format!("{}:{}", next.header, visible.join(";")))
+            } else {
+                Some(projected)
+            }
+        })
         .collect();
     if replacements.is_empty() && !complete {
         return stored.to_owned();
     }
+    let mut remaining = skip;
     let mut out = String::with_capacity(stored.len());
     for line in source.lines() {
         let mut replacement = Some(line);
         if let Some(property) = ContentLine::parse(line) {
-            if select(&property) {
-                if let Some(value) = replacements.pop_front() {
-                    out.push_str(&value);
+            if select(&property) && remaining != 0 {
+                remaining -= 1;
+            } else if complete && select(&property) {
+                if let Some(next) = replacements.pop_front() {
+                    out.push_str(&next);
                     out.push_str("\r\n");
                     continue;
                 }

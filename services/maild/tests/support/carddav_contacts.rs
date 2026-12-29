@@ -332,6 +332,30 @@ async fn negotiated_vcard_three_group_round_trip() {
 }
 
 #[tokio::test]
+async fn exact_etag_edits_secondary_names_from_another_version() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "name-edits");
+    let original = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:name-edits\r\nFN:Example\r\nN:Example;First;;;\r\nFN;LANGUAGE=fr:Deuxième\r\nN;LANGUAGE=fr:Exemple;Deuxième;;;\r\nEND:VCARD\r\n";
+    let created = put(&f, &endpoint, original).await;
+    assert_eq!(created.status(), 201);
+    let view = original.replace("VERSION:3.0", "VERSION:4.0");
+    let changed = put_matched(&f, &endpoint, &created.headers()["etag"], view.replace("Deuxième", "Autre")).await;
+    assert_eq!(changed.status(), 204);
+    assert_ne!(changed.headers()["etag"], created.headers()["etag"]);
+    let read = get(&f, &endpoint).await;
+    assert!(read.contains("FN;LANGUAGE=fr:Autre\r\n"));
+    assert!(read.contains("N;LANGUAGE=fr:Exemple;Autre;;;\r\n"));
+    let without_variant = view.lines().filter(|line| !line.contains("LANGUAGE=fr")).collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let deleted = put_matched(&f, &endpoint, &changed.headers()["etag"], without_variant).await;
+    assert_eq!(deleted.status(), 204);
+    assert_ne!(deleted.headers()["etag"], changed.headers()["etag"]);
+    let read = get(&f, &endpoint).await;
+    assert!(!read.contains("LANGUAGE=fr"));
+    assert!(read.contains("FN:Example\r\nN:Example;First;;;\r\n"));
+}
+
+#[tokio::test]
 async fn exact_etag_updates_inline_photos_from_another_version() {
     let f = Fixture::new().await;
     let b = book(&f).await;
