@@ -253,6 +253,7 @@ fn read_page(
     }
     let cursor = cursor.filter(|cursor| cursor.state == page.state);
     let limit = limit.min(MAX_OCCURRENCES);
+    let sql_limit = limit as i64 + 1;
     let calendar = filter.calendar.as_deref();
     let person = filter.person.as_deref().map(address);
     if filter.after.is_none() && filter.before.is_none() && person.is_some() {
@@ -265,7 +266,7 @@ fn read_page(
             "SELECT e.id FROM calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
              WHERE {where_clause} AND p.event_id > ?4 ORDER BY p.event_id LIMIT ?5",
         ))?;
-        page.ids = statement.query_map(params![account, person, calendar, cursor.map_or("", |c| c.id.as_str()), limit + 1],
+        page.ids = statement.query_map(params![account, person, calendar, cursor.map_or("", |c| c.id.as_str()), sql_limit],
             |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         if page.ids.len() > limit {
             page.ids.truncate(limit);
@@ -293,7 +294,7 @@ fn read_page(
     page.occurrences = statement.query_map(params![
         account, range.generation, earliest, before, after, calendar, person,
         cursor.map_or(i64::MIN, |c| c.instant), cursor.map_or("", |c| c.id.as_str()),
-        cursor.map_or("", |c| c.original_local_start.as_str()), limit + 1,
+        cursor.map_or("", |c| c.original_local_start.as_str()), sql_limit,
     ], |row| Ok(IndexedOccurrence {
         id: row.get(0)?, original_local_start: row.get(1)?, instant: row.get(2)?, end: row.get(3)?,
     }))?.collect::<rusqlite::Result<_>>()?;
