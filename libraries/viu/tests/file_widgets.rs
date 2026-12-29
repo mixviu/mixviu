@@ -985,12 +985,22 @@ fn panes_take_slow_drags_and_what_the_scene_says_meanwhile() {
     settle(&mut view, 1400.0);
     // Less than half a point in each frame.
     let mut sent = panes_frame(&ctx, &mut view, 1400.0, vec![point(280.0)]);
-    sent.extend(panes_frame(&ctx, &mut view, 1400.0, vec![press(280.0, true)]));
+    sent.extend(panes_frame(
+        &ctx,
+        &mut view,
+        1400.0,
+        vec![press(280.0, true)],
+    ));
     for step in 1..=250 {
         let x = 280.0 + 0.4 * step as f32;
         sent.extend(panes_frame(&ctx, &mut view, 1400.0, vec![point(x)]));
     }
-    sent.extend(panes_frame(&ctx, &mut view, 1400.0, vec![press(380.0, false)]));
+    sent.extend(panes_frame(
+        &ctx,
+        &mut view,
+        1400.0,
+        vec![press(380.0, false)],
+    ));
     let value = &sent.last().expect("a slow drag is reported").body["value"];
     let left = value["left"].as_f64().unwrap() as f32;
     assert!((left - 380.0 / 1400.0).abs() < 0.01, "{left}");

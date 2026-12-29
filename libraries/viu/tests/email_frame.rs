@@ -1055,7 +1055,10 @@ fn email_keeps_pane_shares_and_leaves_the_old_ones_alone() {
         for (name, want) in [("places", places), ("reader", reader)] {
             let got = saved[name].as_f64().unwrap();
             assert!((got - want).abs() < 1e-9, "{ui}: {name} is {got}");
-            assert!(body["ui"].get(name).is_none(), "{ui}: {name} is saved twice");
+            assert!(
+                body["ui"].get(name).is_none(),
+                "{ui}: {name} is saved twice"
+            );
         }
     }
 }

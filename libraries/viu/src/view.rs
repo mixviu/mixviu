@@ -2637,9 +2637,9 @@ impl SceneView {
                 || last.shares != shares
         });
         let mut left_panel = egui::Panel::left(panel_ids[0])
-        .resizable(true)
-        .default_size(width * shares[0])
-        .frame(left_frame);
+            .resizable(true)
+            .default_size(width * shares[0])
+            .frame(left_frame);
         if narrow {
             let range = node
                 .ports
