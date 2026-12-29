@@ -108,3 +108,18 @@ async fn chat_get_checks_mailboxes_before_stored_alias_targets() {
     let next = json!({"id":id,"lineId":Uuid::new_v4(),"text":"same mailbox"});
     assert_eq!(f.send(f.alice, next).await["state"], "delivered");
 }
+
+#[tokio::test]
+async fn chat_domain_writer_requires_an_ascii_key_for_a_closed_group() {
+    let f = Fixture::new().await;
+    let unicode = "bücher.example.net";
+    let ascii = "xn--bcher-kva.example.net";
+    assert!(f.set_group(unicode, "").await.is_err());
+    let key = RecordKey::collection(domains::namespace_name(), unicode);
+    assert!(matches!(
+        f.domains.store().get(&key).await,
+        Err(::props::store::StoreError::NotFound)
+    ));
+    f.set_group(ascii, "").await.unwrap();
+    assert!(!may_send(&f.domains, "peer@bücher.example.net").await.unwrap());
+}

@@ -821,6 +821,36 @@ mod tests {
         assert!(h.before_set(&c).await.is_err());
     }
 
+    #[tokio::test]
+    async fn alias_writer_rejects_a_single_target_list_without_target() {
+        let runtime = fixture().await;
+        let address = "list@example.com";
+        let key = RecordKey::collection(namespace_name(), address);
+        let value = PropValue::Object(BTreeMap::from([
+            ("address".into(), PropValue::String(address.into())),
+            (
+                "targets".into(),
+                PropValue::List(vec![PropValue::String("admin@example.com".into())]),
+            ),
+        ]));
+        let error = runtime
+            .set(
+                key.clone(),
+                value,
+                SetOpts {
+                    expected_version: Some(Version::zero()),
+                    merge: MergeMode::Replace,
+                    actor: Actor::service("test").unwrap(),
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("target"), "{error}");
+        assert!(matches!(runtime.store().get(&key).await, Err(StoreError::NotFound)));
+    }
+
     // ── integration: registered namespace + stand-in accounts ──────────
     /// Returns the aliases runtime over a store whose `maild.accounts`
     /// stand-in is seeded with `accounts` (the valid alias targets).
