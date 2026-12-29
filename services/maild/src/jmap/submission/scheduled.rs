@@ -28,6 +28,7 @@ const MAX_RECIPIENTS: usize = 1000;
 const MAX_SCHEDULED_BYTES: i64 = 250 * 1024 * 1024;
 const MAX_FILTER_TERMS: usize = 64;
 const MAX_SORT_FIELDS: usize = 3;
+const MAX_FILING_PATCH_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn operator_status(db: &Db, after: i64, limit: i64) -> Result<Value> {
     let conn = db.conn.clone();
@@ -316,6 +317,11 @@ async fn prepare(
         .await??;
         (thread, snapshot, filing)
     };
+    if let Filing::Update(patch) = &filing
+        && serde_json::to_vec(patch)?.len() > MAX_FILING_PATCH_BYTES
+    {
+        return Err(reject("invalidProperties", "Scheduled onSuccessUpdateEmail patch exceeds 64 KiB").into());
+    }
     let from = envelope.from.email;
     let mut seen = BTreeSet::new();
     let recipients: Vec<_> = envelope
@@ -556,7 +562,7 @@ fn cancel_status(tx: &Connection, account: i32, id: &str) -> Result<Option<Strin
 fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
     let key = id.to_string();
     let due = tx.query_row(
-        "UPDATE scheduled_submissions SET phase='stopped', snapshot=NULL, hold_reason=NULL
+        "UPDATE scheduled_submissions SET phase='stopped', snapshot=NULL, hold_reason=NULL, filing=''
          WHERE id=?1 AND account_id=?2 AND phase='held' RETURNING due_ms",
         params![key, account],
         |r| r.get(0),

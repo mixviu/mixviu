@@ -220,7 +220,7 @@ async fn commit_release(
                 }
                 Err(error) => {
                     let reason = refusal(error)?;
-                    tx.execute("UPDATE scheduled_submissions SET phase='refused',snapshot=NULL,hold_reason=?2 WHERE id=?1",
+                    tx.execute("UPDATE scheduled_submissions SET phase='refused',snapshot=NULL,hold_reason=?2,filing='' WHERE id=?1",
                         params![id,reason])?;
                     history(tx, &id, "refused", now, due, Some(&reason))?;
                     let notice_id = -tx.last_insert_rowid();
@@ -298,7 +298,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
         match result {
             Ok(()) => {
                 let id = id.to_string();
-                tx.execute("UPDATE scheduled_submissions SET filing_pending=0 WHERE id=?1", [&id])?;
+                tx.execute("UPDATE scheduled_submissions SET filing_pending=0,filing='' WHERE id=?1", [&id])?;
                 tx.execute(
                     "DELETE FROM scheduled_queue_payloads WHERE id=?1
                      AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=?1)",

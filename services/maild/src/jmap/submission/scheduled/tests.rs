@@ -718,6 +718,31 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
 }
 
 #[tokio::test]
+async fn filing_patch_is_bounded_and_cleared_on_terminal_paths() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let mut args = request(source, "300", &["bob@example.com"]);
+    args["onSuccessUpdateEmail"] = json!({"#a":{"keywords/test":"x".repeat(64 * 1024)}});
+    let refused = apply(state, args.clone()).await;
+    assert_eq!(refused["notCreated"]["a"]["type"], "invalidProperties");
+    assert!(refused["notCreated"]["a"]["description"].as_str().unwrap().contains("64 KiB"));
+
+    args["onSuccessUpdateEmail"] = json!({"#a":{"keywords/$seen":true}});
+    let (stopped, _) = hold(state, args.clone()).await;
+    apply(state, json!({"update":{stopped:{"undoStatus":"canceled"}}})).await;
+    let (_, due) = hold(state, args.clone()).await;
+    execute(state, "UPDATE accounts SET send_rate=0 WHERE id=1");
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Refused);
+    execute(state, "UPDATE accounts SET send_rate=NULL WHERE id=1");
+    let (_, due) = hold(state, args).await;
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+    finish_filing(state).await.unwrap();
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions"), 3);
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE filing<>''"), 0);
+}
+
+#[tokio::test]
 async fn held_snapshot_survives_draft_deletion_and_files_sent_after_release() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
