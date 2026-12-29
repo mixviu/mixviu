@@ -31,7 +31,7 @@ fn parameters(obj: &Value) -> &Value {
     &obj["envelope"]["mailFrom"]["parameters"]
 }
 
-pub(super) fn requests_hold(obj: &Value) -> bool {
+pub(in crate::jmap) fn requests_hold(obj: &Value) -> bool {
     parameters(obj).as_object().is_some_and(|map| {
         map.keys()
             .any(|key| key.eq_ignore_ascii_case("HOLDUNTIL") || key.eq_ignore_ascii_case("HOLDFOR"))
@@ -81,14 +81,14 @@ fn due_time(obj: &Value, now: i64) -> Option<(i64, Value)> {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) enum Filing {
+pub(in crate::jmap) enum Filing {
     Sent,
     Update(Value),
     Destroy,
     None,
 }
 
-pub(super) fn filing(args: &Value, key: &str) -> Filing {
+pub(in crate::jmap) fn filing(args: &Value, key: &str) -> Filing {
     let reference = format!("#{key}");
     if args["onSuccessDestroyEmail"]
         .as_array()
@@ -452,7 +452,7 @@ fn set_error(error: anyhow::Error) -> Value {
     }
 }
 
-pub(super) async fn set(
+pub(in crate::jmap) async fn set(
     db: &Db,
     store: &Arc<SqliteMailStore>,
     aliases: &Arc<::props::Runtime>,
