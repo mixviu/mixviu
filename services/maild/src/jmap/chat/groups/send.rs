@@ -179,7 +179,12 @@ impl Home {
                 return Err(Refusal::InvalidGroup.into());
             }
             let existing = existing.to_string();
-            if let Some(pair) = self.store.chat(account, &existing)? {
+            // Promotion to a group accepts only mailbox pairs.
+            if let Some(pair) = self
+                .store
+                .chat(account, &existing)?
+                .filter(|pair| pair.addresses == PairAddresses::default())
+            {
                 let add = args
                     .add
                     .filter(|v| !v.is_empty())

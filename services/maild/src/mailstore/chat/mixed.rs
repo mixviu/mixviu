@@ -210,7 +210,7 @@ impl SqliteMailStore {
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
                 ).map_err(sql)?;
                 let headers = stmt.query_map([], |r| Ok((
-                    r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
+                    r.get::<_,String>(0)?,mailbox_key(r.get(1)?),r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
                     r.get::<_,Option<String>>(4)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
                 headers

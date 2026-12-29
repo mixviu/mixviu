@@ -41,6 +41,7 @@ pub(super) async fn person(
     else {
         return Ok(None);
     };
+    // A target must be a mailbox on this maild. This path has no remote delivery.
     Ok(mailbox(db, target)
         .await?
         .map(|mailbox| Person { address, mailbox }))

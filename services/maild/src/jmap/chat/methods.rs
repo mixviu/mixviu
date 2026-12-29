@@ -453,6 +453,7 @@ async fn lookup(
     args: Value,
 ) -> Result<Value> {
     if args["to"].is_array() {
+        // Group lookup accepts mailbox addresses only.
         return groups::lookup(db, store, domains, account, args).await;
     }
     let address = crate::props::aliases::canon(

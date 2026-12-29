@@ -140,7 +140,7 @@ pub(super) fn chat_row(
         .query_row([id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get(1)?,
+                mailbox_key(r.get(1)?),
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get(4)?,
@@ -284,7 +284,7 @@ impl SqliteMailStore {
                 .map_err(sql)?
                 .query_map([], |r| {
                     Ok((
-                        r.get(0)?,
+                        mailbox_key(r.get(0)?),
                         PairAddresses {
                             mine: r.get(1)?,
                             theirs: r.get(2)?,
@@ -440,7 +440,7 @@ impl SqliteMailStore {
             let owner = db.query_row(
                 "SELECT peer_key=?2 AND topic=?3 AND kind='pair' AND my_address IS ?4 AND peer_address IS ?5
                  FROM mail_chats WHERE chat_id=?1",
-                params![chat.id,chat.peer_key,chat.topic,chat.addresses.mine,chat.addresses.theirs],
+                params![chat.id,chat.stored_peer_key().as_ref(),chat.topic,chat.addresses.mine,chat.addresses.theirs],
                 |row| row.get::<_, bool>(0),
             ).optional().map_err(sql)?;
             match owner {

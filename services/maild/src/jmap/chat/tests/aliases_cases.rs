@@ -201,6 +201,43 @@ async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
 }
 
 #[tokio::test]
+async fn chat_aliases_stay_out_of_groups_and_remote_delivery() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let carol = "carol@example.com";
+    create_account(&f.db, carol);
+    let first = f.send(f.alice, start(BOB_ALIAS, "pair")).await;
+    let known = json!({"available":false,"chatId":null});
+    let lookup = f
+        .chat_call(f.alice, "Chat/lookup", json!({"to":[BOB_ALIAS,carol]}))
+        .await
+        .unwrap();
+    assert_eq!(lookup, known);
+    let denied = f
+        .refuse(
+            f.alice,
+            json!({"to":[BOB_ALIAS,carol],"lineId":Uuid::new_v4(),"text":"group"}),
+        )
+        .await;
+    assert_eq!(denied["type"], "forbiddenToSend");
+    assert_eq!(
+        f.refuse(
+            f.alice,
+            json!({"id":first["chatId"],"add":[carol],"lineId":Uuid::new_v4(),"text":"group"}),
+        )
+        .await,
+        denied
+    );
+    alias(&f, "remote@example.net", &["mailbox@example.org"], true).await;
+    assert_eq!(
+        f.refuse(f.alice, start("remote@example.net", "remote")).await,
+        denied
+    );
+    assert_eq!(f.copies(f.alice).len(), 1);
+    assert_eq!(f.copies(f.bob).len(), 1);
+}
+
+#[tokio::test]
 async fn chat_alias_reads_keep_only_the_visible_address_after_removal() {
     let f = Fixture::new().await;
     both_aliases(&f).await;
@@ -349,18 +386,20 @@ async fn chat_alias_storage_keeps_the_previous_schema_usable() {
     .unwrap();
     f.store.upgrade_chats().unwrap();
     assert_eq!(f.store.chat(f.alice, id).unwrap().unwrap().id, id);
+    both_aliases(&f).await;
+    let alias = f.send(f.alice, start(BOB_ALIAS, "after migration")).await;
+    let alias_id = alias["chatId"].as_str().unwrap();
     let peer = f.account(f.bob);
     mds.with_set_tx(&set, |tx| {
         let db = tx.tx();
-        db.execute(
-            "INSERT INTO mail_chats(chat_id,peer_key,peer_address,started_at) VALUES (?1,?2,?3,1)",
-            params![Uuid::new_v4().to_string(), peer.key, BOB_ALIAS],
-        )
-        .map_err(sql)?;
+        let alias_key: String = db
+            .query_row("SELECT peer_key FROM mail_chats WHERE chat_id=?1", [alias_id], |r| r.get(0))
+            .map_err(sql)?;
+        assert_ne!(alias_key, peer.key);
         assert!(
             db.execute(
                 "INSERT INTO mail_chats(chat_id,peer_key,peer_address,started_at) VALUES (?1,?2,?3,1)",
-                params![Uuid::new_v4().to_string(), peer.key, BOB_ALIAS],
+                params![Uuid::new_v4().to_string(), alias_key, BOB_ALIAS],
             )
             .is_err()
         );
@@ -392,5 +431,5 @@ async fn chat_alias_storage_keeps_the_previous_schema_usable() {
         .await;
     assert_eq!(reply["chatId"], id);
     assert_eq!(reply["state"], "delivered");
-    assert_eq!(f.copies(f.alice).len(), 2);
+    assert_eq!(f.copies(f.alice).len(), 3);
 }

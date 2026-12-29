@@ -399,6 +399,16 @@ pub(crate) struct Chat {
 }
 
 impl Chat {
+    fn stored_peer_key(&self) -> std::borrow::Cow<'_, str> {
+        if self.addresses == PairAddresses::default() {
+            self.peer_key.as_str().into()
+        } else {
+            // Older daemons can read history via the envelope. They cannot
+            // mistake an alias pair for a mailbox pair and send as its mailbox.
+            format!("alias:{}", self.peer_key).into()
+        }
+    }
+
     pub(crate) fn for_peer(&self, sender_key: &str) -> Self {
         Self {
             id: self.id.clone(),
@@ -410,6 +420,13 @@ impl Chat {
             },
         }
     }
+}
+
+fn mailbox_key(mut stored: String) -> String {
+    if stored.starts_with("alias:") {
+        return stored.split_off("alias:".len());
+    }
+    stored
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -694,7 +711,7 @@ impl SqliteMailStore {
                 |row| {
                     Ok(Chat {
                         id: id.into(),
-                        peer_key: row.get(0)?,
+                        peer_key: mailbox_key(row.get(0)?),
                         topic: row.get(1)?,
                         addresses: PairAddresses {
                             mine: row.get(2)?,
@@ -725,7 +742,8 @@ impl SqliteMailStore {
                 "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
                  WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
                    AND c.my_address IS ?5
-                   AND (c.peer_address=?4 OR (c.peer_address IS NULL AND (c.peer_key=?1 OR EXISTS(
+                   AND (c.peer_address=?4 OR (c.peer_address IS NULL AND (
+                       c.peer_key IN (?1,'alias:'||?1) OR EXISTS(
                        SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
                          AND lower(json_extract(e.to_addrs,'$[0]'))=?4
                    )))) LIMIT 2",
@@ -758,7 +776,7 @@ impl SqliteMailStore {
                    AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4
                    AND c.my_address IS ?5 AND c.peer_address IS ?6",
                 params![
-                    chat.id, line_id, chat.peer_key, chat.topic,
+                    chat.id, line_id, chat.stored_peer_key().as_ref(), chat.topic,
                     chat.addresses.mine, chat.addresses.theirs
                 ],
                 |row| {
@@ -876,6 +894,7 @@ impl SqliteMailStore {
     ) -> Result<Option<Line>> {
         let group = chat.peer_key.is_empty();
         let kind = if group { "group" } else { "pair" };
+        let peer_key = chat.stored_peer_key();
         let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
@@ -885,7 +904,7 @@ impl SqliteMailStore {
             let owner: Option<bool> = tx.tx().query_row(
                 "SELECT peer_key=?2 AND kind=?4 AND topic=?3 AND my_address IS ?5 AND peer_address IS ?6
                  FROM mail_chats WHERE chat_id=?1",
-                params![chat.id, chat.peer_key, chat.topic, kind, chat.addresses.mine, chat.addresses.theirs],
+                params![chat.id, peer_key.as_ref(), chat.topic, kind, chat.addresses.mine, chat.addresses.theirs],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
             if owner == Some(false) {
@@ -912,7 +931,7 @@ impl SqliteMailStore {
                 tx.tx().execute(
                     "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind,my_address,peer_address)
                      VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                    params![chat.id, chat.peer_key, chat.topic, message.received_at, kind,
+                    params![chat.id, peer_key.as_ref(), chat.topic, message.received_at, kind,
                             chat.addresses.mine, chat.addresses.theirs],
                 ).map_err(sql)?;
             }

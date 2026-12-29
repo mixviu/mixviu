@@ -254,6 +254,7 @@ pub(super) async fn create(
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
         return Err(invalid("Chat create accepts only the chat property.").into());
     }
+    // Groups resolve mailbox addresses only, before the local pair path.
     if let Some(answer) = groups::create(db, store, domains, account, &entry[PROPERTY]).await {
         return answer;
     }

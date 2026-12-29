@@ -96,7 +96,7 @@ impl SqliteMailStore {
                     visible_tally(&db, &id)?.1
                 };
                 pairs.push((
-                    r.get::<_, String>(1).map_err(sql)?,
+                    mailbox_key(r.get(1).map_err(sql)?),
                     historical_address(&db, &item)?,
                     r.get::<_, Option<String>>(5).map_err(sql)?,
                     at,
