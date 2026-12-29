@@ -7,7 +7,8 @@ use std::{collections::BTreeMap, time::Duration};
 
 const LATE_MS: i64 = 24 * 3600 * 1000;
 const MISSED: &str = "Release time missed by more than 24 hours. Cancel or choose another time.";
-const LOCKED: &str = "Account was locked at release time. Cancel or choose another time after unlocking.";
+const LOCKED: &str =
+    "Account was locked at release time. Cancel or choose another time after unlocking.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -261,7 +262,7 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let row = conn
             .query_row(
-            "SELECT h.id,h.account_id,s.email_id,p.data,h.filing
+                "SELECT h.id,h.account_id,s.email_id,p.data,h.filing
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
              JOIN scheduled_queue_payloads p USING(id)
              WHERE h.filing_pending=1 AND h.filing_retry_ms<=?1
@@ -527,10 +528,16 @@ async fn account_locked_after_routing_stays_held() {
     let owner = "alice@example.com";
     let routed = routes(state, &pending, owner).await.unwrap();
     assert!(!routed.local.is_empty());
-    state.db.conn.lock().unwrap().execute(
-        "UPDATE accounts SET password=?1||password WHERE id=1",
-        [crate::bus::accounts::LOCK_PREFIX],
-    ).unwrap();
+    state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET password=?1||password WHERE id=1",
+            [crate::bus::accounts::LOCK_PREFIX],
+        )
+        .unwrap();
     assert_eq!(
         commit_release(state, pending, owner.into(), Some(Ok(routed)), move || due)
             .await
@@ -539,10 +546,21 @@ async fn account_locked_after_routing_stays_held() {
     );
     assert!(due_submission(&state.db, due).await.unwrap().is_none());
     let conn = state.db.conn.lock().unwrap();
-    assert_eq!(conn.query_row("SELECT phase,hold_reason FROM scheduled_submissions", [], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }).unwrap(), ("held".into(), LOCKED.into()));
-    assert_eq!(conn.query_row("SELECT count(*) FROM smtp_queue", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        conn.query_row(
+            "SELECT phase,hold_reason FROM scheduled_submissions",
+            [],
+            |row| { Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) }
+        )
+        .unwrap(),
+        ("held".into(), LOCKED.into())
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM smtp_queue", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[cfg(test)]

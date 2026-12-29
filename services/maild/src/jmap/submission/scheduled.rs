@@ -380,7 +380,10 @@ fn filter_sql(
         .filter(|fields| !fields.contains_key("operator"))
         .map_or(1, |fields| fields.len().max(1));
     *remaining = remaining.checked_sub(terms).ok_or_else(|| {
-        query_error("unsupportedFilter", "EmailSubmission filter is limited to 64 terms")
+        query_error(
+            "unsupportedFilter",
+            "EmailSubmission filter is limited to 64 terms",
+        )
     })?;
     if filter.is_null() {
         return Ok("1".into());
@@ -456,7 +459,10 @@ pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
             .as_array()
             .ok_or_else(|| query_error("invalidArguments", "sort must be an array"))?;
         if comparators.len() > MAX_SORT_FIELDS {
-            return Err(query_error("unsupportedSort", "EmailSubmission sort is limited to three fields"));
+            return Err(query_error(
+                "unsupportedSort",
+                "EmailSubmission sort is limited to three fields",
+            ));
         }
         for comparator in comparators {
             let column = match comparator["property"].as_str() {
@@ -585,7 +591,11 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) 
         |row| row.get(0),
     )?;
     if i64::try_from(hold.snapshot.len())? > byte_limit.saturating_sub(used) {
-        return Err(reject("overQuota", "Scheduled mail exceeds the account's byte limit").into());
+        return Err(reject(
+            "overQuota",
+            "Scheduled mail exceeds the account's byte limit",
+        )
+        .into());
     }
     let count: i64 = tx.query_row(
         "SELECT count(*) FROM scheduled_submissions WHERE account_id=?1 AND phase='held'",
@@ -619,7 +629,9 @@ fn set_error(error: anyhow::Error) -> Value {
         return value.clone();
     }
     match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Locked) => json!({"type":"forbiddenToSend","description":"Account is locked"}),
+        Some(Refusal::Locked) => {
+            json!({"type":"forbiddenToSend","description":"Account is locked"})
+        }
         Some(Refusal::Recipient) => {
             json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"})
         }
@@ -664,7 +676,11 @@ pub(in crate::jmap) async fn set(
     let (old, mut updated, mut not_updated) = queue::enqueue_transaction(db, move |tx| {
         let old = changelog::current_state_conn(tx, account, KIND)?;
         if expected.is_some_and(|expected| expected != old) {
-            return Err(super::JmapMethodError {error_type:"stateMismatch".into(), description:None}.into());
+            return Err(super::JmapMethodError {
+                error_type: "stateMismatch".into(),
+                description: None,
+            }
+            .into());
         }
         let now = Utc::now().timestamp_millis();
         let mut updated = Map::new();
@@ -690,7 +706,8 @@ pub(in crate::jmap) async fn set(
             }
         }
         Ok(((old, updated, not_updated), false))
-    }).await?;
+    })
+    .await?;
     if !updated.is_empty() {
         db.scheduled_wake.notify_one();
     }
@@ -704,7 +721,9 @@ pub(in crate::jmap) async fn set(
             .cloned()
             .unwrap_or_else(|| Ok(filing(&args, &key)));
         let hold = match filing {
-            Ok(filing) => prepare(db, store, aliases, account, &obj, filing, replacement, now).await,
+            Ok(filing) => {
+                prepare(db, store, aliases, account, &obj, filing, replacement, now).await
+            }
             Err(property) => Err(Rejected(json!({
                 "type":"invalidProperties","properties":[property]
             }))

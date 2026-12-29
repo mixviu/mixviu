@@ -395,8 +395,10 @@ pub(crate) async fn scheduled_payload(
                 "SELECT p.data,p.owner_account_id IS NOT NULL
                  FROM scheduled_queue_links l JOIN scheduled_queue_payloads p ON p.id=l.payload_id
                  WHERE l.queue_id=?1",
-                [queue_id], |r| Ok((r.get::<_, Vec<u8>>(0)?,r.get::<_, bool>(1)?)),
-            ).optional()?
+                [queue_id],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
         };
         Ok(payload.map(|(bytes, original)| {
             if original {
@@ -410,7 +412,8 @@ pub(crate) async fn scheduled_payload(
                 bytes
             }
         }))
-    }).await?
+    })
+    .await?
 }
 
 pub(crate) async fn enqueue_scheduled_redirect(
@@ -885,7 +888,11 @@ mod cleanup_regressions {
             )?;
             if source_first {
                 mark_delivered(&db.conn, source).await?;
-                assert!(scheduled_payload(&db, child, "example.net").await?.is_some());
+                assert!(
+                    scheduled_payload(&db, child, "example.net")
+                        .await?
+                        .is_some()
+                );
                 mark_delivered(&db.conn, child).await?;
             } else {
                 mark_delivered(&db.conn, child).await?;

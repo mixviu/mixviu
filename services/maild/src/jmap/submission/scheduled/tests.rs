@@ -389,10 +389,16 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
     let state = &built.app_state;
     let args = request(draft(state), "300", &["bob@example.com"]);
     let (id, due) = hold(state, args.clone()).await;
-    state.db.conn.lock().unwrap().execute(
-        "UPDATE accounts SET password=?1||password WHERE id=1",
-        [crate::bus::accounts::LOCK_PREFIX],
-    ).unwrap();
+    state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET password=?1||password WHERE id=1",
+            [crate::bus::accounts::LOCK_PREFIX],
+        )
+        .unwrap();
 
     let error = crate::jmap::submission::create_submission_strict(
         &state.db,
@@ -404,19 +410,37 @@ async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
     .await
     .unwrap_err();
     assert!(matches!(error.downcast_ref(), Some(Refusal::Locked)));
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Locked);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Locked
+    );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
     assert_eq!(count(state, "SELECT count(*) FROM smtp_ndr_intent"), 0);
     assert!(items(state, 2, MailboxRole::Inbox).is_empty());
 
-    execute(state, "UPDATE accounts SET password=substr(password,2) WHERE id=1");
-    assert_eq!(release_due(state, move || due + 1).await.unwrap(), Outcome::Skipped);
+    execute(
+        state,
+        "UPDATE accounts SET password=substr(password,2) WHERE id=1",
+    );
+    assert_eq!(
+        release_due(state, move || due + 1).await.unwrap(),
+        Outcome::Skipped
+    );
     let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
         .await
         .unwrap();
     assert_eq!(fetched["list"][0]["undoStatus"], "pending");
-    assert!(fetched["list"][0]["holdReason"].as_str().unwrap().contains("locked"));
-    let moved = apply(state, json!({"create":args["create"],"update":{id:{"undoStatus":"canceled"}}})).await;
+    assert!(
+        fetched["list"][0]["holdReason"]
+            .as_str()
+            .unwrap()
+            .contains("locked")
+    );
+    let moved = apply(
+        state,
+        json!({"create":args["create"],"update":{id:{"undoStatus":"canceled"}}}),
+    )
+    .await;
     assert_eq!(moved["created"]["a"]["undoStatus"], "pending");
 }
 
@@ -513,7 +537,10 @@ async fn release_refusal_sends_one_notice_with_count_and_keeps_recipient_results
     let recipients = ["bob@example.com", "other@example.net", "third@example.net"];
     let (id, due) = hold(state, request(draft(state), "300", &recipients)).await;
     execute(state, "UPDATE accounts SET send_rate=0 WHERE id=1");
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Refused);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Refused
+    );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_ndr_intent"), 1);
     queue::retry_ndrs(&state.db.conn, |intent| async move {
         let notice = crate::smtp::bounce::generate_ndr(
@@ -526,14 +553,19 @@ async fn release_refusal_sends_one_notice_with_count_and_keeps_recipient_results
         assert!(notice.contains("Send rate exceeded at release (3 recipients)"));
         assert!(!notice.contains("other@example.net"));
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
         .await
         .unwrap();
     for recipient in recipients {
         let status = &fetched["list"][0]["deliveryStatus"][recipient];
         assert_eq!(status["delivered"], "no");
-        assert_eq!(status["smtpReply"], "550 5.7.1 Send rate exceeded at release");
+        assert_eq!(
+            status["smtpReply"],
+            "550 5.7.1 Send rate exceeded at release"
+        );
     }
 }
 
@@ -574,11 +606,18 @@ async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
 async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_retires() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
-    let args = request(draft(state), "300", &["bob@example.com", "other@example.net"]);
+    let args = request(
+        draft(state),
+        "300",
+        &["bob@example.com", "other@example.net"],
+    );
     let now = Utc::now().timestamp_millis();
     let limit = 2 * MESSAGE.len() as i64;
-    execute(state, "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
-        VALUES('other-account-hold',2,'other-email','bob@example.com','pending')");
+    execute(
+        state,
+        "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
+        VALUES('other-account-hold',2,'other-email','bob@example.com','pending')",
+    );
     state.db.conn.lock().unwrap().execute(
         "INSERT INTO scheduled_submissions(id,account_id,due_ms,snapshot,filing,parameters,thread_id)
          VALUES('other-account-hold',2,4102444800000,zeroblob(?1),'\"None\"','{}','')",
@@ -586,9 +625,16 @@ async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_re
     ).unwrap();
     let accept = || async {
         let prepared = prepare(
-            &state.db, &state.mailstore, &state.aliases_runtime, 1, &args["create"]["a"],
-            Filing::Sent, None, now,
-        ).await;
+            &state.db,
+            &state.mailstore,
+            &state.aliases_runtime,
+            1,
+            &args["create"]["a"],
+            Filing::Sent,
+            None,
+            now,
+        )
+        .await;
         commit_hold(&state.db, 1, None, prepared, limit).await
     };
     accept().await.unwrap().unwrap();
@@ -598,17 +644,36 @@ async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_re
         release_due(state, move || now + 300_000).await.unwrap(),
         Outcome::Released
     );
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE account_id=1 AND snapshot IS NOT NULL"), 1);
+    assert_eq!(
+        count(
+            state,
+            "SELECT count(*) FROM scheduled_submissions WHERE account_id=1 AND snapshot IS NOT NULL"
+        ),
+        1
+    );
     assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
     let entries = queue::list(&state.db.conn, 10).await.unwrap();
     assert_eq!(entries.len(), 2);
-    queue::mark_delivered(&state.db.conn, entries[0].id).await.unwrap();
+    queue::mark_delivered(&state.db.conn, entries[0].id)
+        .await
+        .unwrap();
     assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 1);
-    queue::mark_delivered(&state.db.conn, entries[1].id).await.unwrap();
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 1);
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_queue_payloads"),
+        1
+    );
+    queue::mark_delivered(&state.db.conn, entries[1].id)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_queue_payloads"),
+        1
+    );
     finish_filing(state).await.unwrap();
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 0);
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_queue_payloads"),
+        0
+    );
     assert_eq!(accept().await.unwrap().unwrap()["undoStatus"], "pending");
 }
 
@@ -627,18 +692,29 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
         Filing::Sent,
         None,
         Utc::now().timestamp_millis(),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let due = prepared.due;
     let hash = mds::blob::hash_bytes(MESSAGE);
     state.mailstore.delete_email(1, source).unwrap();
-    assert!(state.mailstore.mds().collect_unreferenced_blob(&hash).unwrap());
+    assert!(
+        state
+            .mailstore
+            .mds()
+            .collect_unreferenced_blob(&hash)
+            .unwrap()
+    );
     assert!(state.mailstore.read_blob(hash).is_err());
     let result = commit_hold(&state.db, 1, None, Ok(prepared), MAX_SCHEDULED_BYTES)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(result["undoStatus"], "pending");
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Released
+    );
 }
 
 #[tokio::test]

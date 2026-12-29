@@ -2250,33 +2250,57 @@ async fn submission_batch_pairs_only_matching_emails_and_keeps_item_results() {
 async fn move_prefers_pending_and_ignores_previously_canceled_submissions() {
     let f = Fixture::new().await;
     let blob = f.upload("move-priority").await;
-    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,
-        "mailboxIds":{&f.inbox:true}}}})).await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
     let email = imported["created"]["a"]["id"].as_str().unwrap();
     let create = json!({"hold":{"emailId":email,"identityId":"1","envelope":{
         "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
         "rcptTo":[{"email":"remote@example.net"}]}}});
-    let result = f.call("EmailSubmission/set", json!({"create":create})).await;
+    let result = f
+        .call("EmailSubmission/set", json!({"create":create}))
+        .await;
     let pending = result["created"]["hold"]["id"].as_str().unwrap();
     let canceled = "00000000-0000-0000-0000-000000000001";
     let final_id = "00000000-0000-0000-0000-000000000002";
     for (id, status) in [(canceled, "canceled"), (final_id, "final")] {
-        f.built.app_state.db.conn.lock().unwrap().execute(
-            "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
+        f.built
+            .app_state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
              VALUES(?1,1,?2,'alice@example.com',?3)",
-            rusqlite::params![id,email,status],
-        ).unwrap();
+                rusqlite::params![id, email, status],
+            )
+            .unwrap();
     }
     let stop = json!({"undoStatus":"canceled"});
-    let moved = f.call("EmailSubmission/set", json!({
-        "update":{final_id:stop,pending:stop,canceled:stop},"create":create
-    })).await;
+    let moved = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "update":{final_id:stop,pending:stop,canceled:stop},"create":create
+            }),
+        )
+        .await;
     assert_eq!(moved["created"]["hold"]["undoStatus"], "pending");
     assert_eq!(moved["updated"][pending]["undoStatus"], "canceled");
     assert_eq!(moved["notUpdated"][final_id]["type"], "cannotUnsend");
-    let unrelated = f.call("EmailSubmission/set", json!({
-        "update":{canceled:stop},"create":create
-    })).await;
+    let unrelated = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "update":{canceled:stop},"create":create
+            }),
+        )
+        .await;
     assert_eq!(unrelated["created"]["hold"]["undoStatus"], "pending");
     assert_eq!(unrelated["updated"][canceled]["undoStatus"], "canceled");
 }
@@ -2285,21 +2309,41 @@ async fn move_prefers_pending_and_ignores_previously_canceled_submissions() {
 async fn cannot_stop_a_hold_using_its_creation_reference_in_the_same_call() {
     let f = Fixture::new().await;
     let blob = f.upload("stop-new-hold").await;
-    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,
-        "mailboxIds":{&f.inbox:true}}}})).await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
     let email = &imported["created"]["a"]["id"];
-    let result = f.call("EmailSubmission/set", json!({
-        "create":{"hold":{"emailId":email,"identityId":"1","envelope":{
-            "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
-            "rcptTo":[{"email":"remote@example.net"}]}}},
-        "update":{"#hold":{"undoStatus":"canceled"}}
-    })).await;
+    let result = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "create":{"hold":{"emailId":email,"identityId":"1","envelope":{
+                    "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
+                    "rcptTo":[{"email":"remote@example.net"}]}}},
+                "update":{"#hold":{"undoStatus":"canceled"}}
+            }),
+        )
+        .await;
     let id = result["created"]["hold"]["id"].as_str().unwrap();
     assert_eq!(result["notUpdated"][id]["type"], "forbidden");
-    assert!(result["notUpdated"][id]["description"].as_str().unwrap().contains("separate"));
+    assert!(
+        result["notUpdated"][id]["description"]
+            .as_str()
+            .unwrap()
+            .contains("separate")
+    );
     let fetched = f.call("EmailSubmission/get", json!({"ids":[id]})).await;
     assert_eq!(fetched["list"][0]["undoStatus"], "pending");
-    let stopped = f.call("EmailSubmission/set", json!({"update":{id:{"undoStatus":"canceled"}}})).await;
+    let stopped = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{id:{"undoStatus":"canceled"}}}),
+        )
+        .await;
     assert_eq!(stopped["updated"][id]["undoStatus"], "canceled");
 }
 
@@ -2309,17 +2353,24 @@ async fn submission_query_caps_sort_fields_and_total_filter_terms() {
     let condition = json!({"undoStatus":"pending"});
     let terms = |n| vec![condition.clone(); n];
     let sort = |n| vec![json!({"property":"sendAt"}); n];
-    let valid = f.call("EmailSubmission/query", json!({
-        "sort":sort(3),"filter":{"operator":"OR","conditions":terms(63)}
-    })).await;
+    let valid = f
+        .call(
+            "EmailSubmission/query",
+            json!({
+                "sort":sort(3),"filter":{"operator":"OR","conditions":terms(63)}
+            }),
+        )
+        .await;
     assert_eq!(valid["ids"], json!([]));
-    let errors = f.request(json!([
-        ["EmailSubmission/query", {"accountId":"1","sort":sort(4)}, "sort"],
-        ["EmailSubmission/query", {"accountId":"1","filter":{"operator":"AND","conditions":[
-            {"operator":"OR","conditions":terms(32)},
-            {"operator":"OR","conditions":terms(32)}
-        ]}}, "filter"]
-    ])).await;
+    let errors = f
+        .request(json!([
+            ["EmailSubmission/query", {"accountId":"1","sort":sort(4)}, "sort"],
+            ["EmailSubmission/query", {"accountId":"1","filter":{"operator":"AND","conditions":[
+                {"operator":"OR","conditions":terms(32)},
+                {"operator":"OR","conditions":terms(32)}
+            ]}}, "filter"]
+        ]))
+        .await;
     assert_eq!(errors["methodResponses"][0][0], "error");
     assert_eq!(errors["methodResponses"][0][1]["type"], "unsupportedSort");
     assert_eq!(errors["methodResponses"][1][0], "error");

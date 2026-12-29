@@ -80,7 +80,10 @@ pub async fn set(
                 }
                 Err(e) => {
                     let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
-                        Some(crate::submission_guard::Refusal::Locked | crate::submission_guard::Refusal::Recipient) => "forbiddenToSend",
+                        Some(
+                            crate::submission_guard::Refusal::Locked
+                            | crate::submission_guard::Refusal::Recipient,
+                        ) => "forbiddenToSend",
                         Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
                         None => "serverFail",
                     };
