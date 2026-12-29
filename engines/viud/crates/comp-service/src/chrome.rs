@@ -30,11 +30,7 @@ pub(crate) fn enabled() -> bool {
 pub fn install_emitters(fires: FireSender) {
     let notify = fires.clone();
     decor::title_bar::install_notifier(move || {
-        notify.fire("notify", "notify.send", json!({
-            "summary":"Title bar hidden.",
-            "body":"Super+right-click the window, or right-click its button in the bottom panel, to show it again.",
-            "app":"viud",
-        }))
+        notify.fire("notify", "notify.send", title_bar_tip())
     });
     let menu = fires.clone();
     decor::window::menu_emitter(move |service, viewport, side, x| {
@@ -51,6 +47,16 @@ pub fn install_emitters(fires: FireSender) {
             action_args(viewport, command),
         )
     });
+}
+/// Shown once in a session. It goes by itself, so that the tips of earlier
+/// sessions do not pile up unread.
+fn title_bar_tip() -> Value {
+    json!({
+        "summary": "Title bar hidden.",
+        "body": "Super+right-click the window, or right-click its button in the bottom panel, to show it again.",
+        "app": "viud",
+        "timeout_ms": 600_000,
+    })
 }
 fn menu_args(viewport: Option<&str>, side: &str, x: f32) -> Value {
     let mut args = json!({"side": side, "x": x});
@@ -468,6 +474,13 @@ mod idle_bus;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_title_bar_tip_goes_by_itself() {
+        // notifyd keeps a notice without a timeout until somebody closes it.
+        let timeout = super::title_bar_tip()["timeout_ms"].as_u64();
+        assert!(timeout.is_some_and(|ms| (1..=86_400_000).contains(&ms)));
+    }
+
     static IDLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     use super::*;
     #[tokio::test]
