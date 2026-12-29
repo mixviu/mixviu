@@ -570,6 +570,32 @@ async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
 }
 
 #[tokio::test]
+async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let request = request(source, "300", &["bob@example.com"]);
+    let prepared = prepare(
+        &state.db,
+        &state.mailstore,
+        &state.aliases_runtime,
+        1,
+        &request["create"]["a"],
+        Filing::Sent,
+        None,
+        Utc::now().timestamp_millis(),
+    ).await.unwrap();
+    let due = prepared.due;
+    let hash = mds::blob::hash_bytes(MESSAGE);
+    state.mailstore.delete_email(1, source).unwrap();
+    assert!(state.mailstore.mds().collect_unreferenced_blob(&hash).unwrap());
+    assert!(state.mailstore.read_blob(hash).is_err());
+    let result = commit_hold(&state.db, 1, None, Ok(prepared)).await.unwrap().unwrap();
+    assert_eq!(result["undoStatus"], "pending");
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+}
+
+#[tokio::test]
 async fn held_snapshot_survives_draft_deletion_and_files_sent_after_release() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
