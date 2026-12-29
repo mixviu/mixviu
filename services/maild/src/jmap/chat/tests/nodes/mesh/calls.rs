@@ -61,8 +61,11 @@ async fn a_change_for_an_absent_group_leaves_no_decision() -> Result<()> {
         let body = json!({"v":1,"kind":"group","for":sid,"group":group,"request":{"group":group,
             "actor":who(&b,B),"line":Uuid::new_v4(),"seen":{"revision":0,"tag":""},
             "event":{"add":[who(&b,D)]},"topic":"","parent":null}});
-        let reply = peer.client().call(ALPHA, CHANGE, body).await?;
-        assert_eq!(reply[if reason == "ended" { "reason" } else { "error" }], reason);
+        if reason == "actor" {
+            reject(&peer, CHANGE, body, reason).await;
+        } else {
+            assert_eq!(peer.client().call(ALPHA, CHANGE, body).await?["reason"], reason);
+        }
     }
     assert_eq!(a.db().query_row("SELECT count(*) FROM chat_mesh_decisions", [], |r| r.get::<_, i64>(0))?, 0);
     Ok(())
