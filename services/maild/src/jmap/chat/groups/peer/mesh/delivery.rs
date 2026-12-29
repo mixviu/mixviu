@@ -388,13 +388,11 @@ impl Home {
             if local == g.node() {
                 heard(&mut *self.conn()?, &g, &a, n)?;
                 self.sync_work()
-            } else if let Some(s) = Snapshot::read(&*self.conn()?, id)?
-                && !s.covers.contains(&a)
-                && (n == g.node() && result["reason"] == "sender"
-                    || a.revision > s.at.revision
-                    || a.revision == s.at.revision && a.tag != s.at.tag)
-            {
-                self.want(&g, &a, g.node())
+            } else {
+                let snapshot = Snapshot::read(&*self.conn()?, id)?;
+                if snapshot.is_some_and(|s| wants_list(&s, &a, n == g.node() && result["reason"] == "sender")) {
+                    self.want(&g, &a, g.node())
+                }
             }
         }
         let state = result["state"].as_str().unwrap_or("later");
@@ -412,4 +410,21 @@ impl Home {
             state == "filed",
         ))
     }
+}
+
+fn wants_list(s: &Snapshot, at: &At, home_refused_sender: bool) -> bool {
+    !s.ended && !s.covers.contains(at)
+        && (home_refused_sender || at.revision > s.at.revision
+            || at.revision == s.at.revision && at.tag != s.at.tag)
+}
+
+#[test]
+fn mesh_ended_group_does_not_fetch_after_forwarding() {
+    let mut s = Snapshot { ended: true, ..Default::default() };
+    let next = At { revision: 2, tag: Uuid::new_v4().to_string() };
+    assert!(!wants_list(&s, &next, false));
+    assert!(!wants_list(&s, &s.at, true));
+    s.ended = false;
+    assert!(wants_list(&s, &next, false));
+    assert!(wants_list(&s, &s.at, true));
 }

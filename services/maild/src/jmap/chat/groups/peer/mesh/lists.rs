@@ -232,11 +232,11 @@ impl Update {
                         && (1..=s.at.revision).contains(&m.joined)
                         && m.left
                             .is_none_or(|r| (m.joined..=s.at.revision).contains(&r))
-                        && seats.insert(&m.who.key, &m.who.email).is_none()
+                        && seats.insert(&m.who.key, m).is_none()
                 }),
             "bounds"
         );
-        let seated = |p: &Person| seats.get(&p.key) == Some(&&p.email);
+        let seat = |p: &Person| seats.get(&p.key).filter(|m| m.who.email == p.email);
         let mut tags = HashSet::new();
         for e in &self.log {
             let event = match &e.event {
@@ -257,10 +257,14 @@ impl Update {
                     && event.iter().all(person_ok)
                     && !e.who.is_empty()
                     && e.who.len() <= LIMIT
-                    && e.who.iter().any(seated)
-                    && e.who
-                        .iter()
-                        .all(|p| { person_ok(p) && (node(p) != local || seated(p)) })
+                    && e.who.iter().any(|p| seat(p).is_some())
+                    && e.who.iter().all(|p| {
+                        person_ok(p) && (node(p) != local || seat(p).is_some_and(|m| {
+                            m.left.is_none_or(|left| e.at.revision < left
+                                || e.at.revision == left
+                                    && matches!(&e.event, Some(Change::Remove(people)) if people.iter().any(|out|out.key==p.key && out.email==p.email)))
+                        }))
+                    })
                     && e.who.iter().map(|p| &p.key).collect::<HashSet<_>>().len() == e.who.len(),
                 "bounds"
             );
@@ -1718,6 +1722,34 @@ fn mesh_live_group_limit_is_per_home_and_leaves_existing_groups_usable() -> Resu
     let next = Group { home: g.home, nonce: Uuid::new_v4() };
     install(&mut db, &next, "beta", input_page(&snapshot), &snapshot.at, None, None)?;
     assert!(Snapshot::read(&db, &next.id())?.is_some());
+    Ok(())
+}
+
+#[test]
+fn mesh_local_dividers_respect_the_seats_departure() -> Result<()> {
+    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let p = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: None,
+    };
+    let stamp = |revision| At { revision, tag: Uuid::new_v4().to_string() };
+    let mut page = input_page(&Snapshot {
+        at: stamp(3),
+        seats: vec![SeatInfo { who: p.clone(), joined: 1, left: Some(2) }],
+        ..Default::default()
+    });
+    page.log.push(Entry {
+        at: stamp(1), actor: restore::system(&g), line: Uuid::new_v4().to_string(),
+        event: None, who: vec![p.clone()],
+    });
+    page.validate(&g, "beta")?;
+    page.log[0].at = stamp(2);
+    assert!(page.validate(&g, "beta").is_err());
+    page.log[0].event = Some(Change::Remove(vec![p]));
+    page.validate(&g, "beta")?;
+    page.log[0].at = stamp(3);
+    assert!(page.validate(&g, "beta").is_err());
     Ok(())
 }
 
