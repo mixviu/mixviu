@@ -408,7 +408,7 @@ fn email_scene_model()
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
   $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
-  if $m.chat.form and $chat_state.form.focus!=nil then
+  if $m.chat.form and $chat_state.form.focus!=nil and not ($m.chat.has_address_headers and $chat_state.form.focus=="chat-address") then
     $m.native_focus={id:$chat_state.form.focus,serial:$chat_state.form.instance}
   end
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})

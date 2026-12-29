@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals contacts_matches contacts_have_overflow
 -- lint: globals wire_chat_view wire_sessions active
 -- lint: globals action_context actions apply_email argument_policy compose_launch_document compose_only config_save entries fixture frame mail_form mail_settings publish_email
 -- lint: globals composer_choose_sender composer_identity_intent composer_identity_model composer_identity_open composer_use_new_from
@@ -290,9 +291,9 @@ fn composer_intent($a)
   end
   if $a.action=="complete" then
     $s=$c.suggest;$item=$s.items[$a.value.index]
-    if $s==nil or $s.field!=$a.value.field or $item==nil then return wire_refuse("STALE","Suggestion changed") end
+    if $s==nil or $s.field!=$a.value.field or $c[$s.field]!=$s.text or $item==nil then return wire_refuse("STALE","Suggestion changed") end
     $token=$compose_suggest.token($c[$s.field]);$prefix=$token.prefix
-    $composers[$key][$s.field]=(if $prefix=="" then "" else $prefix.." " end)..$compose_addresses.format($item)..", "
+    $composers[$key][$s.field]=(if $prefix=="" then "" else $prefix.." " end)..$item.email..", "
     $composers[$key].suggest=nil;$composers[$key].revision=$c.revision+1;viu_timer("draft:"..$key,500,{kind:"draft",window:$key});return {rc:0,body:{}}
   end
   if $a.id=="compose-body" then $composers[$key].body=$a.value
@@ -414,16 +415,21 @@ fn composer_suggest_typed($key,$field)
   global $composers
   $c=$composers[$key];$token=$compose_suggest.token($c[$field]);$present=[]
   try $present=map($compose_addresses.decode($token.head),fn($a)=$a.email) catch $bad nil end
-  if len($token.query)<2 then $composers[$key].suggest=nil;viu_timer("suggest:"..$key,nil,{});return end
-  $s={field:$field,query:$token.query,text:$c[$field],present:$present,items:$compose_suggest.ranked([],($wire_data[$c.account] ?? {}).recent ?? [],$token.query,8,$present),cursor:0}
-  $composers[$key].suggest=$s;viu_timer("suggest:"..$key,200,{kind:"suggest",window:$key,field:$field,text:$c[$field],query:$token.query,account:$c.account})
+  if $token.query=="" then $composers[$key].suggest=nil;return end
+  $s={field:$field,query:$token.query,text:$c[$field],present:$present,items:contacts_matches($token.query,$present),cursor:0,ticket:uuid(),extra:[]}
+  $composers[$key].suggest=$s
+  if len($token.query)>=2 and contacts_have_overflow() then
+    viu_timer("suggest:"..$key,200,{kind:"suggest",window:$key,ticket:$s.ticket,query:$s.query})
+  end
 end
-fn composer_suggest_completed($args,$answer)
+fn composer_suggest_completed($args,$rows)
   global $composers
-  $c=$composers[$args.window];$s=$c.suggest
-  if $c==nil or $s==nil or $c.account!=$args.account or $s.field!=$args.field or $s.text!=$args.typed or $answer.rc!=0 then return end
-  $composers[$args.window].suggest.items=$compose_suggest.ranked($answer.body.suggestions,($wire_data[$c.account] ?? {}).recent ?? [],$s.query,8,$s.present)
-  $composers[$args.window].suggest.cursor=min($s.cursor,max(0,len($composers[$args.window].suggest.items)-1))
+  $c=$composers[$args.window];$s=($c ?? {}).suggest
+  if $s==nil or $s.ticket!=$args.ticket then return end
+  $s.extra=concat($s.extra,$rows)
+  $s.items=contacts_matches($s.query,$s.present,8,$s.extra)
+  $s.cursor=min($s.cursor,max(0,len($s.items)-1))
+  $composers[$args.window].suggest=$s
 end
 fn composer_sent($key,$answer)
   global $composers

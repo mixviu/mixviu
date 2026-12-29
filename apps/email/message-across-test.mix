@@ -3,6 +3,7 @@
 -- lint: ignore MIX-W2401
 include "chat-group-owner-fixture.mix"
 fn wire_entry($account)={user:$me.email,identities:[{address:"alias@example.com"}]}
+$entries=[{id:"local",user:$me.email}]
 $sent={from:[{email:"ALIAS@example.com"}],to:[$ann,$bob]}
 equal(message_peer(wire_entry("local"),$sent),$ann.email)
 equal(message_peer(wire_entry("local"),merge($sent,{from:[$me]})),$ann.email)

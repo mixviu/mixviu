@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals contact_cache wire_sessions
 -- lint: globals entries active push push_initial push_close push_open push_timer push_event people_enabled people_open wire_generations
 -- Use the same event stream policy for the other open branches. The host
 -- admits four streams. Always reserve one for the selected address.
@@ -26,7 +27,7 @@ fn people_streams_sync($enabled)
   if $enabled then
     for $entry in $entries
       $id=$entry.id
-      if $id!=$active and people_enabled($id) and people_open($id) then push($wanted,$id) end
+      if $id!=$active and ((people_enabled($id) and people_open($id)) or $contact_cache.supported($wire_sessions[$id])) then push($wanted,$id) end
       if len($wanted)==3 then break end
     end
   end

@@ -196,6 +196,23 @@ fn people_rows($p)
   end
   return $rows
 end
+fn recipient_header($f)
+  $s=$f.suggest ?? {}
+  return {enabled:not $f.busy,identity:form_context($f),native_spacing:true,
+    focus_instance:$f.instance,fields:[{id:"to",label:"To",value:$f.to ?? "",visible:true,actions:[],
+    focus:$f.focus=="chat-address",suggestions:$s.items ?? [],query:$s.query ?? "",cursor:$s.cursor ?? 0}],
+    attachments:[],attachment_label:"",attach_label:"Clear To",remove_label:"Remove",
+    chooser:{open:false,title:"",directory:"/"}}
+end
+fn recipient_intent($f,$action,$value)
+  if $action=="edit" and type($value.to)=="string" then return {kind:"new_input",to:$value.to} end
+  if $action=="command" and $value=="attach" then return {kind:"new_input",to:""} end
+  if $action=="completion_close" then return {kind:"completion_close"} end
+  if $action=="completion_move" and $value.field=="to" then return {kind:"completion_move",delta:$value.delta} end
+  if $action=="complete" and $value.field=="to" then return {kind:"complete",value:$value} end
+  if $action=="commit" then return {kind:"recipient_commit"} end
+  return nil
+end
 fn model($state)
   $has_pane=$state.panes[$state.active ?? ""]!=nil
   $p=$state.panes[$state.active ?? ""] ?? {}
@@ -294,8 +311,9 @@ fn model($state)
       attachment_label:"Files",attach_label:"Add",remove_label:"Remove",
       chooser:{open:$state.picking!=nil,title:"Add files",confirm:"Add",directory:env("HOME") ?? "/",instance:($state.picking ?? {}).instance ?? 0}}),
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
+    address_headers:control("chat-address-headers","header-form","To",recipient_header($f),{}),has_address_headers:$message and $f.complete==true,
     address:control("chat-address","field",if $message then "To" else $hint end,$f.to ?? "",{placeholder:if $message then "To" else $hint end,enabled:not $f.busy}),
-    suggestions:control("chat-suggestions","block-list","Suggestions",$suggestions,{max_height:$draft_max}),has_suggestions:len($suggestions)>0,
+    suggestions:control("chat-suggestions","block-list","Suggestions",$suggestions,{max_height:$draft_max}),has_suggestions:len($suggestions)>0 and $f.complete!=true,
     way:control("chat-way","tabs","Send by",$f.way ?? "email",{choices:["chat","email"],labels:{chat:"Chat",email:"Email"},enabled:not $f.busy}),
     has_way:$message and ($f.chat==true or $chat),has_text:$message,
     new_topic:control("chat-new-topic","field",$subject,$f.topic ?? "",{placeholder:$subject,enabled:not $f.busy}),
@@ -310,7 +328,7 @@ fn model($state)
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
-  for $item in ["address","suggestions","way","new_topic","new_text","start","new_note","new_email"]
+  for $item in ["address","address_headers","suggestions","way","new_topic","new_text","start","new_note","new_email"]
     $model[$item].properties.context=$context
   end
   $model.start.properties.context=send_context($f)
@@ -331,6 +349,7 @@ fn intent($state,$input,$line_id=nil)
       return nil
     end
     if $input.context!=form_context($state.form) then return nil end
+    if $id=="chat-address-headers" then return recipient_intent($state.form,$action,$value) end
     if $id=="chat-suggestions" and $action=="choose" and $value.choice=="complete" then return {kind:"complete",value:$value.value} end
     if $action=="set" and type($value)=="string" then
       if $id=="chat-way" and contains(["chat","email"],$value) then return {kind:"way",way:$value} end
@@ -405,7 +424,7 @@ fn nodes()
     "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-people","chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
-      children:["chat-address","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
+      children:["chat-address","chat-address-headers","chat-suggestions","chat-way","chat-new-topic","chat-new-text","chat-new-note","chat-new-actions"]},
     "chat-new-actions":{widget:"row",gap:"design.panel_inline_gap",children:["chat-start","chat-new-email"]},
     "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
     "chat-parent":node("parent",true,"has_parent"),
@@ -418,7 +437,7 @@ fn nodes()
     "chat-send":node("send",true,"writing"),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
     "chat-suggestions":node("suggestions",true,"has_suggestions"),"chat-way":node("way",true,"has_way"),"chat-new-text":node("new_text",true,"has_text"),
-    "chat-address":node("address",true),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
+    "chat-address":merge(node("address",true),{hidden:"= $model.chat.has_address_headers"}),"chat-address-headers":node("address_headers",true,"has_address_headers"),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")
   }
 end

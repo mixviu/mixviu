@@ -376,7 +376,7 @@ on viu.timer
     -- Handler bodies share the module scope: a local named $c would replace
     -- $c=require("core.mix") and fault every later publish (2026-11-27).
     $cmp=$composers[$a.window]
-    if $cmp!=nil and $cmp.account==$a.account and $cmp.suggest.text==$a.text then wire_start("email.contacts.suggest",{account:$a.account,window:$a.window,field:$a.field,typed:$a.text,text:$a.query,limit:50},nil,"compose-suggest") end
+    if $cmp!=nil and ($cmp.suggest ?? {}).ticket==$a.ticket then contacts_overflow($a.query,$a) end
     return
   end
   if $a.kind=="draft" and $composers[$a.window]!=nil then
@@ -608,7 +608,7 @@ on email.contact.delete
 end
 
 on email.contacts.suggest
-  $r=wire_start("email.contacts.suggest",$event.args,$event);reply($r.rc,json_encode($r.body))
+  $r=contacts_bus_suggest($event.args);reply($r.rc,json_encode($r.body))
 end
 on email.print
   $r=wire_start("email.print",$event.args,$event);reply($r.rc,json_encode($r.body))
