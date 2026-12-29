@@ -396,7 +396,9 @@ impl Runtime {
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let caller = caller.map(from_json).transpose().unwrap_or_default();
-                                let event = IncomingEvent { caller, generation, command, headers, body };
+                                // The behaviour's own generation fences above; what
+                                // the event carries is the connection it came over.
+                                let event = IncomingEvent { caller, generation: connection, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;
