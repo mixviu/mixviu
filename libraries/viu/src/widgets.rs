@@ -1375,7 +1375,9 @@ impl TextEdits {
             return None;
         }
         let matches = |submit: &Arc<EditorSubmit>| {
-            refused.iter().any(|id| id.as_str() == Some(submit.id.as_str()))
+            refused
+                .iter()
+                .any(|id| id.as_str() == Some(submit.id.as_str()))
         };
         let first = self.submits.iter().position(matches)?;
         let oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
@@ -1400,7 +1402,12 @@ impl TextEdits {
         Some((oldest, publish))
     }
 
-    fn submit(&mut self, text: &str, state: Option<&egui::text_edit::TextEditState>, tracked: bool) -> Value {
+    fn submit(
+        &mut self,
+        text: &str,
+        state: Option<&egui::text_edit::TextEditState>,
+        tracked: bool,
+    ) -> Value {
         self.next_draft = Some(String::new());
         if !tracked {
             return json!(text);
@@ -2314,10 +2321,13 @@ impl Widgets {
             "field" | "multiline" | "editor" => {
                 let owner = value.as_str().unwrap_or_default();
                 let track_submits = widget.kind == "editor"
-                    && matches!(widget.properties["submit_chord"].as_str(), Some("Shift+Enter" | "Ctrl+Enter"));
-                let refused_submits = track_submits
-                    .then(|| widget.properties["refused_submits"].as_array())
-                    .flatten();
+                    && matches!(
+                        widget.properties["submit_chord"].as_str(),
+                        Some("Shift+Enter" | "Ctrl+Enter")
+                    );
+                let refused_submits = widget.properties["refused_submits"]
+                    .as_array()
+                    .filter(|_| track_submits);
                 let mut measurement = None;
                 let sizing = ui.is_sizing_pass();
                 let edits = if context_changed {
@@ -2332,11 +2342,17 @@ impl Widgets {
                 let mut refused = None;
                 if let Some(edits) = edits {
                     restore_draft = edits.accept(owner);
-                    if let Some((submit, publish)) = refused_submits.and_then(|ids| edits.restore(ids)) {
+                    if let Some((submit, publish)) =
+                        refused_submits.and_then(|ids| edits.restore(ids))
+                    {
                         refused = Some(submit);
                         restore_draft = publish;
                     }
-                    if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() && edits.submits.is_empty() {
+                    if !sizing
+                        && edits.pending.is_empty()
+                        && edits.next_draft.is_none()
+                        && edits.submits.is_empty()
+                    {
                         self.edits.remove(id);
                     }
                 }
@@ -2384,8 +2400,7 @@ impl Widgets {
                     }
                     if let Some(mut undoer) = submit.undoer {
                         if submit.text != text {
-                            let end =
-                                CCursorRange::one(CCursor::new(submit.text.chars().count()));
+                            let end = CCursorRange::one(CCursor::new(submit.text.chars().count()));
                             undoer.add_undo(&(end, submit.text));
                         }
                         state.set_undoer(undoer);
@@ -2535,18 +2550,17 @@ impl Widgets {
                                 && widget.properties["submit_chord"] == "Ctrl+Enter"
                                 && refused_submits.is_some()))
                     {
-                        let mut state = egui::TextEdit::load_state(ui.ctx(), r.id);
-                        let value = self.edits
+                        let state = egui::TextEdit::load_state(ui.ctx(), r.id);
+                        let value = self
+                            .edits
                             .entry(id.clone())
                             .or_insert_with(|| TextEdits::new(owner))
                             .submit(&text, state.as_ref(), refused_submits.is_some());
-                        if let Some(state) = &mut state {
+                        if let Some(mut state) = state {
                             state
                                 .cursor
                                 .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
                             state.clear_undoer();
-                        }
-                        if let Some(state) = state {
                             state.store(ui.ctx(), r.id);
                         }
                         ui.ctx().request_repaint();

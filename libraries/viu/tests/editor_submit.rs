@@ -129,9 +129,13 @@ impl Editor {
 
     fn expect_draft(&mut self, expected: &str) -> Vec<Intent> {
         let (intents, output) = self.show(vec![]);
-        assert!(output.shapes.iter().any(
-            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == expected)
-        ), "expected draft {expected:?}");
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == expected)),
+            "expected draft {expected:?}"
+        );
         output.drop_without_applying_deltas();
         intents
     }
@@ -140,7 +144,10 @@ impl Editor {
 fn two_submits() -> (Editor, Value, Value) {
     let mut editor = Editor::new("one", tracked_submit(), 3);
     let first = editor.submit("one");
-    assert_eq!(values(&editor.tick(vec![Event::Text("two".into())]), "set"), [json!("two")]);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text("two".into())]), "set"),
+        [json!("two")]
+    );
     let second = editor.submit("two");
     assert_ne!(first, second);
     (editor, first, second)
@@ -169,7 +176,10 @@ fn refused_then_accepted(same_frame: bool) {
     editor.owner.clear();
     editor.expect_draft("one");
     assert_eq!(editor.caret(), 3);
-    assert_eq!(values(&editor.tick(vec![Event::Text("!".into())]), "set"), [json!("one!")]);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text("!".into())]), "set"),
+        [json!("one!")]
+    );
 }
 
 #[test]
@@ -217,7 +227,10 @@ fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
     assert!(editor.tick(vec![]).is_empty());
     editor.refuse(json!("unknown-submit"));
     assert!(editor.tick(vec![]).is_empty());
-    assert_eq!(values(&editor.tick(vec![Event::Text("next".into())]), "set"), [json!("next")]);
+    assert_eq!(
+        values(&editor.tick(vec![Event::Text("next".into())]), "set"),
+        [json!("next")]
+    );
 }
 
 #[test]
@@ -237,11 +250,17 @@ fn editor_distinguishes_an_empty_draft_echo_from_a_submit_reply() {
     let mut editor = Editor::new("first", tracked_submit(), 5);
     let first = editor.submit("first");
     editor.tick(vec![Event::Text("x".into())]);
-    assert_eq!(values(&editor.tick(tap("Backspace", Modifiers::NONE)), "set"), [json!("")]);
+    assert_eq!(
+        values(&editor.tick(tap("Backspace", Modifiers::NONE)), "set"),
+        [json!("")]
+    );
     editor.owner.clear();
     assert!(editor.tick(vec![]).is_empty());
     editor.refuse(first);
-    assert_eq!(values(&editor.expect_draft("first"), "set"), [json!("first")]);
+    assert_eq!(
+        values(&editor.expect_draft("first"), "set"),
+        [json!("first")]
+    );
 }
 
 #[test]
