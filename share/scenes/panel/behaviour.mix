@@ -584,12 +584,14 @@ fn resolve_icons()
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
     $kde = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    if $resets != $state.icons_resets then return end
     $state.icons.themed["start-here-kde"] = $kde
   end
   for each $w in $t.panel_tasks($state.windows, $state.ws_current, $state.tasks_scope, $m.MAX_TASKS)
     $key = to_string($w.app_id)
     if not has_key($state.icons.windows, $key) then
       $entry = window_entry($w.app_id)
+      if $resets != $state.icons_resets then return end
       $state.icons.windows[$key] = $entry.icon
       if $entry.name != nil then $state.icons.names[$key] = $entry.name end
     end
@@ -598,6 +600,7 @@ fn resolve_icons()
     $name = $item.icon_name ?? ""
     if not has_key($state.icons.plain, $name) then
       $icon = tray_icon($name)
+      if $resets != $state.icons_resets then return end
       $state.icons.plain[$name] = $icon
     end
   end
