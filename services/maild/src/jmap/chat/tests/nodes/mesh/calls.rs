@@ -574,3 +574,44 @@ async fn fix_11_home_bounds_ends_waiting_line() -> Result<()> {
     count(&b, "b", &id, 1).await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn refusals_share_budget_with_session_reserve() -> Result<()> {
+    let (a, mut b, _c, _tmp) = trio().await?;
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    fs::write(a.root.join("clock"), "120000")?;
+    let body = json!({"v":1,"kind":"group","for":Uuid::new_v4()});
+    fs::write(a.root.join("small-call-budget"), "")?;
+    for _ in 0..24 {
+        assert_eq!(
+            peer.client().call(ALPHA, CHANGE, body.clone()).await?["error"],
+            "session"
+        );
+    }
+    reject(&peer, CHANGE, body.clone(), "rate").await;
+    a.neighbours(json!(["gamma"])).await?;
+    until(async || Ok(a.nodes().await?["node"] == "gamma")).await?;
+    reject(&peer, CHANGE, body.clone(), "rate").await;
+    fs::write(a.root.join("clock"), "240000")?;
+    for _ in 0..8 {
+        reject(&peer, CHANGE, body.clone(), "notNeighbour").await;
+    }
+    reject(&peer, CHANGE, body.clone(), "rate").await;
+    fs::write(a.root.join("clock"), "360000")?;
+    fs::write(a.root.join("settings-unreadable"), "")?;
+    a.neighbours(json!(["beta", "gamma"])).await?;
+    for _ in 0..8 {
+        reject(&peer, CHANGE, body.clone(), "later").await;
+    }
+    reject(&peer, CHANGE, body, "rate").await;
+    let writes: i64 = a.db().query_row(
+        "SELECT count(*) FROM chat_peer_history WHERE node='beta' AND action=?1
+         AND reason IN ('session','rate','notNeighbour','later')",
+        [CHANGE],
+        |row| row.get(0),
+    )?;
+    assert_eq!(writes, 3);
+    Ok(())
+}

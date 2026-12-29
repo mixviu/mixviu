@@ -99,6 +99,7 @@ pub(crate) struct Peers {
     people: Mutex<People>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
+    stale_calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,
 }
@@ -288,7 +289,18 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let result = if matches!(command.as_str(), "maild.nodes" | "maild.history") {
+        let caller = cmd.caller();
+        let result = if self.over_limit(&caller, false) {
+            // Reserve a few replies so an in-flight call can learn the new ID.
+            if matches!(command.as_str(), "maild.peer.line" | "maild.peer.change") {
+                match self.handle(&cmd, true).await {
+                    Ok(reply) if reply["error"] == "session" => Ok(reply),
+                    _ => Err("rate"),
+                }
+            } else {
+                Err("rate")
+            }
+        } else if matches!(command.as_str(), "maild.nodes" | "maild.history") {
             if matches!(cmd.caller(), Caller::Local(_)) {
                 let home = self.home.clone();
                 let history = command == "maild.history";
@@ -300,7 +312,7 @@ impl Session {
                 Err("localOnly")
             }
         } else {
-            self.handle(&cmd).await
+            self.handle(&cmd, false).await
         };
         let answer = match result {
             Ok(value) => value,
@@ -369,13 +381,28 @@ impl Session {
         .await;
     }
 
-    /// Stale calls belong to another process and spend none of this budget.
-    fn over_limit(&self, caller: &Caller) -> bool {
+    fn over_limit(&self, caller: &Caller, reserve: bool) -> bool {
         let Caller::Remote(peer) = caller else {
             return false;
         };
         let now = now_ms();
-        let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
+        let peers = &self.home.store.groups.peers;
+        let (calls, limit) = if reserve {
+            (&peers.stale_calls, 16)
+        } else {
+            (&peers.calls, 600)
+        };
+        #[cfg(test)]
+        let limit = if !reserve
+            && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+                std::path::Path::new(&root).join("small-call-budget").exists()
+            })
+        {
+            8
+        } else {
+            limit
+        };
+        let mut calls = calls.lock().unwrap();
         let cutoff = now - 60_000;
         calls.retain(|_, times| times.back().is_some_and(|last| *last > cutoff));
         if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
@@ -385,14 +412,14 @@ impl Session {
         while times.front().is_some_and(|first| *first <= cutoff) {
             times.pop_front();
         }
-        if times.len() >= 600 {
+        if times.len() >= limit {
             return true;
         }
         times.push_back(now);
         false
     }
 
-    async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
+    async fn handle(&self, cmd: &VerifiedCommand, reserve: bool) -> Result<Value, &'static str> {
         let rule = self.home.rule();
         if rule.unreadable {
             return Err("later");
@@ -401,7 +428,8 @@ impl Session {
         if !rule.neighbours.is_empty() && !self.identity().await.ok_or("later")?.enforce {
             return Err("policy");
         }
-        let Caller::Remote(peer) = cmd.caller() else {
+        let caller = cmd.caller();
+        let Caller::Remote(peer) = caller else {
             return Err("remoteOnly");
         };
         if !rule.neighbours.contains(&peer.node) {
@@ -453,10 +481,11 @@ impl Session {
         if let Ok(b) = &body
             && b["v"] == 1
             && let Some(reply) = self.home.stale(&cmd.command().command, b)
+            && (!reserve || !self.over_limit(&caller, true))
         {
             return Ok(reply);
         }
-        if self.over_limit(&cmd.caller()) {
+        if reserve {
             return Err("rate");
         }
         let node = peer.node.clone();
