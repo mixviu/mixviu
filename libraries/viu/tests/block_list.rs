@@ -10,6 +10,8 @@ struct List {
     rows: Vec<Value>,
     time: f64,
     measuring: bool,
+    /// Every text painted in the last frame.
+    painted: Vec<String>,
 }
 
 fn row(id: &str, lines: usize) -> Value {
@@ -76,6 +78,29 @@ fn icon_choices_stand_left_of_the_aside() {
 }
 
 #[test]
+fn the_aside_and_the_icons_have_tooltips() {
+    let mut list = List::new(0, json!({}));
+    let full = "Monday 28 December 2026, 21:18:07";
+    list.rows = vec![
+        json!({"id":"file","kind":"text","text":"Ann","aside":"21:18","aside_tip":full,
+            "choices":[{"id":"save","label":"Save plan.pdf","icon":"download","value":{}}]}),
+    ];
+    for _ in 0..3 {
+        list.frame(vec![]);
+    }
+    let shows = |list: &List, tip: &str| list.painted.iter().any(|text| text == tip);
+    for (part, tip) in [("aside", full), ("save", "Save plan.pdf")] {
+        assert!(!shows(&list, tip), "{tip} shows before the pointer is there");
+        let at = list.widgets.geometry[&format!("blocks.file.{part}")].center();
+        // A tooltip waits 0.6 s, which is 36 frames here.
+        for _ in 0..45 {
+            list.frame(vec![Event::PointerMoved(at)]);
+        }
+        assert!(shows(&list, tip), "{part}: {:?}", list.painted);
+    }
+}
+
+#[test]
 fn scroll_room_keeps_the_bar_off_the_rows() {
     let edge = |room: bool| {
         let mut list = List::new(0, json!({"scroll_room":room,"stick_to_bottom":true}));
@@ -106,6 +131,7 @@ impl List {
             rows: (0..count).map(|i| row(&i.to_string(), i % 7 + 1)).collect(),
             time: 0.0,
             measuring: false,
+            painted: Vec::new(),
         }
     }
 
@@ -113,8 +139,7 @@ impl List {
         self.time += 1.0 / 60.0;
         let model = json!({"values":{"blocks":self.rows}});
         let mut intents = Vec::new();
-        self.ctx
-            .run_ui(
+        let mut output = self.ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 300.0))),
                     time: Some(self.time),
@@ -132,8 +157,15 @@ impl List {
                     });
                     self.widgets.finish_frame().unwrap();
                 },
-            )
-            .drop_without_applying_deltas();
+            );
+        self.painted = std::mem::take(&mut output.shapes)
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
         intents
     }
 
