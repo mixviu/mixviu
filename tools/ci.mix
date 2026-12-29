@@ -31,6 +31,7 @@ end
 --   --pool-jobs N, --pool-test-threads N: override the core-derived pool budget.
 --   STAGE: fmt | env-registry | env | mix-services | mix-hygiene | clippy | viud | foreign | test | mix-lint | mix-lint-baseline | release-mix | all
 --   env-registry needs only the running Mix and git; --mix never bootstraps it.
+--   remote-fixtures: exercise the job-local remote file fixtures.
 --   test-inputd-startup (in all and test): check v2 registration against the workspace noded.
 --   test-noded-root (in all): run the ignored second-UID noded process test as root.
 --     Measured cost: 0.2 minutes on cbc3. Review: 5 January 2027.
@@ -72,7 +73,7 @@ end
 
 $o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}, seed: {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|props|stage-install|scenes-smoke|delta|all [--mix PATH] [--seed N] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|remote-fixtures|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|props|stage-install|scenes-smoke|delta|all [--mix PATH] [--seed N] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -170,6 +171,43 @@ end
 fn stage_clippy()
   run_step(["cargo", "clippy", "--locked", "--workspace", "--exclude", "mix", "--all-targets"])
   run_step(["cargo", "clippy", "--locked", "-p", "mix", "--all-targets"])
+end
+
+fn run_remote_fixture($supervisor, $tree_mix, $script, $deadline)
+  $dir = trim(run_argv_must(["mktemp", "-d", "/tmp/remote-fixtures.XXXXXXXX"]))
+  $receipt = $dir .. "/cleanup.receipt"
+  $proof = nil
+  try
+    $proof = run_step([$supervisor, "--cleanup-receipt", $receipt, to_string($deadline),
+      $tree_mix, $script, $dir], {}, nil, $deadline + 10)
+  finally
+    if is_file($receipt) and read_file($receipt) == "clean\n" then
+      run_argv_must(["rm", "-rf", "--", $dir])
+    else
+      print("Remote fixture cleanup unverified. Kept workspace " .. $dir)
+      if $proof != nil and $proof.ok then raise("FIXTURE", "supervisor did not publish a cleanup receipt") end
+    end
+  end
+  return $proof
+end
+
+fn stage_remote_fixtures($mix)
+  $started = monotonic()
+  ensure_mix($mix)
+  $tree_mix = recipe_path($mix)
+  run_step([$tree_mix, "--version"])
+  run_step(["cargo", "build", "--locked", "-p", "remote-ftps-fixture"], {}, nil, 600)
+  $supervisor = recipe_path("target/debug/remote-fixture-supervise")
+  -- Leave headroom above four five-second cases. The outer supervisor
+  -- also reaps descendants if a supervisor under test fails to clean up.
+  $supervisor_proof = run_step([$supervisor, "24", $tree_mix, "tools/ci/remote_supervisor_test.mix", $supervisor], {}, nil, 30)
+  if not $supervisor_proof.ok then return end
+  $ssh_proof = run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ssh.mix", 120)
+  if $ssh_proof.ok then
+    -- Cover the fixture case waits and the optional ProFTPD bind, cut and resume.
+    run_remote_fixture($supervisor, $tree_mix, "tools/ci/remote_ftps.mix", 480)
+  end
+  print("remote-fixtures elapsed seconds: " .. (monotonic() - $started))
 end
 
 -- One seed for every gate run: a red must come from the change, and its retry
@@ -1362,6 +1400,8 @@ elif $stage == "env" then
   stage_env()
 elif $stage == "env-registry" then
   stage_env_registry()
+elif $stage == "remote-fixtures" then
+  stage_remote_fixtures($mix)
 elif $stage == "mix-lint" then
   stage_mix_lint($mix, true)
 elif $stage == "mix-lint-baseline" then
