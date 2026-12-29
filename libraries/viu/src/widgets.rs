@@ -2876,19 +2876,7 @@ fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) 
     if icon || item["separator"] == true {
         return chrome.style.icon_button as f32;
     }
-    let font = toolkit::fonts::bound(
-        ui.ctx(),
-        toolkit::fonts::medium(chrome.style.push_label_size as f32),
-    );
-    ui.painter()
-        .layout_no_wrap(
-            item["label"].as_str().unwrap_or("").into(),
-            font,
-            Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-        + chrome.style.button_push_padding as f32
+    toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)
 }
 
 #[test]
