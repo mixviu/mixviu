@@ -99,4 +99,31 @@ fail()
 equal([current().loaded,running()],[false,nil])
 go({kind:"newer"})
 equal(running()!=nil,true)
+-- Further on than the refresh would stop, it reads on for the line, and keeps none of the pages.
+refresh(true,nil,450)
+equal([current().scan.lines,running().args.after],[[],400])
+answer_ok(page("c",map(rows(401,500),fn($line)=if $line.seq==450 then merge($line,{lineId:"mine",mine:true,text:"Mine"}) else $line end),1000,true))
+equal([current().pending,current().scan,running().args],[nil,nil,{chatId:"c",limit:100}])
+
+-- A failed read of the end during a flood does not forget my line that waits.
+refresh(true)
+for $i=1001 to 1064 notice($i) end
+fail()
+answer_ok({list:[row("c",1065,1065)]})
+equal([keys(current().events),running().args],[["900"],{chatId:"c",limit:100}])
+
+-- Long history, and nothing newer: a refresh holds the place, and scrolling down makes the pane live again.
+scrolled_up(400)
+$s.panes[$s.active].bottom=false
+notice(400,"lines")
+answer_ok({list:[row("c",400,400)]})
+for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),400,$i<3)) end
+equal([current().detached,shown().has_newer,running()],[true,false,nil])
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,current().upper,len(current().lines),chat_last()],[false,nil,100,400])
+-- With something newer it stays held, and New lines leads there.
+scrolled_up(298)
+arrive(299,303)
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,shown().has_newer],[true,true])
 print("chat limits: held place, long refresh, many changes and a lost receipt pass")
