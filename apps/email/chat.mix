@@ -98,7 +98,7 @@ end
 -- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
 fn caught_up($p)
   return ($p.detached and $p.match==nil and $p.loaded and $p.scan==nil and not $p.reload and
-    (($p.meta ?? {}).newestSeq ?? 0)<=last($p) and not any(keys($p.arrivals),fn($seq)=to_number($seq)>last($p)))
+    max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)<=last($p))
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -233,6 +233,8 @@ fn exact($p,$seq,$line)
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
+  -- The count of new lines has a limit, so it can't tell whether one is missing. This can.
+  $p.seen=max($p.seen ?? 0,$seq)
   if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
@@ -488,6 +490,7 @@ fn apply_page($p,$r,$q)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
       $p.detached=false
+      $p.seen=last($p)
       $p.jump=$p.jump+1
       $p.arrivals={}
       if $r.more and len($p.lines)<100 then
