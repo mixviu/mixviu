@@ -447,7 +447,7 @@ pub fn patch_dav_card(
     let patched = if complete {
         replace_unmapped(&patched, incoming)
     } else {
-        preserve_unmapped(incoming, &patched)
+        replace_view_lines(&patched, incoming, false, 0, unmapped)
     };
     let inline_photo = |line: &ContentLine<'_>| line.name == "PHOTO" && !photo_has_link(line.value);
     let mut patched = replace_view_lines(&patched, incoming, complete, 0, inline_photo);
@@ -558,83 +558,101 @@ fn replace_view_lines(
 ) -> String {
     let version = Version::of(stored).unwrap_or_default();
     let view_version = Version::of(incoming).unwrap_or_default();
-    let view = unfold(incoming);
     let source = unfold(stored);
-    let mut prior: HashMap<_, VecDeque<_>> = HashMap::new();
-    let mut unchanged = HashSet::new();
-    for line in source
-        .lines()
-        .filter_map(ContentLine::parse)
-        .filter(&select)
-        .skip(skip)
-    {
-        if !complete {
-            unchanged.insert(project_property(&line, version));
+    let view = unfold(incoming);
+    let prior: Vec<_> = source.lines().enumerate().filter_map(|(i, raw)| {
+        Some((i, ContentLine::parse(raw)?))
+    }).filter(|(_, line)| select(line)).skip(skip).collect();
+    let next: Vec<_> = view.lines().filter_map(ContentLine::parse).filter(&select).skip(skip).collect();
+    let render = |line: &ContentLine<'_>, version| {
+        if unmapped(line) {
+            format!("{}:{}", line.header, line.value)
+        } else {
+            project_property(line, version)
         }
-        prior.entry(line.header).or_default().push_back(line);
+    };
+    let mut claimed = vec![false; prior.len()];
+    let mut matches = vec![None; next.len()];
+    let mut counts = HashMap::new();
+    for (_, line) in &prior {
+        *counts.entry(line.name.as_str()).or_insert(0) += 1;
     }
-    let mut replacements: VecDeque<_> = view
-        .lines()
-        .filter_map(ContentLine::parse)
-        .filter(&select)
-        .skip(skip)
-        .filter_map(|next| {
-            let projected = project_property(&next, version);
-            if unchanged.contains(&projected) {
-                return None;
+
+    // Claim unchanged lines first, then matching headers. Only a complete
+    // view can pair several remaining lines of the same name by position.
+    for stage in 0..3 {
+        let key = |line: &ContentLine<'_>| match stage {
+            0 => Some(render(line, view_version)),
+            1 => Some(line.header.to_owned()),
+            _ if complete || counts.get(line.name.as_str()) == Some(&1) => Some(line.name.clone()),
+            _ => None,
+        };
+        let mut candidates: HashMap<_, VecDeque<_>> = HashMap::new();
+        for (i, (_, line)) in prior.iter().enumerate() {
+            if !claimed[i] && let Some(key) = key(line) {
+                candidates.entry(key).or_default().push_back(i);
             }
-            let previous = prior.get_mut(next.header).and_then(VecDeque::pop_front);
-            if let Some(previous) = previous
-                && previous.name == "N"
-                && version == Version::V4
-                && view_version == Version::V3
+        }
+        for (line, slot) in next.iter().zip(&mut matches) {
+            if slot.is_none()
+                && let Some(i) = key(line).and_then(|key| candidates.get_mut(&key)?.pop_front())
+            {
+                claimed[i] = true;
+                *slot = Some(i);
+            }
+        }
+    }
+
+    let mut changes = HashMap::new();
+    let mut append = Vec::new();
+    for (line, slot) in next.into_iter().zip(matches) {
+        let projected = render(&line, version);
+        if let Some(slot) = slot {
+            let (i, previous) = &prior[slot];
+            if render(&line, view_version) == render(previous, view_version) {
+                continue;
+            }
+            let replacement = if previous.header == line.header
+                && previous.name == "N" && version == Version::V4 && view_version == Version::V3
             {
                 let fields = super::split_escaped(previous.value, ';');
-                let mut visible = super::split_escaped(next.value, ';');
+                let mut visible = super::split_escaped(line.value, ';');
                 visible.resize(5, "");
                 visible.extend(fields.into_iter().skip(5));
-                Some(format!("{}:{}", next.header, visible.join(";")))
+                format!("{}:{}", line.header, visible.join(";"))
             } else {
-                Some(projected)
-            }
-        })
-        .collect();
-    if replacements.is_empty() && !complete {
-        return stored.to_owned();
+                projected
+            };
+            changes.insert(*i, Some(replacement));
+        } else {
+            append.push(projected);
+        }
     }
-    let mut remaining = skip;
-    let mut out = String::with_capacity(stored.len());
-    for line in source.lines() {
-        let mut replacement = Some(line);
-        if let Some(property) = ContentLine::parse(line) {
-            if select(&property) && remaining != 0 {
-                remaining -= 1;
-            } else if complete && select(&property) {
-                if let Some(next) = replacements.pop_front() {
-                    out.push_str(&next);
-                    out.push_str("\r\n");
-                    continue;
-                }
-                if complete {
-                    replacement = None;
-                }
-            } else if property.name == "END" {
-                for value in replacements.drain(..) {
-                    out.push_str(&value);
-                    out.push_str("\r\n");
-                }
+    if complete {
+        for ((i, _), used) in prior.iter().zip(claimed) {
+            if !used {
+                changes.insert(*i, None);
             }
         }
-        if let Some(line) = replacement {
+    }
+    if changes.is_empty() && append.is_empty() {
+        return stored.to_owned();
+    }
+    let mut out = String::with_capacity(stored.len());
+    for (i, raw) in source.lines().enumerate() {
+        if raw.eq_ignore_ascii_case("END:VCARD") {
+            for line in &append {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
+        }
+        let line = changes.get(&i).map_or(Some(raw), Option::as_deref);
+        if let Some(line) = line {
             out.push_str(line);
             out.push_str("\r\n");
         }
     }
-    if out == source {
-        stored.to_owned()
-    } else {
-        out
-    }
+    out
 }
 
 fn merge_header(previous: &ContentLine<'_>, next: &str) -> String {

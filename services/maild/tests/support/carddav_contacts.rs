@@ -357,6 +357,27 @@ async fn carddav_type_edits_use_the_clients_values() {
 }
 
 #[tokio::test]
+async fn unguarded_cross_version_edits_replace_only_their_counterparts() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "raw-edit");
+    let prefix = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:raw-edit\r\nFN:Example\r\nN:Example;;;;\r\n";
+    let original = format!("{prefix}PHOTO;ENCODING=b:AAAA\r\nFN;LANGUAGE=fr:Ancien\r\nFN;LANGUAGE=de:Beispiel\r\nN;LANGUAGE=fr:Ancien;;;;\r\nX-FOO;P=1:old\r\nX-KEEP:yes\r\nEND:VCARD\r\n");
+    assert_eq!(put(&f, &endpoint, original).await.status(), 201);
+    let view = prefix.replace("3.0", "4.0");
+    let incoming = format!("{view}PHOTO;ENCODING=b:BBBB\r\nFN;LANGUAGE=fr:Nouveau\r\nN;LANGUAGE=fr:Nouveau;;;;\r\nX-FOO;P=2:new\r\nX-NEW:here\r\nEND:VCARD\r\n");
+    assert_eq!(put(&f, &endpoint, incoming).await.status(), 204);
+    let saved = get(&f, &endpoint).await;
+    for value in ["PHOTO;ENCODING=b:BBBB", "FN;LANGUAGE=fr:Nouveau", "FN;LANGUAGE=de:Beispiel",
+        "N;LANGUAGE=fr:Nouveau;;;;", "X-FOO;P=2:new", "X-KEEP:yes", "X-NEW:here"] {
+        assert_eq!(saved.lines().filter(|line| *line == value).count(), 1, "{saved}");
+    }
+    for value in ["AAAA", "Ancien", "X-FOO;P=1"] {
+        assert!(!saved.contains(value), "{saved}");
+    }
+}
+
+#[tokio::test]
 async fn exact_etag_replaces_sent_unknown_properties_across_versions() {
     let f = Fixture::new().await;
     let b = book(&f).await;
