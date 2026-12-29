@@ -93,15 +93,20 @@ const fn pn(n: &'static str, r: bool, m: Option<f64>) -> Port {
 pub(crate) fn schema(f: &str) -> Option<&'static [Port]> {
     static BUILT: LazyLock<RwLock<HashMap<String, &'static [Port]>>> =
         LazyLock::new(Default::default);
-    const WHOLE: &str = "building a port list does not panic";
-    if let Some(ports) = BUILT.read().expect(WHOLE).get(f) {
-        return Some(ports);
+    const WHOLE: &str = "nothing panics while it holds this table";
+    let kept = BUILT.read().expect(WHOLE).get(f).copied();
+    if kept.is_some() {
+        return kept;
     }
-    let mut built = BUILT.write().expect(WHOLE);
-    if !built.contains_key(f) {
-        built.insert(f.to_owned(), Vec::leak(build(f)?));
-    }
-    built.get(f).copied()
+    // Built before the lock is taken. If another thread was first, its list
+    // stays and this one is dropped.
+    let ports = build(f)?;
+    let mut table = BUILT.write().expect(WHOLE);
+    Some(
+        *table
+            .entry(f.to_owned())
+            .or_insert_with(|| Vec::leak(ports)),
+    )
 }
 
 fn build(f: &str) -> Option<Vec<Port>> {
@@ -986,7 +991,7 @@ mod schema_tests {
     use super::*;
 
     #[test]
-    fn a_port_list_is_built_once_and_is_the_same_as_a_new_one() {
+    fn a_port_list_is_kept_and_is_the_same_as_a_new_one() {
         for family in ["window", "column", "row", "text", "drawing", "grid", "field"] {
             let kept = schema(family).unwrap();
             assert!(std::ptr::eq(kept, schema(family).unwrap()), "{family}");
