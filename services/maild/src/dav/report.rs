@@ -964,6 +964,46 @@ mod tests {
         ))
     }
 
+    #[tokio::test]
+    async fn calendar_dav_reads_damaged_data_from_columns_without_replacing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Db::connect(
+            dir.path().join("accounts.sqlite").to_str().unwrap(),
+            dir.path().join("blobs").to_str().unwrap(),
+        ).await.unwrap();
+        db.migrate().await.unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')", [],
+        ).unwrap();
+        let calendar = db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
+            .await.unwrap();
+        let damaged = Uuid::new_v4();
+        let good = Uuid::new_v4();
+        for (id, uid, data) in [(damaged, "broken", "{broken"), (good, "good", "{}") ] {
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title,start_dt,end_dt)
+                 VALUES(?1,?2,1,?3,?4,'From columns','2026-06-15 09:00:00','2026-06-15 10:00:00')",
+                rusqlite::params![id.to_string(),calendar.to_string(),uid,data],
+            ).unwrap();
+        }
+        let listed = db::calendar::list_events_in_calendar(&db.conn, 1, calendar, 10).await.unwrap();
+        let sync = db::calendar::get_events_by_ids(&db.conn, 1, &[damaged, good]).await.unwrap();
+        let fetched = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "broken").await.unwrap().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(sync.len(), 2);
+        for row in listed.iter().chain(&sync).chain([&fetched]) {
+            assert!(event_in_range(row, &june_range()).unwrap());
+            let (raw, etag) = event_ics_etag(row).unwrap();
+            assert!(raw.contains("SUMMARY:From columns"));
+            assert!(raw.contains("DTSTART:20260615T090000Z"));
+            assert_eq!(etag, row.etag());
+        }
+        let data: String = db.conn.lock().unwrap().query_row(
+            "SELECT data FROM calendar_events WHERE id=?1", [damaged.to_string()], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(data, "{broken");
+    }
+
     #[test]
     fn time_range_includes_in_range_event() {
         let ev = mk_event(

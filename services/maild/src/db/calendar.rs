@@ -156,7 +156,7 @@ fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
     })
 }
 
-fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
+fn read_event_data(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
     let data_json: String = row.get(4)?;
     let data: serde_json::Value = serde_json::from_str(&data_json).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, error.into())
@@ -165,6 +165,22 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
     davproto::validate_raw_keys(&data).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, error.into())
     })?;
+    Ok(data)
+}
+
+fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
+    event_from_columns(row, read_event_data(row)?)
+}
+
+fn row_to_dav_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
+    let data = read_event_data(row).unwrap_or_else(|_| serde_json::json!({}));
+    event_from_columns(row, data)
+}
+
+fn event_from_columns(
+    row: &rusqlite::Row<'_>,
+    data: serde_json::Value,
+) -> rusqlite::Result<CalendarEvent> {
     Ok(CalendarEvent {
         id: row.get(0)?,
         calendar_id: row.get(1)?,
@@ -426,7 +442,7 @@ pub async fn get_event_by_uid(
             "SELECT {EVENT_COLUMNS} FROM calendar_events \
              WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3"
         ))?;
-        let mut rows = stmt.query_map(params![account_id, calendar_id, uid], row_to_event)?;
+        let mut rows = stmt.query_map(params![account_id, calendar_id, uid], row_to_dav_event)?;
         match rows.next() {
             Some(r) => Ok(Some(r?)),
             None => Ok(None),
@@ -453,7 +469,7 @@ pub async fn list_events_in_calendar(
             "SELECT {EVENT_COLUMNS} FROM calendar_events \
              WHERE account_id = ?1 AND calendar_id = ?2 ORDER BY start_dt LIMIT ?3"
         ))?;
-        let rows = stmt.query_map(params![account_id, calendar_id, limit], row_to_event)?;
+        let rows = stmt.query_map(params![account_id, calendar_id, limit], row_to_dav_event)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -640,7 +656,7 @@ fn read_event_etag_row(
         &format!("SELECT {EVENT_COLUMNS} FROM calendar_events
          WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3"),
         params![account_id, calendar_id, uid],
-        row_to_event,
+        row_to_dav_event,
     ).optional()?;
     event.map(|event| {
         let kind = davproto::ical::raw_ical(&event.data)?
@@ -701,8 +717,9 @@ async fn read_events(
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();
+        let read_row = if skip_unreadable { row_to_event } else { row_to_dav_event };
         while let Some(row) = rows.next()? {
-            match row_to_event(row) {
+            match read_row(row) {
                 Ok(event) => events.push(event),
                 Err(_) if skip_unreadable => {}
                 Err(error) => return Err(error.into()),
