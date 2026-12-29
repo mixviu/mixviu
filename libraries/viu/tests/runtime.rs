@@ -163,7 +163,7 @@ fn a_delivery_names_its_connection_and_a_local_event_names_none() {
             r#"
 $ctx = viu_context()
 on inspect
-  send "viu-local" "scenes.model" body={connection: $event.generation, behaviour: $ctx.generation}
+  send "viu-local" "scenes.model" body={generation: $ctx.generation, value: {connection: $event.generation}}
 end
 "#,
         ))
@@ -180,11 +180,11 @@ end
         .unwrap();
     let done = next(&runtime, &wakes);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.model.unwrap(), json!({"connection": 3, "behaviour": 1}));
+    assert_eq!(done.model.unwrap(), json!({"connection": 3}));
     runtime.notify("inspect".into(), json!({})).unwrap();
     let done = next(&runtime, &wakes);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.model.unwrap()["connection"], json!(0));
+    assert_eq!(done.model.unwrap(), json!({"connection": 0}));
 }
 
 #[test]
