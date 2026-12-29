@@ -92,7 +92,7 @@ impl Home {
         for node in removed {
             self.online(&node);
         }
-        self.release_legacy_proposals(rule);
+        self.release_legacy(rule);
     }
 
     pub(super) fn park_lists(&self, n: &str) -> bool {

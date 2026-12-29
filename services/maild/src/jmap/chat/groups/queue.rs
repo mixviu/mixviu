@@ -557,6 +557,9 @@ impl Home {
                     )?
                 };
                 if waiting {
+                    if p.chat.peer_key.is_empty() && self.park_legacy_route(route) {
+                        return Ok((false, quiet));
+                    }
                     return Ok((!self.park(route), quiet));
                 }
                 quiet |= filed;

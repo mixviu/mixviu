@@ -170,7 +170,7 @@ impl Home {
         result
     }
     fn reconcile_greeting(&self, n: &str, v: &Value) -> Result<()> {
-        let proposals = {
+        let (proposals, routes) = {
             let mut p = self.process();
             let state = p.peers.entry(n.into()).or_default();
             state.greeting = true;
@@ -182,10 +182,16 @@ impl Home {
             if state.legacy {
                 Default::default()
             } else {
-                std::mem::take(&mut state.proposals)
+                (
+                    std::mem::take(&mut state.proposals),
+                    std::mem::take(&mut state.routes),
+                )
             }
         };
         self.wake_proposals(proposals);
+        for route in routes {
+            self.signal(route, None);
+        }
         let local = self.local_node()?;
         let mut seen = HashMap::<String, (Group, At)>::new();
         let mut invalid = false;

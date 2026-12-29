@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A home owns the snapshot. Only committed records can make dividers.
+use super::super::queue::Route;
 use super::*;
 mod author;
 mod delivery;
@@ -575,6 +576,7 @@ struct Neighbour {
     greeting: bool,
     retry_hello: bool,
     proposals: HashSet<(i32, String)>,
+    routes: HashSet<Route>,
 }
 pub(super) struct Process {
     id: String,
@@ -609,15 +611,37 @@ impl Home {
             });
         }
     }
-    pub(super) fn release_legacy_proposals(&self, rule: &Rule) {
-        let pending: Vec<_> = self
-            .process()
-            .peers
-            .iter_mut()
-            .filter(|(n, _)| !rule.neighbours.contains(*n))
-            .flat_map(|(_, peer)| peer.proposals.drain())
-            .collect();
-        self.wake_proposals(pending);
+    pub(in crate::jmap::chat::groups) fn park_legacy_route(&self, route: &Route) -> bool {
+        let mut proc = self.process();
+        let rule = self.rule();
+        let Some(n) = rule
+            .node(domain(&route.2))
+            .filter(|n| rule.neighbours.contains(*n))
+        else {
+            return false;
+        };
+        let Some(peer) = proc.peers.get_mut(n).filter(|peer| peer.legacy) else {
+            return false;
+        };
+        peer.routes.insert(route.clone());
+        true
+    }
+    pub(super) fn release_legacy(&self, rule: &Rule) {
+        let mut proposals = Vec::new();
+        let mut routes = Vec::new();
+        {
+            let mut proc = self.process();
+            for (n, peer) in &mut proc.peers {
+                if !rule.neighbours.contains(n) {
+                    proposals.extend(peer.proposals.drain());
+                    routes.extend(peer.routes.drain());
+                }
+            }
+        }
+        self.wake_proposals(proposals);
+        for route in routes {
+            self.signal(route, None);
+        }
     }
     fn process(&self) -> std::sync::MutexGuard<'_, Process> {
         self.store
