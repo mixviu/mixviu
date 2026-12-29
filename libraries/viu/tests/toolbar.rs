@@ -243,8 +243,19 @@ content:{widget:"text",text:"Content"}}
         ("Fullscreen", "fullscreen"),
     ] {
         h.state_mut().1.clear();
-        h.get_by_label(label).click();
-        h.run();
+        // At its left end: a button that loses just an edge still takes a
+        // click in its middle.
+        let pos = h.get_by_label(label).rect().left_center() + egui::vec2(3.0, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
         assert!(
             h.state().1.iter().any(|event| {
                 event.command == "probe.action" && event.body["value"]["command"] == id
