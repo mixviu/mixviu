@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+-- lint: ignore MIX-W2313
+fn viu_app_dirs($name)={config:"/nonexistent"}
+include "persistence.mix"
+$tree_open=["one"]
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$cap].people=false
+equal(tree_keys(),["one","one/mailbox/in","one/mailbox/archive","two","connecting"])
+people_read("one",time())
+equal($wire_waiting,[])
+$wire_sessions.one=$session
+$tree_open=[]
+tree_people("one")
+tree_people("two")
+equal(slice(tree_keys(),0,6),["one","one/mailbox/in","one/contacts","one/person/a@example.com","one/person/b@example.com","one/all-contacts"])
+equal(contains(tree_keys(),"two/person/a@example.com"),false)
+equal($people_seen.two,nil)
+equal(navigation_rows()[5].cells,["All"])
+equal(navigation_rows()[3].count,3)
+equal(chat_owner_command("email.people",{}).rc,10)
+tree_click("one/contacts","expand")
+equal(config_value().ui.people_seen,{one:true})
+equal(config_value().ui.expanded["one/contacts"],nil)
+people_read("one",time()+10)
+equal($wire_waiting,[])
+navigation_key("ArrowRight")
+equal(config_value().ui.expanded["one/contacts"],true)
+equal(contains(tree_keys(),"one/all-contacts"),true)
+$three=[{email:"agent2@one.example.com"},{email:"agent2@two.example.com"},{email:"agent3@one.example.com"},{email:"bob@example.com",name:"Bob"}]
+equal(map($three,fn($p)=people_short($p,$three)),["agent2@one","agent2@two","agent3","Bob"])
+equal(people_short({email:"a@one.example.com"},[{email:"a@one.example.com"},{email:"a@one.example.net"}]),"a@one.example.com")
+equal(people_label({email:$ann.email,name:"Ann\nEve\u{202e} 99"}),$ann.email)
+equal(people_label({email:$ann.email,name:"Ann\u{2028}\u{2067}Eve"}),"AnnEve")
+tree_click("one/person/a@example.com")
+equal(len($wire_waiting),1)
+equal([last_job().command,last_job().args.person,last_job().args.chat_show],["email.list",$ann.email,"all"])
+equal([navigation_selected(),$chat_state.form.to,$message,$mail_selection],["one/person/a@example.com",$ann.email,nil,[]])
+finish_job(last_job(),list_body())
+equal($wire_waiting,[])
+equal([$rows[0].cells[1],$rows[1].key,$rows[2].cells[1]],["You",$owned_chat.key("one","g"),"Ann"])
+table_event({event:"select",key:"mine"})
+equal([last_job().command,last_job().args.id],["email.open","mine"])
+finish_job(last_job(),{id:"mine",text:"Hello",textBody:[{type:"text/html"}],keywords:{"$seen":true}})
+equal($message.text,"Hello")
+table_event({event:"activate",key:$rows[1].key})
+equal([last_job().args.request.op,last_job().args.request.args.ids],["get",["g"]])
+equal(message_new({}).rc,0)
+equal($chat_state.form.to,$ann.email)
+surface_intent({id:"search-mail",action:"submit",value:"news"})
+table_event({event:"sort",sort:{column:"subject",order:"ascending"}})
+table_event({event:"page",page:2})
+equal([last_job().args.query,last_job().args.sort,last_job().args.ascending,last_job().args.offset],["news","subject",true,200])
+for $way in ["mail","chats","all"]
+  equal(surface_list_show($way).rc,0)
+  equal([last_job().args.person,last_job().args.query,last_job().args.chat_show],[$ann.email,"news",$way])
+end
+surface_account("two")
+equal(contains(tree_keys(),"two/person/a@example.com"),true)
+tree_click("two/person/a@example.com")
+equal([last_job().account,last_job().session.account,last_job().args.person],["two","second",$ann.email])
+equal($rows,[])
+finish_job(last_job(),list_body(["two-only","line"]))
+equal($rows[0].key,"two-only")
+show_person(nil)
+equal([last_job().args.mailbox,last_job().args.person],["in",nil])
+show_person($ann.email)
+people_unavailable("two")
+equal([$wire_data.two.person,$chat_state.form,$rows],[nil,nil,[]])
+print("Contacts, folders, keyboard, page, search, sort, filters, both readers and account boundaries pass")

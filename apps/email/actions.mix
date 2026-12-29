@@ -10,7 +10,7 @@ fn registry($s)
     if $s.dialog!=nil then $a.enabled=false end
     if starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.") then $a.enabled=true end
     if $a.id=="help.macros" then $a.enabled=$s.macros_open or $s.dialog==nil end
-    if $a.id=="mail.compose" then $a.enabled=$s.composable==true and $s.dialog==nil and $s.form==nil end
+    if $a.id=="mail.compose" then $a.label="New Message";$a.enabled=$s.composable==true and $s.dialog==nil and $s.form==nil end
     if $a.id=="compose.new" then $a.enabled=($s.accounts ?? 0)>0 and $s.dialog==nil end
     if contains(["mail.flag","mail.mark_unread"],$a.id) then $a.enabled=$s.targeted==true and $s.dialog==nil and $s.form==nil end
     if contains(["mail.delete","mail.move","mail.junk","mail.not_junk"],$a.id) then $a.enabled=$s.targeted==true and $s.dialog==nil and $s.form==nil end
@@ -38,7 +38,17 @@ fn registry($s)
     end
     push($out,$a)
   end
+  push($out,{id:"contacts.use_home",label:"Use this account for new contacts",enabled:$s.connected==true and $s.dialog==nil and $s.form==nil,class:"intent"})
+  push($out,{id:"contacts.new_group",label:"New group",enabled:($s.books ?? 0)>0 and $s.dialog==nil and $s.form==nil,class:"intent"})
+  $allowed=$s.composable==true and $s.dialog==nil and $s.form==nil
+  push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
   $chat=$s.chat ?? {}
+  if $chat.people then
+    push($out,{id:"email.person.show",label:"Show person",enabled:true,palette:false,class:"intent"})
+  end
+  if $chat.send then
+    push($out,{id:"mail.chat",label:"Chat",enabled:$s.reading==true and $s.dialog==nil and $s.form==nil,palette:false,class:"intent"})
+  end
   if $chat.read or $chat.offered then
     for $command in [
       ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],
@@ -90,18 +100,14 @@ fn menus($s)
   end
   $groups=[
     {name:"File",groups:[["file.refresh"],["file.accounts"],["file.quit"]]},
-    {name:"Mail",groups:[["mail.compose"]]},
     {name:"Message",groups:[["mail.reply","mail.reply_all","mail.forward","mail.send_as_new"],["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],["mail.flag","mail.mark_unread"],["mail.junk","mail.not_junk"],["mail.move","mail.delete"],["mail.print","mail.attachments","mail.save_attachments"]]},
     {name:"Calendar",groups:[["calendar.new_event"]]},
-    {name:"Contacts",groups:[["contacts.new_contact"]]},
+    {name:"Contacts",groups:[["contacts.new_contact","contacts.new_group"],["contacts.use_home"]]},
     {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
-  if $by["email.chat.new"]!=nil then
-    $by["mail.compose"].label="New Email"
-    $groups[0].groups=concat([["mail.compose","email.chat.new"]],$groups[0].groups)
-    $groups=filter($groups,fn($menu)=$menu.name!="Mail")
-  end
+  $new=if $by["email.chat.new"]!=nil then ["mail.compose","email.message.new","email.chat.new"] else ["mail.compose"] end
+  $groups[0].groups=concat([$new],$groups[0].groups)
   for $menu in $groups
     $children=[];$first=true
     for $group in $menu.groups

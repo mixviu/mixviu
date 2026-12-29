@@ -2,6 +2,7 @@
 -- host: viu
 $protocol=require("protocol.mix")
 $shape=require("chat-shape.mix")
+$addresses=require("addresses.mix")
 
 fn capability()
   return "https://mixviu.ai/jmap/chat"
@@ -16,6 +17,7 @@ fn support($session)
   $account=($member.accountCapabilities ?? {})[$cap] ?? {}
   $support={read:$server.version==1 and type($account.maySend)=="bool",send:$server.version==1 and $account.maySend==true}
   if $support.read and $account.groupMembers==6 then $support.groups=true end
+  if $support.read and $account.people==true then $support.people=true end
   return $support
 end
 
@@ -174,6 +176,21 @@ fn dispatch($entry,$session,$op,$args,$transport)
     $ids=[$args.parent]
     $parts=exchange($entry,$session,[["Chat/lines",$page],["Chat/get",{ids:$ids}]],false,2097152,$transport)
     return merge($shape.page($parts[0],$page),{parent:get_answer($parts[1],$ids).list[0]})
+  end
+  if $op=="people" then
+    if not $support.people then raise("CAPABILITY_CHANGED","Contact history is unavailable.") end
+    $shape.need($shape.seq_ok($args.limit) and $args.limit>=1 and $args.limit<=100)
+    $r=exchange($entry,$session,[["Chat/people",{limit:$args.limit}]],false,1049600,$transport)[0]
+    $shape.need(type($r.more)=="bool" and type($r.people)=="list" and len($r.people)<=$args.limit)
+    $seen={}
+    for $p in $r.people
+      $shape.need($shape.id_ok($p.email) and $shape.seq_ok($p.unread) and $shape.string_ok($p.newestAt,128))
+      $shape.need($p.name==nil or (type($p.name)=="string" and len($p.name)<=200))
+      $address=$addresses.decode($p.email)
+      $shape.need(len($address)==1 and $address[0].email==$p.email and $seen[lower($p.email)]==nil)
+      $seen[lower($p.email)]=true
+    end
+    return $r
   end
   if $op=="events" then return events($entry,$session,$args,$transport) end
   if $op=="live" then

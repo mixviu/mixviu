@@ -2,12 +2,20 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
+-- lint: globals people_read contacts_refresh push_contact_cache wire_start
 -- lint: globals push_chat_event push_chat_reconnected
 $email_protocol_transport={tokens:{},ambiguous:true}
+$push_contact_cache=require("contact-cache.mix")
 $push_protocol=require("protocol.mix")
 $push_chat_wire=require("chat-wire.mix")
 $push_chat_live=require("chat-live.mix")
 $push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false,chat:false}
+$push_initial=$push
+fn push_deadline($kind,$delay,$args)
+  $suffix=if $push.background then "-"..$push.account else "" end
+  if $push.background then $args.background=$push.account end
+  viu_timer("email-push-"..$kind..$suffix,$delay,$args)
+end
 fn push_state($state,$now)
   global $push
   if $push.state!=$state then $push.state=$state;$push.since=$now end
@@ -18,8 +26,8 @@ end
 fn push_close()
   global $push
   $old=$push.id;$push.id=nil
-  viu_timer("email-push-silence",nil,{})
-  viu_timer("email-push-reconnect",nil,{})
+  push_deadline("silence",nil,{})
+  push_deadline("reconnect",nil,{})
   if $old!=nil then viu_http_stream_close($old) end
 end
 fn push_stop($state,$now)
@@ -34,7 +42,7 @@ fn push_reset($account,$now)
   push_state("off",$now)
 end
 fn push_silence()
-  viu_timer("email-push-silence",70000,{kind:"push-silence",id:$push.id,epoch:$push.epoch})
+  push_deadline("silence",70000,{kind:"push-silence",id:$push.id,epoch:$push.epoch})
 end
 fn push_open($now)
   global $push
@@ -48,6 +56,7 @@ fn push_open($now)
   $push.chat=$push_chat_wire.support($s).read
   try
     $types=if $push.chat then "Mailbox,Email,EmailDelivery,Chat" else "Mailbox,Email,EmailDelivery" end
+    if $push_contact_cache.supported($s) then $types=$types..",ContactCard,AddressBook" end
     $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:$types,closeafter:"no",ping:"30"})
     $request=$push_protocol.request($e,$push_protocol.endpoint($e,$url),"GET","",$s.token)
   catch $error
@@ -80,6 +89,7 @@ fn push_rearm($now)
 end
 fn push_catchup()
   global $push
+  if $push.background then people_read($push.account,time());return end
   if $push.phase=="queued" then return end
   if $push.phase=="running" then $push.again=true;return end
   $push.phase="queued";$push.remaining=2;$push.starting=true;$push.catchups=$push.catchups+1
@@ -119,7 +129,7 @@ fn push_backoff($now,$reason)
   $push.last_error=$push_protocol.redact($reason,push_entry() ?? {},push_session() ?? {})
   $delay=min(300000,max($push.wait,$push.retry));$push.wait=min(300000,$push.wait*2)
   push_state("backoff",$now)
-  viu_timer("email-push-reconnect",$delay,{kind:"push-reconnect",epoch:$push.epoch})
+  push_deadline("reconnect",$delay,{kind:"push-reconnect",epoch:$push.epoch})
 end
 fn push_event($event,$now)
   global $push
@@ -138,19 +148,37 @@ fn push_event($event,$now)
     elif $event.status!=200 then push_backoff($now,"event source HTTP "..to_string($event.status))
     else
       $push.refusals=0;$push.auth_wait=false
-      $push.opened_at=$now;$push.last_error=nil;push_state("live",$now);push_catchup()
-      if $push.chat then push_chat_reconnected($push.account,$push.epoch) end
+      $push.opened_at=$now;$push.last_error=nil;push_state("live",$now)
+      if $push.reconnects>0 and $push_contact_cache.supported(push_session()) then contacts_refresh($push.account) end
+      if not $push.background and $push.reconnects>0 and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
+      if not $push.background or $push.reconnects>0 then push_catchup() end
+      if $push.chat and not $push.background then push_chat_reconnected($push.account,$push.epoch) end
     end
   elif $event.kind=="closed" then push_backoff($now,$event.reason ?? "closed")
   elif $event.kind=="event" then
     if type($event.retry)=="number" and $event.retry>=0 then $push.retry=min(300000,$event.retry) end
     if $event.event=="chat" and $push.chat and $push.state=="live" then
       $event_chat=$push_chat_live.event($event.data,(push_session() ?? {}).account)
-      if $event_chat!=nil then push_chat_event($push.account,$push.epoch,$event_chat) end
+      if $event_chat!=nil then
+        if $push.background then people_read($push.account,$now)
+        else push_chat_event($push.account,$push.epoch,$event_chat) end
+      end
     elif $event.event=="state" then
       try
         $change=json_parse($event.data)
-        if type($change.changed)=="map" and contains(keys($change.changed),(push_session() ?? {}).account) then push_catchup() end
+        $state=($change.changed ?? {})[(push_session() ?? {}).account]
+        if type($state)=="map" then
+          if $state.ContactCard!=nil or $state.AddressBook!=nil then
+            if $push_contact_cache.supported(push_session()) then
+              contacts_refresh($push.account)
+              if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
+            end
+          end
+          if len(keys($state))==0 or any(keys($state),fn($kind)=contains(["Email","Mailbox","EmailDelivery"],$kind)) then
+            if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
+            push_catchup()
+          end
+        end
       catch $invalid
         -- Malformed or unrelated notifications never change mail data.
       end

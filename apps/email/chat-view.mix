@@ -4,6 +4,7 @@ $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
+$message_view=require("message-view.mix")
 $shape=require("chat-shape.mix")
 
 fn availability($session)
@@ -89,8 +90,8 @@ fn list_position($base,$sort,$offset,$query)
 end
 fn restart_page($old,$previous,$args,$page)
   if $old==nil or $page==nil or ($args.offset ?? 0)==0 or $old.queryState==$page.queryState then return false end
-  for $key in ["mailbox","query","sort","ascending","chat_show","limit"]
-    if $previous[$key]!=$args[$key] then return false end
+  for $key in ["mailbox","query","sort","ascending","chat_show","person","limit"]
+    if not deep_eq($previous[$key],$args[$key]) then return false end
   end
   return true
 end
@@ -131,13 +132,18 @@ end
 fn mail_ids($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)
 end
-fn fetch_list($entry,$session,$args)
+fn fetch_list($entry,$session,$args,$transport=nil)
   $query=$protocol.list_query($session,$args)
-  $query[$chat_wire.capability()]={show:$args.chat_show}
-  $result=$chat_wire.execute($entry,$session,"query",$query)
+  $extra={show:$args.chat_show}
+  if $args.person!=nil then
+    if not availability($session).people then return {rc:10,body:{error_code:"CAPABILITY_CHANGED"}} end
+    $extra.person=$args.person
+  end
+  $query[$chat_wire.capability()]=$extra
+  $result=$chat_wire.execute($entry,$session,"query",$query,$transport)
   if $result.rc!=0 then return $result end
   $r=visible_page($result.body,$session)
-  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
+  return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r),$transport),total:$r.total,offset:$r.position,mixed:$r}}
 end
 fn chat_row($account,$r,$date)
   $topic=$groups.clean($r.topic)
@@ -148,8 +154,7 @@ fn chat_row($account,$r,$date)
   $markers=["message-square"]
   -- maild goes on trying a line for another machine. Only an operator can end a refusal.
   if $r.stuck!=nil and (not $shape.waits($r.stuck) or $r.stuck.reason.code=="notAllowed") then push($markers,"circle-alert") end
-  return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
-    cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
+  return $message_view.row($chat.key($account,$r.id),substr($topic,0,1023),substr($peer,0,1023),$date,$r.unread>0,$markers)
 end
 -- A chat’s date is when it started, though its newest line decides its place.
 fn rows($account,$mixed,$mail_rows,$date)

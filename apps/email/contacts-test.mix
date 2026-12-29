@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "composer.mix"
+include "push.mix"
+fn push_session()=$wire_sessions.one
+fn card($id,$name,$email)
+  return {id:$id,uid:$id,kind:"individual",name:{full:$name},emails:{a:{address:$email}}}
+end
+$contacts_cap=$contact_cache.capability()
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$contacts_cap]={}
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$contacts_cap]={}
+$entries=concat($entries,[{id:"off",enabled:false}])
+$wire_data.off={contact_cards:[card("off","A Hidden","hidden@example.com")]}
+$mail_settings.default_account="two"
+$home=card("home","Amy Other","ann@example.com")
+$a=card("a","Ann Example","ANN@example.com")
+$b=card("b","Zed","a@example.com")
+$c=card("c","Zed","pa@example.com")
+contacts_refresh("one")
+$first=last_job()
+contacts_refresh("two")
+$slow=last_job()
+finish_job($first,{cards:[$a,$b,$c],more:false})
+equal(map(contacts_matches("a"),fn($r)=$r.email),["ANN@example.com","a@example.com","pa@example.com"])
+contacts_refresh("two")
+finish_job($slow,{cards:[card("wrong","A Old","old@example.com")],more:false})
+equal(len(keys($contacts_index.rows)),3)
+finish_job(last_job(),{cards:[$home],more:false})
+equal(len(keys($contacts_index.rows)),3)
+equal(contacts_matches("a")[0].name,"Amy Other")
+contacts_refresh("one")
+contacts_received(last_job(),{rc:10,body:{error_code:"SERVER",message:"Unavailable"}},true)
+equal(contacts_matches("a")[0].name,"Amy Other")
+$next=last_job()
+finish_job($next,{cards:[$a,$b,$c],more:false})
+contacts_written("one",{to:"a@example.com"})
+equal(map(contacts_matches("z"),fn($r)=$r.email),["a@example.com","pa@example.com"])
+$push.account="one";$push.id="event"
+push_event({kind:"event",event:"state",id:"event",data:json_encode({changed:{server:{ContactCard:"v2"}}})},time())
+equal(last_job().purpose,"contacts-cache")
+finish_job(last_job(),{cards:[card("b","Nina","a@example.com"),card("d","Andre","new@example.com")],more:false})
+equal(map(contacts_bus_suggest({text:"A"}).body.suggestions,fn($r)=$r.email),["ann@example.com","new@example.com","a@example.com"])
+$n=len($wire_waiting)
+equal(message_new({}).rc,0)
+$h=$owned_chat_scene.model($chat_state).address_headers
+equal(chat_owner_intent({id:$h.id,action:"edit",value:{to:"a"},context:$h.properties.context}).rc,0)
+equal(len($wire_waiting),$n)
+$h=$owned_chat_scene.model($chat_state).address_headers
+equal(len($h.initial.fields[0].suggestions),3)
+equal(chat_owner_intent({id:$h.id,action:"completion_move",value:{field:"to",delta:1},context:$h.properties.context}).rc,0)
+equal($chat_state.form.suggest.cursor,1)
+$composers.test={account:"one",to:"a",cc:"a",bcc:"a"}
+for $f in ["to","cc","bcc"]
+  composer_suggest_typed("test",$f)
+  equal(len($composers.test.suggest.items),3)
+end
+equal(len($wire_waiting),$n)
+$first=$composers.test.suggest
+$composers.test.bcc="ni"
+composer_suggest_typed("test","bcc")
+composer_suggest_completed({window:"test",ticket:$first.ticket},[{name:"Wrong",emails:["ni@example.com"]}])
+equal(map($composers.test.suggest.items,fn($r)=$r.name),["Nina"])
+-- Contacts from a phone: the address and name stand outside the JSContact fields.
+$asked=[];$no_older=false
+$server_cards=fn($packet)
+  $call=$packet.methodCalls[0];$args=$call[1]
+  push($asked,$call[0])
+  $plain=[{id:"new",uid:"new",name:{full:"New Card"},emails:{a:{address:"new@example.com"}}},$dav_card,{id:"g",uid:"g",kind:"group",name:{full:"Team"},members:{new:true}}]
+  $body=if $call[0]=="ContactCard/query" then {accountId:"server",ids:["new","dav","g"],total:3}
+    elif $call[0]=="ContactCard/get" then {accountId:"server",state:"1",list:$plain}
+    else {accountId:"server",state:"1",list:[$dav_wire_card]} end
+  if $no_older and $call[0]=="Contact/get" then return {status:200,body:json_encode({methodResponses:[["error",{type:"unknownMethod"},$call[2]]]})} end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
+end
+$read=require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards
+equal(map($read,fn($c)=[$c.name.full,map(values($c.emails ?? {}),fn($e)=$e.address)]),[["New Card",["new@example.com"]],["Dav Reader",["dav@example.com"]],["Team",[]]])
+equal($asked,["ContactCard/query","ContactCard/get","Contact/get"])
+$no_older=true
+equal(len(require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards),3)
+-- Before an account has connected it has no session.
+equal(require("contact-cache.mix").supported(nil),false)
+equal($wire_sessions.connecting,nil)
+equal($contact_cache.supported($wire_sessions.connecting),false)
+$active="connecting"
+equal(people_enabled($active),false)
+equal(type(contacts_can_suggest()),"bool")
+$active="one"
+$wire_sessions.connecting={account:"new-server",raw:{accounts:{"new-server":{accountCapabilities:{}}}}}
+$wire_sessions.connecting.raw.accounts["new-server"].accountCapabilities[$contacts_cap]={}
+$before=$tree_open
+contacts_refresh("connecting")
+finish_job(last_job(),{cards:[$dav_card],more:false})
+equal($tree_open,$before)
+equal($people_seen.connecting,nil)
+print("Joined cache, home, ranking, events, one letter and stale completions pass")

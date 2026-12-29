@@ -1,0 +1,145 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$addresses=require("addresses.mix")
+$groups=require("chat-groups.mix")
+fn capability()
+  return "urn:ietf:params:jmap:contacts"
+end
+fn supported($session)
+  $raw=($session ?? {}).raw ?? {}
+  return (((($raw.accounts ?? {})[($session ?? {}).account ?? ""] ?? {}).accountCapabilities) ?? {})[capability()]!=nil
+end
+fn address_list($card)
+  $out=[];$seen={}
+  for $field in values($card.emails ?? {})
+    $email=$field.address
+    if type($email)!="string" or byte_length($email)>255 or re_match($email,"[\\p{Cc}\\p{Bidi_Control}]") then continue end
+    try
+      $parsed=$addresses.decode($email)
+      if len($parsed)==1 and $parsed[0].email==$email and $seen[lower($email)]==nil then
+        push($out,$email)
+        $seen[lower($email)]=true
+      end
+    catch $bad
+    end
+  end
+  return $out
+end
+fn display_name($name,$fallback="")
+  $name=$groups.clean($name)
+  return if $name=="" then $fallback else grapheme_substr($name,0,120) end
+end
+-- A contact that came in over CardDAV can keep its address and name outside the
+-- JSContact fields, where only maild's own Contact/get shows them. A server
+-- without it leaves the contact as it is.
+fn older_addresses($entry,$session,$cards,$batch,$transport)
+  $bare=map(filter($cards,fn($card)=$card.kind!="group" and len(keys($card.emails ?? {}))==0),fn($card)=$card.id)
+  $found={};$at=0
+  try
+    while $at<min(len($bare),1000)
+      $ids=slice($bare,$at,$at+$batch)
+      $page=$protocol.call($entry,$session,"Contact/get",{ids:$ids},$transport)
+      if $page.accountId!=$session.account then break end
+      for $card in $page.list ?? []
+        if contains($ids,$card.id) then $found[$card.id]={email:$card.email,name:$card.fullName ?? $card.full_name} end
+      end
+      $at=$at+$batch
+    end
+  catch $unknown
+  end
+  return map($cards,fn($card)=with_older($card,$found[$card.id]))
+end
+fn with_older($card,$old)
+  if $old==nil then return $card end
+  if type($old.email)=="string" and $old.email!="" then $card.emails={default:{address:$old.email}} end
+  if (($card.name ?? {}).full ?? "")=="" and type($old.name)=="string" and $old.name!="" then $card.name=merge($card.name ?? {},{full:$old.name}) end
+  return $card
+end
+fn read_cards($entry,$session,$args,$transport=nil)
+  $filter={}
+  if $args.text!=nil then $filter.text=$args.text end
+  if $args.email!=nil then $filter.email=$args.email end
+  $limit=$args.limit ?? 5000
+  $query=$protocol.call($entry,$session,"ContactCard/query",{filter:$filter,limit:$limit,calculateTotal:true},$transport)
+  if $query.accountId!=$session.account or type($query.ids)!="list" or len($query.ids)>$limit or len(unique($query.ids))!=len($query.ids) then raise("SERVER","Invalid contacts list.") end
+  $cards=[];$at=0;$state=nil
+  $batch=min(250,$protocol.object_limit($session,"maxObjectsInGet"))
+  while $at<len($query.ids)
+    $ids=slice($query.ids,$at,$at+$batch)
+    $page=$protocol.call($entry,$session,"ContactCard/get",{ids:$ids,properties:["id","uid","addressBookIds","name","emails","kind","members"]},$transport)
+    if ($page.accountId!=$session.account or type($page.list)!="list" or len($page.list)>len($ids) or
+        not all($page.list,fn($card)=contains($ids,$card.id)) or ($state!=nil and $state!=$page.state)) then
+      raise("SERVER","Contacts changed during the read.")
+    end
+    $state=$page.state
+    $cards=concat($cards,$page.list)
+    $at=$at+$batch
+  end
+  $cards=older_addresses($entry,$session,$cards,$batch,$transport)
+  return {cards:$cards,more:($query.total ?? 0)>$limit}
+end
+fn by_address($entry,$session,$email,$transport=nil)
+  $key=lower($email)
+  $answer=read_cards($entry,$session,{email:$email,limit:100},$transport)
+  $found=filter($answer.cards,fn($c)=$c.kind!="group" and $c.uid!=nil and any(address_list($c),fn($a)=lower($a)==$key))[0]
+  if $found!=nil then return $found end
+  try
+    $ids=$protocol.call($entry,$session,"Contact/query",{filter:{text:$email},limit:100},$transport).ids ?? []
+    if len($ids)==0 then return nil end
+    -- ContactCard still supplies the UID and kind. Contact/get fills in the
+    -- old DAV address when ContactCard leaves that property empty.
+    $cards=check_cards($entry,$session,$ids,$transport).cards
+    return filter($cards,fn($c)=$c.kind!="group" and $c.uid!=nil and any(address_list($c),fn($a)=lower($a)==$key))[0]
+  catch $legacy_unavailable
+    return nil
+  end
+end
+fn check_cards($entry,$session,$ids,$transport=nil)
+  $limit=min(250,$protocol.object_limit($session,"maxObjectsInGet"))
+  $rows=[];$state=nil;$at=0
+  while $at<len($ids)
+    $keys=slice($ids,$at,$at+$limit)
+    $part=$protocol.call($entry,$session,"ContactCard/get",{ids:$keys,properties:["id","uid","addressBookIds","name","emails","kind","members"]},$transport)
+    if ($part.accountId!=$session.account or type($part.list)!="list" or len($part.list)!=len($keys) or
+        not deep_eq(sort(map($part.list,fn($card)=$card.id)),sort($keys)) or ($state!=nil and $state!=$part.state)) then
+      raise("STALE","The group changed.")
+    end
+    $rows=concat($rows,$part.list);$state=$part.state;$at=$at+$limit
+  end
+  return {cards:older_addresses($entry,$session,$rows,$limit,$transport)}
+end
+fn card_key($account,$id)
+  return json_encode([$account,$id])
+end
+fn join_cards($entries,$data,$home)
+  $joined={};$by_address={};$groups={};$cards={};$uids={}
+  for $e in sort_by(filter($entries,fn($entry)=$entry.enabled!=false),fn($entry)=[$entry.id!=$home,$entry.id])
+    for $raw in ($data[$e.id] ?? {}).contact_cards ?? []
+      $key=card_key($e.id,$raw.id)
+      $row={key:$key,id:$raw.id,uid:$raw.uid,account:$e.id,book:keys($raw.addressBookIds ?? {})[0],
+        name:display_name(($raw.name ?? {}).full ?? ""),emails:address_list($raw),data:$raw}
+      $cards[$key]=$row
+      if $raw.kind=="group" then $groups[$key]=$row;continue end
+      if type($row.uid)=="string" and $row.uid!="" then $uids[$row.uid]=concat($uids[$row.uid] ?? [],[$row]) end
+      $matches=unique(filter(map($row.emails,fn($email)=$by_address[lower($email)]),fn($key)=$key!=nil))
+      if len($matches)==0 then
+        $joined[$key]=$row
+      else
+        $key=sort_by($matches,fn($id)=[$joined[$id].account!=$home,$id])[0]
+        $winner=$joined[$key]
+        $emails=$winner.emails
+        $addresses=$row.emails
+        for $match in $matches $addresses=concat($addresses,$joined[$match].emails) end
+        for $address in $addresses
+          if not any($emails,fn($email)=lower($email)==lower($address)) then push($emails,$address) end
+        end
+        $winner.emails=$emails
+        for $old in $matches if $old!=$key then $joined=delete($joined,$old) end end
+        $joined[$key]=$winner
+      end
+      for $email in $joined[$key].emails $by_address[lower($email)]=$key end
+    end
+  end
+  return {rows:$joined,addresses:$by_address,groups:$groups,cards:$cards,uids:$uids}
+end

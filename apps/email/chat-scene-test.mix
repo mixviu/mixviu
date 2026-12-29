@@ -38,6 +38,17 @@ end
 fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
 end
+-- Keep the drawing paths shared even when a host lays out a control differently.
+for $path in ["surface.mix","chat-view.mix","chat-scene.mix","composer.mix"]
+  $shared=if $path=="composer.mix" then "composer_view" else "message_view" end
+  $uses=if $path=="surface.mix" then ["row","reader_head"] elif $path=="chat-view.mix" then ["row"]
+    elif $path=="chat-scene.mix" then ["reader_head","recipient_field","send_row"] else ["recipient_field","send_row"] end
+  $drawing=read_file(path_join($dir,$path))
+  check(contains($drawing,'require("message-view.mix")'),$path.." needs the common message view")
+  for $use in $uses
+    check(contains($drawing,"$"..$shared.."."..$use.."("),$path.." needs shared "..$use)
+  end
+end
 fn resolve_definition($value,$model)
   if type($value)=="map" then return $value end
   $parts=split($value," ?? ")
@@ -119,7 +130,10 @@ fn verify_value($control,$value,$where)
     end
   elif $kind=="header-form" then
     -- Only the file requester of this control is used in a chat.
-    check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester")
+    if $control.id=="chat-address-headers" then
+      check($value.fields[0].label=="" and $value.attach_label=="",$where.." has no outside label or attachment row")
+      check($value.fields[0].id=="to" and $value.fields[0].visible and deep_eq($value.attachments,[]),$where.." needs a To field")
+    else check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester") end
     for $key in ["attachment_label","attach_label","remove_label"]
       check(bounded_text($value[$key],4096),$where.." needs a valid "..$key)
     end
@@ -168,10 +182,36 @@ $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@ex
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail")
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
+$inbound=$message
+$entries[0].user="me@example.com"
+$message={id:"sent",from:[{email:"me@example.com"}],to:[{name:"Ann",email:"ann@example.com"},{name:"Bob",email:"bob@example.com"}]}
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(deep_eq(map($add.children,fn($choice)=$choice.label),["Ann","Bob"]),"each sent recipient has Add to contacts")
+$message=$inbound
+$plain=message_new({})
+check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
+verify_scene("mail-only New Message")
+chat_owner_close()
+$message_drafts={}
 
 $cap="https://mixviu.ai/jmap/chat"
 $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+check(email_scene_model().reader_actions[2].id=="mail.chat","Chat beside Reply")
+check(len(keys($wire_pending))==0,"drawing the reader must not look up the sender")
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=true
+$wire_data.a.person="person@example.com";$wire_data.a.person_name="Example"
+$message_before=$message;$message=nil
+check(message_new({},true).rc==0,"New Message for the person")
+$person_model=email_scene_model()
+check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
+check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
+verify_scene("person and New Message")
+chat_owner_close()
+$wire_data.a.person=nil;$message=$message_before
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=false
 $slot=$chat.key("a","chat-a")
 $chat_state.active=$slot
 $chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
