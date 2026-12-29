@@ -465,10 +465,11 @@ async fn deliver_inner(
                 received_at: datetime::Utc::now().timestamp_millis(),
             };
             // Resolution folds repeated filings to one occurrence per mailbox.
-            let key = attempt.map(|attempt| {
-                uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes())
+            let filing = attempt.map(|attempt| crate::mailstore::ScheduledFiling {
+                key: uuid::Uuid::new_v5(&attempt.key, format!("file:{}", target.0).as_bytes()),
+                owner: crate::mailstore::FilingOwner::Queue(attempt.source),
             });
-            Ok(ms.append_delivery(id, target, message, key)?.0)
+            Ok(ms.append_delivery(id, target, message, filing)?.0)
         })
         .await?;
         match item {

@@ -368,7 +368,10 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 tags: mds::Tags::new(),
                 received_at: Utc::now().timestamp_millis(),
             },
-            Some(id),
+            Some(crate::mailstore::ScheduledFiling {
+                key: id,
+                owner: crate::mailstore::FilingOwner::Sent(id),
+            }),
         )?;
         Ok(Some(item))
     })

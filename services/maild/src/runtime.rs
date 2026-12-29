@@ -297,7 +297,7 @@ pub async fn build_runtime_with_sockets(
     let mailstore = Arc::new(mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname));
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
-    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();
+    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn(database.clone());
     tracing::info!("upload-staging expiry worker started");
 
     // IMAP junk-boundary retrain drain. `move_message`/`copy_message`

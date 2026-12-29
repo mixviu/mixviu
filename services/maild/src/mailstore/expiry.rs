@@ -55,11 +55,14 @@ impl ExpiryWorker {
     }
 
     /// Spawn the worker as a background tokio task.
-    pub fn spawn(self) -> JoinHandle<()> {
-        tokio::spawn(self.run_loop())
+    pub(crate) fn spawn(self, db: crate::db::Db) -> JoinHandle<()> {
+        tokio::spawn(self.run_loop(db))
     }
 
-    async fn run_loop(self) {
+    async fn run_loop(self, db: crate::db::Db) {
+        let filing_interval = Duration::from_secs(3600);
+        let mut next_filing_sweep = tokio::time::Instant::now() + filing_interval;
+        let mut filing_cursor = None;
         let mut tick = interval(self.tick);
         // Skip the immediate first tick — `interval` fires once at t=0
         // by default and we don't want bootstrap to be pinned to GC.
@@ -70,6 +73,18 @@ impl ExpiryWorker {
                 Ok(0) => debug!(target: "maild::expiry", "sweep: no expired refs"),
                 Ok(n) => info!(target: "maild::expiry", "sweep reaped {n} blob_refs"),
                 Err(e) => warn!(target: "maild::expiry", "sweep failed: {e:#}"),
+            }
+            if tokio::time::Instant::now() >= next_filing_sweep {
+                let mds = self.mds.clone();
+                let db = db.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    super::scheduled_filings::sweep_batch(&mds, &db, filing_cursor, now_secs())
+                }).await;
+                match result {
+                    Ok(Ok(next)) => filing_cursor = next,
+                    other => warn!(target: "maild::expiry", ?other, "scheduled filing sweep failed"),
+                }
+                next_filing_sweep = tokio::time::Instant::now() + filing_interval;
             }
         }
     }

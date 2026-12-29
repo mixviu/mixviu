@@ -22,6 +22,8 @@ mod blobs;
 pub(crate) use blobs::parse_hash;
 pub mod expiry;
 pub mod retrain;
+mod scheduled_filings;
+pub(crate) use scheduled_filings::{FilingOwner, ScheduledFiling};
 mod search;
 mod setid;
 mod subject;
@@ -1729,9 +1731,9 @@ impl SqliteMailStore {
         account: AccountId,
         mailbox: ContainerId,
         message: EmailImport,
-        key: Option<Uuid>,
+        filing: Option<ScheduledFiling>,
     ) -> Result<(ItemId, MembershipUid)> {
-        self.append_with_key(account, mailbox, vec![message], key)?
+        self.append_with_key(account, mailbox, vec![message], filing)?
             .pop()
             .ok_or_else(|| anyhow!("empty append result"))
     }
@@ -1741,7 +1743,7 @@ impl SqliteMailStore {
         account: AccountId,
         mailbox: ContainerId,
         mut messages: Vec<EmailImport>,
-        key: Option<Uuid>,
+        filing: Option<ScheduledFiling>,
     ) -> Result<Vec<(ItemId, MembershipUid)>> {
         for message in &mut messages {
             message.blob = self.delivery_blob(message.blob)?;
@@ -1749,17 +1751,13 @@ impl SqliteMailStore {
         let set = account_id_to_setid(account);
         let mds = &self.mds;
         let result = self.with_mail_tx(account, true, &set, |tx| {
-            if let Some(key) = key {
+            if let Some(filing) = filing {
                 let conn = tx.tx();
-                conn.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS mail_scheduled_filings (
-                        key TEXT PRIMARY KEY, item TEXT NOT NULL, mailbox TEXT NOT NULL,
-                        uid INTEGER NOT NULL, validity INTEGER NOT NULL
-                    )",
-                ).map_err(|e| mds::Error::Other(e.to_string()))?;
+                conn.execute_batch(scheduled_filings::SCHEMA)
+                    .map_err(|e| mds::Error::Other(e.to_string()))?;
                 let previous: Option<(String, String, i64, i64)> = conn.query_row(
                     "SELECT item,mailbox,uid,validity FROM mail_scheduled_filings WHERE key=?1",
-                    [key.to_string()],
+                    [filing.key.to_string()],
                     |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
                 ).optional().map_err(|e| mds::Error::Other(e.to_string()))?;
                 if let Some((item, mailbox, uid, uid_validity)) = previous {
@@ -1955,11 +1953,13 @@ impl SqliteMailStore {
                     uid: placement.seq.0 as u64,
                     uid_validity,
                 };
-                if let Some(key) = key {
+                if let Some(filing) = filing {
+                    let (queue_id, submission_id) = filing.owner.columns();
                     tx.tx().execute(
-                        "INSERT INTO mail_scheduled_filings(key,item,mailbox,uid,validity) VALUES(?1,?2,?3,?4,?5)",
-                        params![key.to_string(),item_id.0.to_string(),mailbox.0.to_string(),
-                            i64::from(placement.seq.0),uid_validity as i64],
+                        "INSERT INTO mail_scheduled_filings(key,item,mailbox,uid,validity,queue_id,submission_id)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![filing.key.to_string(),item_id.0.to_string(),mailbox.0.to_string(),
+                            i64::from(placement.seq.0),uid_validity as i64,queue_id,submission_id],
                     ).map_err(|e| mds::Error::Other(e.to_string()))?;
                 }
                 results.push((item_id, uid));
