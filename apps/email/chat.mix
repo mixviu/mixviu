@@ -414,8 +414,13 @@ fn apply_page($p,$r,$q)
     end
     if $r.more and $over then
       if $p.bottom then
-        -- Only the end is shown, so ask for that instead of the rest.
+        -- Only the end is shown, so ask for that instead of the rest. My line may be in what was read, and
+        -- nothing would name it again.
+        for $line in $scan.lines
+          $p=observe($p,$line)
+        end
         $p.scan=nil
+        $p.loaded=false
         $p.window=window($p.id,"tail")
         if ($p.pending ?? {}).seq!=nil then $p.events[to_string($p.pending.seq)]=true end
         return $p
