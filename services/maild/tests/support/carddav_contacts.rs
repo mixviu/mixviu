@@ -321,6 +321,40 @@ async fn negotiated_vcard_three_group_round_trip() {
     }
 }
 
+#[tokio::test]
+async fn exact_etag_allows_deletions_from_either_vcard_view() {
+    use davproto::vcard::{Version, convert_version, parse_vcf};
+
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    for (uid, stored, viewed) in [("from-three", Version::V3, Version::V4), ("from-four", Version::V4, Version::V3)] {
+        let endpoint = url(&f, &b, uid);
+        let original = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:;;;;\r\nEMAIL;PREF=2:keep@example.com\r\nEMAIL:remove@example.com\r\nTEL:123\r\nORG:Remove Co\r\nNOTE:Remove note\r\nX-KEEP:yes\r\nEND:VCARD\r\n");
+        let created = put(&f, &endpoint, convert_version(&original, stored).into_owned()).await;
+        assert_eq!(created.status(), 201);
+        let tag = &created.headers()["etag"];
+        let collection = format!("{}/dav/addressbooks/1/{b}/", f.url);
+        let xml = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &collection)
+            .basic_auth("alice@example.com", Some("password"))
+            .body(format!(r#"<C:addressbook-multiget xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:D="DAV:"><D:prop><C:address-data version="{}"/></D:prop><D:href>/dav/addressbooks/1/{b}/{uid}.vcf</D:href></C:addressbook-multiget>"#, viewed.as_str()))
+            .send().await.unwrap().text().await.unwrap();
+        let card = xml.split_once("<CR:address-data>").unwrap().1.split_once("</CR:address-data>").unwrap().0;
+        assert!(card.contains(&format!("VERSION:{}", viewed.as_str())));
+        let body = card.lines().filter(|line| !line.contains("remove@example.com") && !line.starts_with("TEL:") && !line.starts_with("ORG:") && !line.starts_with("NOTE:")).collect::<Vec<_>>().join("\r\n") + "\r\n";
+        let edited = f.client.put(&endpoint).basic_auth("alice@example.com", Some("password"))
+            .header("If-Match", tag).body(body).send().await.unwrap();
+        assert_eq!(edited.status(), 204);
+        assert_ne!(&edited.headers()["etag"], tag);
+        let saved = get(&f, &endpoint).await;
+        for deleted in ["remove@example.com", "TEL:", "ORG:", "NOTE:"] { assert!(!saved.contains(deleted), "{saved}"); }
+        assert!(saved.contains("X-KEEP:yes"));
+        assert!(saved.contains("keep@example.com"));
+        if stored == Version::V4 {
+            assert_eq!(parse_vcf(&saved).unwrap().data["emails"]["default"]["pref"], 2);
+        }
+    }
+}
+
 async fn sync(f: &Fixture, b: &str, state: &str) -> String {
     let response = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(),
         format!("{}/dav/addressbooks/1/{b}/", f.url))

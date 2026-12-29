@@ -884,10 +884,13 @@ pub async fn conditional_upsert_contact_by_uid(
                 }
                 // A first blind replacement of a generated card, or a PUT of
                 // a downgraded view, may omit properties the client never used.
-                let complete = previous_view.as_ref() == previous && data["uid"].is_string()
-                    && (vcard::raw_vcard(&stored)?.is_some() || matches!(precond.if_match, Some(crate::db::IfClause::Tags(_))));
+                let converted = previous_view.as_ref() != previous;
+                let exact_match = matches!(&precond.if_match, Some(crate::db::IfClause::Tags(tags))
+                    if current_etag.is_some_and(|tag| tags.iter().any(|candidate| candidate == tag)));
+                let complete = data["uid"].is_string()
+                    && (exact_match || (!converted && vcard::raw_vcard(&stored)?.is_some()));
                 vcard::merge_dav_edit(&mut stored, &previous_view, &data, complete)?;
-                if !complete {
+                if !complete || converted {
                     let prior: serde_json::Value = serde_json::from_str(&old)?;
                     stored.as_object_mut().unwrap().remove(vcard::RAW_VCARD_KEY);
                     stored.as_object_mut().unwrap().remove(vcard::LEGACY_VCARD_KEY);
