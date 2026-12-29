@@ -193,11 +193,20 @@ impl Home {
             return Ok(answer("dropped", &code, &old));
         }
         if local == g.node() {
-            heard(&mut *self.conn()?, g, &at)?;
+            heard(&mut *self.conn()?, g, &at, caller)?;
             self.sync_work()
         }
         let s = Snapshot::read(&*self.conn()?, &id)?.unwrap_or_default();
+        if local == g.node()
+            && s.at.revision > 0
+            && !s.includes(caller)
+            && !known(&*self.conn()?, &id, &at)?
+        {
+            self.note(key, "sender");
+            return Ok(answer("dropped", "sender", &s.at));
+        }
         if local != g.node()
+            && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
             self.want(g, &at, caller);
@@ -357,10 +366,13 @@ impl Home {
         };
         if let Ok(a) = serde_json::from_value::<At>(result["at"].clone()) {
             if local == g.node() {
-                heard(&mut *self.conn()?, &g, &a)?;
+                heard(&mut *self.conn()?, &g, &a, n)?;
                 self.sync_work()
             } else if let Some(s) = Snapshot::read(&*self.conn()?, id)?
-                && (a.revision > s.at.revision || a.revision == s.at.revision && a.tag != s.at.tag)
+                && !s.covers.contains(&a)
+                && (n == g.node() && result["reason"] == "sender"
+                    || a.revision > s.at.revision
+                    || a.revision == s.at.revision && a.tag != s.at.tag)
             {
                 self.want(&g, &a, g.node())
             }

@@ -23,17 +23,25 @@ pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
-fn update(db: &Connection, g: &Group, n: &str, mut since: At) -> Result<Update> {
+fn update(db: &Connection, g: &Group, n: &str, mut since: At, seen: &At) -> Result<Update> {
     let id = g.id();
     let mut snapshot =
         Snapshot::read(db, &id)?.filter(|s| s.seats.iter().any(|m| node(&m.who) == n));
     let mut log = vec![];
     if let Some(s) = &mut snapshot {
+        let claim = if seen.revision > since.revision {
+            seen.clone()
+        } else {
+            since.clone()
+        };
         if !known(db, &id, &since)? {
             since = At::default()
         }
         log = changes(db, &id, since.revision)?;
         if !s.active().any(|p| node(p) == n) {
+            if claim.revision >= s.at.revision {
+                s.at = claim;
+            }
             s.seats.retain(|m| node(&m.who) == n);
             log.retain(|e| e.who.iter().any(|p| node(p) == n));
         }
@@ -50,12 +58,30 @@ pub(super) fn install(
     local: &str,
     u: Update,
     seen: &At,
+    answer: bool,
 ) -> Result<At> {
     let id = g.id();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let old = Snapshot::read(&tx, &id)?.unwrap_or_default();
+    let mut old = Snapshot::read(&tx, &id)?.unwrap_or_default();
+    let closed = u.snapshot.as_ref().is_none_or(|s| !s.includes(local));
+    if closed && answer && !old.covers.contains(seen) {
+        if old.covers.len() >= 64 {
+            old.covers.remove(0);
+        }
+        old.covers.push(seen.clone());
+    }
     let mut s = match u.snapshot {
-        Some(s) if s.at.revision <= old.at.revision => return Ok(old.at),
+        Some(s)
+            if s.at.revision < old.at.revision
+                || s.at.revision == old.at.revision
+                    && !(answer && closed && old.includes(local)) =>
+        {
+            if answer && closed && !old.includes(local) {
+                old.save(&tx, g)?;
+                tx.commit()?;
+            }
+            return Ok(old.at);
+        }
         Some(s) => {
             anyhow::ensure!(
                 s.active().count() <= LIMIT
@@ -75,16 +101,21 @@ pub(super) fn install(
             s
         }
         None => {
-            if old.at.revision > seen.revision {
+            if !answer && old.at.revision > seen.revision {
                 return Ok(old.at);
             }
             Snapshot {
-                at: seen.clone(),
+                at: if seen.revision > old.at.revision {
+                    seen.clone()
+                } else {
+                    old.at.clone()
+                },
                 ended: true,
-                ..old
+                ..Default::default()
             }
         }
     };
+    s.covers = if closed { old.covers } else { vec![] };
     if s.ended {
         s.seats.clear()
     }
@@ -106,9 +137,21 @@ impl Home {
             if !g.valid(&self.rule(), local) {
                 return Ok(json!({"error":"home"}));
             }
-            heard(&mut *self.conn()?, g, &a)?;
-            if let Some(v) = b.get("seen") {
-                heard(&mut *self.conn()?, g, &serde_json::from_value(v.clone())?)?
+            let seen: At = b
+                .get("seen")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            {
+                let mut db = self.conn()?;
+                let base = Snapshot::read(&db, &g.id())?
+                    .unwrap_or_default()
+                    .at
+                    .revision;
+                anyhow::ensure!(a.valid(base) && seen.valid(base), "bounds");
+                heard(&mut db, g, &a, caller)?;
+                heard(&mut db, g, &seen, caller)?;
             }
             if let Some(v) = b.get("removed") {
                 self.remove_keys(
@@ -118,23 +161,26 @@ impl Home {
                 )?
             }
             self.sync_work();
-            return Ok(json!(update(&*self.conn()?, g, caller, a)?));
+            return Ok(json!(update(&*self.conn()?, g, caller, a, &seen)?));
         }
         if !g.valid(&self.rule(), caller) {
             return Ok(json!({"error":"home"}));
         }
         let u: Update = serde_json::from_value(b["update"].clone())?;
-        let mine = Snapshot::read(&*self.conn()?, &g.id())?
-            .unwrap_or_default()
-            .at;
+        let current = Snapshot::read(&*self.conn()?, &g.id())?.unwrap_or_default();
+        let mine = &current.at;
+        let confirm = current.includes(local)
+            && u.snapshot
+                .as_ref()
+                .is_some_and(|s| s.at.revision == mine.revision && !s.includes(local));
         let sure = self.process().peers.get(caller).is_some_and(|n| {
             !n.unsure && n.known.as_deref() == b["mine"].as_str() && n.known.is_some()
         });
-        if !sure || u.since.revision > mine.revision {
+        if confirm || !sure || u.since.revision > mine.revision {
             self.want(g, &a, caller);
             return Ok(json!({"at":mine}));
         }
-        let at = install(&mut *self.conn()?, g, local, u, &a)?;
+        let at = install(&mut *self.conn()?, g, local, u, &a, false)?;
         checkpoint("mesh-installed");
         self.sync_work();
         Ok(json!({"at":at}))
@@ -183,17 +229,13 @@ impl Home {
                 json!({"kind":"group","group":g,"at":at,"seen":seen}),
             )
             .map_err(|_| Refusal::Peer("homeAway".into(), g.node().into()))?;
-        let high = if seen.revision > at.revision {
-            seen
-        } else {
-            &at
-        };
         install(
             &mut *self.conn()?,
             g,
             &local,
             serde_json::from_value(reply)?,
-            high,
+            seen,
+            true,
         )?;
         self.sync_work();
         Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
@@ -305,7 +347,7 @@ impl Home {
                     .unwrap_or_default()
             };
             let mine = self.sid();
-            let u = update(&*self.conn()?, &g, &n, since)?;
+            let u = update(&*self.conn()?, &g, &n, since.clone(), &since)?;
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
@@ -314,7 +356,7 @@ impl Home {
             if let Ok(v) = &reply
                 && let Ok(answer) = serde_json::from_value::<At>(v["at"].clone())
             {
-                if heard(&mut *self.conn()?, &g, &answer).is_err() {
+                if heard(&mut *self.conn()?, &g, &answer, &n).is_err() {
                     self.history(&n, "maild.peer.group", "bounds");
                     retry = true;
                     continue;
@@ -420,6 +462,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
                 log: vec![e.clone()],
             },
             &at,
+            true,
         )?;
     }
     assert_eq!(

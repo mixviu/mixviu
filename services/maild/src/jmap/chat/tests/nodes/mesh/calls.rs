@@ -281,3 +281,126 @@ async fn test_13_old_list_dropped_across_restart_and_restore() -> Result<()> {
     }
     Ok(())
 }
+pub(super) async fn false_number(a: &Node, b: &mut Node, id: &Value, delta: u64) -> Result<()> {
+    let before = snapshot(a, id);
+    let high =
+        json!({"revision":before["at"]["revision"].as_u64().unwrap()+delta,"tag":Uuid::new_v4()});
+    let mut req = proposal(a, b, id);
+    let mut v = packet(a, b, id);
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    let sid = greet(&peer, ALPHA).await?;
+    trace(a)?;
+    v["for"] = sid.clone();
+    v["at"] = high.clone();
+    let res = peer.client().call(ALPHA, LINE, v).await?;
+    assert_eq!(res["state"], "dropped", "{res}");
+    assert_eq!(res["reason"], "sender");
+    let body = json!({"v":1,"kind":"group","group":group(a,id),"at":before["at"],"seen":high});
+    let out = peer.client().call(ALPHA, LIST, body).await?;
+    assert_eq!(out["snapshot"]["at"], high);
+    assert_eq!(out["snapshot"]["seats"].as_array().unwrap().len(), 1);
+    assert!(out["snapshot"]["seats"][0]["left"].is_number());
+    assert_eq!(out["log"], json!([]));
+    req["for"] = sid;
+    req["request"]["seen"] = high;
+    assert_eq!(
+        peer.client().call(ALPHA, CHANGE, req).await?["reason"],
+        "left"
+    );
+    assert_eq!(snapshot(a, id), before);
+    assert_eq!(calls(a, GROUP), 0);
+    let res = peer
+        .client()
+        .call(
+            ALPHA,
+            LIST,
+            json!({"v":1,"kind":"group","group":group(a,id),"at":{"revision":0,"tag":""}}),
+        )
+        .await?;
+    assert!(!res.to_string().contains("d@gamma"));
+    assert!(!res.to_string().contains("added"));
+    assert!(
+        res["log"].as_array().unwrap().iter().all(|e| e["who"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["email"] == B))
+    );
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_21_removed_node_cannot_restore() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 2).await?;
+    let mut extra = add(&id);
+    extra["add"] = json!(["d@gamma.example.com"]);
+    a.send("a", &extra).await?;
+    count(&c, "c", &id, 3).await?;
+    until(async || {
+        Ok(a.db()
+            .query_row("SELECT count(*)=0 FROM chat_mesh_owed", [], |r| r.get(0))?)
+    })
+    .await?;
+    false_number(&a, &mut b, &id, 5).await?;
+    count(&a, "a", &id, 3).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_22_restored_home_closes_rejoined_seat() -> Result<()> {
+    let (mut a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 2).await?;
+    let copy = backup(&mut a).await?;
+    let mut v = add(&id);
+    v["add"] = json!([B]);
+    a.send("a", &v).await?;
+    count(&b, "b", &id, 3).await?;
+    let claimed = snapshot(&b, &id)["at"].clone();
+    c.mail.stop();
+    a.mail.stop();
+    b.send("b", &line(&id, "after")).await?;
+    restore(&mut a, &copy).await?;
+    until(async || {
+        Ok(snapshot(&b, &id)["seats"][0]["left"] == 2
+            && snapshot(&b, &id)["seats"].as_array().unwrap().len() == 1)
+    })
+    .await?;
+    assert_eq!(snapshot(&b, &id)["at"], claimed);
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    until(async || Ok(b.lines("b", &id).await?.to_string().contains("sender"))).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn rule_23_closed_answer_covers_other_tag() -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, B).await?;
+    count(&b, "b", &id, 2).await?;
+    let mut v = packet(&a, &b, &id);
+    v["to"] = json!([who(&b, B)["key"]]);
+    v["line"]["from"] = who(&c, C);
+    v["at"]["tag"] = json!(Uuid::new_v4());
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    v["for"] = greet(&peer, BETA).await?;
+    trace(&b)?;
+    assert_eq!(
+        peer.client().call(BETA, LINE, v.clone()).await?["state"],
+        "later"
+    );
+    until(async || Ok(snapshot(&b, &id)["covers"][0] == v["at"])).await?;
+    assert_eq!(peer.client().call(BETA, LINE, v).await?["state"], "dropped");
+    assert_eq!(calls(&b, LIST), 1);
+    Ok(())
+}

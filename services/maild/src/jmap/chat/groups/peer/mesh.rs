@@ -98,6 +98,8 @@ struct Snapshot {
     topic: String,
     parent: Option<String>,
     ended: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    covers: Vec<At>,
 }
 pub(in crate::jmap::chat::groups) fn summary(
     db: &Connection,
@@ -189,6 +191,9 @@ impl Snapshot {
             .iter()
             .filter(|s| s.left.is_none())
             .map(|s| &s.who)
+    }
+    fn includes(&self, n: &str) -> bool {
+        self.active().any(|p| node(p) == n)
     }
     fn has(&self, key: &str) -> bool {
         self.active().any(|p| p.key == key)
@@ -461,18 +466,25 @@ impl Home {
     fn decide(&self, b: &Proposal, never: bool) -> Result<Verdict> {
         let id = b.group.id();
         let digest = blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
-        if !never && decision(&*self.conn()?, b, &digest)?.is_none() {
-            heard(&mut *self.conn()?, &b.group, &b.seen)?
-        }
         loop {
             let mut s = {
-                let db = self.conn()?;
+                let mut db = self.conn()?;
                 if let Some(v) = decision(&db, b, &digest)? {
                     return Ok(v);
                 }
-                Snapshot::read(&db, &id)?.unwrap_or_default()
+                let s = Snapshot::read(&db, &id)?.unwrap_or_default();
+                if !matches!(b.proposed(&s), Err("left")) {
+                    anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
+                    if !never && b.seen.revision >= s.at.revision && b.seen != s.at {
+                        heard(&mut db, &b.group, &b.seen, node(&b.actor))?;
+                        Snapshot::read(&db, &id)?.unwrap_or_default()
+                    } else {
+                        s
+                    }
+                } else {
+                    s
+                }
             };
-            anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
             let proposed = b.proposed(&s);
             let mut n = b.group.node().to_owned();
             let reason = if never {

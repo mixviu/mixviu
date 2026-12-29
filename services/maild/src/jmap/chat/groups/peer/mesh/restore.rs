@@ -34,14 +34,14 @@ pub(super) fn system(g: &Group) -> Person {
         email: format!("maild@{}", g.home),
     }
 }
-pub(super) fn heard(db: &mut Connection, g: &Group, a: &At) -> Result<()> {
+pub(super) fn heard(db: &mut Connection, g: &Group, a: &At, caller: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let Some(mut s) = Snapshot::read(&tx, &g.id())? else {
         anyhow::ensure!(a.valid(0), "bounds");
         return Ok(());
     };
     anyhow::ensure!(a.valid(s.at.revision), "bounds");
-    if a.revision >= s.at.revision && *a != s.at {
+    if s.includes(caller) && a.revision >= s.at.revision && *a != s.at {
         let who = s.active().cloned().collect();
         s.at.revision = a.revision;
         commit(
@@ -127,7 +127,7 @@ impl Home {
                     if !g.valid(&self.rule(), &local) {
                         continue;
                     }
-                    if heard(&mut *self.conn()?, &g, &at).is_err() {
+                    if heard(&mut *self.conn()?, &g, &at, n).is_err() {
                         self.history(n, "maild.peer.hello", "bounds");
                         continue;
                     }
@@ -249,6 +249,7 @@ impl Home {
                     &local,
                     serde_json::from_value(v)?,
                     &at,
+                    true,
                 )?;
             }
             self.conn()?.execute(
@@ -269,16 +270,25 @@ fn mesh_restore_bounds_and_hello() -> Result<()> {
         nonce: Uuid::new_v4(),
     };
     let mut s = Snapshot::default();
+    s.seats.push(SeatInfo {
+        who: Person {
+            key: "b@beta.example.com".into(),
+            email: "b@beta.example.com".into(),
+            name: None,
+        },
+        joined: 1,
+        left: None,
+    });
     s.at.revision = 1;
     s.save(&db, &g)?;
     let mut a = At {
         revision: 1002,
         tag: Uuid::new_v4().to_string(),
     };
-    assert!(heard(&mut db, &g, &a).is_err());
+    assert!(heard(&mut db, &g, &a, "beta").is_err());
     a.revision = 1001;
-    heard(&mut db, &g, &a)?;
-    heard(&mut db, &g, &a)?;
+    heard(&mut db, &g, &a, "beta")?;
+    heard(&mut db, &g, &a, "beta")?;
     assert_eq!(Snapshot::read(&db, &g.id())?.unwrap().at.revision, 1002);
     let mut p = Neighbour {
         known: Some("new".into()),

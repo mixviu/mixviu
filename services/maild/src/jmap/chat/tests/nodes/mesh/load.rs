@@ -223,5 +223,12 @@ async fn random_three_nodes_and_restores() -> Result<()> {
             }
         }
     }
+    remove(&a, "a", &id, B).await?;
+    until(async || {
+        Ok(a.db()
+            .query_row("SELECT count(*)=0 FROM chat_mesh_owed", [], |r| r.get(0))?)
+    })
+    .await?;
+    calls::false_number(&a, &mut b, &id, 1 + seed % 999).await?;
     Ok(())
 }
