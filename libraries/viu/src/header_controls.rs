@@ -442,8 +442,10 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     for (i, p) in
                                         v["attachments"].as_array().unwrap().iter().enumerate()
                                     {
-                                        let path = p.as_str().or_else(|| p["path"].as_str()).unwrap();
-                                        let text = p.as_str().or_else(|| p["text"].as_str()).unwrap();
+                                        let path =
+                                            p.as_str().or_else(|| p["path"].as_str()).unwrap();
+                                        let text =
+                                            p.as_str().or_else(|| p["text"].as_str()).unwrap();
                                         if form::attachment_chip(
                                             ui,
                                             i,
