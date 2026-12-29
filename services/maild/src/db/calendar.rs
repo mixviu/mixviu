@@ -10,6 +10,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
+mod index;
+pub use index::{Cursor, Filter, Page, query_index};
+
 #[derive(Debug, Serialize)]
 pub struct Calendar {
     pub id: String,
@@ -237,7 +240,12 @@ pub async fn update_calendar(
             sets.join(", ")
         );
         let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|b| b.as_ref()).collect();
-        let changes = conn.execute(&sql, refs.as_slice())?;
+        let tx = conn.unchecked_transaction()?;
+        let changes = tx.execute(&sql, refs.as_slice())?;
+        if changes > 0 && patch.get("timezone").and_then(|v| v.as_str()).is_some() {
+            index::invalidate(&tx, account_id)?;
+        }
+        tx.commit()?;
         Ok(changes > 0)
     })
     .await?
@@ -362,18 +370,14 @@ pub async fn conditional_upsert_event_by_uid(
     precond: &crate::db::DavPrecondition,
 ) -> Result<crate::db::UpsertOutcome> {
     use crate::db::UpsertOutcome;
-    let EventMetadata {
-        title,
-        start_dt,
-        end_dt,
-    } = meta;
+    let title = meta.title;
     let conn = conn.clone();
     let cal = calendar_id.to_string();
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
     let data_json = serde_json::to_string(data)?;
     let title = title.map(|s| s.to_string());
-    let raw = davproto::ical::raw_ical(data)?.map(str::to_owned);
+    let raw = davproto::ical::raw_ical(data)?.context("missing iCalendar document")?.to_owned();
     let now = datetime::Utc::now().to_rfc3339();
     let precond = precond.clone();
     tokio::task::spawn_blocking(move || {
@@ -397,10 +401,9 @@ pub async fn conditional_upsert_event_by_uid(
         if !precond.allows(current_etag.as_deref(), existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
-        let parsed = raw.as_deref().map(|raw| davproto::ical::parse_ics_in(raw, zone.as_deref())).transpose()?;
-        let (start, end) = parsed.map_or((start_dt, end_dt), |parsed| (parsed.start, parsed.end));
-        let start = start.map(|d| d.to_rfc3339());
-        let end = end.map(|d| d.to_rfc3339());
+        let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        let start = parsed.start.map(|d| d.to_rfc3339());
+        let end = parsed.end.map(|d| d.to_rfc3339());
 
         // 4. Write + changelog in ONE transaction so a committed write is
         //    never sync-invisible.
@@ -415,7 +418,7 @@ pub async fn conditional_upsert_event_by_uid(
                     params![account_id, cal, uid, data_json, title, start, end, now],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
-                UpsertOutcome::Updated(id)
+                (id, UpsertOutcome::Updated(id))
             }
             None => {
                 let id = Uuid::new_v4();
@@ -435,11 +438,12 @@ pub async fn conditional_upsert_event_by_uid(
                     ],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
-                UpsertOutcome::Created(id)
+                (id, UpsertOutcome::Created(id))
             }
         };
+        index::write(&tx, account_id, &cal, &outcome.0.to_string(), &raw, zone.as_deref())?;
         tx.commit()?;
-        Ok(outcome)
+        Ok(outcome.1)
     })
     .await?
 }
@@ -730,6 +734,7 @@ pub async fn create_event(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![id_str, account_id, calendar_id_str, uid, data_json, title, start_str, end_str, now.to_rfc3339()],
         )?;
+        index::write(&tx, account_id, &calendar_id_str, &id_str, &raw, zone.as_deref())?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
         tx.commit()?;
         Ok(id)
@@ -766,6 +771,7 @@ pub async fn update_event(
                 event.start_dt, event.end_dt, now
             ],
         )?;
+        index::write(&tx, account_id, &event.calendar_id, &id_str, &event.document()?, zone.as_deref())?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
         tx.commit()?;
         Ok(true)
@@ -808,6 +814,7 @@ pub async fn delete_event(
             && let Some((calendar_id, uid)) = ids
         {
             crate::db::tombstone::insert(&tx, account_id, "CalendarEvent", id, &calendar_id, &uid)?;
+            crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "destroyed")?;
         }
         tx.commit()?;
         Ok(changes > 0)

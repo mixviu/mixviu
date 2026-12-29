@@ -273,8 +273,26 @@ pub async fn event_query(
         .and_then(|s| s.parse::<Uuid>().ok());
     let after = event_date(filter.and_then(|f| f.get("after")));
     let before = event_date(filter.and_then(|f| f.get("before")));
-    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0) as i64;
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as i64;
+    let person = filter.and_then(|f| f.get("person")).and_then(|p| p.as_str()).map(str::to_owned);
+    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0).min(10_000) as i64;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50)
+        .min(crate::calendar_occurrence::MAX_OCCURRENCES as u64) as i64;
+    if after.is_some() || before.is_some() || person.is_some() {
+        let filter = db::calendar::Filter {
+            after: after.map(|time| time.timestamp()),
+            before: before.map(|time| time.timestamp()),
+            person,
+            calendar: calendar_id.map(|id| id.to_string()),
+        };
+        let cursor = args.get("cursor").map(|v| serde_json::from_value(v.clone())).transpose()?;
+        let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit as usize).await?;
+        return Ok(serde_json::json!({
+            "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
+            "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
+            "occurrences": page.occurrences, "indexPending": page.pending,
+            "occurrenceWindow": {"after": page.after, "before": page.before}
+        }));
+    }
 
     let (ids, total) = db::calendar::query_event_ids(
         &db.conn,
@@ -401,8 +419,6 @@ pub async fn event_set(
                 continue;
             };
             if db::calendar::delete_event(&db.conn, account_id, id).await? {
-                db::changelog::record(&db.conn, account_id, "CalendarEvent", id, "destroyed")
-                    .await?;
                 destroyed_list.push(id_str.to_string());
             }
         }

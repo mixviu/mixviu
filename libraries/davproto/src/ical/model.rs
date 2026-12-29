@@ -100,6 +100,17 @@ fn person(property: &Property) -> Value {
     person
 }
 
+pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
+    let doc = Document::parse(raw)?;
+    let mut addresses = Vec::new();
+    for item in doc.items() {
+        for property in item.properties.iter().filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE")) {
+            addresses.push(property.value.clone());
+        }
+    }
+    Ok(addresses)
+}
+
 pub(super) fn kind(component: &Component) -> &'static str {
     match component.kind.as_str() {
         "VTODO" => "todo",

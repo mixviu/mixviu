@@ -20,7 +20,7 @@ mod zones;
 pub use model::{create_item, item_model, item_model_in, patch_item};
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 pub use zones::{Zones, utc_time, validate_calendar_zone, weekday, zone_data_version};
-pub use model::{Change, Schedule};
+pub use model::{Change, Schedule, item_addresses};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
 /// in the stored JSCalendar `data`. GET/REPORT return it unchanged for a

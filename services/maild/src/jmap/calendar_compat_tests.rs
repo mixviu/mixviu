@@ -172,3 +172,36 @@ async fn calendar_jmap_item_model_round_trips() {
     }
     assert!(result["list"][0]["data"].get("@type").is_none());
 }
+
+#[tokio::test]
+async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_changes() {
+    let (_dir, db, calendar) = setup().await;
+    let start = json!({"local":"2026-12-30T09:00:00","zone":"Australia/Brisbane"});
+    let result = event_set(&db, 1, json!({"create":{"item":{
+        "calendarId":calendar, "uid":"indexed",
+        "item":{
+            "title":"Index", "start":start, "duration":"PT1H", "rule":"FREQ=WEEKLY;COUNT=3",
+            "organiser":{"address":"mailto:organiser@Example.Org"},
+            "guests":[{"address":"mailto:Guest@example.org"}]
+        }
+    }}})).await.unwrap();
+    let id = result["created"]["item"]["id"].as_str().unwrap();
+    let query = json!({"filter":{"person":"GUEST@EXAMPLE.ORG","after":"2027-01-05T22:00:00Z","before":"2027-01-06T01:00:00Z"}});
+    let page = event_query(&db, 1, query.clone()).await.unwrap();
+    assert_eq!(page["ids"], json!([id]));
+    assert_eq!(page["occurrences"][0]["originalLocalStart"], "2027-01-06T09:00:00");
+    let by_organiser = event_query(&db, 1, json!({"filter":{"person":"ORGANISER@example.org"}})).await.unwrap();
+    assert_eq!(by_organiser["ids"], json!([id]));
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("UPDATE calendar_item_window SET zone_data = 'old'", []).unwrap();
+        conn.execute("DELETE FROM calendar_item_occurrence", []).unwrap();
+    }
+    let page = event_query(&db, 1, query).await.unwrap();
+    assert_eq!(page["ids"], json!([id]));
+    let state = db::changelog::current_state(&db.conn, 1, "CalendarEvent").await.unwrap();
+    assert_eq!(state, result["newState"].as_str().unwrap());
+    event_set(&db, 1, json!({"destroy":[id]})).await.unwrap();
+    let page = event_query(&db, 1, json!({"filter":{"person":"Guest@example.org"}})).await.unwrap();
+    assert_eq!(page["total"], 0);
+}
