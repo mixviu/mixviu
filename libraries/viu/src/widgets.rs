@@ -367,24 +367,20 @@ impl Widget {
                 .as_array()
                 .ok_or("command bar list required")?;
             let c = toolkit::chrome::Chrome::of(ui.ctx());
-            return Ok(
-                items
-                    .iter()
-                    .map(|item| {
-                        command_width(ui, &c, item) + c.style.title_control_spacing as f32
-                    })
-                    .sum::<f32>()
-                    + if c.band.actions.alignment() == design::title_band::Alignment::Center {
-                        0.0
-                    } else if crate::window_frame::client_of(ui.ctx())
-                        && c.band.actions.alignment()
-                            == c.captions.alignment(design::title_band::Alignment::Right)
-                    {
-                        c.metrics.caption_gap
-                    } else {
-                        c.metrics.title_bar_margin
-                    },
-            );
+            return Ok(items
+                .iter()
+                .map(|item| command_width(ui, &c, item) + c.style.title_control_spacing as f32)
+                .sum::<f32>()
+                + if c.band.actions.alignment() == design::title_band::Alignment::Center {
+                    0.0
+                } else if crate::window_frame::client_of(ui.ctx())
+                    && c.band.actions.alignment()
+                        == c.captions.alignment(design::title_band::Alignment::Right)
+                {
+                    c.metrics.caption_gap
+                } else {
+                    c.metrics.title_bar_margin
+                });
         }
         self.validate_model(model)?;
         if self.kind == "navigation-list" {
