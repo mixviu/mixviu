@@ -434,6 +434,11 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 .map(|email| serde_json::json!({"email": email}))
                 .collect();
             let delivery_status = delivery_status(&tx, &id)?;
+            let delivery_status = if undo_status == "pending" {
+                serde_json::json!(delivery_status.unwrap_or_default())
+            } else {
+                serde_json::json!(delivery_status)
+            };
             let mut item = serde_json::json!({
                 "id": id,
                 "emailId": email_id,

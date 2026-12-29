@@ -2083,7 +2083,7 @@ async fn held_submission_wire_state_and_atomic_move() {
         fetched["list"][0]["envelope"]["mailFrom"]["parameters"]["HOLDFOR"],
         "300"
     );
-    assert_eq!(fetched["list"][0]["deliveryStatus"], Value::Null);
+    assert_eq!(fetched["list"][0]["deliveryStatus"], json!({}));
     let found = f
         .call(
             "EmailSubmission/query",
