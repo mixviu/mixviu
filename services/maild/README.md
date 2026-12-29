@@ -69,6 +69,60 @@ when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
 
+## Local chat addresses
+
+Two people on one maild can chat using their mailbox addresses or exact,
+enabled aliases that each lead to one local mailbox. A mailbox takes
+precedence when an address is also an alias key. Catch-alls, disabled aliases,
+aliases with several targets and aliases without a local mailbox target get
+the same refusal as an unknown address. A temporary alias store error asks
+the client to retry.
+
+Send a first line with the `https://mixviu.ai/jmap/chat` property of
+`Email/set`. The `from` address is optional and defaults to your mailbox.
+An explicit `from` must belong to your mailbox.
+
+```json
+{
+  "https://mixviu.ai/jmap/chat": {
+    "from": "alice@example.net",
+    "to": "sales@example.org",
+    "lineId": "b0d6724a-6f60-44ae-a199-0b81463eec4b",
+    "text": "Are you free this afternoon?"
+  }
+}
+```
+
+`Chat/lookup` takes the same `to` and optional `from`. Use `topic` and
+`lineId` together to recover a chat after losing the response to its first
+send. A standing chat has no topic and belongs to one pair of addresses.
+Writing to `sales@example.org` and to its mailbox starts two standing chats.
+A contact with both addresses can query both in one mixed `Email/query`
+using the chat property's `person` list.
+
+Later lines supply the chat `id`, their own UUID `lineId` and `text`. The
+chat keeps its first addresses in both directions. `Chat/get` gives the
+caller's `myAddress` and the peer's chat address. An alias appears without the
+mailbox's display name. `Chat/lines` gives `from` and `to` on lines in chats
+that use an alias. Mail headers, mixed list rows, sorting, search and
+`Chat/people` also use the chat addresses.
+
+Every send, including a retry, checks that both addresses still lead to the
+same mailboxes and that the domains of both addresses and both mailboxes
+share the sender's `chat_group`. A limited account's recipient list checks the
+address used in the chat. An alias to your own mailbox counts as yourself.
+Removing, disabling or repointing an alias leaves its chat readable. Bringing
+back the original mapping restores sending. Retry a failed line with its
+original UUID and content. Rate limits, quota and read marks belong to the
+mailboxes.
+
+Group sends and lookups accept mailbox addresses. An alias pair cannot be
+promoted to a group. Local pair lookup only resolves targets on this maild,
+so an alias cannot start a chat between machines.
+
+The previous maild can open the store and continue mailbox-to-mailbox chats.
+Sending in alias chats requires an alias-aware maild.
+
 ## Files in chats
 
 People can send each other files of any size in chats. This is off until the
