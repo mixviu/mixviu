@@ -44398,11 +44398,13 @@ mod run_argv_thread_start_tests {
         wait_until_pid_gone(inner_pid, Duration::from_secs(3));
         guard.inner_pid = None;
 
-        // Confirm the helper's stdout pipe was indeed full (live write stuck)
-        // when the inner child was already gone.
-        // SAFETY: `helper_stdout` is a live owned pipe descriptor.
-        let pipe_sz = unsafe { libc::fcntl(helper_stdout.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        assert!(pipe_sz > 0, "F_GETPIPE_SZ failed");
+        // Confirm the helper's stdout pipe holds at least one full page of
+        // unread live output AND the helper itself is still blocked in
+        // `stop_live_tee()` past the 50 ms abandonment window — proving the
+        // live write truly was stuck while the child was killed and reaped.
+        // SAFETY: scalar sysconf query for the OS page size.
+        let page_sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::c_int;
+        assert!(page_sz > 0, "sysconf(_SC_PAGESIZE) failed");
         let mut unread: libc::c_int = 0;
         // SAFETY: FIONREAD writes into `unread` for this live pipe fd.
         assert_eq!(
@@ -44410,8 +44412,19 @@ mod run_argv_thread_start_tests {
             0
         );
         assert!(
-            unread >= pipe_sz,
-            "expected helper stdout pipe to be full (>= {pipe_sz}), got {unread}"
+            unread >= page_sz,
+            "expected helper stdout pipe to hold unread live bytes (>= {page_sz}), got {unread}"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            guard
+                .helper
+                .as_mut()
+                .expect("helper still owned")
+                .try_wait()
+                .expect("try_wait helper")
+                .is_none(),
+            "helper exited while stdout pipe was still blocked — live write was not stuck"
         );
 
         // Now drain helper stdout to unblock the stuck live write so
@@ -44451,23 +44464,37 @@ mod run_argv_thread_start_tests {
             std::env::var_os("MIX_STUCK_LIVE_PID_FILE")
                 .expect("MIX_STUCK_LIVE_PID_FILE must be set"),
         );
-        // Shrink this dedicated subprocess's stdout pipe to one page so the
-        // `stream: true` drain thread blocks inside `write(1, ...)` while
-        // holding `live_enabled`'s mutex, without touching the test runner's
-        // own stdout.
+        // Shrink this dedicated subprocess's stdout pipe to two pages: the
+        // test harness banner ("running 1 test\n") occupies slot 0, so a two-
+        // page pipe lets the drain thread fill slot 1 (pushing FIONREAD up by
+        // a full page) and then block in `write(1, ...)` on the remaining bytes
+        // while holding `live_enabled`'s mutex.
+        // SAFETY: scalar sysconf query for the OS page size.
+        let page_sz = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::c_int;
+        assert!(page_sz > 0, "sysconf(_SC_PAGESIZE) failed");
+        let target_pipe_sz = page_sz * 2;
         // SAFETY: fd 1 is the piped stdout owned by this dedicated subprocess.
-        let pipe_sz = unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_SETPIPE_SZ, 4096) };
+        let pipe_sz =
+            unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_SETPIPE_SZ, target_pipe_sz) };
         assert!(
-            pipe_sz > 0,
-            "F_SETPIPE_SZ failed: {}",
+            pipe_sz >= target_pipe_sz,
+            "F_SETPIPE_SZ failed (got {pipe_sz}): {}",
             std::io::Error::last_os_error()
         );
-        let payload_len = (pipe_sz as usize) + 16384;
+        let mut initial_queued: libc::c_int = 0;
+        // SAFETY: FIONREAD reads the pending byte count on fd 1.
+        assert_eq!(
+            unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::FIONREAD, &mut initial_queued) },
+            0
+        );
+        // Exceed the full pipe capacity so `write_all` cannot finish unread.
+        let payload_len = (pipe_sz as usize) + (page_sz as usize);
 
         let wait_path = pid_file.clone();
         // Start 1 is stdout drain (`stream: true`); start 2 is stderr drain,
-        // which fails only after the stdout drain thread has filled fd 1 and
-        // blocked inside `write_chunk` while holding `live_enabled`'s mutex.
+        // which fails only after the stdout drain thread has pushed at least
+        // one full page into fd 1 and blocked inside `write_chunk` while
+        // holding `live_enabled`'s mutex.
         let _fail = FailProcessThreadGuard::fail_nth_with_hook(
             2,
             Some(Box::new(move || {
@@ -44477,10 +44504,10 @@ mod run_argv_thread_start_tests {
                     let mut queued: libc::c_int = 0;
                     // SAFETY: FIONREAD reads the pending byte count on fd 1.
                     if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::FIONREAD, &mut queued) } == 0
-                        && queued >= pipe_sz
+                        && queued >= initial_queued + page_sz
                     {
                         // Give the drain thread a moment to park in `write(1)`
-                        // after filling the pipe buffer.
+                        // on the remaining bytes past the pipe capacity.
                         std::thread::sleep(Duration::from_millis(25));
                         return;
                     }
