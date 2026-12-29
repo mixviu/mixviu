@@ -327,6 +327,28 @@ fn editor_shows_a_line_returned_with_its_reply_after_later_edits() {
 }
 
 #[test]
+fn editor_keeps_a_returned_line_behind_an_older_refused_one() {
+    for (typed, owner, shown) in [
+        ("", "two", "one\ntwo"),
+        ("three", "two\nthree", "one\ntwo\nthree"),
+        ("three", "two", "one\ntwo\nthree"),
+    ] {
+        let (mut editor, first, second) = two_submits();
+        if !typed.is_empty() {
+            editor.tick(vec![Event::Text(typed.into())]);
+        }
+        editor.owner = owner.into();
+        editor.refuse(first);
+        editor.reply(second, true);
+        assert_eq!(
+            values(&editor.expect_draft(shown), "set"),
+            [json!(shown)]
+        );
+        assert!(editor.expect_draft(shown).is_empty());
+    }
+}
+
+#[test]
 fn editor_keeps_a_refused_line_that_was_typed_again() {
     let (mut editor, first, second) = two_submits();
     for key in ["t", "w", "o"] {

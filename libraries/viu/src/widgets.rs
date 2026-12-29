@@ -1400,24 +1400,28 @@ impl TextEdits {
         {
             if let Some(at) = self.pending.iter().position(|text| text == owner) {
                 self.pending.drain(..=at);
-            } else if let Some(submit) = refused_last {
+            } else if self.submits.is_empty() {
+                self.pending.clear();
+                self.next_draft = None;
+            } else {
                 // Behind that line is the refused text or a later edit.
-                let front = self
+                let line = self
                     .pending
                     .iter()
-                    .chain([&submit.text])
+                    .chain(refused_last.as_ref().map(|submit| &submit.text))
                     .filter(|text| !text.is_empty())
-                    .filter_map(|text| owner.strip_suffix(text.as_str()))
-                    .filter(|front| front.ends_with('\n'))
-                    .min_by_key(|front| front.len());
-                if let Some(front) = front {
-                    returned = front.into();
+                    .filter_map(|text| owner.strip_suffix(text.as_str())?.strip_suffix('\n'))
+                    .min_by_key(|line| line.len());
+                if refused_last.is_none() {
+                    // The accepted line is newer than every refused one.
+                    let draft = join_lines(line.unwrap_or(owner), self.text());
+                    self.restored = None;
+                    self.push(&format!("\n{draft}"));
+                } else if let Some(line) = line {
+                    returned = format!("{line}\n");
                 } else if self.pending.iter().any(String::is_empty) {
                     returned = format!("{owner}\n");
                 }
-            } else {
-                self.pending.clear();
-                self.next_draft = None;
             }
         }
         let restored = self.restore(replies, &returned);
