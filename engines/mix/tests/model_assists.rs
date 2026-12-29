@@ -287,6 +287,9 @@ fn from_bash_examples_run_as_written() {
     {
         let (_, mix_cell) = row.split_once(" | ").unwrap();
         for source in mix_cell.split('`').skip(1).step_by(2) {
+            if source.contains(r#"exists("tmp.txt""#) {
+                std::fs::write(home.path().join("tmp.txt"), "scratch").unwrap();
+            }
             let stdout = run_example(source);
             if let Some(expected) = expected_stdout.remove(source) {
                 assert_eq!(stdout, expected, "{source}");
@@ -511,6 +514,10 @@ fn from_bash_covers_rm_rows_and_runtime_matches_them() {
     assert!(
         !rm_file_row.contains("data.txt") && !rm_file_row.contains("missing.txt"),
         "rm FILE row should use one path, not two different files:\n{rm_file_row}"
+    );
+    assert!(
+        !rm_file_row.contains("write_file"),
+        "rm FILE row must not create or truncate the file before checking it:\n{rm_file_row}"
     );
 
     // Prove the documented behaviour by running remove(), remove_dir(), and
