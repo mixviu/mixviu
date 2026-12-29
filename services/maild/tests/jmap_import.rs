@@ -2232,7 +2232,10 @@ async fn submission_batch_pairs_only_matching_emails_and_keeps_item_results() {
     assert_eq!(result["notCreated"]["move"]["type"], "invalidProperties");
     assert_eq!(result["notCreated"]["badref"]["type"], "invalidProperties");
     assert_eq!(result["notUpdated"][moving]["type"], "forbiddenToSend");
-    assert_eq!(result["notUpdated"]["#missingSubmission"]["type"], "notFound");
+    assert_eq!(
+        result["notUpdated"]["#missingSubmission"]["type"],
+        "notFound"
+    );
     assert_eq!(result["updated"][stopping]["undoStatus"], "canceled");
     assert_eq!(result["created"]["hold1"]["undoStatus"], "pending");
     assert_eq!(result["created"]["hold2"]["undoStatus"], "pending");

@@ -636,10 +636,13 @@ pub(in crate::jmap) async fn set(
             .cloned()
             .unwrap_or_else(|| Ok(filing(&args, &key)));
         let result = match filing {
-            Ok(filing) => prepare(db, store, aliases, account, &obj, filing, replacement, now).await,
+            Ok(filing) => {
+                prepare(db, store, aliases, account, &obj, filing, replacement, now).await
+            }
             Err(property) => Err(Rejected(json!({
                 "type":"invalidProperties","properties":[property]
-            })).into()),
+            }))
+            .into()),
         };
         prepared.push((key, replacement, result));
     }
@@ -766,8 +769,12 @@ async fn move_candidates(
         let mut candidates = HashMap::<String, VecDeque<String>>::new();
         let mut rows = stmt.query(params![account, ids])?;
         while let Some(row) = rows.next()? {
-            candidates.entry(row.get(0)?).or_default().push_back(row.get(1)?);
+            candidates
+                .entry(row.get(0)?)
+                .or_default()
+                .push_back(row.get(1)?);
         }
         Ok(candidates)
-    }).await?
+    })
+    .await?
 }

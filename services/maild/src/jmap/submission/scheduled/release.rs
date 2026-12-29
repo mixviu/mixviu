@@ -520,7 +520,9 @@ async fn idle_scheduler_disarms_previous_kernel_deadline() {
     let state = built.app_state.clone();
     drop(built);
     let timer = RealtimeTimer::new().unwrap();
-    timer.arm(Some(Utc::now().timestamp_millis() + 60_000)).unwrap();
+    timer
+        .arm(Some(Utc::now().timestamp_millis() + 60_000))
+        .unwrap();
     state.db.scheduled_wake.notify_one();
     run_step(&state, &timer).await.unwrap();
 

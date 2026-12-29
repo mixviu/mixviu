@@ -848,7 +848,12 @@ mod cleanup_regressions {
             let key = Uuid::new_v4();
             let enqueue_redirect = || {
                 enqueue_scheduled_redirect(
-                    &db, source, key, "", "remote@example.net", b"body".to_vec(),
+                    &db,
+                    source,
+                    key,
+                    "",
+                    "remote@example.net",
+                    b"body".to_vec(),
                 )
             };
             enqueue_redirect().await?;
@@ -863,15 +868,26 @@ mod cleanup_regressions {
                 mark_delivered(&db.conn, child).await?;
             } else {
                 mark_delivered(&db.conn, child).await?;
+                assert_eq!(
+                    db.conn.lock().unwrap().query_row(
+                        "SELECT source_queue_id FROM scheduled_queue_payloads WHERE id=?1",
+                        [key.to_string()],
+                        |row| row.get::<_, i64>(0),
+                    )?,
+                    source
+                );
                 enqueue_redirect().await?;
                 assert_eq!(list(&db.conn, 10).await?.len(), 1, "redirect replayed");
                 mark_delivered(&db.conn, source).await?;
             }
-            assert_eq!(db.conn.lock().unwrap().query_row(
-                "SELECT count(*) FROM scheduled_queue_payloads WHERE id=?1",
-                [key.to_string()],
-                |row| row.get::<_, i64>(0),
-            )?, 0);
+            assert_eq!(
+                db.conn.lock().unwrap().query_row(
+                    "SELECT count(*) FROM scheduled_queue_payloads WHERE id=?1",
+                    [key.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                0
+            );
         }
         Ok(())
     }

@@ -296,7 +296,12 @@ fn session_document_at(account_id: i32, username: String, base_url: &str, now: i
 fn future_release_session_state_is_stable_within_utc_day() {
     let now = 1_800_000_001;
     let first = session_document_at(1, "alice@example.com".into(), "https://example.com", now);
-    let second = session_document_at(1, "alice@example.com".into(), "https://example.com", now + 1);
+    let second = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        now + 1,
+    );
     assert_eq!(first.state, second.state);
     let caps = &first.accounts["1"].account_capabilities[CAPABILITY_SUBMISSION];
     let advertised = caps["submissionExtensions"]["FUTURERELEASE"][1]

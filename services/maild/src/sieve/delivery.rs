@@ -805,8 +805,15 @@ async fn enqueue(
     let ms = ms.clone();
     let bytes = crate::smtp::headers::strip_own_results(bytes, ms.authserv_id()).0;
     if let Some(attempt) = attempt {
-        crate::smtp::queue::enqueue_scheduled_redirect(db, attempt.source, attempt.key, from, to, bytes)
-            .await?;
+        crate::smtp::queue::enqueue_scheduled_redirect(
+            db,
+            attempt.source,
+            attempt.key,
+            from,
+            to,
+            bytes,
+        )
+        .await?;
         return Ok(());
     }
     let hash = tokio::task::spawn_blocking(move || ms.mds().put_blob(&bytes)).await??;
