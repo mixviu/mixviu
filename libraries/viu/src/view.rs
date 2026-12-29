@@ -1328,7 +1328,7 @@ impl SceneView {
                         };
                         if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
-                            let ring=if focused&&toolkit::chrome::Chrome::of(ui.ctx()).high_contrast{let palette=&toolkit::chrome::Chrome::of(ui.ctx()).palette;palette.card_border.lerp_to_gamma(palette.accent,0.25)}else{Color32::TRANSPARENT};
+                            let ring=focused_pane_ring(ui.ctx(),focused);
                             let frame=toolkit::bars::dock_frame(ui.ctx());
                             let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
                             frame.show(ui,|ui|draw(ui));
@@ -2502,15 +2502,7 @@ impl SceneView {
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
-            // Panes have no outline; high contrast keeps the focused one's.
-            let ring = if text(node, "focus") == which
-                && toolkit::chrome::Chrome::of(&pane_ctx).high_contrast
-            {
-                let palette = &toolkit::chrome::Chrome::of(&pane_ctx).palette;
-                palette.card_border.lerp_to_gamma(palette.accent, 0.25)
-            } else {
-                Color32::TRANSPARENT
-            };
+            let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
         let left_frame = frame("left");
@@ -3474,6 +3466,11 @@ fn validate_controls(
                         > p["max_fraction"].as_f64().unwrap_or(0.8)
                     {
                         return Err("dock bounds are reversed".into());
+                    }
+                    if p.get("min_size").is_some()
+                        && !(p["panel"] == true && matches!(edge, "left" | "right"))
+                    {
+                        return Err("dock min_size needs a left or right panel edge".into());
                     }
                     if p.get("resizable").is_some_and(|v| !v.is_boolean()) {
                         return Err("dock resizable must be bool".into());
@@ -4807,7 +4804,30 @@ fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
     })
 }
 
+/// Panes have no outline; high contrast keeps the focused one's.
+fn focused_pane_ring(ctx: &egui::Context, focused: bool) -> Color32 {
+    let chrome = toolkit::chrome::Chrome::of(ctx);
+    if focused && chrome.high_contrast {
+        let palette = &chrome.palette;
+        palette.card_border.lerp_to_gamma(palette.accent, 0.25)
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
 fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
+    if node.family == "dock" {
+        let focused = node.ports.get("focused") == Some(&Value::Bool(true));
+        let ring = focused_pane_ring(ui.ctx(), focused);
+        if ring != Color32::TRANSPARENT {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                2.0,
+                egui::Stroke::new(1.0, ring),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),

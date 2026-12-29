@@ -749,6 +749,57 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
     assert!(view.admit_intent("root", "set", value).is_ok());
 }
 
+/// Two panes tell which one is active by their content alone. In high contrast
+/// the active one has an outline too.
+#[test]
+fn the_focused_dock_has_an_outline_in_high_contrast_only() {
+    let outlines = |contrast, focused: bool| {
+        let source = json!({"root":{"widget":"dock","focused":focused,"children":["body"],"placements":{"body":{"edge":"fill"}}},"body":{"widget":"text","text":"Body"}});
+        let mut view = SceneView::new(&scene(source)).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(
+            &ctx,
+            &toolkit::Theme::for_context(design::DesignContext {
+                contrast,
+                ..Default::default()
+            }),
+        );
+        let mut found = 0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                view.show(ui);
+            });
+            out.textures_delta.clear();
+            found = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if !r.stroke.is_empty()))
+                .count();
+        }
+        found
+    };
+    use design::Contrast::{High, Normal};
+    assert_eq!(outlines(High, true), 1);
+    assert_eq!(outlines(High, false), 0);
+    assert_eq!(outlines(Normal, true), 0);
+}
+
+/// Only the side edges of a panel have a least size; elsewhere it is refused.
+#[test]
+fn a_least_size_is_refused_where_it_does_nothing() {
+    for (edge, panel, allowed) in [
+        ("left", true, true),
+        ("right", true, true),
+        ("top", true, false),
+        ("left", false, false),
+    ] {
+        let source = json!({"root":{"widget":"dock","children":["side","body"],"placements":{"side":{"edge":edge,"fraction":0.2,"panel":panel,"min_size":140},"body":{"edge":"fill"}}},"side":{"widget":"text","text":"Side"},"body":{"widget":"text","text":"Body"}});
+        let refused = SceneView::new(&scene(source)).err();
+        assert_eq!(refused.is_none(), allowed, "{edge} {panel}: {refused:?}");
+        assert!(refused.is_none_or(|e| e.contains("min_size")));
+    }
+}
+
 #[test]
 fn a_panel_under_its_least_size_is_shown_wider_and_not_reported() {
     let source = json!({"root":{"widget":"dock","on_change":"layout.change","children":["side","body"],"placements":{"side":{"edge":"left","fraction":0.12,"resizable":true,"panel":true,"min_fraction":0.1,"max_fraction":0.3,"min_size":140},"body":{"edge":"fill","panel":true}}},"side":{"widget":"dock","children":["label"],"placements":{"label":{"edge":"fill"}}},"label":{"widget":"text","text":"Label"},"body":{"widget":"text","text":"Body"}});

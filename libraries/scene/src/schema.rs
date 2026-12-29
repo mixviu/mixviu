@@ -287,8 +287,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         pnd("row_gap", "3", None),
         pnd("min_column_width", "0", None),
     ];
-    static DOCK: [Port; 8] = [
+    static DOCK: [Port; 9] = [
         p("children", "list", true, None),
+        p("focused", "bool", false, None),
         p("placements", "object", true, None),
         p("clip", "bool", false, None),
         p("on_change", "string", false, None),
