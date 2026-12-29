@@ -7,6 +7,8 @@ const PERSON: &str = "maild.peer.person";
 const HELLO: &str = "maild.peer.hello";
 const WITHDRAW: &str = "maild.peer.withdraw";
 
+mod races;
+
 fn say(id: &Value, text: &str) -> Value {
     json!({"id":id,"lineId":Uuid::new_v4(),"text":text})
 }
