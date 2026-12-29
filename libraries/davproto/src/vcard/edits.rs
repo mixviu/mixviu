@@ -445,6 +445,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             Some((parsed.name, rendered))
         })
         .collect();
+    let mut edited_names = HashSet::new();
     for (index, raw_line) in unfolded.lines().enumerate() {
         let Some(line) = ContentLine::parse(raw_line) else {
             continue;
@@ -456,6 +457,10 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             .name
             .strip_prefix("X-ADDRESSBOOKSERVER-")
             .unwrap_or(&line.name);
+        let name_property = matches!(name, "FN" | "N");
+        if name_property && !edited_names.insert(name.to_owned()) {
+            continue;
+        }
         let replacement = scalar
             .iter()
             .position(|(prop, rendered)| {
@@ -471,6 +476,9 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
                 .map(|value| {
                     if name == "MEMBER" {
                         raw_line.to_owned()
+                    } else if name_property {
+                        let edited = ContentLine::parse(&value).expect("generated name property");
+                        format!("{}:{}", line.header, edited.value)
                     } else {
                         merge_header(&line, &value)
                     }
@@ -506,4 +514,23 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         out.push_str("\r\n");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn name_edits_keep_the_selected_headers_and_other_variants() {
+        let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:a\r\n\
+            item1.FN;ALTID=1;LANGUAGE=en;PREF=1:Old\r\nFN;ALTID=1;LANGUAGE=ja:別名\r\n\
+            item1.N;ALTID=2;LANGUAGE=en;SORT-AS=Earlier:Family;Old;;;\r\nN;ALTID=2;LANGUAGE=ja:山田;太郎;;;\r\nEND:VCARD\r\n";
+        let old = parse_vcf(raw).unwrap().data;
+        let new = json!({"uid":"a","name":{"full":"New","components":[
+            {"kind":"surname","value":"Family"},{"kind":"given","value":"New"}
+        ]}});
+        let result = patch_card(raw,&old,&new).unwrap();
+        assert_eq!(result, raw.replace(":Old\r\n",":New\r\n").replace(";Old;;;", ";New;;;"));
+    }
 }
