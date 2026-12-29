@@ -2798,21 +2798,20 @@ impl SqliteMailStore {
               reply_to_addrs, subject, date_ts, message_id, \
               normalized_subject) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            ).map_err(|e|mds::Error::Other(e.to_string()))?
-            .execute(
-                params![
-                    item_id.0.to_string(),
-                    envelope.from,
-                    to_json,
-                    cc_json,
-                    bcc_json,
-                    reply_to_json,
-                    envelope.subject,
-                    envelope.date,
-                    envelope.message_id,
-                    normalized_subject,
-                ],
             )
+            .map_err(|e| mds::Error::Other(e.to_string()))?
+            .execute(params![
+                item_id.0.to_string(),
+                envelope.from,
+                to_json,
+                cc_json,
+                bcc_json,
+                reply_to_json,
+                envelope.subject,
+                envelope.date,
+                envelope.message_id,
+                normalized_subject,
+            ])
             .map_err(|e| mds::Error::Other(format!("insert mail_envelopes: {e}")))?;
         if inserted != 1 {
             return Err(mds::Error::Other(format!(
@@ -2828,10 +2827,9 @@ impl SqliteMailStore {
                 .prepare_cached(
                     "INSERT INTO mail_threads (item_id, account_id, thread_id) \
                  VALUES (?1, ?2, ?3)",
-                ).map_err(|e|mds::Error::Other(e.to_string()))?
-                .execute(
-                    params![item_id.0.to_string(), account, thread_id],
                 )
+                .map_err(|e| mds::Error::Other(e.to_string()))?
+                .execute(params![item_id.0.to_string(), account, thread_id])
                 .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
             if inserted != 1 {
                 return Err(mds::Error::Other(format!(
@@ -2865,8 +2863,15 @@ impl SqliteMailStore {
             Vec::new()
         });
         if threaded {
-            chat::addresses::index(tx.tx(), &item_id.0.to_string(), received_at, &raw_body,
-                &envelope.from, &envelope.to, &envelope.cc)?;
+            chat::addresses::index(
+                tx.tx(),
+                &item_id.0.to_string(),
+                received_at,
+                &raw_body,
+                &envelope.from,
+                &envelope.to,
+                &envelope.cc,
+            )?;
         }
         let projection = build_search_projection(envelope, &raw_body);
         let inserted = tx
@@ -2875,17 +2880,16 @@ impl SqliteMailStore {
                 "INSERT INTO mail_search \
              (item_id, account_id, headers, subject, body_text, normalized_addrs) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            ).map_err(|e|mds::Error::Other(e.to_string()))?
-            .execute(
-                params![
-                    item_id.0.to_string(),
-                    account,
-                    projection.headers,
-                    projection.subject,
-                    projection.body_text,
-                    projection.normalized_addrs,
-                ],
             )
+            .map_err(|e| mds::Error::Other(e.to_string()))?
+            .execute(params![
+                item_id.0.to_string(),
+                account,
+                projection.headers,
+                projection.subject,
+                projection.body_text,
+                projection.normalized_addrs,
+            ])
             .map_err(|e| mds::Error::Other(format!("insert mail_search: {e}")))?;
         if inserted != 1 {
             return Err(mds::Error::Other(format!(

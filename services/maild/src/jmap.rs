@@ -229,10 +229,14 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     let may_send_chat = session_chat_permission(&state, &account).await;
     let base_url = session_base_url(&state, &headers);
     let store = state.mailstore.clone();
-    let people = tokio::task::spawn_blocking(move ||store.people_ready(account_id)).await.unwrap_or(false);
+    let people = tokio::task::spawn_blocking(move || store.people_ready(account_id))
+        .await
+        .unwrap_or(false);
     let mut session = session_document(account_id, account.email, base_url, may_send_chat);
     if people && let Some(own) = session.accounts.get_mut(&account_id.to_string()) {
-        own.account_capabilities.get_mut(chat::PROPERTY).expect("account chat capability")["people"]=serde_json::json!(true);
+        own.account_capabilities
+            .get_mut(chat::PROPERTY)
+            .expect("account chat capability")["people"] = serde_json::json!(true);
     }
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()

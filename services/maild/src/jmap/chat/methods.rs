@@ -20,29 +20,41 @@ pub(in crate::jmap) async fn people(
     account: i32,
     args: Value,
 ) -> Result<Value> {
-    let limit = args.get("limit").map_or(Some(20),Value::as_u64)
+    let limit = args
+        .get("limit")
+        .map_or(Some(20), Value::as_u64)
         .filter(|n| (1..=100).contains(n))
         .ok_or_else(|| arguments("limit must be between 1 and 100."))? as usize;
-    let primary = crate::db::account::get_by_id(&db.conn,account).await?.ok_or(Refusal::Recipient)?;
+    let primary = crate::db::account::get_by_id(&db.conn, account)
+        .await?
+        .ok_or(Refusal::Recipient)?;
     let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
     use crate::props::aliases;
-    for record in aliases.store().list(&aliases::namespace_name()).await?.value {
+    for record in aliases
+        .store()
+        .list(&aliases::namespace_name())
+        .await?
+        .value
+    {
         let address = aliases::canon(&record.key.key);
-        if aliases::sender_authorized(aliases,&address,&primary.email).await {
+        if aliases::sender_authorized(aliases, &address, &primary.email).await {
             own.insert(address);
         }
     }
     let store = store.clone();
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
-        let mut people = store.people(account,&own,limit,|key| {
-            let conn = conn.lock().map_err(|_|anyhow!("account DB lock poisoned"))?;
-            Ok(member(&conn,"chat_key",key)?.map(|p|(p.address,p.name)))
+        let mut people = store.people(account, &own, limit, |key| {
+            let conn = conn
+                .lock()
+                .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            Ok(member(&conn, "chat_key", key)?.map(|p| (p.address, p.name)))
         })?;
-        let more = people.len()>limit;
+        let more = people.len() > limit;
         people.truncate(limit);
         Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
-    }).await?
+    })
+    .await?
 }
 
 pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
@@ -499,11 +511,16 @@ pub(in crate::jmap) async fn mixed_query(
     };
     let store = store.clone();
     let conn = db.conn.clone();
-    let person = args[PROPERTY].get("person").map(|value| {
-        value.as_str().filter(|s|crate::smtp::envelope::valid_address(s,false))
-            .map(str::to_lowercase)
-            .ok_or_else(|| arguments("person must be one email address."))
-    }).transpose()?;
+    let person = args[PROPERTY]
+        .get("person")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| crate::smtp::envelope::valid_address(s, false))
+                .map(str::to_lowercase)
+                .ok_or_else(|| arguments("person must be one email address."))
+        })
+        .transpose()?;
     let position = opts.offset;
     let page = tokio::task::spawn_blocking(move || {
         store.mixed_page(
