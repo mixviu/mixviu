@@ -29,7 +29,7 @@ pub fn delta_topic(profile: &str) -> String {
 }
 
 /// The prefixes with a topic of their own, one per prefs page.
-pub const PREFIXES: [&str; 26] = [
+pub const PREFIXES: [&str; 27] = [
     "wallpaper",
     "appearance",
     "window",
@@ -53,6 +53,7 @@ pub const PREFIXES: [&str; 26] = [
     "terminal",
     "email",
     "ced",
+    "scouts",
     "apps",
     "tune",
     "state",

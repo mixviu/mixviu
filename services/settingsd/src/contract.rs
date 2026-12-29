@@ -299,6 +299,13 @@ mod tests {
             .map(|line| line.split_once('\t').expect("golden: TOPIC<TAB>JSON"))
             .collect();
         let hint = "if intended, update services/settingsd/tests/wire_bodies.golden";
+        if bodies.len() != golden.len() {
+            for (name, body) in &bodies {
+                if !golden.contains_key(name.as_str()) {
+                    println!("{name}\t{body}");
+                }
+            }
+        }
         assert_eq!(
             bodies.keys().map(String::as_str).collect::<Vec<_>>(),
             golden.keys().copied().collect::<Vec<_>>(),

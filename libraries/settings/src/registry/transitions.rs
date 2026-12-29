@@ -186,6 +186,13 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        // No Scout exists until its first complete definition is written.
+        Transition {
+            from: 12,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
