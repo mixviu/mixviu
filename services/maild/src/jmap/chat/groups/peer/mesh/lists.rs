@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use crate::jmap::chat::groups::send::message;
+
+const LIST_ENTRIES: usize = 128;
+const LIST_BYTES: usize = 3 * 1024 * 1024;
+const PAGE_PAUSE: Duration = Duration::from_millis(150);
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Update {
     since: At,
     snapshot: Option<Snapshot>,
     log: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
 }
 
-fn changes(db: &Connection, id: &str, after: i64) -> Result<Vec<Entry>> {
-    let mut q = db.prepare(
-        "SELECT record FROM chat_mesh_log WHERE chat_id=?1 AND revision>?2 ORDER BY position",
-    )?;
-    q.query_map(params![id, after], |r| r.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
-}
 pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM chat_mesh_log WHERE chat_id=?1 AND tag=?2 AND revision=?3)",
@@ -23,11 +22,18 @@ pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
-fn update(db: &Connection, g: &Group, n: &str, mut since: At, seen: &At) -> Result<Update> {
+fn update(
+    db: &Connection,
+    g: &Group,
+    n: &str,
+    mut since: At,
+    seen: &At,
+    after: Option<&str>,
+) -> Result<Update> {
     let id = g.id();
     let mut snapshot =
         Snapshot::read(db, &id)?.filter(|s| s.seats.iter().any(|m| node(&m.who) == n));
-    let mut log = vec![];
+    let mut closed = false;
     if let Some(s) = &mut snapshot {
         let claim = if seen.revision > since.revision {
             seen.clone()
@@ -37,21 +43,142 @@ fn update(db: &Connection, g: &Group, n: &str, mut since: At, seen: &At) -> Resu
         if !known(db, &id, &since)? {
             since = At::default()
         }
-        log = changes(db, &id, since.revision)?;
-        if !s.active().any(|p| node(p) == n) {
+        closed = !s.includes(n);
+        if closed {
             if claim.revision >= s.at.revision {
                 s.at = claim;
             }
             s.topic.clear();
             s.seats.retain(|m| node(&m.who) == n);
-            log.retain(|e| e.who.iter().any(|p| node(p) == n));
         }
     }
-    Ok(Update {
+    let mut result = Update {
         since,
         snapshot,
-        log,
-    })
+        log: vec![],
+        next: None,
+    };
+    if result.snapshot.is_none() {
+        return Ok(result);
+    }
+    let position = match after {
+        Some(tag) => db
+            .query_row(
+                "SELECT position FROM chat_mesh_log WHERE chat_id=?1 AND tag=?2",
+                params![id, tag],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("later"))?,
+        None => 0,
+    };
+    // Leave space for the continuation tag and JSON punctuation.
+    let mut bytes = serde_json::to_vec(&result)?.len() + 64;
+    let mut q = db.prepare(
+        "SELECT record FROM chat_mesh_log l
+         WHERE chat_id=?1 AND revision>?2 AND position>?3 AND
+           (?4 IS NULL OR EXISTS(SELECT 1 FROM json_each(l.record,'$.who') w
+             WHERE instr(substr(w.value->>'$.key', instr(w.value->>'$.key','@')+1), ?4||'.')=1))
+         ORDER BY position LIMIT ?5",
+    )?;
+    let mut rows = q.query(params![
+        id,
+        result.since.revision,
+        position,
+        closed.then_some(n),
+        LIST_ENTRIES + 1
+    ])?;
+    while let Some(row) = rows.next()? {
+        let record: String = row.get(0)?;
+        bytes += record.len() + 1;
+        if result.log.len() == LIST_ENTRIES || bytes > LIST_BYTES {
+            let last: &Entry = result.log.last().ok_or_else(|| anyhow!("bounds"))?;
+            result.next = Some(last.at.tag.clone());
+            break;
+        }
+        result.log.push(serde_json::from_str(&record)?);
+    }
+    Ok(result)
+}
+
+impl Update {
+    pub(super) fn parse(value: Value) -> Result<Self> {
+        anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIST_BYTES, "bounds");
+        Ok(serde_json::from_value(value)?)
+    }
+
+    fn validate(&self, g: &Group, local: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.since.well_formed()
+                && self.log.len() <= LIST_ENTRIES
+                && serde_json::to_vec(self)?.len() <= LIST_BYTES,
+            "bounds"
+        );
+        let Some(s) = &self.snapshot else {
+            anyhow::ensure!(self.log.is_empty() && self.next.is_none(), "bounds");
+            return Ok(());
+        };
+        let (_, suffix) = g.home.split_once('.').ok_or_else(|| anyhow!("bounds"))?;
+        let rule = Rule {
+            suffix: suffix.into(),
+            ..Default::default()
+        };
+        let person_ok = |p: &Person| valid_sender(p, node(p), &rule);
+        let mut seats = HashMap::new();
+        anyhow::ensure!(
+            valid_topic(&s.topic)
+                && s.parent.as_ref().is_none_or(|p| Uuid::parse_str(p).is_ok())
+                && s.at.well_formed()
+                && s.at.revision > 0
+                && !s.ended
+                && s.covers.len() <= 64
+                && s.covers.iter().all(At::well_formed)
+                && s.seats.len() <= LIST_SEATS
+                && s.active().count() <= LIMIT
+                && s.seats.iter().any(|m| node(&m.who) == local)
+                && s.seats.iter().all(|m| {
+                    person_ok(&m.who)
+                        && (1..=s.at.revision).contains(&m.joined)
+                        && m.left.is_none_or(|r| (m.joined..=s.at.revision).contains(&r))
+                        && seats.insert(&m.who.key, &m.who.email).is_none()
+                }),
+            "bounds"
+        );
+        let seated = |p: &Person| seats.get(&p.key) == Some(&&p.email);
+        let mut tags = HashSet::new();
+        for e in &self.log {
+            let event = match &e.event {
+                Some(Change::Start(ps) | Change::Add(ps) | Change::Remove(ps)) => ps.as_slice(),
+                None => &[],
+            };
+            anyhow::ensure!(
+                e.at.well_formed()
+                    && (self.since.revision + 1..=s.at.revision).contains(&e.at.revision)
+                    && tags.insert(&e.at.tag)
+                    && Uuid::parse_str(&e.line).is_ok()
+                    && (person_ok(&e.actor)
+                        || e.event.is_none()
+                            && e.actor.key.is_empty()
+                            && e.actor.email == format!("maild@{}", g.home)
+                            && e.actor.name.is_none())
+                    && event.len() <= LIMIT
+                    && event.iter().all(person_ok)
+                    && !e.who.is_empty()
+                    && e.who.len() <= LIMIT
+                    && e.who.iter().any(seated)
+                    && e.who.iter().all(|p| {
+                        person_ok(p) && (node(p) != local || seated(p))
+                    })
+                    && e.who.iter().map(|p| &p.key).collect::<HashSet<_>>().len() == e.who.len(),
+                "bounds"
+            );
+        }
+        anyhow::ensure!(
+            self.next.as_ref().is_none_or(|tag| self.log.last().is_some_and(|e| &e.at.tag == tag)),
+            "bounds"
+        );
+        Ok(())
+    }
 }
 pub(super) fn install(
     db: &mut Connection,
@@ -61,6 +188,7 @@ pub(super) fn install(
     seen: &At,
     requested: Option<&At>,
 ) -> Result<At> {
+    u.validate(g, local)?;
     let id = g.id();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut old = Snapshot::read(&tx, &id)?.unwrap_or_default();
@@ -85,21 +213,13 @@ pub(super) fn install(
             return Ok(old.at);
         }
         Some(s) => {
-            anyhow::ensure!(
-                valid_topic(&s.topic)
-                    && s.active().count() <= LIMIT
-                    && s.seats.iter().any(|m| node(&m.who) == local)
-                    && s.at.well_formed()
-                    && !s.ended
-            );
             anyhow::ensure!(u.since.revision == 0 || known(&tx, &id, &u.since)?);
             for e in u.log {
-                anyhow::ensure!(
-                    e.at.revision <= s.at.revision
-                        && e.at.valid(s.at.revision)
-                        && e.who.len() <= LIMIT
-                );
                 e.write(&tx, g, local)?;
+            }
+            if u.next.is_some() {
+                tx.commit()?;
+                return Ok(old.at);
             }
             s
         }
@@ -155,6 +275,7 @@ impl Home {
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default();
+            let after = b["after"].as_str();
             {
                 let mut db = self.conn()?;
                 let base = Snapshot::read(&db, &g.id())?
@@ -162,10 +283,14 @@ impl Home {
                     .at
                     .revision;
                 anyhow::ensure!(a.valid(base) && seen.valid(base), "bounds");
-                heard(&mut db, g, &a, caller)?;
-                heard(&mut db, g, &seen, caller)?;
+                if after.is_none() {
+                    heard(&mut db, g, &a, caller)?;
+                    heard(&mut db, g, &seen, caller)?;
+                }
             }
-            if let Some(v) = b.get("removed") {
+            if after.is_none()
+                && let Some(v) = b.get("removed")
+            {
                 self.remove_keys(
                     g,
                     caller,
@@ -173,12 +298,12 @@ impl Home {
                 )?
             }
             self.sync_work();
-            return Ok(json!(update(&*self.conn()?, g, caller, a, &seen)?));
+            return Ok(json!(update(&*self.conn()?, g, caller, a, &seen, after)?));
         }
         if !g.valid(&self.rule(), caller) {
             return Ok(json!({"error":"home"}));
         }
-        let u: Update = serde_json::from_value(b["update"].clone())?;
+        let u = Update::parse(b["update"].clone())?;
         let current = Snapshot::read(&*self.conn()?, &g.id())?.unwrap_or_default();
         let mine = &current.at;
         let confirm = current.includes(local)
@@ -188,7 +313,8 @@ impl Home {
         let sure = self.process().peers.get(caller).is_some_and(|n| {
             !n.unsure && n.known.as_deref() == b["mine"].as_str() && n.known.is_some()
         });
-        if confirm || !sure || u.since.revision > mine.revision {
+        if confirm || !sure || u.since.revision > mine.revision || u.next.is_some() {
+            u.validate(g, local)?;
             self.want(g, &a, caller);
             return Ok(json!({"at":mine}));
         }
@@ -247,16 +373,24 @@ impl Home {
         let local = self
             .local_node()
             .map_err(|_| Refusal::Peer("homeAway".into(), g.node().into()))?;
+        let mut body = json!({"kind":"group","group":g,"seen":seen});
+        self.fetch_pages(g, &local, seen, &mut body)?;
+        Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
+    }
+    pub(super) fn fetch_pages(
+        &self,
+        g: &Group,
+        local: &str,
+        seen: &At,
+        body: &mut Value,
+    ) -> Result<()> {
         let at = Snapshot::read(&*self.conn()?, &g.id())?
             .unwrap_or_default()
             .at;
-        let reply = self
-            .call_peer(
-                g.node(),
-                "maild.peer.list",
-                json!({"kind":"group","group":g,"at":at,"seen":seen}),
-            )
-            .map_err(|code| {
+        body["at"] = json!(at);
+        let mut cursors = HashSet::new();
+        loop {
+            let reply = self.call_peer(g.node(), "maild.peer.list", body.clone()).map_err(|code| {
                 Refusal::Peer(
                     if code == "bounds" {
                         "bounds"
@@ -267,16 +401,20 @@ impl Home {
                     g.node().into(),
                 )
             })?;
-        install(
-            &mut *self.conn()?,
-            g,
-            &local,
-            serde_json::from_value(reply)?,
-            seen,
-            Some(&at),
-        )?;
+            let page = Update::parse(reply)?;
+            let next = page.next.clone();
+            if let Some(next) = &next {
+                anyhow::ensure!(cursors.insert(next.clone()), "bounds");
+            }
+            install(&mut *self.conn()?, g, local, page, seen, Some(&at))?;
+            let Some(next) = next else {
+                break;
+            };
+            body["after"] = json!(next);
+            std::thread::sleep(PAGE_PAUSE);
+        }
         self.sync_work();
-        Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
+        Ok(())
     }
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
@@ -454,7 +592,7 @@ impl Home {
                 continue;
             };
             let mine = self.sid();
-            let u = update(&*self.conn()?, &g, &n, since.clone(), &since)?;
+            let u = update(&*self.conn()?, &g, &n, since.clone(), &since, None)?;
             let sent = u.snapshot.as_ref().map(|s| &s.at).unwrap_or(&at);
             if calls == LIST_CALLS_PER_ROUND {
                 return Ok(true);
@@ -539,7 +677,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
         nonce: Uuid::new_v4(),
     };
     let p = Person {
-        key: "a@beta.example.com".into(),
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
         email: "a@beta.example.com".into(),
         name: None,
     };
@@ -550,7 +688,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
     let e = Entry {
         at: at.clone(),
         actor: p.clone(),
-        line: "one".into(),
+        line: Uuid::new_v4().to_string(),
         event: None,
         who: vec![p.clone()],
     };
@@ -576,6 +714,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
                 snapshot: Some(s.clone()),
                 since: At::default(),
                 log: vec![e.clone()],
+                next: None,
             },
             &at,
             Some(&at),
@@ -587,5 +726,128 @@ fn mesh_install_once_by_tag() -> Result<()> {
         1
     );
     assert_eq!(Snapshot::read(&db, &g.id())?.unwrap().at.revision, 2);
+    Ok(())
+}
+
+#[test]
+fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
+    crate::db::account::migrate_chat_keys(&mut db)?;
+    let g = Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
+    let p = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "beta@beta.example.com".into(),
+        name: None,
+    };
+    let s = Snapshot {
+        at: At {
+            revision: 2,
+            tag: Uuid::new_v4().to_string(),
+        },
+        seats: vec![SeatInfo {
+            who: p.clone(),
+            joined: 1,
+            left: None,
+        }],
+        ..Default::default()
+    };
+    let e = Entry {
+        at: At {
+            revision: 1,
+            tag: Uuid::new_v4().to_string(),
+        },
+        actor: p.clone(),
+        line: Uuid::new_v4().to_string(),
+        event: Some(Change::Start(vec![p.clone()])),
+        who: vec![p],
+    };
+    let input = json!({"since":At::default(),"snapshot":s,"log":[e,e]});
+    for (field, invalid) in [
+        ("/log/1/at/revision", json!(3)),
+        ("/log/1/who/0/key", json!(format!("{}@beta.example.com", Uuid::new_v4()))),
+        ("/log/1/who/0/name", json!("x".repeat(513))),
+        ("/log/1/event/start", json!(vec![&e.actor; LIMIT + 1])),
+        ("/log/1/line", json!("x".repeat(128))),
+        ("/snapshot/seats", json!(vec![&s.seats[0]; LIST_SEATS + 1])),
+        ("/log", json!(vec![&e; LIST_ENTRIES + 1])),
+    ] {
+        let mut bad = input.clone();
+        bad["log"][1]["at"] = json!(s.at);
+        *bad.pointer_mut(field).unwrap() = invalid;
+        assert!(
+            install(&mut db, &g, "beta", Update::parse(bad)?, &s.at, Some(&At::default())).is_err(),
+            "{field}"
+        );
+        assert!(Snapshot::read(&db, &g.id())?.is_none());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+    }
+    let mut oversized = input;
+    oversized["extra"] = json!("x".repeat(LIST_BYTES));
+    assert!(Update::parse(oversized).is_err());
+    Ok(())
+}
+
+#[test]
+fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Result<()> {
+    let mut home = Connection::open_in_memory()?;
+    let mut peer = Connection::open_in_memory()?;
+    for db in [&mut home, &mut peer] {
+        db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY)")?;
+        crate::db::account::migrate_chat_keys(db)?;
+    }
+    let g = Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
+    let p = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "beta@beta.example.com".into(),
+        name: Some("B".repeat(512)),
+    };
+    let mut s = Snapshot {
+        seats: vec![SeatInfo {
+            who: p.clone(),
+            joined: 1,
+            left: None,
+        }],
+        ..Default::default()
+    };
+    let count = LIST_ENTRIES as i64 * 2 + 5;
+    for revision in 1..=count {
+        s.at = At {
+            revision,
+            tag: Uuid::new_v4().to_string(),
+        };
+        Entry {
+            at: s.at.clone(),
+            actor: restore::system(&g),
+            line: Uuid::new_v4().to_string(),
+            event: None,
+            who: vec![p.clone()],
+        }
+        .write(&home, &g, "alpha")?;
+    }
+    s.save(&home, &g)?;
+    let since = At::default();
+    let mut after = None;
+    for expected in [LIST_ENTRIES, LIST_ENTRIES, 5] {
+        let page = update(&home, &g, "beta", since.clone(), &since, after.as_deref())?;
+        assert_eq!(page.log.len(), expected);
+        after = page.next.clone();
+        let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
+        assert_eq!(at, if after.is_some() { since.clone() } else { s.at.clone() });
+    }
+    assert!(after.is_none());
+    assert_eq!(
+        peer.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?,
+        count
+    );
     Ok(())
 }

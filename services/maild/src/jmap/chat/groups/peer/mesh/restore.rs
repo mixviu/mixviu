@@ -327,21 +327,13 @@ impl Home {
         if local == g.node() {
             self.remove_keys(g, local, std::slice::from_ref(&k))?
         } else {
-            let at = Snapshot::read(&*self.conn()?, &g.id())?
+            let seen = Snapshot::read(&*self.conn()?, &g.id())?
                 .unwrap_or_default()
                 .at;
-            let body = json!({"group":g,"kind":"group","at":at,"removed":[k]});
-            let Ok(v) = self.call_peer(g.node(), "maild.peer.list", body) else {
+            let mut body = json!({"group":g,"kind":"group","removed":[k]});
+            if self.fetch_pages(g, local, &seen, &mut body).is_err() {
                 return Ok(false);
-            };
-            install(
-                &mut *self.conn()?,
-                g,
-                local,
-                serde_json::from_value(v)?,
-                &at,
-                Some(&at),
-            )?;
+            }
         }
         self.conn()?.execute(
             "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",

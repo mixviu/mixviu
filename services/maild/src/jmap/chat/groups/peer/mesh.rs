@@ -12,6 +12,7 @@ use restore::heard;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const LIST_CALLS_PER_ROUND: usize = 32;
+const LIST_SEATS: usize = 1024;
 
 pub(super) fn failure(v: &Value) -> Option<&'static str> {
     if v["error"] == "session" {
@@ -219,6 +220,7 @@ impl Snapshot {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     at: At,
     actor: Person,
@@ -312,6 +314,13 @@ impl Proposal {
                     set.push(p.clone());
                 }
                 if set.len() > LIMIT {
+                    return Err("full");
+                }
+                let new = add
+                    .iter()
+                    .filter(|p| !s.seats.iter().any(|m| m.who.key == p.key))
+                    .count();
+                if new > 0 && s.seats.len() + new > LIST_SEATS {
                     return Err("full");
                 }
             }

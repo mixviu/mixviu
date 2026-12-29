@@ -519,6 +519,7 @@ impl Session {
                     .mesh_handle(&command, body, &node, &local)
                     .map_err(|e| match e.to_string().as_str() {
                         "bounds" => "bounds",
+                        "later" => "later",
                         "differentRequest" => "differentRequest",
                         "actor" => "actor",
                         _ => "invalid",
