@@ -205,7 +205,8 @@ impl Editors {
             // The menu can take focus. Address the next pass's Paste key
             // to the editor that received the command.
             out.response.request_focus();
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         if let Some(error) = doc.local.take_refusal() {
             ui.colored_label(Color32::RED, error.to_string());

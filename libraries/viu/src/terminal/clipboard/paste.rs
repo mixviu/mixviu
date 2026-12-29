@@ -95,7 +95,13 @@ fn focus_key(viewport: ViewportId) -> Id {
 }
 
 fn state_event(event: &Event) -> bool {
-    matches!(event, Event::Key {pressed:false,..} | Event::PointerButton {pressed:false,..} | Event::ModifiersChanged(_) | Event::WindowFocused(false))
+    matches!(
+        event,
+        Event::Key { pressed: false, .. }
+            | Event::PointerButton { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(false)
+    )
 }
 
 fn inactive(raw: &RawInput, viewport: ViewportId) -> bool {
@@ -188,7 +194,7 @@ impl Clipboard {
 
     fn defer(&mut self, ctx: &Context, raw: &mut RawInput, events: Vec<Event>) {
         // Blur must clear key state in this pass, after the earlier typing.
-        if inactive(raw,raw.viewport_id) || events.contains(&Event::WindowFocused(false)) {
+        if inactive(raw, raw.viewport_id) || events.contains(&Event::WindowFocused(false)) {
             raw.events.extend(events.into_iter().filter(state_event));
             return;
         }
@@ -264,16 +270,20 @@ impl Clipboard {
         if done {
             ctx.plugin_or_default::<PastePass>().lock().deadline = None;
         }
-        if raw.viewports.get(&p.viewport).is_some_and(|info| !info.close_requested()) {
-            p.cancelled |= inactive(raw,p.viewport);
+        if raw
+            .viewports
+            .get(&p.viewport)
+            .is_some_and(|info| !info.close_requested())
+        {
+            p.cancelled |= inactive(raw, p.viewport);
             if raw.viewport_id == p.viewport {
                 self.deliver(ctx, raw, &mut p);
             } else if done {
-                    // A hidden child may never run again. Park its result
-                    // separately so the next window can read immediately.
-                    ctx.request_repaint_of(p.viewport);
-                    self.ready.insert(p.viewport, p);
-                    return;
+                // A hidden child may never run again. Park its result
+                // separately so the next window can read immediately.
+                ctx.request_repaint_of(p.viewport);
+                self.ready.insert(p.viewport, p);
+                return;
             }
         } else {
             p.cancelled = true;
@@ -290,7 +300,7 @@ impl Clipboard {
         }
         if !self.later.is_empty() {
             self.later.retain(|id, events| {
-                if inactive(raw,*id) {
+                if inactive(raw, *id) {
                     events.retain(state_event);
                 }
                 !events.is_empty() && raw.viewports.contains_key(id)
@@ -339,7 +349,8 @@ impl Clipboard {
                 let ctrl_v = key == Key::V && command;
                 if key == Key::Paste || ctrl_v || (key == Key::Insert && modifiers.shift_only()) {
                     let target = focus(ctx, raw);
-                    if target.is_none() || ctrl_v && pane_target(ctx, raw.viewport_id, target, None) {
+                    if target.is_none() || ctrl_v && pane_target(ctx, raw.viewport_id, target, None)
+                    {
                         // An app shortcut or a literal ^V, even during a read.
                         raw.events.push(event);
                         continue;

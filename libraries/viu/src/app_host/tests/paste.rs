@@ -493,9 +493,11 @@ fn unanswered_child_repaint_cannot_block_root() {
     raw.viewports.insert(child, Default::default());
     // Give the child a real keyboard target before it is minimised.
     let mut field = String::new();
-    w.ctx.run_ui(raw.clone(), |ui| {
-        ui.text_edit_singleline(&mut field).request_focus();
-    }).drop_without_applying_deltas();
+    w.ctx
+        .run_ui(raw.clone(), |ui| {
+            ui.text_edit_singleline(&mut field).request_focus();
+        })
+        .drop_without_applying_deltas();
     raw.events.push(key(Key::Paste, Modifiers::NONE));
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     w.answer(w.read(), Ok("child"));
@@ -518,7 +520,12 @@ fn answered_before_deadline_survives_a_late_frame() {
     let (worker, _requests) = channel::channel();
     let (mut platform, replies) = Clipboard::with_worker(worker);
     platform.read(3, false);
-    replies.send(Answer { id:1, result: Ok(Event::Paste("x".into())) }).unwrap();
+    replies
+        .send(Answer {
+            id: 1,
+            result: Ok(Event::Paste("x".into())),
+        })
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(6));
     w.frame(vec![]);
     assert_eq!(w.fields[0], "ab");
@@ -527,7 +534,10 @@ fn answered_before_deadline_survives_a_late_frame() {
 
 #[test]
 fn unfocused_insert_and_paste_leave_the_next_read_free() {
-    for event in [key(Key::Insert, Modifiers::SHIFT), key(Key::Paste, Modifiers::NONE)] {
+    for event in [
+        key(Key::Insert, Modifiers::SHIFT),
+        key(Key::Paste, Modifiers::NONE),
+    ] {
         let mut w = Window::new();
         w.ctx.memory_mut(|m| m.surrender_focus(Id::unique(0usize)));
         w.frame(vec![event, Event::Text("stray".into())]);
@@ -553,17 +563,27 @@ fn menu_paste_targets_its_editor_after_the_menu_took_focus() {
     let output = w.ctx.run_ui(RawInput::default(), |ui| {
         id = editor.draw(ui, &widget, &json!(""), None, &mut events).id;
     });
-    assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter().any(|c| matches!(c,egui::ViewportCommand::RequestPaste)));
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::RequestPaste))
+    );
     output.drop_without_applying_deltas();
     assert!(w.ctx.memory(|m| m.has_focus(id)));
     // eframe turns the viewport command into this dedicated key.
-    let mut raw = RawInput {events:vec![key(Key::Paste, Modifiers::NONE)], ..Default::default()};
+    let mut raw = RawInput {
+        events: vec![key(Key::Paste, Modifiers::NONE)],
+        ..Default::default()
+    };
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
     w.answer(w.read(), Ok("menu"));
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
-    w.ctx.run_ui(raw, |ui| {
-        editor.draw(ui, &widget, &json!(""), None, &mut events);
-    }).drop_without_applying_deltas();
+    w.ctx
+        .run_ui(raw, |ui| {
+            editor.draw(ui, &widget, &json!(""), None, &mut events);
+        })
+        .drop_without_applying_deltas();
     assert!(events.iter().any(|e| e.value == "menu"));
 }
 
@@ -573,7 +593,8 @@ fn first_child_does_not_cancel_root_paste() {
     w.frame(vec![paste(), Event::Text("b".into())]);
     w.answer(w.read(), Ok("a"));
     let mut raw = RawInput::default();
-    raw.viewports.insert(egui::ViewportId::from_hash_of("new"), Default::default());
+    raw.viewports
+        .insert(egui::ViewportId::from_hash_of("new"), Default::default());
     w.frame_input(raw);
     assert_eq!(w.fields, ["ab", ""]);
     assert!(w.ctx.memory(|m| m.has_focus(Id::unique(0usize))));
@@ -582,60 +603,107 @@ fn first_child_does_not_cancel_root_paste() {
 #[test]
 fn removed_field_drops_typing_but_keeps_key_state_and_new_focus() {
     let mut w = Window::new();
-    w.frame(vec![key(Key::K, Modifiers::CTRL), Event::ModifiersChanged(Modifiers::CTRL)]);
-    w.frame(vec![paste(), Event::Text("lost".into()), release(Key::K), Event::ModifiersChanged(Modifiers::NONE)]);
+    w.frame(vec![
+        key(Key::K, Modifiers::CTRL),
+        Event::ModifiersChanged(Modifiers::CTRL),
+    ]);
+    w.frame(vec![
+        paste(),
+        Event::Text("lost".into()),
+        release(Key::K),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
     let id = w.read();
     let second = Id::unique(1usize);
     let mut raw = RawInput::default();
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
-    w.ctx.run_ui(raw, |ui| {
-        ui.add(egui::TextEdit::singleline(&mut w.fields[1]).id(second)).request_focus();
-    }).drop_without_applying_deltas();
+    w.ctx
+        .run_ui(raw, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut w.fields[1]).id(second))
+                .request_focus();
+        })
+        .drop_without_applying_deltas();
     w.answer(id, Ok("late"));
     let mut raw = RawInput::default();
     eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
-    w.ctx.run_ui(raw, |ui| {
-        ui.add(egui::TextEdit::singleline(&mut w.fields[1]).id(second));
-    }).drop_without_applying_deltas();
+    w.ctx
+        .run_ui(raw, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut w.fields[1]).id(second));
+        })
+        .drop_without_applying_deltas();
     assert_eq!(w.fields, ["", ""]);
-    assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+    assert!(
+        w.ctx
+            .input(|i| !i.key_down(Key::K) && i.modifiers.is_none())
+    );
     assert!(w.ctx.memory(|m| m.has_focus(second)));
 }
 
 #[test]
 fn blur_and_field_change_clear_input_in_the_replay_pass() {
     let mut w = Window::new();
-    w.frame(vec![paste(), Event::Text("ab".into()), key(Key::K, Modifiers::CTRL), Event::ModifiersChanged(Modifiers::CTRL)]);
+    w.frame(vec![
+        paste(),
+        Event::Text("ab".into()),
+        key(Key::K, Modifiers::CTRL),
+        Event::ModifiersChanged(Modifiers::CTRL),
+    ]);
     w.focus(1);
     w.frame(vec![Event::WindowFocused(false)]);
     assert_eq!(w.fields, ["ab", ""]);
-    assert!(w.ctx.input(|i| i.events.contains(&Event::WindowFocused(false)) && !i.key_down(Key::K) && i.modifiers.is_none()));
+    assert!(
+        w.ctx
+            .input(|i| i.events.contains(&Event::WindowFocused(false))
+                && !i.key_down(Key::K)
+                && i.modifiers.is_none())
+    );
     assert!(w.ctx.memory(|m| m.has_focus(Id::unique(1usize))));
 }
 
 #[test]
 fn deferred_input_expires_on_hide_or_blur_but_releases_survive() {
-    for hide in [true,false] {
+    for hide in [true, false] {
         let mut w = Window::new();
-        w.frame(vec![key(Key::K, Modifiers::CTRL), Event::ModifiersChanged(Modifiers::CTRL)]);
-        w.frame(vec![paste(),Event::Text("ab".into())]);
+        w.frame(vec![
+            key(Key::K, Modifiers::CTRL),
+            Event::ModifiersChanged(Modifiers::CTRL),
+        ]);
+        w.frame(vec![paste(), Event::Text("ab".into())]);
         w.focus(1);
-        w.frame(vec![Event::Text("stale".into()), key(Key::Enter,Modifiers::NONE),release(Key::K),Event::ModifiersChanged(Modifiers::NONE)]);
+        w.frame(vec![
+            Event::Text("stale".into()),
+            key(Key::Enter, Modifiers::NONE),
+            release(Key::K),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
         let mut raw = RawInput::default();
         if hide {
-            raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().minimized = Some(true);
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(true);
         } else {
             raw.focused = false;
             raw.events.push(Event::WindowFocused(false));
         }
-        eframe::App::raw_input_hook(&mut w.host,&w.ctx,&mut raw);
+        eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
         assert!(raw.events.contains(&release(Key::K)));
-        assert!(raw.events.contains(&Event::ModifiersChanged(Modifiers::NONE)));
-        assert!(!raw.events.iter().any(|e| matches!(e,Event::Text(_) | Event::Key { pressed:true,.. })));
+        assert!(
+            raw.events
+                .contains(&Event::ModifiersChanged(Modifiers::NONE))
+        );
+        assert!(
+            !raw.events
+                .iter()
+                .any(|e| matches!(e, Event::Text(_) | Event::Key { pressed: true, .. }))
+        );
         w.draw(raw);
         w.frame(vec![Event::WindowFocused(true)]);
-        assert_eq!(w.fields, ["ab",""]);
-        assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+        assert_eq!(w.fields, ["ab", ""]);
+        assert!(
+            w.ctx
+                .input(|i| !i.key_down(Key::K) && i.modifiers.is_none())
+        );
     }
 }
 
@@ -643,11 +711,15 @@ fn deferred_input_expires_on_hide_or_blur_but_releases_survive() {
 fn platform_wait_schedules_its_own_repaint() {
     let ctx = Context::default();
     let (tx, rx) = mpsc::channel();
-    ctx.set_repaint_observer(move |info| { tx.send((info.viewport_id,info.delay)).unwrap(); });
+    ctx.set_repaint_observer(move |info| {
+        tx.send((info.viewport_id, info.delay)).unwrap();
+    });
     let (worker, _requests) = channel::channel();
     let (mut platform, _answers) = Clipboard::with_worker(worker);
     platform.read(1, false);
     assert!(platform.take(&ctx).is_empty());
     let timeout = crate::terminal::selection_worker::READ_TIMEOUT;
-    assert!(rx.try_iter().any(|(id,delay)| id==egui::ViewportId::ROOT && delay > timeout && delay < timeout + std::time::Duration::from_secs(1)));
+    assert!(rx.try_iter().any(|(id, delay)| id == egui::ViewportId::ROOT
+        && delay > timeout
+        && delay < timeout + std::time::Duration::from_secs(1)));
 }
