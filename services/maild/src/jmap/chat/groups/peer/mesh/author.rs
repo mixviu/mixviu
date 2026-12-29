@@ -317,17 +317,12 @@ impl Home {
         Ok(Some(id))
     }
     pub(in crate::jmap::chat::groups) fn finish_proposals(&self, account: i32, id: &str) {
-        let token = format!("ask:{account}:{id}");
-        {
-            let mut p = self.process();
-            if !p.busy.insert(token.clone()) {
-                p.busy.insert(format!("again:{token}"));
-                return;
-            }
-        }
-        if self.finish_pass(account, id, &token) {
+        let Some(reservation) = self.reserve_work(format!("ask:{account}:{id}"), true) else {
             return;
-        }
+        };
+        let Some(mut reservation) = self.finish_pass(account, id, reservation) else {
+            return;
+        };
         let home = self.clone();
         let id = id.to_owned();
         tokio::spawn(async move {
@@ -335,14 +330,11 @@ impl Home {
             loop {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 let (h, i) = (home.clone(), id.clone());
-                if tokio::task::spawn_blocking({
-                    let token = token.clone();
-                    move || h.finish_pass(account, &i, &token)
-                })
-                .await
-                .unwrap_or(false)
+                match tokio::task::spawn_blocking(move || h.finish_pass(account, &i, reservation))
+                    .await
                 {
-                    break;
+                    Ok(Some(next)) => reservation = next,
+                    _ => break,
                 }
                 delay = (delay * 2).min(60)
             }
@@ -350,18 +342,15 @@ impl Home {
         });
     }
     // An arrival while the mailbox was read must get a pass of its own.
-    fn finish_pass(&self, account: i32, id: &str, token: &str) -> bool {
+    fn finish_pass(&self, account: i32, id: &str, mut reservation: Reservation) -> Option<Reservation> {
         loop {
             if let Err(error) = self.ask_pending(account, id) {
                 tracing::debug!(%error,"group decision will be retried");
-                return false;
+                return Some(reservation);
             }
-            let mut p = self.process();
-            if p.busy.remove(&format!("again:{token}")) {
-                continue;
+            if reservation.settled() {
+                return None;
             }
-            p.busy.remove(token);
-            return true;
         }
     }
     fn ask_pending(&self, account: i32, id: &str) -> Result<()> {

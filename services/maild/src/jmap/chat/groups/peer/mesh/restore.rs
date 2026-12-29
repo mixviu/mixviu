@@ -191,7 +191,7 @@ impl Home {
         result
     }
     fn reconcile_greeting(&self, n: &str, v: &Value) -> Result<()> {
-        claims(v)?;
+        let _ = claims(v)?;
         let (proposals, routes, mut after) = {
             let mut p = self.process();
             let state = p.peers.entry(n.into()).or_default();
@@ -420,8 +420,9 @@ impl Home {
             let seen = Snapshot::read(&*self.conn()?, &g.id())?
                 .unwrap_or_default()
                 .at;
-            let mut body = json!({"group":g,"kind":"group","removed":[k]});
-            if self.fetch_pages(g, local, &seen, &mut body).is_err() {
+            let body = json!({"group":g,"kind":"group","removed":[k]});
+            let mut fetch = self.start_fetch(g, body)?;
+            if self.fetch_pages(g, local, &seen, &mut fetch).is_err() {
                 return Ok(false);
             }
         }

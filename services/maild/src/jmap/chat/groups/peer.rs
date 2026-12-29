@@ -95,7 +95,7 @@ impl People {
 
 #[derive(Default)]
 pub(crate) struct Peers {
-    process: Mutex<mesh::Process>,
+    process: Arc<Mutex<mesh::Process>>,
     people: Mutex<People>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,

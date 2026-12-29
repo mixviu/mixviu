@@ -36,50 +36,42 @@ impl Home {
         Ok(json!({"state":"noted"}))
     }
     pub(in crate::jmap::chat) fn withdraw_pending(&self, account: i32, id: &str) -> Result<()> {
-        let token = format!("withdraw:{account}:{id}");
-        {
-            let mut p = self.process();
-            if !p.busy.insert(token.clone()) {
-                p.busy.insert(format!("again:{token}"));
-                return Ok(());
-            }
-        }
-        if self.withdraw_pass(account, id, &token) {
+        let Some(reservation) = self.reserve_work(format!("withdraw:{account}:{id}"), true) else {
             return Ok(());
-        }
+        };
+        let Some(mut reservation) = self.withdraw_pass(account, id, reservation) else {
+            return Ok(());
+        };
         let (h, i) = (self.clone(), id.to_owned());
         tokio::spawn(async move {
             let mut delay = 1;
             loop {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
-                let (h, i, token) = (h.clone(), i.clone(), token.clone());
-                if tokio::task::spawn_blocking(move || h.withdraw_pass(account, &i, &token))
+                let (h, i) = (h.clone(), i.clone());
+                match tokio::task::spawn_blocking(move || h.withdraw_pass(account, &i, reservation))
                     .await
-                    .unwrap_or(false)
                 {
-                    break;
+                    Ok(Some(next)) => reservation = next,
+                    _ => break,
                 }
                 delay = (delay * 2).min(60);
             }
         });
         Ok(())
     }
-    fn withdraw_pass(&self, account: i32, id: &str, token: &str) -> bool {
+    fn withdraw_pass(&self, account: i32, id: &str, mut reservation: Reservation) -> Option<Reservation> {
         loop {
             match self.try_withdrawals(account, id) {
                 Ok(false) => {}
-                Ok(true) => return false,
+                Ok(true) => return Some(reservation),
                 Err(error) => {
                     tracing::debug!(%error,"withdrawal will be retried");
-                    return false;
+                    return Some(reservation);
                 }
             }
-            let mut p = self.process();
-            if p.busy.remove(&format!("again:{token}")) {
-                continue;
+            if reservation.settled() {
+                return None;
             }
-            p.busy.remove(token);
-            return true;
         }
     }
     fn try_withdrawals(&self, account: i32, id: &str) -> Result<bool> {

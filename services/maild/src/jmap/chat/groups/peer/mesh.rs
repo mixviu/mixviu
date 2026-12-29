@@ -599,7 +599,70 @@ impl Default for Process {
         }
     }
 }
+struct Reservation {
+    process: Arc<Mutex<Process>>,
+    key: Option<String>,
+    again: Option<String>,
+}
+impl Reservation {
+    fn acquire(process: &Arc<Mutex<Process>>, key: String, replay: bool) -> Option<Self> {
+        let mut p = process.lock().unwrap_or_else(PoisonError::into_inner);
+        let again = replay.then(|| format!("again:{key}"));
+        if !p.busy.insert(key.clone()) {
+            p.busy.extend(again);
+            return None;
+        }
+        Some(Self {
+            process: process.clone(),
+            key: Some(key),
+            again,
+        })
+    }
+
+    // Check for work that arrived during the pass and release the reservation
+    // under the same lock used to record an arrival.
+    fn settled(&mut self) -> bool {
+        let mut p = self.process.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.again.as_ref().is_some_and(|key| p.busy.remove(key)) {
+            return false;
+        }
+        if let Some(key) = self.key.take() {
+            p.busy.remove(&key);
+        }
+        true
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut p = self.process.lock().unwrap_or_else(PoisonError::into_inner);
+            p.busy.remove(&key);
+            if let Some(again) = &self.again {
+                p.busy.remove(again);
+            }
+        }
+    }
+}
+
+#[test]
+fn mesh_reservations_are_released_on_unwind() {
+    let process = Arc::new(Mutex::new(Process::default()));
+    for (key, replay) in [("fetch:group", false), ("ask:mailbox:group", true), ("withdraw:mailbox:group", true)] {
+        assert!(std::panic::catch_unwind(|| {
+            let _reservation = Reservation::acquire(&process, key.into(), replay).unwrap();
+            assert!(Reservation::acquire(&process, key.into(), replay).is_none());
+            std::panic::resume_unwind(Box::new("worker stopped"));
+        }).is_err());
+        assert!(process.lock().unwrap().busy.is_empty());
+        let mut reservation = Reservation::acquire(&process, key.into(), replay).unwrap();
+        assert!(reservation.settled());
+    }
+}
+
 impl Home {
+    fn reserve_work(&self, key: String, replay: bool) -> Option<Reservation> {
+        Reservation::acquire(&self.store.groups.peers.process, key, replay)
+    }
     pub(super) fn legacy(&self, n: &str) -> bool {
         self.process().peers.get(n).is_some_and(|peer| peer.legacy)
     }

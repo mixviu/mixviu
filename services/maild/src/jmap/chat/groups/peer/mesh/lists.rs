@@ -4,6 +4,10 @@ use crate::jmap::chat::groups::send::message;
 
 const LIST_ENTRIES: usize = 128;
 const LIST_BYTES: usize = 3 * 1024 * 1024;
+// Serve the most recent 2,048 records of a long history. Even with all
+// seats and names at their limits this takes fewer than 64 pages.
+const LIST_HISTORY: usize = 2048;
+const LIST_PAGES: usize = 64;
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
 
 #[derive(Serialize, Deserialize)]
@@ -70,7 +74,12 @@ fn update(
             )
             .optional()?
             .ok_or_else(|| anyhow!("later"))?,
-        None => 0,
+        None => db.query_row(
+            "SELECT COALESCE((SELECT position FROM chat_mesh_log WHERE chat_id=?1
+             ORDER BY position DESC LIMIT 1 OFFSET ?2),0)",
+            params![id, LIST_HISTORY as i64],
+            |r| r.get(0),
+        )?,
     };
     // Leave space for the continuation tag and JSON punctuation.
     let mut bytes = serde_json::to_vec(&result)?.len() + 64;
@@ -258,6 +267,51 @@ enum ListWork {
     Notice(Group, At),
     Removal(Group, String),
 }
+type Divider = (i64, String, String, String);
+
+pub(super) struct ListFetch {
+    at: At,
+    body: Value,
+    pages: usize,
+    cursors: HashSet<String>,
+}
+
+impl ListFetch {
+    fn new(at: At, mut body: Value) -> Self {
+        body["at"] = json!(at);
+        body["paged"] = json!(true);
+        Self {
+            at,
+            body,
+            pages: 0,
+            cursors: HashSet::new(),
+        }
+    }
+
+    fn accept(&mut self, page: &Update) -> Result<bool> {
+        let tip = json!(page.snapshot.as_ref().map(|s| &s.at));
+        anyhow::ensure!(self.pages == 0 || tip == self.body["tip"], "bounds");
+        self.pages += 1;
+        let Some(next) = &page.next else {
+            return Ok(true);
+        };
+        anyhow::ensure!(self.pages < LIST_PAGES && self.cursors.insert(next.clone()), "bounds");
+        self.body["tip"] = tip;
+        self.body["after"] = json!(next);
+        Ok(false)
+    }
+}
+
+fn ready_dividers(db: &Connection) -> Result<Vec<Divider>> {
+    let mut q = db.prepare(
+        "SELECT position,member_key,l.chat_id,record FROM chat_mesh_dividers
+         JOIN chat_mesh_log l USING(position) JOIN chat_mesh s ON s.chat_id=l.chat_id
+         WHERE l.revision<=s.revision ORDER BY position",
+    )?;
+    Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 impl Home {
     pub(super) fn list_call(
         &self,
@@ -367,10 +421,7 @@ impl Home {
         waiting: Option<(i32, delivery::Note, Value)>,
         check_tip: bool,
     ) -> Option<At> {
-        let name = format!("fetch:{}", g.id());
-        if !self.process().busy.insert(name.clone()) {
-            return None;
-        }
+        let reservation = self.reserve_work(format!("fetch:{}", g.id()), false)?;
         if check_tip {
             // The previous fetch can finish after the notice reads the list
             // and before this reservation. Read the installed tip again.
@@ -378,7 +429,6 @@ impl Home {
             if let Ok(Some(snapshot)) = current
                 && &snapshot.at == seen
             {
-                self.process().busy.remove(&name);
                 return Some(snapshot.at);
             }
         }
@@ -392,7 +442,7 @@ impl Home {
                 home.note_in_session(key, "bounds", Some(&sid));
             }
             let ok = fetched.is_ok();
-            home.process().busy.remove(&name);
+            drop(reservation);
             if ok && caller != g.node() {
                 home.hello(&caller)
             }
@@ -419,51 +469,50 @@ impl Home {
         let local = self
             .local_node()
             .map_err(|_| Refusal::Peer("homeAway".into(), g.node().into()))?;
-        let mut body = json!({"kind":"group","group":g,"seen":seen});
-        self.fetch_pages(g, &local, seen, &mut body)?;
+        let body = json!({"kind":"group","group":g,"seen":seen});
+        let mut fetch = self.start_fetch(g, body)?;
+        self.fetch_pages(g, &local, seen, &mut fetch)?;
         Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
+    }
+    pub(super) fn start_fetch(&self, g: &Group, body: Value) -> Result<ListFetch> {
+        let at = Snapshot::read(&*self.conn()?, &g.id())?
+            .unwrap_or_default()
+            .at;
+        Ok(ListFetch::new(at, body))
+    }
+    pub(super) fn fetch_page(
+        &self,
+        g: &Group,
+        local: &str,
+        seen: &At,
+        fetch: &mut ListFetch,
+    ) -> Result<bool> {
+        let reply = self
+            .call_peer(g.node(), "maild.peer.list", fetch.body.clone())
+            .map_err(|code| {
+                Refusal::Peer(
+                    if code == "bounds" { "bounds" } else { "homeAway" }.into(),
+                    g.node().into(),
+                )
+            })?;
+        let page = Update::parse(reply)?;
+        let done = fetch.accept(&page)?;
+        install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at))?;
+        if done {
+            self.sync_work();
+        }
+        Ok(done)
     }
     pub(super) fn fetch_pages(
         &self,
         g: &Group,
         local: &str,
         seen: &At,
-        body: &mut Value,
+        fetch: &mut ListFetch,
     ) -> Result<()> {
-        let at = Snapshot::read(&*self.conn()?, &g.id())?
-            .unwrap_or_default()
-            .at;
-        body["at"] = json!(at);
-        body["paged"] = json!(true);
-        let mut cursors = HashSet::new();
-        loop {
-            let reply = self
-                .call_peer(g.node(), "maild.peer.list", body.clone())
-                .map_err(|code| {
-                    Refusal::Peer(
-                        if code == "bounds" {
-                            "bounds"
-                        } else {
-                            "homeAway"
-                        }
-                        .into(),
-                        g.node().into(),
-                    )
-                })?;
-            let page = Update::parse(reply)?;
-            let next = page.next.clone();
-            if let Some(next) = &next {
-                anyhow::ensure!(cursors.insert(next.clone()), "bounds");
-                body["tip"] = json!(page.snapshot.as_ref().map(|s| &s.at));
-            }
-            install(&mut *self.conn()?, g, local, page, seen, Some(&at))?;
-            let Some(next) = next else {
-                break;
-            };
-            body["after"] = json!(next);
+        while !self.fetch_page(g, local, seen, fetch)? {
             std::thread::sleep(PAGE_PAUSE);
         }
-        self.sync_work();
         Ok(())
     }
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
@@ -527,7 +576,7 @@ impl Home {
     fn sync_pass(&self) -> Result<bool> {
         let (tasks, owed) = {
             let db = self.conn()?;
-            let tasks=db.prepare("SELECT position,member_key,chat_id,record FROM chat_mesh_dividers JOIN chat_mesh_log USING(position) ORDER BY position")?.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let tasks = ready_dividers(&db)?;
             db.execute(
                 "DELETE FROM chat_mesh_owed WHERE closed_at<?1",
                 [now_ms() - 604800000],
@@ -911,6 +960,7 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         assert_eq!(page.log.len(), expected);
         after = page.next.clone();
         let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
+        assert_eq!(ready_dividers(&peer)?.len(), if after.is_some() { 0 } else { count as usize });
         assert_eq!(
             at,
             if after.is_some() {
@@ -926,5 +976,23 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
             .get::<_, i64>(0))?,
         count
     );
+    Ok(())
+}
+
+#[test]
+fn mesh_list_fetch_refuses_an_endless_continuation() -> Result<()> {
+    let mut fetch = ListFetch::new(At::default(), json!({}));
+    let mut page = Update {
+        since: At::default(),
+        snapshot: Some(Snapshot::default()),
+        log: vec![],
+        next: None,
+    };
+    for _ in 1..LIST_PAGES {
+        page.next = Some(Uuid::new_v4().to_string());
+        assert!(!fetch.accept(&page)?);
+    }
+    page.next = Some(Uuid::new_v4().to_string());
+    assert!(matches!(fetch.accept(&page), Err(e) if e.to_string() == "bounds"));
     Ok(())
 }
