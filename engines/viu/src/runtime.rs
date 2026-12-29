@@ -4394,6 +4394,21 @@ mod idle_tests {
     /// deliveries of the live connection still apply.
     #[tokio::test]
     async fn shell_leaves_the_connection_before_behind_after_a_reconnect() {
+        // The broker's own registry notice follows a reconnect within noded's
+        // cap, and one that names the compositor as new makes the shell read
+        // it once more. Count when that is over.
+        async fn settled(comp: &idle_bus::Service) -> usize {
+            idle_bus::ready("compositor reads settled", async {
+                loop {
+                    let seen = comp.count("comp.props.watch");
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    if comp.count("comp.props.watch") == seen {
+                        break seen;
+                    }
+                }
+            })
+            .await
+        }
         let mut broker = test_broker::Broker::bounce_stable();
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
@@ -4439,6 +4454,7 @@ mod idle_tests {
         })
         .await;
         comp.wait("comp.props.watch", 2).await;
+        let watches = settled(&comp).await;
         comp.checkpoint("shell").await;
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
@@ -4475,7 +4491,7 @@ mod idle_tests {
             "a notice from the connection before is not believed: {after:?}"
         );
         comp.assert_idle(Duration::from_millis(1200)).await;
-        assert_eq!(comp.count("comp.props.watch"), 2);
+        assert_eq!(comp.count("comp.props.watch"), watches);
         // The same deliveries of the live connection apply.
         inject
             .send(delivery(
@@ -4512,9 +4528,10 @@ mod idle_tests {
         inject.send(hover(live + 1, Value::Null)).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         broker.bounce();
-        comp.wait("comp.props.watch", 3).await;
+        comp.wait("comp.props.watch", watches + 1).await;
         comp.checkpoint("shell").await;
         assert_eq!(state.lock().unwrap().hover, Value::Null);
+        let watches = settled(&comp).await;
         let live = live + 1;
         inject
             .send(delivery(
@@ -4524,9 +4541,9 @@ mod idle_tests {
                 registry_notice(Some(json!(["comp"])), false),
             ))
             .unwrap();
-        comp.wait("comp.props.watch", 4).await;
+        comp.wait("comp.props.watch", watches + 1).await;
         comp.checkpoint("shell").await;
-        assert_eq!(comp.count("comp.props.watch"), 4);
+        assert_eq!(comp.count("comp.props.watch"), watches + 1);
         let roster = BTreeSet::from(["comp".to_string(), "shell".to_string()]);
         assert_eq!(state.lock().unwrap().roster, Some(roster));
         task.abort();
