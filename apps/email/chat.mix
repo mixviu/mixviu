@@ -95,6 +95,11 @@ fn hold_place($p)
   end
   return $p
 end
+-- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
+fn caught_up($p)
+  return ($p.detached and $p.match==nil and $p.loaded and $p.scan==nil and not $p.reload and
+    (($p.meta ?? {}).newestSeq ?? 0)<=last($p) and not any(keys($p.arrivals),fn($seq)=to_number($seq)>last($p)))
+end
 fn merge_lines($old,$fresh)
   $rows={}
   $ids={}
@@ -416,17 +421,24 @@ fn apply_page($p,$r,$q)
     $rows=if $upper==nil then $r.lines else filter($r.lines,fn($line)=$line.seq<=$upper) end
     $scan.lines=concat($scan.lines,$rows)
     if len($r.lines)>0 then $scan.after=$r.lines[len($r.lines)-1].seq end
-    $over=$upper==nil and len($scan.lines)>$HELD and $scan.after>=last($p)
+    $over=$upper==nil and ($scan.dropped==true or (len($scan.lines)>$HELD and $scan.after>=last($p)))
     if $r.more and not $over and ($upper==nil or $scan.after<$upper) then
       $p.scan=$scan
       return $p
     end
-    if $r.more and $over then
-      if $p.bottom then
+    if $over and ($r.more or $scan.dropped==true) then
+      if $p.bottom or $scan.dropped==true then
         -- Only the end is shown, so ask for that instead of the rest. My line may be in what was read, and
         -- nothing would name it again.
         for $line in $scan.lines
           $p=observe($p,$line)
+        end
+        if $r.more and $p.pending!=nil and $p.pending.seq==nil then
+          -- Still not found: read on for it, without keeping the pages.
+          $scan.lines=[]
+          $scan.dropped=true
+          $p.scan=$scan
+          return $p
         end
         $p.scan=nil
         $p.loaded=false
@@ -515,7 +527,7 @@ fn apply_meta($p,$body,$ids=nil)
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
-    if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
+    if $pending.seq!=nil and (not $p.loaded or $pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
       $p.events[to_string($pending.seq)]=true
     end
   end
@@ -917,6 +929,10 @@ fn interact($p,$e,$enabled,$now)
     if $e.at_bottom and not $p.bottom then $p.hold_history=false end
     $p.bottom=$e.at_bottom
     $p.at_top=$e.at_top
+    if $p.bottom and caught_up($p) then
+      $p.detached=false
+      $p.upper=nil
+    end
     $p=trim_tail($p)
     -- Reaching the top asks for the page before it; the list keeps its place.
     if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
