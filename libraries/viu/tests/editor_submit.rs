@@ -463,6 +463,28 @@ fn editor_shows_a_returned_line_after_a_refusal_folded_with_a_clear() {
 }
 
 #[test]
+fn editor_shows_a_returned_line_after_a_refused_empty_submit() {
+    for reply_seen in [false, true] {
+        let mut editor = Editor::new("one", tracked_submit(), 3);
+        let line = editor.submit("one");
+        if reply_seen {
+            editor.owner.clear();
+            editor.reply(line.clone(), true);
+            editor.tick(vec![]);
+        }
+        let empty = editor.submit("");
+        if !reply_seen {
+            editor.reply(line, true);
+        }
+        // The owner puts the line back in the update that refuses the empty one.
+        editor.owner = "one".into();
+        editor.refuse(empty);
+        assert!(editor.expect_draft("one").is_empty());
+        assert!(editor.expect_draft("one").is_empty());
+    }
+}
+
+#[test]
 fn editor_does_not_restore_a_sent_line_when_the_owner_resets() {
     let mut editor = Editor::new("first", tracked_submit(), 5);
     let first = editor.submit("first");
