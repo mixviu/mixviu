@@ -37,6 +37,58 @@ fn an_aside_sits_at_the_right_of_its_row() {
     assert!(at("plain").top() >= at("long").bottom());
 }
 
+#[test]
+fn icon_choices_stand_left_of_the_aside() {
+    let mut list = List::new(0, json!({}));
+    let choice = |id: &str, icon: &str| json!({"id":id,"label":id,"icon":icon,"value":{"file":3}});
+    list.rows = vec![
+        json!({"id":"file","kind":"text","text":"word ".repeat(60),"aside":"21:45",
+            "aside_tip":"Monday","choices":[choice("open", "external-link"),choice("save", "download")]}),
+        json!({"id":"bare","kind":"text","text":"Ann","choices":[choice("stop", "x")]}),
+    ];
+    for _ in 0..3 {
+        list.frame(vec![]);
+    }
+    let at = |id: &str| list.widgets.geometry[&format!("blocks.{id}")];
+    let (open, save, time) = (at("file.open"), at("file.save"), at("file.aside"));
+    assert!(at("file").right() <= open.left());
+    assert!(open.right() <= save.left() && save.right() <= time.left());
+    assert!((at("bare.stop").right() - time.right()).abs() <= 1.0);
+    let press = |pressed| Event::PointerButton {
+        pos: save.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut sent = list.frame(vec![Event::PointerMoved(save.center())]);
+    sent.extend(list.frame(vec![press(true)]));
+    sent.extend(list.frame(vec![press(false)]));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].action, "choose");
+    assert_eq!(sent[0].value, json!({"item":"file","choice":"save","value":{"file":3}}));
+}
+
+#[test]
+fn scroll_room_keeps_the_bar_off_the_rows() {
+    let edge = |room: bool| {
+        let mut list = List::new(0, json!({"scroll_room":room,"stick_to_bottom":true}));
+        list.rows = (0..30)
+            .map(|i| json!({"id":i.to_string(),"kind":"text","text":"Ann","aside":"21:45"}))
+            .collect();
+        for _ in 0..4 {
+            list.frame(vec![]);
+        }
+        let view = list.widgets.geometry["blocks"];
+        (
+            view.right() - list.widgets.geometry["blocks.29.aside"].right(),
+            view.bottom() - list.widgets.geometry["blocks.29"].bottom(),
+        )
+    };
+    let (plain, room) = (edge(false), edge(true));
+    assert!(room.0 >= plain.0 + 4.0, "{plain:?} {room:?}");
+    assert!(room.1 >= plain.1 + 2.0, "{plain:?} {room:?}");
+}
+
 impl List {
     fn new(count: usize, mut properties: Value) -> Self {
         properties["max_height"] = json!(160);

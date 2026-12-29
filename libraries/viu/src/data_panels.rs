@@ -4,6 +4,7 @@
 use crate::widgets::{Intent, Widget, whole};
 use egui::{Rect, Ui, Vec2};
 use serde_json::{Value, json};
+use toolkit::tooltip::TooltipResponse as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KINDS: &[&str] = &[
@@ -44,12 +45,23 @@ pub fn validate(kind: &str, value: &Value) -> Result<(), String> {
     {
         return Err("blocks require id and kind".into());
     }
+    if kind == "block-list"
+        && rows
+            .iter()
+            .filter(|r| r["kind"] == "text")
+            .flat_map(|r| r["choices"].as_array().into_iter().flatten())
+            .any(|c| {
+                !c["label"].is_string() || crate::icons::Icon::from_name(text(c, "icon")).is_none()
+            })
+    {
+        return Err("choices of a text block require a label and a known icon".into());
+    }
     Ok(())
 }
 
 pub(crate) fn validate_block_list(properties: &Value, value: &Value) -> Result<(), String> {
     validate("block-list", value)?;
-    for key in ["report_scroll", "anchor"] {
+    for key in ["report_scroll", "anchor", "scroll_room"] {
         if properties.get(key).is_some_and(|v| !v.is_boolean()) {
             return Err(format!("block-list {key} requires a boolean"));
         }
@@ -192,12 +204,26 @@ fn block(
                 let content=styled(v,text(v,"text"));
                 let label=|ui: &mut Ui| if v["error"]==true {ui.colored_label(ui.visuals().error_fg_color,content)}else{ui.add(egui::Label::new(content).wrap())};
                 let aside=text(v,"aside");
-                let r=if aside.is_empty() {label(ui)} else {
+                let choices=v["choices"].as_array().map_or(&[][..],Vec::as_slice);
+                let r=if aside.is_empty() && choices.is_empty() {label(ui)} else {
                     // Not selectable: copied text must not carry it.
                     let end=egui::Label::new(egui::RichText::new(aside).small().weak()).selectable(false);
                     let height=ui.text_style_height(&egui::TextStyle::Body);
-                    let (row,end)=egui::Sides::new().height(height).shrink_left().wrap().show(ui,label,|ui| ui.add(end));
-                    geometry.insert(format!("{parent}.{}.aside",text(v,"id")),end.rect);
+                    let (row,())=egui::Sides::new().height(height).shrink_left().wrap().show(ui,label,|ui| {
+                        // From the right: the aside, then the icons in reverse.
+                        if !aside.is_empty() {
+                            let end=ui.add(end);
+                            geometry.insert(format!("{parent}.{}.aside",text(v,"id")),end.rect);
+                            if !text(v,"aside_tip").is_empty() { end.with_tooltip(text(v,"aside_tip")); }
+                        }
+                        for choice in choices.iter().rev() {
+                            let Some(icon)=crate::icons::Icon::from_name(text(choice,"icon")) else {continue};
+                            let button=toolkit::button::IconButton::new(icon).control_size(design::family::button::ButtonSize::Sm).tooltip(text(choice,"label"));
+                            let r=ui.add_enabled(choice["enabled"]!=false,button);
+                            geometry.insert(format!("{parent}.{}.{}",text(v,"id"),text(choice,"id")),r.rect);
+                            if r.clicked() { events.push(Intent{id:parent.into(),action:"choose".into(),value:json!({"item":v["id"],"choice":choice["id"],"value":choice["value"]})}); }
+                        }
+                    });
                     row
                 };
                 geometry.insert(format!("{parent}.{}",text(v,"id")),r.rect);
@@ -458,7 +484,15 @@ pub fn draw(
         .stick_to_bottom(stick)
         .animated(!jump_now && !anchor)
         .show_viewport(ui, |ui, viewport| {
-            ui.set_width(ui.available_width());
+            // The bar floats over the content: keep it off the ends of the rows.
+            let room = widget.properties["scroll_room"] == true;
+            let bar = &ui.spacing().scroll;
+            let gutter = if room {
+                bar.bar_width + bar.bar_inner_margin + bar.bar_outer_margin
+            } else {
+                0.0
+            };
+            ui.set_width((ui.available_width() - gutter).max(0.0));
             let origin = viewport_top - viewport.min.y;
             let mut positions = Vec::new();
             for row in rows {
@@ -470,6 +504,9 @@ pub fn draw(
                         bottom: rect.bottom() - origin,
                     });
                 }
+            }
+            if room {
+                ui.add_space(ui.spacing().item_spacing.y);
             }
             let adjustment = if jump_now {
                 ui.cursor().top() - origin + viewport.height()
