@@ -499,16 +499,30 @@ fn edge_mode_cases()
   mkdir($mode_root)
   mkdir($mode_root .. "/topbar")
   write_file($mode_root .. "/topbar/scene.mix", read_file($shipped .. "/topbar/scene.mix"))
+  write_file($mode_root .. "/topbar/template.conf.mix", read_file($shipped .. "/topbar/template.conf.mix"))
+  $mode_path = $mode_root .. "/state.conf.mix"
+  $mode_io = {rpc:fn($a,$b,$c)=rpc($a,$b,$c),write_state:fn($a,$b,$c)=counted_write($a,$b,$c)}
+  for each $saved, $expected in {none:"docked", pinned:"pinned", hidden:"hidden"}
+    $installed = {schema_version:1, enabled:["topbar"], origins:{topbar:"topbar"}}
+    if $saved != "none" then $installed.modes = {top:$saved} end
+    $before = data_encode($installed)
+    write_file($mode_path, $before)
+    $mark = log_mark()
+    $boot = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
+    $boot.host_live = true
+    $boot = $l.adopt_edge_modes($boot, true)
+    $adopts = since($mark, "shell.panel.modes.adopt")
+    check(len($adopts) == 1 and $adopts[0].body.modes.top == $expected, "topbar starts " .. $expected .. " with saved mode " .. $saved)
+    check(len(since($mark, "write_atomic")) == 0 and read_file($mode_path) == $before, "adopting the topbar mode does not write state")
+  end
   write_file($mode_root .. "/topbar/template.conf.mix", 'schema: 1
 name: "topbar"
 title: "Locally edited bar"
 ')
-  $mode_path = $mode_root .. "/state.conf.mix"
   write_file($mode_path, data_encode({schema_version:1, enabled:["topbar"], origins:{topbar:"topbar"},
     modes:{future:{workspace:"example"}}, extension:{keep:true}}))
-  $mode_io = {rpc:fn($a,$b,$c)=rpc($a,$b,$c),write_state:fn($a,$b,$c)=counted_write($a,$b,$c)}
   $m = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
-  check($l.edge_mode_table($m).top == "pinned", "edited topbar gets shipped default")
+  check($l.edge_mode_table($m).top == "docked", "edited topbar gets shipped default")
   $m.host_live = true
   $mark = log_mark()
   $first = $l.accept_panel_snapshot($m, fixture_snapshot())
@@ -737,7 +751,7 @@ title: "Locally edited bar"
   check($host_state.panels.top.mode == "docked" and len(since($mark,"shell.panel.mode")) == 3, "only the refused output needs a later restore")
   -- A bar that was saved hidden stays hidden through the same failure, and one
   -- with no saved mode gets its default.
-  for each $saved, $shown in {hidden:"hidden", none:"pinned"}
+  for each $saved, $shown in {hidden:"hidden", none:"docked"}
     $case = $m
     $case.mode_fallback_outputs = {}
     if $saved == "none" then $case.desired.modes = {} else $case.desired.modes.top = $saved end
