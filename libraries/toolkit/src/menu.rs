@@ -870,6 +870,13 @@ pub(crate) fn anchored_keyboard(ctx: &Context) {
     });
 }
 
+/// egui turns an arrow press into a focus move before the frame begins. A
+/// menu that takes the key takes that move too; otherwise the focus wanders
+/// through the content behind the menu.
+fn keep_content_focus(ctx: &Context) {
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+}
+
 fn anchored_keys(ctx: &Context, nav: &mut Nav, menus: &[Menu]) -> (Option<Pick>, bool) {
     let mut pick = None;
     let mut keyed = false;
@@ -910,6 +917,9 @@ fn anchored_keys(ctx: &Context, nav: &mut Nav, menus: &[Menu]) -> (Option<Pick>,
             }
         })
     });
+    if keyed {
+        keep_content_focus(ctx);
+    }
     (pick, keyed)
 }
 
@@ -2051,6 +2061,9 @@ fn render_picked(
                 false
             });
         });
+    }
+    if keyed {
+        keep_content_focus(&ctx);
     }
 
     let (pressed, released, moved, pointer) = ui.input(|i| {
