@@ -750,84 +750,6 @@ fn dock_resize_native_events_and_admission_share_the_declared_fraction_bounds() 
 }
 
 #[test]
-fn panes_keep_their_shares_when_the_window_changes() {
-    let mut source = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.625},"label":{"widget":"text","text":"Label"}});
-    for id in ["a", "b", "c"] {
-        source[id] = json!({"widget":"dock","children":[format!("{id}-text")],"placements":{format!("{id}-text"):{"edge":"fill"}}});
-        source[format!("{id}-text")] = json!({"widget":"text","text":"Text"});
-    }
-    source.as_object_mut().unwrap().remove("label");
-    let mut view = SceneView::new(&scene(source.clone())).unwrap();
-    let ctx = egui::Context::default();
-    let frame = |view: &mut SceneView, width: f32, events| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, 400.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        let mut observed = Vec::new();
-        let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
-        out.textures_delta.clear();
-        observed
-    };
-    // Where the list and the reader start, as shares of the window.
-    let starts = |view: &SceneView, width: f32| {
-        ["b", "c"].map(|id| view.geometry[id].left() / width)
-    };
-    let near = |got: [f32; 2], want: [f32; 2]| {
-        assert!(
-            (0..2).all(|i| (got[i] - want[i]).abs() < 0.03),
-            "{got:?} is not {want:?}"
-        );
-    };
-    let mut sent = Vec::new();
-    for width in [1000.0, 1001.0, 2000.0, 1400.0] {
-        for _ in 0..3 {
-            sent.extend(frame(&mut view, width, Vec::new()));
-        }
-        near(starts(&view, width), [0.2, 0.5]);
-    }
-    assert!(sent.is_empty(), "nobody dragged anything: {sent:?}");
-
-    // A drag is a new share, which holds in the next window size too.
-    let at = |x: f32| egui::pos2(x, 200.0);
-    let button = |x: f32, pressed| egui::Event::PointerButton {
-        pos: at(x),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let mut dragged = Vec::new();
-    for events in [
-        vec![egui::Event::PointerMoved(at(280.0))],
-        vec![button(280.0, true)],
-        vec![egui::Event::PointerMoved(at(350.0))],
-        vec![egui::Event::PointerMoved(at(420.0))],
-        vec![button(420.0, false)],
-        vec![],
-    ] {
-        dragged.extend(frame(&mut view, 1400.0, events));
-    }
-    let left = dragged.last().expect("the drag is reported").body["value"]["left"]
-        .as_f64()
-        .unwrap();
-    assert!((left - 0.3).abs() < 0.02, "{left}");
-    frame(&mut view, 2000.0, Vec::new());
-    frame(&mut view, 2000.0, Vec::new());
-    assert!((starts(&view, 2000.0)[0] - 0.3).abs() < 0.03);
-
-    // The scene can set a share at any time.
-    source["root"]["left_fraction"] = json!(0.15);
-    view = SceneView::new(&scene(source)).unwrap();
-    frame(&mut view, 2000.0, Vec::new());
-    frame(&mut view, 2000.0, Vec::new());
-    assert!((starts(&view, 2000.0)[0] - 0.15).abs() < 0.03);
-}
-
-#[test]
 fn a_resized_pane_reports_its_size_once() {
     // An egui panel shrinks to its contents, so the resized one holds a dock,
     // which fills its width.
@@ -913,4 +835,81 @@ fn a_resized_pane_reports_its_size_once() {
             assert_eq!(heard.len(), expected, "{name} {step}: {heard:?}");
         }
     }
+}
+
+#[test]
+fn panes_keep_their_shares_when_the_window_changes() {
+    let mut source = json!({"root":{"widget":"panes","on_change":"layout.change","children":["a","b","c"],"left_fraction":0.2,"right_fraction":0.625}});
+    for id in ["a", "b", "c"] {
+        source[id] = json!({"widget":"dock","children":[format!("{id}-text")],"placements":{format!("{id}-text"):{"edge":"fill"}}});
+        source[format!("{id}-text")] = json!({"widget":"text","text":"Text"});
+    }
+    let mut view = SceneView::new(&scene(source.clone())).unwrap();
+    let ctx = egui::Context::default();
+    let frame = |view: &mut SceneView, width: f32, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut observed = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| observed = view.show(ui));
+        out.textures_delta.clear();
+        observed
+    };
+    // Where the list and the reader start, as shares of the window.
+    let starts = |view: &SceneView, width: f32| {
+        ["b", "c"].map(|id| view.geometry[id].left() / width)
+    };
+    let near = |got: [f32; 2], want: [f32; 2]| {
+        assert!(
+            (0..2).all(|i| (got[i] - want[i]).abs() < 0.03),
+            "{got:?} is not {want:?}"
+        );
+    };
+    let mut sent = Vec::new();
+    for width in [1000.0, 1001.0, 2000.0, 1400.0] {
+        for _ in 0..3 {
+            sent.extend(frame(&mut view, width, Vec::new()));
+        }
+        near(starts(&view, width), [0.2, 0.5]);
+    }
+    assert!(sent.is_empty(), "nobody dragged anything: {sent:?}");
+
+    // A drag is a new share, which holds in the next window size too.
+    let at = |x: f32| egui::pos2(x, 200.0);
+    let button = |x: f32, pressed| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut dragged = Vec::new();
+    for events in [
+        vec![egui::Event::PointerMoved(at(280.0))],
+        vec![button(280.0, true)],
+        vec![egui::Event::PointerMoved(at(350.0))],
+        vec![egui::Event::PointerMoved(at(420.0))],
+        vec![button(420.0, false)],
+        vec![],
+    ] {
+        dragged.extend(frame(&mut view, 1400.0, events));
+    }
+    let left = dragged.last().expect("the drag is reported").body["value"]["left"]
+        .as_f64()
+        .unwrap();
+    assert!((left - 0.3).abs() < 0.02, "{left}");
+    frame(&mut view, 2000.0, Vec::new());
+    frame(&mut view, 2000.0, Vec::new());
+    assert!((starts(&view, 2000.0)[0] - 0.3).abs() < 0.03);
+
+    // The scene can set a share at any time.
+    source["root"]["left_fraction"] = json!(0.15);
+    view = SceneView::new(&scene(source)).unwrap();
+    frame(&mut view, 2000.0, Vec::new());
+    frame(&mut view, 2000.0, Vec::new());
+    assert!((starts(&view, 2000.0)[0] - 0.15).abs() < 0.03);
 }
