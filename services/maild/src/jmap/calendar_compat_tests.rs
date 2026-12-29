@@ -93,6 +93,23 @@ async fn calendar_update_tolerates_unparseable_stored_dates() {
 }
 
 #[tokio::test]
+async fn calendar_first_legacy_write_retains_the_dav_stamp() {
+    let (_dir, db, calendar) = setup().await;
+    let id = Uuid::new_v4();
+    db.conn.lock().unwrap().execute(
+        "INSERT INTO calendar_events(id, calendar_id, account_id, uid, data, title, updated_at)
+         VALUES(?1, ?2, 1, 'legacy', '{}', 'Old', '2026-06-01 10:00:00')",
+        [id.to_string(), calendar.to_string()],
+    ).unwrap();
+    let result = event_set(&db, 1, json!({"update":{id.to_string():{"title":"New"}}})).await.unwrap();
+    assert!(result["updated"].get(id.to_string()).is_some());
+    let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "legacy").await.unwrap().unwrap();
+    let raw = ical::raw_ical(&row.data).unwrap().unwrap();
+    assert!(raw.contains("DTSTAMP:20260601T100000Z\r\n"));
+    assert!(raw.contains("LAST-MODIFIED:20260601T100000Z\r\n"));
+}
+
+#[tokio::test]
 async fn calendar_query_ignores_unparseable_date_filters() {
     let (_dir, db, calendar) = setup().await;
     event_set(

@@ -210,7 +210,7 @@ fn scan_batch(tx: &Connection, account: i32, range: &Window) -> Result<()> {
             continue;
         }
         let data = serde_json::from_str(data).unwrap_or_default();
-        let parse_date = |value: &Option<String>| value.as_deref().and_then(|v| v.parse().ok());
+        let parse_date = |value: &Option<String>| value.as_deref().and_then(super::parse_stored_dt);
         let raw = davproto::ical::event_to_ics(uid, title.as_deref(), parse_date(start), parse_date(end), parse_date(updated), &data)
             .unwrap_or_default();
         write_window(tx, account, calendar, id, &raw, zone.as_deref(), range)?;

@@ -89,12 +89,21 @@ impl CalendarEvent {
         davproto::ical::event_to_ics(
             &self.uid,
             self.title.as_deref(),
-            self.start_dt.as_deref().and_then(|value| value.parse().ok()),
-            self.end_dt.as_deref().and_then(|value| value.parse().ok()),
-            self.updated_at.as_deref().and_then(|value| value.parse().ok()),
+            self.start_dt.as_deref().and_then(parse_stored_dt),
+            self.end_dt.as_deref().and_then(parse_stored_dt),
+            self.updated_at.as_deref().and_then(parse_stored_dt),
             &self.data,
         )
     }
+}
+
+pub(crate) fn parse_stored_dt(value: &str) -> Option<datetime::DateTime<datetime::Utc>> {
+    if let Ok(date) = datetime::DateTime::parse_from_rfc3339(value) {
+        return Some(date.with_timezone(&datetime::Utc));
+    }
+    datetime::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .map(|date| date.and_utc())
 }
 
 fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {

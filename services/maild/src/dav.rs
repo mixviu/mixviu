@@ -47,12 +47,7 @@ pub(super) const MAX_MULTIGET_HREFS: usize = 10_000;
 /// default on insert). Used for DTSTART/DTEND/DTSTAMP — recovering the
 /// naive form keeps emission deterministic instead of falling back.
 pub(super) fn parse_stored_dt(s: &str) -> Option<datetime::DateTime<datetime::Utc>> {
-    if let Ok(dt) = datetime::DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&datetime::Utc));
-    }
-    datetime::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-        .ok()
-        .map(|n| n.and_utc())
+    crate::db::calendar::parse_stored_dt(s)
 }
 
 /// Log loudly when a bounded read returns exactly the cap — the operator
