@@ -26,7 +26,7 @@ async fn people_eligibility_names_and_aliases() {
     f.store.add_memberships(f.alice,item(&json!(id)),&[archive]).unwrap();
     assert_eq!(f.people(f.alice,20).await,empty);
     let alias="other@example.com";
-    f.aliases.set(RecordKey::collection(aliases::namespace_name(),alias.into()),
+    f.aliases.set(RecordKey::collection(aliases::namespace_name(),alias),
         PropValue::Object(std::collections::BTreeMap::from([
             ("address".into(),PropValue::String(alias.into())),
             ("target".into(),PropValue::String(ALICE.into())),

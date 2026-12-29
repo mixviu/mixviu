@@ -343,7 +343,7 @@ fn session_document(
         .account_capabilities
         .insert(
             chat::PROPERTY.into(),
-            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
+            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS,"people":true}),
         );
 
     Session {
@@ -1574,7 +1574,7 @@ mod push_tests {
         );
         assert_eq!(
             document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":true,"groupMembers":6})
+            json!({"maySend":true,"groupMembers":6,"people":true})
         );
 
         chat::create(
@@ -1625,7 +1625,7 @@ mod push_tests {
         );
         assert_eq!(
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":false,"groupMembers":6})
+            json!({"maySend":false,"groupMembers":6,"people":true})
         );
         for using_chat in [false, true] {
             let using = if using_chat {
