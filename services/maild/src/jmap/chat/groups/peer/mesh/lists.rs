@@ -465,7 +465,7 @@ struct ListFetch {
     body: Value,
     pages: usize,
     cursors: HashSet<String>,
-    snapshot: Option<blake3::Hash>,
+    snapshot: Option<(At, blake3::Hash)>,
 }
 
 impl ListFetch {
@@ -484,11 +484,16 @@ impl ListFetch {
     fn accept(&mut self, page: &Update, home: &str) -> Result<bool> {
         let tip = json!(page.snapshot.as_ref().map(|s| &s.at));
         anyhow::ensure!(self.pages == 0 || tip == self.body["tip"], "later");
-        let snapshot = blake3::hash(&serde_json::to_vec(&(&page.since, &page.snapshot))?);
-        if self.snapshot.is_some_and(|prior| prior != snapshot) {
-            return Err(Refusal::Peer("bounds".into(), home.into()).into());
+        let snapshot = blake3::hash(&serde_json::to_vec(&page.snapshot)?);
+        if let Some((since, prior)) = &self.snapshot {
+            // A divider may have released the old since record for pruning
+            // while the home was serving this list.
+            anyhow::ensure!(since == &page.since, "later");
+            if prior != &snapshot {
+                return Err(Refusal::Peer("bounds".into(), home.into()).into());
+            }
         }
-        self.snapshot = Some(snapshot);
+        self.snapshot = Some((page.since.clone(), snapshot));
         self.pages += 1;
         let Some(next) = &page.next else {
             return Ok(true);

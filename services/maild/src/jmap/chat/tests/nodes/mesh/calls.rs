@@ -51,6 +51,29 @@ async fn unknown_notices_use_the_same_fetch_limit_as_lines() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_line_for_an_ended_group_cannot_fetch_again() -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    b.db().execute(
+        "UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.ended',json('true')) WHERE chat_id=?1",
+        [id.as_str().unwrap()],
+    )?;
+    trace(&b)?;
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    let session = greet(&peer, BETA).await?;
+    let message = json!({"v":1,"kind":"group","chat":id,"for":session,
+        "group":group(&a,&id),"at":{"revision":2,"tag":Uuid::new_v4()},"to":[who(&b,B)["key"]],
+        "line":{"id":Uuid::new_v4(),"from":who(&c,C),"text":"ended group","topic":"","time":1000}});
+    let answer = peer.client().call(BETA, LINE, message).await?;
+    assert_eq!(answer["state"], "dropped");
+    assert_eq!(answer["reason"], "ended");
+    assert_eq!(calls(&b, LIST), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn a_change_for_an_absent_group_leaves_no_decision() -> Result<()> {
     let (a, mut b, _c, _tmp) = trio().await?;
     b.mail.stop();
