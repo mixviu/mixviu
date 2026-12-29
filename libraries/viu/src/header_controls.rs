@@ -15,6 +15,7 @@ pub fn validate(v: &Value) -> bool {
                 && rows.iter().all(|r| {
                     r["id"].is_string()
                         && r["label"].is_string()
+                        && (r["hint"].is_null() || r["hint"].is_string())
                         && r["value"].as_str().is_some_and(|s| s.len() <= 65536)
                         && r["visible"].is_boolean()
                         && r["actions"].as_array().is_some_and(|a| {
@@ -262,6 +263,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                         field_id,
                                         labelled,
                                         &mut text,
+                                        r["hint"].as_str().unwrap_or(""),
                                         ui.available_width(),
                                     )
                                 };
