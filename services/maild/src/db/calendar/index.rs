@@ -1232,6 +1232,76 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     assert!(page.recurrence_limited || page.ids == ["max"]);
 }
 
+/// The other end of the document limits: as many lines as there may be, each
+/// a guest with an address of their own, so the write has the most rows.
+#[cfg(all(test, not(debug_assertions)))]
+#[test]
+fn calendar_write_measures_the_most_different_guests() {
+    use davproto::ical::{MAX_GUESTS, MAX_ITEM_BYTES};
+    use std::fmt::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open(dir.path().join("accounts.sqlite")).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
+        .unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused');
+         INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test');",
+    )
+    .unwrap();
+    let range = window(&conn, 1).unwrap();
+    let first = datetime::Utc::now().timestamp();
+    let stamp = |instant| {
+        datetime::DateTime::<datetime::Utc>::from_timestamp(instant, 0)
+            .unwrap()
+            .format("%Y%m%dT%H%M%SZ")
+            .to_string()
+    };
+    let mut raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:guests\r\nDTSTART:{}\r\nRRULE:FREQ=DAILY;COUNT=200\r\nEND:VEVENT\r\n",
+        stamp(first)
+    );
+    let mut people = 0;
+    for occurrence in 1..=122 {
+        let start = stamp(first + occurrence * DAY);
+        write!(
+            raw,
+            "BEGIN:VEVENT\r\nUID:guests\r\nRECURRENCE-ID:{start}\r\nDTSTART:{start}\r\n"
+        )
+        .unwrap();
+        for _ in 0..MAX_GUESTS {
+            write!(
+                raw,
+                "ATTENDEE:mailto:guest-with-a-longer-name-{people:05}@example.org\r\n"
+            )
+            .unwrap();
+            people += 1;
+        }
+        raw.push_str("END:VEVENT\r\n");
+    }
+    raw.push_str("END:VCALENDAR\r\n");
+    assert!(raw.len() < MAX_ITEM_BYTES);
+    davproto::ical::validate_item(&raw).unwrap();
+    conn.execute(
+        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES('guests','test',1,'guests',?1)",
+        [serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()],
+    ).unwrap();
+    for pass in ["first write", "write again"] {
+        let started = Instant::now();
+        let tx = conn.unchecked_transaction().unwrap();
+        write_window(&tx, 1, "test", "guests", &raw, None, &range).unwrap();
+        tx.commit().unwrap();
+        println!("{people} different guests, {pass}: {:?}", started.elapsed());
+    }
+    let stored: i64 = conn
+        .query_row("SELECT count(*) FROM calendar_item_person", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, people);
+}
+
 #[cfg(all(test, not(debug_assertions)))]
 #[tokio::test]
 async fn calendar_index_ten_thousand_repeating_events_under_20_ms() {
