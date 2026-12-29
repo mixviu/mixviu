@@ -1159,9 +1159,7 @@ mod tests {
             })
             .await
             .unwrap();
-            let caller = NodedClient::connect_anonymous(&broker.url)
-                .await
-                .unwrap();
+            let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
             let event = ::bus::BusMessage::new()
                 .with_header("type", "event")
                 .with_header("to", "reader")

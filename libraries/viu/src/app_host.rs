@@ -1803,7 +1803,9 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self.runtime.notify_delivery(command, args, n.headers, n.generation);
+                    let _ = self
+                        .runtime
+                        .notify_delivery(command, args, n.headers, n.generation);
                 }
                 Err(_) => break,
             }

@@ -1858,9 +1858,7 @@ emit generation-reader article.changed body={id:42}
                 assert_eq!(args["generation"].as_u64(), Some(event.generation));
                 if event.generation == 2 {
                     // The second connection carries the second delivery.
-                    let reader = NodedClient::connect_anonymous(&broker.url)
-                        .await
-                        .unwrap();
+                    let reader = NodedClient::connect_anonymous(&broker.url).await.unwrap();
                     let delivery = ::bus::BusMessage::new()
                         .with_header("type", "event")
                         .with_header("to", "generation-reader")
