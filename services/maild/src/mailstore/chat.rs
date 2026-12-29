@@ -6,7 +6,9 @@ use super::files::ChatFile;
 use super::*;
 use serde::Serialize;
 
+pub(super) mod addresses;
 mod mixed;
+mod people;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]
