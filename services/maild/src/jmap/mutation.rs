@@ -97,7 +97,9 @@ pub(super) async fn call(
         .unwrap_or_default();
     if method == "EmailSubmission/set"
         && !updates.is_empty()
-        && creates.values().any(super::submission::scheduled::requests_hold)
+        && creates
+            .values()
+            .any(super::submission::scheduled::requests_hold)
     {
         let mut resolved = Map::new();
         let mut filings = HashMap::new();
@@ -114,8 +116,14 @@ pub(super) async fn call(
         }
         args["update"] = resolved.into();
         let result = super::submission::scheduled::set(
-            &state.db, &state.mailstore, &state.aliases_runtime, account, args, filings,
-        ).await?;
+            &state.db,
+            &state.mailstore,
+            &state.aliases_runtime,
+            account,
+            args,
+            filings,
+        )
+        .await?;
         return Ok((result, None));
     }
     let destroys = args
@@ -208,15 +216,21 @@ pub(super) async fn call(
         {
             let filing = submission_filing(&args, &key, ids)?;
             super::submission::scheduled::set(
-                &state.db, &state.mailstore, &state.aliases_runtime, account,
-                call, HashMap::from([(key.clone(), filing)]),
-            ).await?
+                &state.db,
+                &state.mailstore,
+                &state.aliases_runtime,
+                account,
+                call,
+                HashMap::from([(key.clone(), filing)]),
+            )
+            .await?
         } else {
             invoke(state, account, method, call).await?
         };
         if let Some(id) = result["created"][&key]["id"].as_str() {
             ids.insert(key.clone(), id.to_owned());
-            if method == "EmailSubmission/set" && result["created"][&key]["undoStatus"] != "pending" {
+            if method == "EmailSubmission/set" && result["created"][&key]["undoStatus"] != "pending"
+            {
                 submission_emails.insert(id.to_owned(), entry["emailId"].clone());
             }
         }

@@ -29,18 +29,38 @@ async fn due_submission(db: &Db, now: i64) -> Result<Option<Pending>> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let row = conn.query_row(
-            "SELECT h.id,h.account_id,h.due_ms,s.envelope_from,s.envelope_to,h.snapshot
+        let row = conn
+            .query_row(
+                "SELECT h.id,h.account_id,h.due_ms,s.envelope_from,s.envelope_to,h.snapshot
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
              WHERE h.phase='held' AND h.hold_reason IS NULL AND h.due_ms<=?1
              ORDER BY h.due_ms,h.id LIMIT 1",
-            [now], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
-                r.get::<_, String>(4)?, r.get(5)?)),
-        ).optional()?;
-        row.map(|(id, account, due, from, recipients, snapshot)| Ok(Pending {
-            id:id.parse()?, account, due, from, recipients:serde_json::from_str(&recipients)?, snapshot,
-        })).transpose()
-    }).await?
+                [now],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(id, account, due, from, recipients, snapshot)| {
+            Ok(Pending {
+                id: id.parse()?,
+                account,
+                due,
+                from,
+                recipients: serde_json::from_str(&recipients)?,
+                snapshot,
+            })
+        })
+        .transpose()
+    })
+    .await?
 }
 
 struct Routes {
@@ -50,24 +70,49 @@ struct Routes {
 }
 
 async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Routes> {
-    validate_message(&pending.from, &pending.recipients, pending.snapshot.len(), state.db.scheduled_max_size)?;
-    authorize(&state.aliases_runtime, &pending.from, &pending.snapshot, owner).await?;
+    validate_message(
+        &pending.from,
+        &pending.recipients,
+        pending.snapshot.len(),
+        state.db.scheduled_max_size,
+    )?;
+    authorize(
+        &state.aliases_runtime,
+        &pending.from,
+        &pending.snapshot,
+        owner,
+    )
+    .await?;
     let mut local = BTreeMap::<_, (_, Vec<_>)>::new();
     let mut remote = Vec::new();
     for recipient in &pending.recipients {
-        let targets = crate::props::aliases::recipient_accounts(&state.aliases_runtime, &state.db.conn, recipient).await?;
+        let targets = crate::props::aliases::recipient_accounts(
+            &state.aliases_runtime,
+            &state.db.conn,
+            recipient,
+        )
+        .await?;
         if targets.is_empty() {
             remote.push(recipient.clone());
         }
         for account in targets {
-            local.entry(account.id).or_insert_with(|| (account.email, Vec::new())).1.push(recipient.clone());
+            local
+                .entry(account.id)
+                .or_insert_with(|| (account.email, Vec::new()))
+                .1
+                .push(recipient.clone());
         }
     }
-    let (clean, _) = crate::smtp::headers::strip_own_results(&pending.snapshot, state.mailstore.authserv_id());
+    let (clean, _) =
+        crate::smtp::headers::strip_own_results(&pending.snapshot, state.mailstore.authserv_id());
     let bytes = crate::sieve::delivery::strip_headers(&clean, |name| {
         name.eq_ignore_ascii_case("Bcc") || name.eq_ignore_ascii_case("Resent-Bcc")
     });
-    Ok(Routes {local, remote, bytes})
+    Ok(Routes {
+        local,
+        remote,
+        bytes,
+    })
 }
 
 fn refusal(error: anyhow::Error) -> Result<String> {
@@ -75,9 +120,11 @@ fn refusal(error: anyhow::Error) -> Result<String> {
         Some(Refusal::Recipient) => "An envelope recipient is no longer allowed",
         Some(Refusal::Rate) => "Send rate exceeded at release",
         None => match error.downcast_ref::<Rejected>() {
-            Some(Rejected(value)) => value["description"].as_str().unwrap_or("Submission refused"),
+            Some(Rejected(value)) => value["description"]
+                .as_str()
+                .unwrap_or("Submission refused"),
             None => return Err(error),
-        }
+        },
     };
     Ok(reason.into())
 }
@@ -92,7 +139,9 @@ pub(super) async fn release_due(
     };
     let account = pending.account;
     let owner = crate::db::account::get_by_id(&state.db.conn, account).await?;
-    let Some(owner) = owner else { return Ok(Outcome::Skipped) };
+    let Some(owner) = owner else {
+        return Ok(Outcome::Skipped);
+    };
     let routes = if now - pending.due <= LATE_MS {
         Some(routes(state, &pending, &owner.email).await)
     } else {
@@ -172,7 +221,9 @@ pub(super) async fn release_due(
         Ok(((outcome, Some(token)), queued))
     }).await?;
     if let Some(token) = state_token {
-        let _ = state.state_tx.send(StateChange::single(account, KIND.into(), token.to_string()));
+        let _ = state
+            .state_tx
+            .send(StateChange::single(account, KIND.into(), token.to_string()));
     }
     Ok(outcome)
 }
@@ -189,17 +240,36 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
     let conn = state.db.conn.clone();
     let work = tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let row = conn.query_row(
-            "SELECT h.id,h.account_id,s.email_id,h.snapshot,h.filing
+        let row = conn
+            .query_row(
+                "SELECT h.id,h.account_id,s.email_id,h.snapshot,h.filing
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
              WHERE h.phase='released' AND h.snapshot IS NOT NULL AND h.filing_retry_ms<=?1
              ORDER BY h.filing_retry_ms,h.id LIMIT 1",
-            [Utc::now().timestamp_millis()], |r| Ok((r.get::<_,String>(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,String>(4)?)),
-        ).optional()?;
-        row.map(|(id,account,source,snapshot,filing)| Ok(SentWork {
-            id:id.parse()?,account,source:ItemId(source.parse()?),snapshot,filing:serde_json::from_str(&filing)?,
-        })).transpose()
-    }).await??;
+                [Utc::now().timestamp_millis()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(id, account, source, snapshot, filing)| {
+            Ok(SentWork {
+                id: id.parse()?,
+                account,
+                source: ItemId(source.parse()?),
+                snapshot,
+                filing: serde_json::from_str(&filing)?,
+            })
+        })
+        .transpose()
+    })
+    .await??;
     let Some(work) = work else { return Ok(()) };
     let id = work.id;
     let result = file_sent(state, work).await;
@@ -224,7 +294,13 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     if matches!(work.filing, Filing::None) {
         return Ok(());
     }
-    let SentWork {id, account, source, snapshot, filing} = work;
+    let SentWork {
+        id,
+        account,
+        source,
+        snapshot,
+        filing,
+    } = work;
     let store = state.mailstore.clone();
     let destroy = matches!(filing, Filing::Destroy);
     let legacy = matches!(filing, Filing::Sent);
@@ -251,25 +327,39 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 return Ok(Some(source));
             }
         }
-        let message = mail_parser::MessageParser::default().parse(&snapshot)
+        let message = mail_parser::MessageParser::default()
+            .parse(&snapshot)
             .ok_or_else(|| anyhow::anyhow!("Scheduled message snapshot could not be parsed"))?;
-        let (item, _) = store.append_delivery(account, sent, EmailImport {
-            blob:hash,
-            envelope: crate::jmap::email::build_envelope(&message),
-            in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-            flags: mds::Flags(0),
-            tags: mds::Tags::new(),
-            received_at: Utc::now().timestamp_millis(),
-        }, Some(id))?;
+        let (item, _) = store.append_delivery(
+            account,
+            sent,
+            EmailImport {
+                blob: hash,
+                envelope: crate::jmap::email::build_envelope(&message),
+                in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
+                flags: mds::Flags(0),
+                tags: mds::Tags::new(),
+                received_at: Utc::now().timestamp_millis(),
+            },
+            Some(id),
+        )?;
         Ok(Some(item))
-    }).await??;
+    })
+    .await??;
     let Some(item) = email else { return Ok(()) };
     let args = match filing {
         Filing::Update(patch) => json!({"update":{item.0.to_string():patch}}),
         Filing::Destroy => json!({"destroy":[item.0.to_string()]}),
         Filing::Sent | Filing::None => return Ok(()),
     };
-    let result = crate::jmap::email::set(&state.db, &state.mailstore, account, args, &state.classifier).await?;
+    let result = crate::jmap::email::set(
+        &state.db,
+        &state.mailstore,
+        account,
+        args,
+        &state.classifier,
+    )
+    .await?;
     if !result["notUpdated"].is_null() || !result["notDestroyed"].is_null() {
         tracing::warn!(submission=%id, "Scheduled submission's Email/set action was refused");
     }
@@ -333,25 +423,39 @@ impl RealtimeTimer {
     fn new() -> std::io::Result<Self> {
         use std::os::fd::FromRawFd;
         // SAFETY: on success timerfd_create returns a new owned descriptor.
-        let fd = unsafe { libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK) };
+        let fd = unsafe {
+            libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK)
+        };
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Self(tokio::io::unix::AsyncFd::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })?))
+        Ok(Self(tokio::io::unix::AsyncFd::new(unsafe {
+            std::os::fd::OwnedFd::from_raw_fd(fd)
+        })?))
     }
 
     fn arm(&self, due: Option<i64>) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         let due = due.unwrap_or(0);
         let time = libc::itimerspec {
-            it_interval: libc::timespec { tv_sec:0, tv_nsec:0 },
-            it_value: libc::timespec {tv_sec:due / 1000, tv_nsec:(due % 1000) * 1_000_000},
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: due / 1000,
+                tv_nsec: (due % 1000) * 1_000_000,
+            },
         };
         // SAFETY: time is initialised and the descriptor belongs to self.
-        let rc = unsafe { libc::timerfd_settime(
-            self.0.get_ref().as_raw_fd(), libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
-            &time, std::ptr::null_mut(),
-        ) };
+        let rc = unsafe {
+            libc::timerfd_settime(
+                self.0.get_ref().as_raw_fd(),
+                libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
+                &time,
+                std::ptr::null_mut(),
+            )
+        };
         if rc < 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ECANCELED) {
@@ -364,18 +468,21 @@ impl RealtimeTimer {
 
     async fn wait(&self, _due: i64) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
-        self.0.async_io(tokio::io::Interest::READABLE, |fd| {
-            let mut expirations = 0u64;
-            // SAFETY: owned fd, writable buffer of the required eight bytes.
-            let rc = unsafe { libc::read(fd.as_raw_fd(), (&mut expirations as *mut u64).cast(), 8) };
-            if rc < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ECANCELED) {
-                    return Err(error);
+        self.0
+            .async_io(tokio::io::Interest::READABLE, |fd| {
+                let mut expirations = 0u64;
+                // SAFETY: owned fd, writable buffer of the required eight bytes.
+                let rc =
+                    unsafe { libc::read(fd.as_raw_fd(), (&mut expirations as *mut u64).cast(), 8) };
+                if rc < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::ECANCELED) {
+                        return Err(error);
+                    }
                 }
-            }
-            Ok(())
-        }).await
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -384,10 +491,17 @@ struct RealtimeTimer;
 
 #[cfg(not(target_os = "linux"))]
 impl RealtimeTimer {
-    fn new() -> std::io::Result<Self> { Ok(Self) }
-    fn arm(&self, _due: Option<i64>) -> std::io::Result<()> { Ok(()) }
+    fn new() -> std::io::Result<Self> {
+        Ok(Self)
+    }
+    fn arm(&self, _due: Option<i64>) -> std::io::Result<()> {
+        Ok(())
+    }
     async fn wait(&self, due: i64) -> std::io::Result<()> {
-        tokio::time::sleep(Duration::from_millis(due.saturating_sub(Utc::now().timestamp_millis()).max(0) as u64)).await;
+        tokio::time::sleep(Duration::from_millis(
+            due.saturating_sub(Utc::now().timestamp_millis()).max(0) as u64,
+        ))
+        .await;
         Ok(())
     }
 }

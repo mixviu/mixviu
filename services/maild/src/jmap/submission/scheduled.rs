@@ -192,19 +192,25 @@ fn validate_message(from: &str, recipients: &[String], size: usize, max: usize) 
         return Err(Rejected(json!({
             "type":"tooManyRecipients","description":"Too many envelope recipients",
             "maxRecipients":MAX_RECIPIENTS
-        })).into());
+        }))
+        .into());
     }
-    let invalid: Vec<_> = recipients.iter().filter(|addr| !valid_address(addr, false)).collect();
+    let invalid: Vec<_> = recipients
+        .iter()
+        .filter(|addr| !valid_address(addr, false))
+        .collect();
     if !invalid.is_empty() {
         return Err(Rejected(json!({
             "type":"invalidRecipients","description":"Invalid envelope recipients",
             "invalidRecipients":invalid
-        })).into());
+        }))
+        .into());
     }
     if size > max {
         return Err(Rejected(json!({
             "type":"tooLarge","description":"Message exceeds the size limit","maxSize":max
-        })).into());
+        }))
+        .into());
     }
     Ok(())
 }
@@ -216,9 +222,14 @@ async fn authorize(
     account: &str,
 ) -> Result<()> {
     if !crate::props::aliases::sender_authorized(aliases, from, account).await {
-        return Err(reject("forbiddenMailFrom", "Envelope sender is no longer authorised for this account").into());
+        return Err(reject(
+            "forbiddenMailFrom",
+            "Envelope sender is no longer authorised for this account",
+        )
+        .into());
     }
-    let message = mail_parser::MessageParser::default().parse(snapshot)
+    let message = mail_parser::MessageParser::default()
+        .parse(snapshot)
         .ok_or_else(|| reject("invalidEmail", "Message could not be parsed"))?;
     let authors = crate::jmap::email::collect_envelope_addresses(message.from());
     if authors.is_empty() {
@@ -226,7 +237,11 @@ async fn authorize(
     }
     for author in authors {
         if !crate::props::aliases::sender_authorized(aliases, &author, account).await {
-            return Err(reject("forbiddenFrom", "From header is no longer authorised for this account").into());
+            return Err(reject(
+                "forbiddenFrom",
+                "From header is no longer authorised for this account",
+            )
+            .into());
         }
     }
     Ok(())
@@ -245,22 +260,37 @@ async fn prepare(
     let (due, parameters) = due_time(obj, now).ok_or_else(invalid_time)?;
     let envelope: Envelope = serde_json::from_value(obj["envelope"].clone())
         .map_err(|_| reject("invalidProperties", "A complete envelope is required"))?;
-    let email: Uuid = obj["emailId"].as_str().and_then(|id| id.parse().ok())
+    let email: Uuid = obj["emailId"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
         .ok_or_else(|| reject("invalidProperties", "A valid emailId is required"))?;
     let (thread, snapshot, filing) = if let Some(id) = replacement {
         let conn = db.conn.clone();
         let source = tokio::task::spawn_blocking(move || -> Result<_> {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(conn.query_row(
-                "SELECT h.thread_id,h.snapshot,h.filing FROM scheduled_submissions h
+            Ok(conn
+                .query_row(
+                    "SELECT h.thread_id,h.snapshot,h.filing FROM scheduled_submissions h
                  JOIN email_submissions s USING(id)
                  WHERE h.id=?1 AND h.account_id=?2 AND h.phase='held' AND s.email_id=?3",
-                params![id.to_string(), account, email.to_string()],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?)),
-            ).optional()?)
-        }).await??;
+                    params![id.to_string(), account, email.to_string()],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Vec<u8>>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?)
+        })
+        .await??;
         let Some((thread, snapshot, previous)) = source else {
-            return Err(reject("invalidProperties", "Replacement must name the original held email").into());
+            return Err(reject(
+                "invalidProperties",
+                "Replacement must name the original held email",
+            )
+            .into());
         };
         let filing = if matches!(filing, Filing::Sent) {
             serde_json::from_str(&previous)?
@@ -271,37 +301,75 @@ async fn prepare(
     } else {
         let store = store.clone();
         let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let record = store.get_email(account, ItemId(email))
+            let record = store
+                .get_email(account, ItemId(email))
                 .map_err(|_| reject("invalidProperties", "Email does not exist in this account"))?;
-            let thread = store.thread_for_email(account, ItemId(email))?
-                .map(|id| id.to_string()).unwrap_or_default();
+            let thread = store
+                .thread_for_email(account, ItemId(email))?
+                .map(|id| id.to_string())
+                .unwrap_or_default();
             Ok((thread, store.read_blob(record.blob_hash)?))
-        }).await??;
+        })
+        .await??;
         (thread, snapshot, filing)
     };
     let from = envelope.from.email;
     let mut seen = BTreeSet::new();
-    let recipients: Vec<_> = envelope.to.into_iter().map(|addr| addr.email)
-        .filter(|addr| seen.insert(addr.clone())).collect();
+    let recipients: Vec<_> = envelope
+        .to
+        .into_iter()
+        .map(|addr| addr.email)
+        .filter(|addr| seen.insert(addr.clone()))
+        .collect();
     validate_message(&from, &recipients, snapshot.len(), db.scheduled_max_size)?;
-    let owner = crate::db::account::get_by_id(&db.conn, account).await?
+    let owner = crate::db::account::get_by_id(&db.conn, account)
+        .await?
         .ok_or_else(|| reject("forbiddenToSend", "Submitting account no longer exists"))?;
     authorize(aliases, &from, &snapshot, &owner.email).await?;
-    let identity = obj["identityId"].as_str().map(str::to_owned)
+    let identity = obj["identityId"]
+        .as_str()
+        .map(str::to_owned)
         .unwrap_or_else(|| account.to_string());
     let primary = account.to_string();
-    let alias = format!("{account}-alias-{}", blake3::hash(crate::props::aliases::canon(&from).as_bytes()).to_hex());
+    let alias = format!(
+        "{account}-alias-{}",
+        blake3::hash(crate::props::aliases::canon(&from).as_bytes()).to_hex()
+    );
     if identity != primary && identity != alias {
-        return Err(reject("invalidProperties", "Identity does not match this account or sender").into());
+        return Err(reject(
+            "invalidProperties",
+            "Identity does not match this account or sender",
+        )
+        .into());
     }
-    Ok(Hold { id: Uuid::new_v4(), email, identity, thread, from, owner:owner.email, recipients, snapshot, due, parameters, filing })
+    Ok(Hold {
+        id: Uuid::new_v4(),
+        email,
+        identity,
+        thread,
+        from,
+        owner: owner.email,
+        recipients,
+        snapshot,
+        due,
+        parameters,
+        filing,
+    })
 }
 
 fn query_error(kind: &str, message: &str) -> anyhow::Error {
-    super::JmapMethodError { error_type:kind.into(), description:Some(message.into()) }.into()
+    super::JmapMethodError {
+        error_type: kind.into(),
+        description: Some(message.into()),
+    }
+    .into()
 }
 
-fn filter_sql(filter: &Value, binds: &mut Vec<rusqlite::types::Value>, depth: usize) -> Result<String> {
+fn filter_sql(
+    filter: &Value,
+    binds: &mut Vec<rusqlite::types::Value>,
+    depth: usize,
+) -> Result<String> {
     let invalid = || query_error("invalidArguments", "Malformed EmailSubmission filter");
     if filter.is_null() {
         return Ok("1".into());
@@ -309,9 +377,13 @@ fn filter_sql(filter: &Value, binds: &mut Vec<rusqlite::types::Value>, depth: us
     anyhow::ensure!(depth < 16, invalid());
     let fields = filter.as_object().ok_or_else(invalid)?;
     if let Some(operator) = fields.get("operator") {
-        let children = filter["conditions"].as_array().filter(|children| !children.is_empty())
+        let children = filter["conditions"]
+            .as_array()
+            .filter(|children| !children.is_empty())
             .ok_or_else(invalid)?;
-        let children = children.iter().map(|child| filter_sql(child, binds, depth + 1))
+        let children = children
+            .iter()
+            .map(|child| filter_sql(child, binds, depth + 1))
             .collect::<Result<Vec<_>>>()?;
         let predicate = match operator.as_str() {
             Some("AND") => children.join(" AND "),
@@ -335,7 +407,9 @@ fn filter_sql(filter: &Value, binds: &mut Vec<rusqlite::types::Value>, depth: us
                 format!("COALESCE(h.due_ms,unixepoch(s.send_at)*1000){operator}?")
             }
             "emailIds" | "identityIds" | "threadIds" => {
-                let ids = value.as_array().filter(|ids| ids.iter().all(Value::is_string))
+                let ids = value
+                    .as_array()
+                    .filter(|ids| ids.iter().all(Value::is_string))
                     .ok_or_else(invalid)?;
                 binds.push(serde_json::to_string(ids)?.into());
                 let column = match key.as_str() {
@@ -345,11 +419,20 @@ fn filter_sql(filter: &Value, binds: &mut Vec<rusqlite::types::Value>, depth: us
                 };
                 format!("COALESCE({column} IN (SELECT value FROM json_each(?)),0)")
             }
-            _ => return Err(query_error("unsupportedFilter", "Unknown EmailSubmission filter property")),
+            _ => {
+                return Err(query_error(
+                    "unsupportedFilter",
+                    "Unknown EmailSubmission filter property",
+                ));
+            }
         };
         conditions.push(condition);
     }
-    Ok(if conditions.is_empty() { "1".into() } else { format!("({})", conditions.join(" AND ")) })
+    Ok(if conditions.is_empty() {
+        "1".into()
+    } else {
+        format!("({})", conditions.join(" AND "))
+    })
 }
 
 pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
@@ -357,19 +440,32 @@ pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
     let predicate = filter_sql(&args["filter"], &mut binds, 0)?;
     let mut sort = Vec::new();
     if !args["sort"].is_null() {
-        let comparators = args["sort"].as_array()
+        let comparators = args["sort"]
+            .as_array()
             .ok_or_else(|| query_error("invalidArguments", "sort must be an array"))?;
         for comparator in comparators {
             let column = match comparator["property"].as_str() {
                 Some("emailId") => "s.email_id",
                 Some("threadId") => "h.thread_id",
                 Some("sentAt" | "sendAt") => "COALESCE(h.due_ms,unixepoch(s.send_at)*1000)",
-                _ => return Err(query_error("unsupportedSort", "Unknown EmailSubmission sort property")),
+                _ => {
+                    return Err(query_error(
+                        "unsupportedSort",
+                        "Unknown EmailSubmission sort property",
+                    ));
+                }
             };
             if !comparator["collation"].is_null() {
-                return Err(query_error("unsupportedSort", "EmailSubmission sort uses its default collation"));
+                return Err(query_error(
+                    "unsupportedSort",
+                    "EmailSubmission sort uses its default collation",
+                ));
             }
-            let direction = if comparator["isAscending"] == false { "DESC" } else { "ASC" };
+            let direction = if comparator["isAscending"] == false {
+                "DESC"
+            } else {
+                "ASC"
+            };
             sort.push(format!("{column} {direction}"));
         }
     }
@@ -406,7 +502,14 @@ pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
     }).await?
 }
 
-fn history(tx: &Connection, id: &str, action: &str, now: i64, due: i64, reason: Option<&str>) -> Result<()> {
+fn history(
+    tx: &Connection,
+    id: &str,
+    action: &str,
+    now: i64,
+    due: i64,
+    reason: Option<&str>,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms,reason) VALUES(?1,?2,?3,?4,?5)",
         params![id, action, now, due, reason],
@@ -420,11 +523,13 @@ fn change(tx: &Connection, account: i32, id: Uuid, operation: &str) -> Result<()
 }
 
 fn cancel_status(tx: &Connection, account: i32, id: &str) -> Result<Option<String>> {
-    Ok(tx.query_row(
-        "SELECT undo_status FROM email_submissions WHERE account_id=?1 AND id=?2",
-        params![account, id],
-        |r| r.get(0),
-    ).optional()?)
+    Ok(tx
+        .query_row(
+            "SELECT undo_status FROM email_submissions WHERE account_id=?1 AND id=?2",
+            params![account, id],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
@@ -432,9 +537,13 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
     let due = tx.query_row(
         "UPDATE scheduled_submissions SET phase='stopped', snapshot=NULL, hold_reason=NULL
          WHERE id=?1 AND account_id=?2 AND phase='held' RETURNING due_ms",
-        params![key, account], |r| r.get(0),
+        params![key, account],
+        |r| r.get(0),
     )?;
-    tx.execute("UPDATE email_submissions SET undo_status='canceled' WHERE id=?1", [&key])?;
+    tx.execute(
+        "UPDATE email_submissions SET undo_status='canceled' WHERE id=?1",
+        [&key],
+    )?;
     history(tx, &key, "stopped", now, due, None)?;
     change(tx, account, id, "updated")
 }
@@ -445,7 +554,8 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> 
     }
     let still_owner: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND email=?2)",
-        params![account, hold.owner], |r|r.get(0),
+        params![account, hold.owner],
+        |r| r.get(0),
     )?;
     if !still_owner {
         return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
@@ -453,7 +563,8 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> 
     submission_guard::check_on(tx, account, &hold.recipients, now / 1000, 1)?;
     let count: i64 = tx.query_row(
         "SELECT count(*) FROM scheduled_submissions WHERE account_id=?1 AND phase='held'",
-        [account], |r| r.get(0),
+        [account],
+        |r| r.get(0),
     )?;
     if count >= MAX_HELD {
         return Err(reject("forbiddenToSend", "An account may hold at most 200 emails").into());
@@ -482,7 +593,9 @@ fn set_error(error: anyhow::Error) -> Value {
         return value.clone();
     }
     match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Recipient) => json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"}),
+        Some(Refusal::Recipient) => {
+            json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"})
+        }
         Some(Refusal::Rate) => json!({"type":"tooManyRequests","description":"Send rate exceeded"}),
         None => {
             tracing::warn!(%error, "Held submission failed");
@@ -506,13 +619,21 @@ pub(in crate::jmap) async fn set(
         return Err(super::JmapMethodError {
             error_type: "invalidArguments".into(),
             description: Some("Move one held submission per EmailSubmission/set call".into()),
-        }.into());
+        }
+        .into());
     }
     let now = Utc::now().timestamp_millis();
-    let replacement = if moving { updates.keys().next().and_then(|id| id.parse().ok()) } else { None };
+    let replacement = if moving {
+        updates.keys().next().and_then(|id| id.parse().ok())
+    } else {
+        None
+    };
     let mut prepared = Vec::new();
     for (key, obj) in creates {
-        let filing = filings.get(&key).cloned().unwrap_or_else(|| filing(&args, &key));
+        let filing = filings
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| filing(&args, &key));
         let result = prepare(db, store, aliases, account, &obj, filing, replacement, now).await;
         prepared.push((key, result));
     }

@@ -355,7 +355,15 @@ pub(crate) fn enqueue_entry(
         retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()),
         "payload cancelled before enqueue; store it again"
     );
-    insert_entry(tx, from_addr, to_addrs, Some(&blob_hash_hex), submission, local, error)
+    insert_entry(
+        tx,
+        from_addr,
+        to_addrs,
+        Some(&blob_hash_hex),
+        submission,
+        local,
+        error,
+    )
 }
 
 pub(crate) fn enqueue_scheduled(
@@ -366,8 +374,10 @@ pub(crate) fn enqueue_scheduled(
     local: Option<(i32, &str)>,
 ) -> Result<i64> {
     let id = insert_entry(tx, from, recipients, None, Some(submission), local, None)?;
-    tx.execute("INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
-        params![id, submission.to_string()])?;
+    tx.execute(
+        "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
+        params![id, submission.to_string()],
+    )?;
     Ok(id)
 }
 
@@ -383,19 +393,34 @@ pub(crate) async fn scheduled_payload(db: &Db, queue_id: i64) -> Result<Option<V
 }
 
 pub(crate) async fn enqueue_scheduled_redirect(
-    db: &Db, key: Uuid, from: &str, to: &str, bytes: Vec<u8>,
+    db: &Db,
+    key: Uuid,
+    from: &str,
+    to: &str,
+    bytes: Vec<u8>,
 ) -> Result<()> {
     let from = from.to_owned();
     let to = [to.to_owned()];
     enqueue_transaction(db, move |tx| {
-        if tx.execute("INSERT OR IGNORE INTO scheduled_redirects(id) VALUES(?1)", [key.to_string()])? == 0 {
+        if tx.execute(
+            "INSERT OR IGNORE INTO scheduled_redirects(id) VALUES(?1)",
+            [key.to_string()],
+        )? == 0
+        {
             return Ok(((), false));
         }
-        tx.execute("INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)", params![key.to_string(),bytes])?;
+        tx.execute(
+            "INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)",
+            params![key.to_string(), bytes],
+        )?;
         let id = insert_entry(tx, &from, &to, None, None, None, None)?;
-        tx.execute("INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)", params![id,key.to_string()])?;
+        tx.execute(
+            "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
+            params![id, key.to_string()],
+        )?;
         Ok(((), true))
-    }).await
+    })
+    .await
 }
 
 fn insert_entry(

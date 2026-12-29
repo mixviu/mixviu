@@ -1005,17 +1005,31 @@ async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, Stri
         limit: Option<i64>,
     }
     let result = async {
-        anyhow::ensure!(cmd.from.is_empty(), "Scheduled mail audit requires an operator session");
+        anyhow::ensure!(
+            cmd.from.is_empty(),
+            "Scheduled mail audit requires an operator session"
+        );
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
-        let request = if args.is_null() { Request::default() } else { serde_json::from_value(args)? };
+        let request = if args.is_null() {
+            Request::default()
+        } else {
+            serde_json::from_value(args)?
+        };
         anyhow::ensure!(request.after >= 0, "after must be non-negative");
         crate::jmap::submission::scheduled::operator_status(
-            db, request.after, request.limit.unwrap_or(50).clamp(1, 200),
-        ).await
-    }.await;
+            db,
+            request.after,
+            request.limit.unwrap_or(50).clamp(1, 200),
+        )
+        .await
+    }
+    .await;
     match result {
         Ok(value) => (0, value.to_string()),
-        Err(error) => (10, serde_json::json!({"error":error.to_string()}).to_string()),
+        Err(error) => (
+            10,
+            serde_json::json!({"error":error.to_string()}).to_string(),
+        ),
     }
 }
 
@@ -1301,14 +1315,14 @@ mod tests {
             headers: Default::default(),
         };
         assert!(!admits(&cmd, Caller::Anonymous));
-        let (rc, body) = scheduled_queue(&cmd,&db).await;
-        assert_eq!(rc,0,"{body}");
+        let (rc, body) = scheduled_queue(&cmd, &db).await;
+        assert_eq!(rc, 0, "{body}");
         let body: serde_json::Value = serde_json::from_str(&body)?;
-        assert_eq!(body["held"],0);
-        assert_eq!(body["history"].as_array().unwrap().len(),1);
-        assert_eq!(body["history"][0]["id"],"second");
+        assert_eq!(body["held"], 0);
+        assert_eq!(body["history"].as_array().unwrap().len(), 1);
+        assert_eq!(body["history"][0]["id"], "second");
         cmd.from = "peer".into();
-        assert_eq!(scheduled_queue(&cmd,&db).await.0,10);
+        assert_eq!(scheduled_queue(&cmd, &db).await.0, 10);
         Ok(())
     }
 

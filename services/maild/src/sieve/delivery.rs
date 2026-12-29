@@ -445,7 +445,9 @@ async fn deliver_inner(
                 blob: hash,
                 envelope: crate::jmap::email::build_envelope(&message),
                 in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
-                flags, tags, received_at: datetime::Utc::now().timestamp_millis(),
+                flags,
+                tags,
+                received_at: datetime::Utc::now().timestamp_millis(),
             };
             let key = key.map(|key| uuid::Uuid::new_v5(&key, format!("file:{index}").as_bytes()));
             Ok(ms.append_delivery(id, target, message, key)?.0)

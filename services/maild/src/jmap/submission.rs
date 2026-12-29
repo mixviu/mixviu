@@ -27,10 +27,22 @@ pub async fn set(
     account_id: i32,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    if args["create"].as_object().is_some_and(|map| map.values().any(scheduled::requests_hold))
-        || args["update"].as_object().is_some_and(|map| !map.is_empty())
+    if args["create"]
+        .as_object()
+        .is_some_and(|map| map.values().any(scheduled::requests_hold))
+        || args["update"]
+            .as_object()
+            .is_some_and(|map| !map.is_empty())
     {
-        return scheduled::set(db, mailstore, aliases_runtime, account_id, args, Default::default()).await;
+        return scheduled::set(
+            db,
+            mailstore,
+            aliases_runtime,
+            account_id,
+            args,
+            Default::default(),
+        )
+        .await;
     }
     let acct = account_id.to_string();
     // Wontfix-by-design: EmailSubmission state stream stays on
@@ -392,7 +404,18 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 row.get::<_, Option<String>>(9)?,
             ))
         };
-        let mut append = |(id, email_id, from, to_json, send_at, undo_status, identity, thread, parameters, hold_reason): (
+        let mut append = |(
+            id,
+            email_id,
+            from,
+            to_json,
+            send_at,
+            undo_status,
+            identity,
+            thread,
+            parameters,
+            hold_reason,
+        ): (
             String,
             _,
             _,
