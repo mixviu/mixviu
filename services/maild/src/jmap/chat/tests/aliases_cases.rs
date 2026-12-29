@@ -199,6 +199,89 @@ async fn chat_alias_checks_the_visible_allowlist_and_both_domains() {
     assert_eq!(f.refuse(f.alice, fresh).await, denied);
     assert!(f.copies(other).is_empty());
 }
+
+#[tokio::test]
+async fn chat_alias_reads_keep_only_the_visible_address_after_removal() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET name='Private Account Name' WHERE id=?1", [f.bob])
+        .unwrap();
+    let mut pushed = f.push.subscribe_types(f.alice, true).unwrap();
+    let mut args = start(ALICE_ALIAS, "Planning");
+    args["from"] = json!(BOB_ALIAS);
+    let first = f.send(f.bob, args).await;
+    let id = first["chatId"].as_str().unwrap();
+    let get = || f.chat_call(f.alice, "Chat/get", json!({"ids":[id]}));
+    let before = get().await.unwrap();
+    assert_eq!(before["list"][0]["myAddress"], ALICE_ALIAS);
+    assert_eq!(
+        before["list"][0]["peer"],
+        json!({"email":BOB_ALIAS,"name":null,"available":true})
+    );
+    let event = pushed.try_recv().unwrap().chat.remove(0);
+    assert_eq!(event.chat_id, id);
+    assert!(!serde_json::to_string(&event).unwrap().contains(BOB));
+
+    alias(&f, BOB_ALIAS, &[BOB], false).await;
+    let after = get().await.unwrap();
+    assert_ne!(after["state"], before["state"]);
+    assert_eq!(
+        after["list"][0]["peer"],
+        json!({"email":BOB_ALIAS,"name":null,"available":false})
+    );
+    assert_eq!(after["list"][0]["unread"], 1);
+    let lines = f
+        .chat_call(f.alice, "Chat/lines", json!({"chatId":id}))
+        .await
+        .unwrap();
+    assert_eq!(lines["lines"][0]["from"]["email"], BOB_ALIAS);
+    assert_eq!(lines["lines"][0]["to"]["email"], ALICE_ALIAS);
+    let mail = f
+        .store
+        .get_email(f.alice, item(&lines["lines"][0]["id"]))
+        .unwrap();
+    assert_eq!(mail.envelope.from, BOB_ALIAS);
+    assert_eq!(mail.envelope.to, [ALICE_ALIAS]);
+    let updated = f
+        .chat_call(f.alice, "Chat/set", json!({"update":{(id):{"readTo":1}}}))
+        .await
+        .unwrap();
+    assert_eq!(updated["updated"][id]["unread"], 0);
+
+    let mixed = |args| email::query(&f.db, &f.store, f.alice, args);
+    let ordinary = f.send(f.alice, start(BOB, "Standing")).await;
+    let ordinary_id = ordinary["chatId"].as_str().unwrap();
+    assert_ne!(id, ordinary_id);
+    let page = mixed(json!({
+        "sort":[{"property":"from","isAscending":true}], (PROPERTY):{"show":"all","person":[BOB,BOB_ALIAS]}
+    })).await.unwrap();
+    assert_eq!(page["total"], 2);
+    let ids = page["ids"].as_array().unwrap();
+    let rows = &page[PROPERTY]["chats"];
+    assert_eq!(rows[ids[0].as_str().unwrap()]["id"], ordinary_id);
+    assert_eq!(rows[ids[1].as_str().unwrap()]["id"], id);
+    assert_eq!(rows[ids[1].as_str().unwrap()]["peer"], json!({"email":BOB_ALIAS,"name":null}));
+    for (term, total) in [(BOB_ALIAS, 1), (BOB, 0), ("Private Account Name", 0)] {
+        let result = mixed(json!({
+            "filter":{"text":term}, (PROPERTY):{"show":"all","person":BOB_ALIAS}
+        })).await.unwrap();
+        assert_eq!(result["total"], total, "{result}");
+    }
+    let people = super::super::people(&f.db, &f.store, &f.aliases, f.alice, json!({}))
+        .await
+        .unwrap();
+    let alias_entry = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["email"] == BOB_ALIAS)
+        .unwrap();
+    assert!(alias_entry["name"].is_null());
+    assert_eq!(alias_entry["unread"], 0);
+}
 #[tokio::test]
 async fn chat_alias_standing_id_is_shared_and_keeps_the_legacy_id() {
     let f = Fixture::new().await;

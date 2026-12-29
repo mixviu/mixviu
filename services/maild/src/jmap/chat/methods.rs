@@ -81,17 +81,16 @@ pub(in crate::jmap) async fn call(
         "Chat/get" => get(db, store, domains, account, args).await,
         "Chat/lines" => lines(db, store, account, args).await,
         "Chat/set" => set(db, store, domains, account, args).await,
-        "Chat/lookup" => lookup(db, store, domains, account, args)
-            .await
-            .map_err(|err| {
-                if err.is::<AliasUnavailable>() {
-                    error("serverUnavailable", &err.to_string())
-                } else {
-                    err
-                }
-            }),
+        "Chat/lookup" => lookup(db, store, domains, account, args).await,
         _ => Err(error("unknownMethod", "Unknown Chat method.")),
     }
+    .map_err(|err| {
+        if err.is::<AliasUnavailable>() {
+            error("serverUnavailable", &err.to_string())
+        } else {
+            err
+        }
+    })
 }
 
 async fn get(
@@ -110,11 +109,16 @@ async fn get(
         return Err(error("requestTooLarge", "Too many chat IDs."));
     }
     let store = store.clone();
-    let db = db.conn.clone();
+    let conn = db.conn.clone();
     let (view, viewer, peers, lists) = tokio::task::spawn_blocking(move || {
         let view = store.chat_rows(account, ids)?;
-        let keys = serde_json::to_string(&view.peer_keys)?;
-        let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let keys = view
+            .peer_keys
+            .iter()
+            .chain(view.alias_pairs.iter().map(|(key, _)| key))
+            .collect::<BTreeSet<_>>();
+        let keys = serde_json::to_string(&keys)?;
+        let conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
         let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
         let peers = conn
             .prepare_cached(
@@ -141,6 +145,12 @@ async fn get(
         let names: BTreeSet<_> = peers
             .values()
             .map(|peer| domain(&peer.address).to_ascii_lowercase())
+            .chain(view.alias_pairs.iter().flat_map(|(_, addresses)| {
+                [&addresses.mine, &addresses.theirs]
+                    .into_iter()
+                    .flatten()
+                    .map(|address| domain(address).to_ascii_lowercase())
+            }))
             .chain([own.clone()])
             .collect();
         for name in names {
@@ -174,6 +184,31 @@ async fn get(
             .hash(&mut digest);
         available.insert(key.as_str(), can_chat);
     }
+    let mut alias_available = HashMap::new();
+    for (key, addresses) in &view.alias_pairs {
+        let peer = peers.get(key);
+        let mut can_chat = false;
+        if let Some(peer) = peer {
+            let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
+            let own_group = &groups[&own];
+            let group_of = |address| &groups[&domain(address).to_ascii_lowercase()];
+            can_chat = admitted_for_groups(&viewer, to, Some(peer), own_group, group_of(to))?
+                && group_of(&peer.address) == own_group
+                && addresses
+                    .mine
+                    .as_deref()
+                    .is_none_or(|from| group_of(from) == own_group)
+                && owns_address(db, domains, &viewer, addresses.mine.as_deref()).await?
+                && owns_address(db, domains, peer, addresses.theirs.as_deref()).await?;
+        }
+        key.hash(&mut digest);
+        addresses.hash(&mut digest);
+        if addresses.theirs.is_none() {
+            peer.map(|peer| (&peer.address, &peer.name)).hash(&mut digest);
+        }
+        can_chat.hash(&mut digest);
+        alias_available.insert((key.as_str(), addresses), can_chat);
+    }
     let state = format!("{}:{}", view.revision, digest.finish());
 
     let mut list = Vec::new();
@@ -187,10 +222,16 @@ async fn get(
             continue;
         }
         let peer = peers.get(&row.peer_key);
+        let can_chat = if row.addresses == PairAddresses::default() {
+            available[&row.peer_key.as_str()]
+        } else {
+            alias_available[&(row.peer_key.as_str(), &row.addresses)]
+        };
+        row.row["myAddress"] = json!(row.addresses.mine.as_ref().unwrap_or(&viewer.address));
         row.row["peer"] = json!({
-            "email":peer.map(|peer| &peer.address).or(row.previous_address.as_ref()),
-            "name":peer.and_then(|peer| peer.name.as_ref()),
-            "available":available[&row.peer_key.as_str()]
+            "email":row.addresses.theirs.as_ref().or_else(|| peer.map(|peer| &peer.address)).or(row.previous_address.as_ref()),
+            "name":peer.filter(|_| row.addresses.theirs.is_none()).and_then(|peer| peer.name.as_ref()),
+            "available":can_chat
         });
         list.push(row.row);
     }

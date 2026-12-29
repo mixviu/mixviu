@@ -79,7 +79,7 @@ impl SqliteMailStore {
             }
             let mut stmt = db
                 .prepare_cached(
-                    "SELECT chat_id,peer_key,newest_seq,muted,unread
+                    "SELECT chat_id,peer_key,newest_seq,muted,unread,peer_address
                      FROM mail_chats WHERE kind='pair' ORDER BY chat_id",
                 )
                 .map_err(sql)?;
@@ -98,6 +98,7 @@ impl SqliteMailStore {
                 pairs.push((
                     r.get::<_, String>(1).map_err(sql)?,
                     historical_address(&db, &item)?,
+                    r.get::<_, Option<String>>(5).map_err(sql)?,
                     at,
                     unread > 0 && !r.get::<_, bool>(3).map_err(sql)?,
                 ));
@@ -109,8 +110,12 @@ impl SqliteMailStore {
             result => result?,
         };
         // Release the set before reading peer accounts, as for the mixed page.
-        for (key, previous, at, unread) in pairs {
-            if let Some((email, name)) = lookup(&key)?.or_else(|| previous.map(|e| (e, None))) {
+        for (key, previous, alias, at, unread) in pairs {
+            let projection = match alias {
+                Some(alias) => Some((alias, None)),
+                None => lookup(&key)?.or_else(|| previous.map(|email| (email, None))),
+            };
+            if let Some((email, name)) = projection {
                 let email = email.to_lowercase();
                 if own.contains(&email) {
                     continue;
