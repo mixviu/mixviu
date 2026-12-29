@@ -7,6 +7,10 @@
 
 use std::collections::HashSet;
 
+mod properties;
+use properties::{MAPS, property_lines, member_uri};
+pub use properties::local_member_uid;
+
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
 /// created contacts have no such key and emit from their fields.
@@ -69,14 +73,23 @@ pub fn contact_to_vcf(
         lines.push(format!("N:{name}"));
     }
 
-    if let Some(e) = email {
+    if let Some(e) = email.filter(|_| !data["emails"].is_object()) {
         lines.push(format!("EMAIL:{}", esc(e)));
     }
-    if let Some(c) = company {
+    if let Some(c) = company.filter(|_| !data["organizations"].is_object()) {
         lines.push(format!("ORG:{}", esc(c)));
     }
-    if let Some(ph) = primary_phone(data)? {
-        lines.push(format!("TEL:{}", esc(&ph)));
+    if let Some(kind) = data["kind"].as_str() {
+        lines.push(format!("KIND:{}", esc(kind)));
+        if kind == "group" && let Some(members) = data["members"].as_object() {
+            lines.extend(members.iter().filter(|(_, value)| **value == true)
+                .map(|(key, _)| format!("MEMBER:{}", member_uri(key))));
+        }
+    }
+    for (field, prop, _) in MAPS {
+        if let Some(items) = data[field].as_object() {
+            lines.extend(items.values().filter_map(|item| property_lines(prop, item)));
+        }
     }
     lines.push("END:VCARD".to_string());
     let mut out = lines.join("\r\n");
@@ -456,6 +469,38 @@ fn jscontact_full_name(data: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_all_card_properties_and_member_uris() {
+        let data = serde_json::json!({
+            "kind":"group", "members":{"a":true,"a b":true,"a%20b":true,"é":true,
+                "ABCDEF12-3456-7890-ABCD-EF1234567890":true,
+                "urn:uuid:fedcba98-7654-3210-fedc-ba9876543210":true,
+                "https://example.com/a%20b":true},
+            "emails":{"a":{"address":"a@example.com"},
+                "b":{"address":"b@example.com","contexts":{"private":true},"pref":1},
+                "c":{"address":"c@example.com","contexts":{"work":true}}},
+            "phones":{"a":{"number":"111"},"b":{"number":"tel:+123;ext=4",
+                "contexts":{"work":true},"features":{"mobile":true},"pref":1}},
+            "organizations":{"a":{"name":"First, Inc.","units":[{"name":"Lab"}]},
+                "b":{"name":"Second"}},
+            "notes":{"a":{"note":"line\nEND:VCARD"}}
+        });
+        let card = contact_to_vcf("a", Some("Group"), None, None, &data).unwrap();
+        for line in [
+            "UID:a", "KIND:group", "MEMBER:urn:uuid:a", "MEMBER:urn:uuid:a%20b",
+            "MEMBER:urn:uuid:a%2520b", "MEMBER:urn:uuid:%C3%A9",
+            "MEMBER:urn:uuid:ABCDEF12-3456-7890-ABCD-EF1234567890",
+            "MEMBER:urn:uuid:fedcba98-7654-3210-fedc-ba9876543210",
+            "MEMBER:https://example.com/a%20b", "EMAIL:a@example.com",
+            "EMAIL;TYPE=home;PREF=1:b@example.com", "EMAIL;TYPE=work:c@example.com",
+            "TEL:111", "TEL;TYPE=work,cell;PREF=1;VALUE=uri:tel:+123;ext=4",
+            "ORG:First\\, Inc.;Lab", "ORG:Second", "NOTE:line\\nEND:VCARD",
+        ] {
+            assert!(card.lines().any(|actual| actual == line), "missing {line}: {card}");
+        }
+        assert_eq!(card.lines().filter(|line| *line == "END:VCARD").count(), 1);
+    }
 
     #[test]
     fn large_name_preserves_component_order_and_extended_values() {
