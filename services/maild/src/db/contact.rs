@@ -51,22 +51,8 @@ pub(crate) fn internal_card_key(path: &str) -> bool {
 
 fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
     use davproto::{etag, vcard};
-    let valid_raw = |value: &Value| {
-        value.as_str().is_some_and(|raw| {
-            // Imported cards may carry a BOM or stray blanks; dropping one loses data.
-            let mut lines = raw
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty());
-            lines
-                .next()
-                .is_some_and(|line| line.eq_ignore_ascii_case("BEGIN:VCARD"))
-                && lines
-                    .next_back()
-                    .is_some_and(|line| line.eq_ignore_ascii_case("END:VCARD"))
-        })
-    };
+    // Any text may be the only copy of a card, however oddly it is written.
+    let valid_raw = |value: &Value| value.as_str().is_some_and(|raw| !raw.trim().is_empty());
     for key in [vcard::RAW_VCARD_KEY, vcard::LEGACY_VCARD_KEY] {
         if card.get(key).is_some_and(|value| !valid_raw(value)) {
             card.remove(key);
@@ -439,13 +425,17 @@ mod recovery_tests {
     }
 
     #[test]
-    fn metadata_repair_keeps_a_card_with_stray_blanks() {
-        let raw = "\u{feff}BEGIN:VCARD \r\nVERSION:3.0\r\nFN:Example\r\nEND:VCARD \r\n \r\n";
-        for key in ["mix:rawVCard", "mixos:rawVCard"] {
-            let card = json!({ key: raw });
-            let mut cleaned = card.as_object().unwrap().clone();
-            clean_contact_metadata(&mut cleaned);
-            assert_eq!(Value::Object(cleaned), card);
+    fn metadata_repair_keeps_oddly_written_cards() {
+        for raw in [
+            "\u{feff}BEGIN:VCARD \r\nVERSION:3.0\r\nFN:Example\r\nEND:VCARD \r\n \r\n",
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Example\r\nEND:VC\r\n ARD\r\n",
+        ] {
+            for key in ["mix:rawVCard", "mixos:rawVCard"] {
+                let card = json!({ key: raw });
+                let mut cleaned = card.as_object().unwrap().clone();
+                clean_contact_metadata(&mut cleaned);
+                assert_eq!(Value::Object(cleaned), card);
+            }
         }
     }
 
