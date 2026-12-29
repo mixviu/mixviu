@@ -112,7 +112,9 @@ async fn chat_uses_the_server_spelling_for_mailboxes_aliases_and_domains() {
     alias(&f, unicode_mailbox, &[BOB], true).await;
     alias(&f, alias_to, &[mailbox], true).await;
     alias(&f, alias_from, &[ALICE], true).await;
-    let direct = f.send(f.alice, start(unicode_mailbox, "mailbox wins")).await;
+    let direct = f
+        .send(f.alice, start(unicode_mailbox, "mailbox wins"))
+        .await;
     assert_eq!(f.copies(contact).len(), 1);
     assert!(f.copies(f.bob).is_empty());
 
@@ -141,7 +143,10 @@ async fn chat_uses_the_server_spelling_for_mailboxes_aliases_and_domains() {
             .unwrap();
         assert_eq!(recovered["chatId"], id);
     }
-    let get = f.chat_call(f.alice, "Chat/get", json!({"ids":[id]})).await.unwrap();
+    let get = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[id]}))
+        .await
+        .unwrap();
     assert_eq!(get["list"][0]["peer"]["available"], true);
     assert_eq!(get["list"][0]["myAddress"], alias_from);
     let page = email::query(
@@ -167,12 +172,18 @@ async fn chat_malformed_aliases_take_the_unknown_address_path() {
     assert_eq!(absent["type"], "forbiddenToSend");
     let cases = [
         ("missing-target@example.net", vec![]),
-        ("wrong-target@example.net", vec![("target".into(), PropValue::Bool(false))]),
+        (
+            "wrong-target@example.net",
+            vec![("target".into(), PropValue::Bool(false))],
+        ),
         (
             "too-many@example.net",
             vec![
                 ("target".into(), PropValue::String(BOB.into())),
-                ("targets".into(), PropValue::List(vec![PropValue::String(BOB.into()); 33])),
+                (
+                    "targets".into(),
+                    PropValue::List(vec![PropValue::String(BOB.into()); 33]),
+                ),
             ],
         ),
     ];
@@ -196,7 +207,8 @@ async fn chat_malformed_aliases_take_the_unknown_address_path() {
         assert!(started.elapsed() >= REFUSAL_FLOOR);
         assert_eq!(
             f.chat_call(f.alice, "Chat/lookup", json!({"to":address}))
-                .await.unwrap(),
+                .await
+                .unwrap(),
             json!({"available":false,"chatId":null})
         );
     }
@@ -235,7 +247,7 @@ async fn chat_get_reads_each_alias_once_and_contains_a_record_failure() {
     second["from"] = json!(ALICE_ALIAS);
     let second = f.send(f.alice, second).await;
     let get = |ids| f.chat_call(f.alice, "Chat/get", json!({"ids":ids}));
-    let ids = json!([first["chatId"],second["chatId"],ordinary["chatId"]]);
+    let ids = json!([first["chatId"], second["chatId"], ordinary["chatId"]]);
     aliases::CHAT_TARGET_READS.with(|reads| reads.set(0));
     let before = get(ids.clone()).await.unwrap();
     aliases::CHAT_TARGET_READS.with(|reads| assert_eq!(reads.get(), 3));
@@ -282,11 +294,17 @@ async fn chat_lookup_recovery_misses_share_the_normal_lookup_limit() {
     let lookup = |args| f.chat_call(f.alice, "Chat/lookup", args);
     let missing = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":Uuid::new_v4()});
     let found = json!({"to":BOB_ALIAS,"topic":"Topic","lineId":args["lineId"]});
-    assert_eq!(lookup(missing.clone()).await.unwrap(), json!({"chatId":null}));
+    assert_eq!(
+        lookup(missing.clone()).await.unwrap(),
+        json!({"chatId":null})
+    );
     for args in [missing, json!({"to":BOB_ALIAS})] {
         let error = lookup(args).await.unwrap_err();
         assert_eq!(
-            error.downcast::<crate::jmap::types::JmapMethodError>().unwrap().error_type,
+            error
+                .downcast::<crate::jmap::types::JmapMethodError>()
+                .unwrap()
+                .error_type,
             "rateLimit"
         );
     }
